@@ -9,7 +9,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"net/netip"
 	"strings"
 
@@ -143,9 +142,6 @@ func buildJWTRequirements(jwt *ir.JWT, authenticationAny bool) (map[string]*jwta
 		}
 
 		if authenticationAny {
-			if irProvider.Name == jwt.Name {
-				return nil, nil, fmt.Errorf("jwt provider name %q is the name of its JWT requirement", irProvider.Name)
-			}
 			jwtProvider.HeaderInMetadata = authenticationAnyJWTMetadataKey(jwt)
 		}
 
