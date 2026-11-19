@@ -122,7 +122,7 @@ _Appears in:_
 
 
 ActiveHealthCheck defines the active health check configuration.
-EG supports various types of active health checking including HTTP, TCP, GRPC and UDP.
+EG supports various types of active health checking including HTTP, TCP.
 
 _Appears in:_
 - [HealthCheck](#healthcheck)
@@ -134,12 +134,11 @@ _Appears in:_
 | `initialJitter` | _[Duration](https://gateway-api.sigs.k8s.io/reference/api-spec/1.5/spec/#duration)_ |  false  |  | InitialJitter defines the maximum time Envoy will wait before the first health check.<br />Envoy will randomly select a value between 0 and the initial jitter value. |
 | `unhealthyThreshold` | _integer_ |  false  | 3 | UnhealthyThreshold defines the number of unhealthy health checks required before a backend host is marked unhealthy.<br />Without RetriableStatuses configured, any health check failure results in the host being immediately<br />considered unhealthy. When RetriableStatuses is set, health checks returning those statuses are retried<br />up to this threshold before the host is marked unhealthy. |
 | `healthyThreshold` | _integer_ |  false  | 1 | HealthyThreshold defines the number of healthy health checks required before a backend host is marked healthy. |
-| `disableConnectionReuse` | _boolean_ |  false  |  | DisableConnectionReuse determines whether the active health check connection to a<br />backend host is closed after each health check probe. When set to true, Envoy opens a<br />new connection for each health check, which is useful for backends (such as<br />haproxy-style agent checks) that do not expect a reused connection.<br />Defaults to false, which reuses the connection across probes.<br />It cannot be set for the UDP health checker, which always uses a new socket per probe. |
+| `disableConnectionReuse` | _boolean_ |  false  |  | DisableConnectionReuse determines whether the active health check connection to a<br />backend host is closed after each health check probe. When set to true, Envoy opens a<br />new connection for each health check, which is useful for backends (such as<br />haproxy-style agent checks) that do not expect a reused connection.<br />Defaults to false, which reuses the connection across probes. |
 | `type` | _[ActiveHealthCheckerType](#activehealthcheckertype)_ |  true  |  | Type defines the type of health checker. |
 | `http` | _[HTTPActiveHealthChecker](#httpactivehealthchecker)_ |  false  |  | HTTP defines the configuration of http health checker.<br />It's required while the health checker type is HTTP. |
 | `tcp` | _[TCPActiveHealthChecker](#tcpactivehealthchecker)_ |  false  |  | TCP defines the configuration of tcp health checker.<br />It's required while the health checker type is TCP. |
 | `grpc` | _[GRPCActiveHealthChecker](#grpcactivehealthchecker)_ |  false  |  | GRPC defines the configuration of the GRPC health checker.<br />It's optional, and can only be used if the specified type is GRPC. |
-| `udp` | _[UDPActiveHealthChecker](#udpactivehealthchecker)_ |  false  |  | UDP defines the configuration of the UDP health checker.<br />It's required while the health checker type is UDP.<br />It only applies to UDPRoute backends. It's ignored for other routes and for the<br />backends of other resources, such as telemetry, ext-auth or ext-proc backends. |
 | `overrides` | _[HealthCheckOverrides](#healthcheckoverrides)_ |  false  |  | Overrides defines the configuration of the overriding health check settings for all endpoints<br />in the backend cluster. This allows customization of port and other settings that may differ<br />from the main service configuration. |
 | `healthCheckLog` | _[ProxyHealthCheckLog](#proxyhealthchecklog)_ |  false  |  | HealthCheckLog defines health check event logging configuration for this cluster.<br />When set, HC probe outcomes are logged to the configured sinks.<br />Takes precedence over the gateway-level EnvoyProxy.spec.telemetry.healthCheckLog. |
 
@@ -153,7 +152,6 @@ ActiveHealthCheckPayload defines the encoding of the payload bytes in the payloa
 _Appears in:_
 - [HTTPActiveHealthChecker](#httpactivehealthchecker)
 - [TCPActiveHealthChecker](#tcpactivehealthchecker)
-- [UDPActiveHealthChecker](#udpactivehealthchecker)
 
 | Field | Type | Required | Default | Description |
 | ---   | ---  | ---      | ---     | ---         |
@@ -191,7 +189,6 @@ _Appears in:_
 | `HTTP` | ActiveHealthCheckerTypeHTTP defines the HTTP type of health checking.<br /> | 
 | `TCP` | ActiveHealthCheckerTypeTCP defines the TCP type of health checking.<br /> | 
 | `GRPC` | ActiveHealthCheckerTypeGRPC defines the GRPC type of health checking.<br /> | 
-| `UDP` | ActiveHealthCheckerTypeUDP defines the UDP type of health checking.<br /> | 
 
 
 #### AdmissionControl
@@ -277,6 +274,10 @@ AuthorizationAction defines the action to be taken if a rule matches.
 _Appears in:_
 - [Authorization](#authorization)
 - [AuthorizationRule](#authorizationrule)
+- [TCPAuthorization](#tcpauthorization)
+- [TCPAuthorizationRule](#tcpauthorizationrule)
+- [UDPAuthorization](#udpauthorization)
+- [UDPAuthorizationRule](#udpauthorizationrule)
 
 | Value | Description |
 | ----- | ----------- |
@@ -942,6 +943,8 @@ A CIDR can be an IPv4 address range such as "192.168.1.0/24" or an IPv6 address 
 
 _Appears in:_
 - [Principal](#principal)
+- [TCPPrincipal](#tcpprincipal)
+- [UDPPrincipal](#udpprincipal)
 - [XForwardedForSettings](#xforwardedforsettings)
 
 
@@ -1127,7 +1130,6 @@ _Appears in:_
 | ---   | ---  | ---      | ---     | ---         |
 | `tcp` | _[TCPClientTimeout](#tcpclienttimeout)_ |  false  |  | Timeout settings for TCP. |
 | `http` | _[HTTPClientTimeout](#httpclienttimeout)_ |  false  |  | Timeout settings for HTTP. |
-| `udp` | _[UDPClientTimeout](#udpclienttimeout)_ |  false  |  | Timeout settings for UDP listeners. These do not apply to HTTP/3 (QUIC)<br />traffic on HTTPS listeners. |
 
 
 #### ClientTrafficPolicy
@@ -6096,26 +6098,9 @@ _Appears in:_
 
 | Field | Type | Required | Default | Description |
 | ---   | ---  | ---      | ---     | ---         |
-| `url` | _string_ |  false  |  | URL of the Redis Database.<br />This can reference a single Redis host or a comma delimited list for Sentinel and Cluster deployments of Redis.<br />See Type for the format each deployment expects.<br />Mutually exclusive with URLRef. |
-| `type` | _[RateLimitRedisType](#ratelimitredistype)_ |  false  |  | Type is the kind of Redis deployment the rate limit service connects to.<br />Supported values are:<br />* Single: one Redis host, given as host:port.<br />* Cluster: a Redis Cluster, given as a comma delimited list of host:port seed nodes.<br />* Sentinel: the master name followed by a comma delimited list of sentinel<br />  host:port addresses, e.g. "mymaster,sentinel-0.redis.svc:26379,sentinel-1.redis.svc:26379".<br />Defaults to Single. |
+| `url` | _string_ |  false  |  | URL of the Redis Database.<br />This can reference a single Redis host or a comma delimited list for Sentinel and Cluster deployments of Redis.<br />Mutually exclusive with URLRef. |
 | `urlRef` | _[RedisURLSource](#redisurlsource)_ |  false  |  | URLRef sources the Redis URL from a Kubernetes Secret key. Use this for GitOps<br />flows where the Redis endpoint is provisioned by an external controller.<br />The referenced Secret must exist in the namespace of the Envoy Gateway rate limit<br />deployment. Mutually exclusive with URL. |
 | `tls` | _[RedisTLSSettings](#redistlssettings)_ |  false  |  | TLS defines TLS configuration for connecting to redis database. |
-
-
-#### RateLimitRedisType
-
-_Underlying type:_ _string_
-
-RateLimitRedisType is the kind of Redis deployment used by the rate limit service.
-
-_Appears in:_
-- [RateLimitRedisSettings](#ratelimitredissettings)
-
-| Value | Description |
-| ----- | ----------- |
-| `Single` | RateLimitRedisTypeSingle connects to a single Redis host.<br /> | 
-| `Cluster` | RateLimitRedisTypeCluster connects to a Redis Cluster.<br /> | 
-| `Sentinel` | RateLimitRedisTypeSentinel connects to Redis through Sentinel.<br /> | 
 
 
 #### RateLimitRule
@@ -6775,13 +6760,12 @@ Gateway.
 
 SecurityPolicySpec defines the desired state of SecurityPolicy.
 
-NOTE: SecurityPolicy can target Gateway, ListenerSet, HTTPRoute, GRPCRoute, TCPRoute,
-TLSRoute, and UDPRoute.
-When a SecurityPolicy targets a TCPRoute, TLSRoute, or UDPRoute, only client-IP CIDR based
-authorization (Authorization rules that use Principal.ClientCIDRs) is applied. Other
-authentication/authorization features such as JWT, API Key, Basic Auth,
-OIDC, External Authorization, or GeoIP based authorization are not applicable
-to TCPRoute, TLSRoute, or UDPRoute targets.
+NOTE: SecurityPolicy can target Gateway, ListenerSet, HTTPRoute, GRPCRoute, TCPRoute
+and UDPRoute.
+When a SecurityPolicy targets a TCPRoute or a UDPRoute, only TCPAuthorization or
+UDPAuthorization applies. Other authentication/authorization features such as JWT,
+API Key, Basic Auth, OIDC, External Authorization, or GeoIP based authorization are
+not applicable to TCPRoute or UDPRoute targets.
 
 _Appears in:_
 - [SecurityPolicy](#securitypolicy)
@@ -6799,7 +6783,9 @@ _Appears in:_
 | `jwt` | _[JWT](#jwt)_ |  false  |  | JWT defines the configuration for JSON Web Token (JWT) authentication. |
 | `oidc` | _[OIDC](#oidc)_ |  false  |  | OIDC defines the configuration for the OpenID Connect (OIDC) authentication. |
 | `extAuth` | _[ExtAuth](#extauth)_ |  false  |  | ExtAuth defines the configuration for External Authorization. |
-| `authorization` | _[Authorization](#authorization)_ |  false  |  | Authorization defines the authorization configuration. |
+| `authorization` | _[Authorization](#authorization)_ |  false  |  | Authorization defines the authorization configuration for HTTP traffic:<br />HTTP, HTTPS and GRPC listeners, HTTPRoute and GRPCRoute.<br />Deprecated for TCP and UDP traffic: use TCPAuthorization and UDPAuthorization<br />instead. Until they are set, Authorization still applies to TCP and UDP<br />listeners and to TCPRoute and UDPRoute targets, as it did before. |
+| `tcpAuthorization` | _[TCPAuthorization](#tcpauthorization)_ |  false  |  | TCPAuthorization defines the authorization configuration for TCP traffic:<br />TCP and TLS listeners, and TCPRoute.<br />When set, it replaces Authorization for TCP traffic. |
+| `udpAuthorization` | _[UDPAuthorization](#udpauthorization)_ |  false  |  | UDPAuthorization defines the authorization configuration for UDP traffic:<br />UDP listeners and UDPRoute.<br />When set, it replaces Authorization for UDP traffic. |
 
 
 #### ServiceExternalTrafficPolicy
@@ -7113,6 +7099,39 @@ _Appears in:_
 | `receive` | _[ActiveHealthCheckPayload](#activehealthcheckpayload)_ |  false  |  | Receive defines the expected response payload. |
 
 
+#### TCPAuthorization
+
+
+
+TCPAuthorization defines the authorization configuration for TCP traffic.
+
+Note: if neither `Rules` nor `DefaultAction` is specified, the default action is to deny all connections.
+
+_Appears in:_
+- [SecurityPolicySpec](#securitypolicyspec)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `rules` | _[TCPAuthorizationRule](#tcpauthorizationrule) array_ |  false  |  | Rules defines a list of authorization rules.<br />These rules are evaluated in order, the first matching rule will be applied,<br />and the rest will be skipped. |
+| `defaultAction` | _[AuthorizationAction](#authorizationaction)_ |  false  |  | DefaultAction defines the default action to be taken if no rules match.<br />If not specified, the default action is Deny. |
+
+
+#### TCPAuthorizationRule
+
+
+
+TCPAuthorizationRule defines a single authorization rule for TCP traffic.
+
+_Appears in:_
+- [TCPAuthorization](#tcpauthorization)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `name` | _string_ |  false  |  | Name is a user-friendly name for the rule.<br />If not specified, Envoy Gateway will generate a unique name for the rule. |
+| `action` | _[AuthorizationAction](#authorizationaction)_ |  true  |  | Action defines the action to be taken if the rule matches. |
+| `principal` | _[TCPPrincipal](#tcpprincipal)_ |  true  |  | Principal specifies the client identity of a connection. |
+
+
 #### TCPClientTimeout
 
 
@@ -7146,6 +7165,21 @@ _Appears in:_
 | `probes` | _integer_ |  false  |  | The total number of unacknowledged probes to send before deciding<br />the connection is dead.<br />Defaults to 9. |
 | `idleTime` | _[Duration](https://gateway-api.sigs.k8s.io/reference/api-spec/1.5/spec/#duration)_ |  false  |  | The duration a connection needs to be idle before keep-alive<br />probes start being sent.<br />The duration format is<br />Defaults to `7200s`. |
 | `interval` | _[Duration](https://gateway-api.sigs.k8s.io/reference/api-spec/1.5/spec/#duration)_ |  false  |  | The duration between keep-alive probes.<br />Defaults to `75s`. |
+
+
+#### TCPPrincipal
+
+
+
+TCPPrincipal specifies the client identity of a TCP connection.
+If there are multiple principal types, all principals must match for the rule to match.
+
+_Appears in:_
+- [TCPAuthorizationRule](#tcpauthorizationrule)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `clientCIDRs` | _[CIDR](#cidr) array_ |  false  |  | ClientCIDRs are the IP CIDR ranges of the client.<br />Valid examples are "192.168.1.0/24" or "2001:db8::/64"<br />If multiple CIDR ranges are specified, one of the CIDR ranges must match<br />the client IP for the rule to match.<br />The client IP is the peer address of the TCP connection, or the address<br />carried by the PROXY protocol when it is enabled on the listener with<br />`ClientTrafficPolicy`. |
 
 
 #### TCPTimeout
@@ -7422,34 +7456,52 @@ _Appears in:_
 | `unavailable` | The gRPC status code in the response headers is “unavailable”.<br /> | 
 
 
-#### UDPActiveHealthChecker
+#### UDPAuthorization
 
 
 
-UDPActiveHealthChecker defines the settings of the UDP health check.
+UDPAuthorization defines the authorization configuration for UDP traffic.
+
+Note: if neither `Rules` nor `DefaultAction` is specified, the default action is to deny all datagrams.
 
 _Appears in:_
-- [ActiveHealthCheck](#activehealthcheck)
+- [SecurityPolicySpec](#securitypolicyspec)
 
 | Field | Type | Required | Default | Description |
 | ---   | ---  | ---      | ---     | ---         |
-| `send` | _[ActiveHealthCheckPayload](#activehealthcheckpayload)_ |  true  |  | Send defines the payload sent as one datagram on each probe. |
-| `receive` | _[ActiveHealthCheckPayload](#activehealthcheckpayload)_ |  true  |  | Receive defines the reply that marks the probe as successful.<br />The reply must match this payload exactly. |
+| `rules` | _[UDPAuthorizationRule](#udpauthorizationrule) array_ |  false  |  | Rules defines a list of authorization rules.<br />These rules are evaluated in order, the first matching rule will be applied,<br />and the rest will be skipped. |
+| `defaultAction` | _[AuthorizationAction](#authorizationaction)_ |  false  |  | DefaultAction defines the default action to be taken if no rules match.<br />If not specified, the default action is Deny. |
 
 
-#### UDPClientTimeout
+#### UDPAuthorizationRule
 
 
 
-UDPClientTimeout configures sessions on listeners whose protocol is UDP.
-It has no effect on other listeners, including HTTP/3 (QUIC) on HTTPS listeners.
+UDPAuthorizationRule defines a single authorization rule for UDP traffic.
 
 _Appears in:_
-- [ClientTimeout](#clienttimeout)
+- [UDPAuthorization](#udpauthorization)
 
 | Field | Type | Required | Default | Description |
 | ---   | ---  | ---      | ---     | ---         |
-| `idleTimeout` | _[Duration](https://gateway-api.sigs.k8s.io/reference/api-spec/1.5/spec/#duration)_ |  false  |  | IdleTimeout for a UDP session. Idle time is defined as a period in which<br />there are no datagrams sent or received on either the upstream or<br />downstream side of the session. When the timeout fires, the session is<br />removed and its upstream socket is released.<br />Default: 1 minute. |
+| `name` | _string_ |  false  |  | Name is a user-friendly name for the rule.<br />If not specified, Envoy Gateway will generate a unique name for the rule. |
+| `action` | _[AuthorizationAction](#authorizationaction)_ |  true  |  | Action defines the action to be taken if the rule matches. |
+| `principal` | _[UDPPrincipal](#udpprincipal)_ |  true  |  | Principal specifies the client identity of a datagram. |
+
+
+#### UDPPrincipal
+
+
+
+UDPPrincipal specifies the client identity of a UDP datagram.
+If there are multiple principal types, all principals must match for the rule to match.
+
+_Appears in:_
+- [UDPAuthorizationRule](#udpauthorizationrule)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `clientCIDRs` | _[CIDR](#cidr) array_ |  false  |  | ClientCIDRs are the IP CIDR ranges of the client.<br />Valid examples are "192.168.1.0/24" or "2001:db8::/64"<br />If multiple CIDR ranges are specified, one of the CIDR ranges must match<br />the client IP for the rule to match.<br />The client IP is the source address of the datagram. The PROXY protocol<br />is not available for UDP, so any load balancer or NAT in front of Envoy<br />must preserve the source address for this to match the original client. |
 
 
 #### UnixSocket
