@@ -284,7 +284,7 @@ func GetRenderedBootstrapConfig(opts *RenderBootstrapConfigOptions) (string, err
 			}
 		}
 
-		// proxyMetrics.Sinks still holds the sinks translation rejected.
+		// Only sinks resolved during translation are rendered.
 		metricSinks = opts.ResolvedMetricSinks
 
 		if proxyMetrics.Matches != nil {
