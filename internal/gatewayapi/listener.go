@@ -784,6 +784,8 @@ const (
 const (
 	tracingBackendRefsField     = "provider.backendRefs"
 	tracingBackendSettingsField = "provider.backendSettings"
+	// backendTLSClientCertField is relative to the EnvoyProxy spec, unlike backendSettings.
+	backendTLSClientCertField = "backendTLS.clientCertificateRef"
 )
 
 // fieldError tags err with the EnvoyProxy field it comes from.
@@ -815,20 +817,28 @@ type telemetryError struct {
 // newTelemetryError locates the error of a telemetry backend.
 func newTelemetryError(feature telemetryFeature, index, sink int, err error) *telemetryError {
 	e := &telemetryError{feature: feature, index: index, sink: sink, err: err}
-	// tracing is merged field by field, so name the field; a list entry is owned as a whole.
-	if feature == telemetryTracing {
-		var fe *fieldError
-		if errors.As(err, &fe) {
-			e.field = "provider." + fe.field
-		} else {
-			e.field = tracingBackendRefsField
-		}
+	var fe *fieldError
+	tagged := errors.As(err, &fe)
+	switch {
+	case tagged && fe.field == backendTLSClientCertField:
+		// set outside telemetry and shared by every telemetry backend.
+		e.field = fe.field
+	case feature != telemetryTracing:
+		// a list entry is owned as a whole.
+	case tagged:
+		// tracing is merged field by field, so name the field.
+		e.field = "provider." + fe.field
+	default:
+		e.field = tracingBackendRefsField
 	}
 	return e
 }
 
 // path returns the failing path, with list indices mapped back to the source by indices.
 func (e *telemetryError) path(indices validation.TelemetryIndices) string {
+	if e.field == backendTLSClientCertField {
+		return e.field
+	}
 	var path string
 	switch e.feature {
 	case telemetryAccessLog:
@@ -858,6 +868,9 @@ func (e *telemetryError) Unwrap() error {
 
 // setIn reports whether spec sets the field e failed on.
 func (e *telemetryError) setIn(spec *egv1a1.EnvoyProxySpec) bool {
+	if e.field == backendTLSClientCertField {
+		return spec.BackendTLS != nil && spec.BackendTLS.ClientCertificateRef != nil
+	}
 	telemetry := spec.Telemetry
 	if telemetry == nil {
 		return false
@@ -915,6 +928,7 @@ func (t *Translator) processProxyObservability(gwCtx *GatewayContext, xdsIR *ir.
 	layers := telemetryLayers(gwCtx, resources)
 	warnings := make(map[*telemetryLayer][]validation.InvalidField, len(layers))
 	var ignored []validation.InvalidField
+	seen := sets.New[string]()
 	for _, err := range utilerrors.Flatten(utilerrors.NewAggregate(errs)).Errors() {
 		var te *telemetryError
 		if !errors.As(err, &te) {
@@ -931,6 +945,11 @@ func (t *Translator) processProxyObservability(gwCtx *GatewayContext, xdsIR *ir.
 			owners = layers[:1]
 			field.Path += " (from the EnvoyGateway envoyProxy defaults)"
 		}
+		// a backendTLS failure repeats for every telemetry backend.
+		if seen.Has(field.Error()) {
+			continue
+		}
+		seen.Insert(field.Error())
 		ignored = append(ignored, field)
 		for _, layer := range owners {
 			warnings[layer] = append(warnings[layer], field)

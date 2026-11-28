@@ -1323,9 +1323,23 @@ func TestProcessAccessLog(t *testing.T) {
 	}
 }
 
-// telemetryTestResources returns one collector, so any other backendRef is missing.
+// telemetryTestResources returns one collector and one TLS Backend, so any other backendRef is missing.
 func telemetryTestResources() *resource.Resources {
 	return &resource.Resources{
+		Backends: []*egv1a1.Backend{
+			{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: "monitoring",
+					Name:      "otel-tls",
+				},
+				Spec: egv1a1.BackendSpec{
+					Endpoints: []egv1a1.BackendEndpoint{
+						{FQDN: &egv1a1.FQDNEndpoint{Hostname: "otel.example.com", Port: 4317}},
+					},
+					TLS: &egv1a1.BackendTLSSettings{InsecureSkipVerify: new(true)},
+				},
+			},
+		},
 		Services: []*corev1.Service{
 			{
 				ObjectMeta: metav1.ObjectMeta{
@@ -1374,8 +1388,9 @@ func telemetryTestResources() *resource.Resources {
 }
 
 func newTelemetryTestTranslator(resources *resource.Resources) *Translator {
-	translator := &Translator{Logger: logging.DefaultLogger(io.Discard, egv1a1.LogLevelError)}
+	translator := &Translator{Logger: logging.DefaultLogger(io.Discard, egv1a1.LogLevelError), BackendEnabled: true}
 	translatorContext := &TranslatorContext{}
+	translatorContext.SetBackends(resources.Backends)
 	translatorContext.SetServices(resources.Services)
 	translatorContext.SetEndpointSlicesForBackend(resources.EndpointSlices)
 	translator.TranslatorContext = translatorContext
@@ -1630,6 +1645,25 @@ func TestProcessProxyObservabilityWarnsTheOwningLayer(t *testing.T) {
 		},
 	}
 
+	// the TLS Backend picks up the client certificate of backendTLS, which is missing.
+	tlsBackendRefs := egv1a1.BackendCluster{
+		BackendRefs: []egv1a1.BackendRef{{
+			BackendObjectReference: gwapiv1.BackendObjectReference{
+				Group:     new(gwapiv1.Group(egv1a1.GroupName)),
+				Kind:      new(gwapiv1.Kind(egv1a1.KindBackend)),
+				Name:      "otel-tls",
+				Namespace: new(gwapiv1.Namespace("monitoring")),
+			},
+		}},
+	}
+	gatewayBackendTLS := &egv1a1.EnvoyProxySpec{
+		MergeType: new(egv1a1.StrategicMerge),
+		BackendTLS: &egv1a1.BackendTLSConfig{
+			ClientCertificateRef: &gwapiv1.SecretObjectReference{Name: "missing-client-cert"},
+		},
+	}
+	backendTLSWarning := []string{"backendTLS.clientCertificateRef: failed to locate TLS secret for client auth"}
+
 	tests := []struct {
 		name         string
 		defaults     *egv1a1.ProxyTelemetry
@@ -1768,6 +1802,48 @@ func TestProcessProxyObservabilityWarnsTheOwningLayer(t *testing.T) {
 			},
 			wantGateway: []string{"telemetry.tracing.provider.backendSettings: maxInterval cannot be less than baseInterval"},
 			wantClass:   []string{"telemetry.tracing.provider.backendSettings: maxInterval cannot be less than baseInterval"},
+		},
+		{
+			// backendTLS is set on the Gateway, the tracing backendRefs on the GatewayClass.
+			name: "backendTLS of tracing set on the Gateway",
+			class: &egv1a1.ProxyTelemetry{
+				Tracing: &egv1a1.ProxyTracing{
+					Provider: egv1a1.TracingProvider{Type: egv1a1.TracingProviderTypeOpenTelemetry, BackendCluster: tlsBackendRefs},
+				},
+			},
+			gateway:      gatewayBackendTLS,
+			wantGateway:  backendTLSWarning,
+			notInWarning: []string{"telemetry.tracing"},
+		},
+		{
+			name: "backendTLS of an access log sink set on the Gateway",
+			class: &egv1a1.ProxyTelemetry{
+				AccessLog: &egv1a1.ProxyAccessLog{
+					Settings: []egv1a1.ProxyAccessLogSetting{{
+						Sinks: []egv1a1.ProxyAccessLogSink{{
+							Type:          egv1a1.ProxyAccessLogSinkTypeOpenTelemetry,
+							OpenTelemetry: &egv1a1.OpenTelemetryEnvoyProxyAccessLog{BackendCluster: tlsBackendRefs},
+						}},
+					}},
+				},
+			},
+			gateway:      gatewayBackendTLS,
+			wantGateway:  backendTLSWarning,
+			notInWarning: []string{"telemetry.accessLog"},
+		},
+		{
+			name: "backendTLS of a metrics sink set on the Gateway",
+			class: &egv1a1.ProxyTelemetry{
+				Metrics: &egv1a1.ProxyMetrics{
+					Sinks: []egv1a1.ProxyMetricSink{{
+						Type:          egv1a1.MetricSinkTypeOpenTelemetry,
+						OpenTelemetry: &egv1a1.ProxyOpenTelemetrySink{BackendCluster: tlsBackendRefs},
+					}},
+				},
+			},
+			gateway:      gatewayBackendTLS,
+			wantGateway:  backendTLSWarning,
+			notInWarning: []string{"telemetry.metrics"},
 		},
 		{
 			// the Gateway access log settings are all dropped, so the GatewayClass ones apply.
