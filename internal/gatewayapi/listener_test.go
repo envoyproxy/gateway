@@ -6,6 +6,7 @@
 package gatewayapi
 
 import (
+	"bytes"
 	"io"
 	"strings"
 	"testing"
@@ -1826,8 +1827,17 @@ func TestProcessProxyObservabilityWarnsTheOwningLayer(t *testing.T) {
 			}))
 
 			translator := newTelemetryTestTranslator(resources)
+			var logs bytes.Buffer
+			translator.Logger = logging.DefaultLogger(&logs, egv1a1.LogLevelInfo)
 			translator.processProxyObservability(gwCtx, &ir.Xds{}, &ir.ProxyInfra{Config: gwCtx.envoyProxy}, resources)
 
+			// the log names the same source paths as the warnings.
+			for _, path := range append(tc.wantGateway, tc.wantClass...) {
+				assert.Contains(t, logs.String(), path)
+			}
+			for _, path := range tc.notInWarning {
+				assert.NotContains(t, logs.String(), path)
+			}
 			assertTelemetryWarning(t, gatewayProxy, resource.KindGateway, "test-gateway", tc.wantGateway, tc.notInWarning)
 			if classProxy != nil {
 				assertTelemetryWarning(t, classProxy, resource.KindGatewayClass, "test-class", tc.wantClass, tc.notInWarning)

@@ -911,22 +911,28 @@ func (t *Translator) processProxyObservability(gwCtx *GatewayContext, xdsIR *ir.
 		return
 	}
 
-	agg := utilerrors.Flatten(utilerrors.NewAggregate(errs))
-	t.Logger.Error(agg, "Ignoring invalid telemetry configuration in the referenced EnvoyProxy",
-		"gateway", gwCtx.Name, "namespace", gwCtx.Namespace)
-
 	// a merged config can take each field from a different layer, so warn the layer that sets it.
 	layers := telemetryLayers(gwCtx, resources)
 	warnings := make(map[*telemetryLayer][]validation.InvalidField, len(layers))
-	for _, err := range agg.Errors() {
+	var ignored []validation.InvalidField
+	for _, err := range utilerrors.Flatten(utilerrors.NewAggregate(errs)).Errors() {
 		var te *telemetryError
 		if !errors.As(err, &te) {
 			continue
 		}
-		for _, layer := range ownerTelemetryLayers(layers, te) {
-			warnings[layer] = append(warnings[layer], validation.InvalidField{Path: te.path(layer.indices), Err: te.err})
+		owners := ownerTelemetryLayers(layers, te)
+		field := validation.InvalidField{Path: te.path(validation.TelemetryIndices{}), Err: te.err}
+		if len(owners) > 0 {
+			// only list entries have indices, and a list has a single owner.
+			field.Path = te.path(owners[0].indices)
+		}
+		ignored = append(ignored, field)
+		for _, layer := range owners {
+			warnings[layer] = append(warnings[layer], field)
 		}
 	}
+	t.Logger.Info("Ignoring invalid telemetry configuration in the referenced EnvoyProxy",
+		"gateway", gwCtx.Name, "namespace", gwCtx.Namespace, "error", errors.Join(fieldErrors(ignored)...).Error())
 	for _, layer := range layers {
 		status.AddEnvoyProxyWarning(layer.source, layer.ancestor, status.InvalidFieldsWarning(warnings[layer]))
 	}
