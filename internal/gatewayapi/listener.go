@@ -849,9 +849,9 @@ func (e *telemetryError) setIn(spec *egv1a1.EnvoyProxySpec) bool {
 	return false
 }
 
-// sourcePath returns the failing path with the indices of source, before DropInvalidFields.
-func (e *telemetryError) sourcePath(source *egv1a1.EnvoyProxy) string {
-	indices := validation.SourceTelemetryIndices(source)
+// sourcePath returns the failing path with the indices of layer.source, before DropInvalidFields.
+func (e *telemetryError) sourcePath(layer *telemetryLayer) string {
+	indices := layer.indices
 	switch e.feature {
 	case telemetryAccessLog:
 		index, sink := indices.AccessLog(e.index, e.sink)
@@ -936,7 +936,7 @@ func (t *Translator) processProxyObservability(gwCtx *GatewayContext, xdsIR *ir.
 				w = &warning{layer: layer}
 				warnings = append(warnings, w)
 			}
-			w.msgs = append(w.msgs, fmt.Sprintf("%s: %v", te.sourcePath(layer.source), te.err))
+			w.msgs = append(w.msgs, fmt.Sprintf("%s: %v", te.sourcePath(layer), te.err))
 		}
 	}
 
@@ -952,40 +952,38 @@ func (t *Translator) processProxyObservability(gwCtx *GatewayContext, xdsIR *ir.
 type telemetryLayer struct {
 	// source is the EnvoyProxy the warning is reported on.
 	source *egv1a1.EnvoyProxy
-	// merged is DropInvalidFields(source).
+	// merged is DropInvalidFields(source), and indices map its telemetry lists back to source.
 	merged   *egv1a1.EnvoyProxy
+	indices  validation.TelemetryIndices
 	ancestor *gwapiv1.ParentReference
+}
+
+func newTelemetryLayer(source *egv1a1.EnvoyProxy, ancestor gwapiv1.ParentReference) *telemetryLayer {
+	merged, indices := validation.DropInvalidFieldsWithIndices(source)
+	return &telemetryLayer{source: source, merged: merged, indices: indices, ancestor: &ancestor}
 }
 
 // telemetryLayers returns the EnvoyProxy layers that can supply telemetry, most specific first.
 func telemetryLayers(gwCtx *GatewayContext, resources *resource.Resources) []*telemetryLayer {
 	var layers []*telemetryLayer
 	if gwCtx.envoyProxyFromGateway && gwCtx.gatewayEnvoyProxy != nil {
-		layers = append(layers, &telemetryLayer{
-			source: gwCtx.gatewayEnvoyProxy,
-			merged: validation.DropInvalidFields(gwCtx.gatewayEnvoyProxy),
-			ancestor: &gwapiv1.ParentReference{
-				Group:     GroupPtr(gwapiv1.GroupName),
-				Kind:      KindPtr(resource.KindGateway),
-				Name:      gwapiv1.ObjectName(gwCtx.Name),
-				Namespace: NamespacePtr(gwCtx.Namespace),
-			},
-		})
+		layers = append(layers, newTelemetryLayer(gwCtx.gatewayEnvoyProxy, gwapiv1.ParentReference{
+			Group:     GroupPtr(gwapiv1.GroupName),
+			Kind:      KindPtr(resource.KindGateway),
+			Name:      gwapiv1.ObjectName(gwCtx.Name),
+			Namespace: NamespacePtr(gwCtx.Namespace),
+		}))
 		// without a merge type, the Gateway-level EnvoyProxy replaces the GatewayClass-level one.
 		if mergeTypeOf(gwCtx.gatewayEnvoyProxy) == egv1a1.Replace {
 			return layers
 		}
 	}
 	if resources.EnvoyProxyForGatewayClass != nil && resources.GatewayClass != nil {
-		layers = append(layers, &telemetryLayer{
-			source: resources.EnvoyProxyForGatewayClass,
-			merged: validation.DropInvalidFields(resources.EnvoyProxyForGatewayClass),
-			ancestor: &gwapiv1.ParentReference{
-				Group: GroupPtr(gwapiv1.GroupName),
-				Kind:  KindPtr(resource.KindGatewayClass),
-				Name:  gwapiv1.ObjectName(resources.GatewayClass.Name),
-			},
-		})
+		layers = append(layers, newTelemetryLayer(resources.EnvoyProxyForGatewayClass, gwapiv1.ParentReference{
+			Group: GroupPtr(gwapiv1.GroupName),
+			Kind:  KindPtr(resource.KindGatewayClass),
+			Name:  gwapiv1.ObjectName(resources.GatewayClass.Name),
+		}))
 	}
 	return layers
 }

@@ -72,11 +72,19 @@ func ValidateEnvoyProxyFields(proxy *egv1a1.EnvoyProxy) ([]InvalidField, error) 
 // InvalidField check, clear the field here too. TestValidateEnvoyProxyFields asserts that
 // nothing is reported after DropInvalidFields.
 func DropInvalidFields(proxy *egv1a1.EnvoyProxy) *egv1a1.EnvoyProxy {
+	out, _ := DropInvalidFieldsWithIndices(proxy)
+	return out
+}
+
+// DropInvalidFieldsWithIndices is DropInvalidFields, also returning where its telemetry list
+// entries come from in proxy.
+func DropInvalidFieldsWithIndices(proxy *egv1a1.EnvoyProxy) (*egv1a1.EnvoyProxy, TelemetryIndices) {
+	var indices TelemetryIndices
 	if proxy == nil {
-		return nil
+		return nil, indices
 	}
 	if !hasInvalidFields(&proxy.Spec) {
-		return proxy
+		return proxy, indices
 	}
 
 	out := proxy.DeepCopy()
@@ -85,13 +93,14 @@ func DropInvalidFields(proxy *egv1a1.EnvoyProxy) *egv1a1.EnvoyProxy {
 		spec.FilterOrder = nil
 	}
 	if spec.Telemetry == nil {
-		return out
+		return out, indices
 	}
 	if al := spec.Telemetry.AccessLog; al != nil && !ptr.Deref(al.Disable, false) {
+		indices.accessLog = keptAccessLogSettings(al.Settings)
 		// When no setting is left, settings is unset rather than empty, so that a merged
 		// EnvoyProxy keeps the settings of the less specific layer.
 		var settings []egv1a1.ProxyAccessLogSetting
-		for _, kept := range keptAccessLogSettings(al.Settings) {
+		for _, kept := range indices.accessLog {
 			setting := al.Settings[kept.index]
 			setting.Sinks = pickIndices(setting.Sinks, kept.sinks)
 			settings = append(settings, setting)
@@ -102,7 +111,8 @@ func DropInvalidFields(proxy *egv1a1.EnvoyProxy) *egv1a1.EnvoyProxy {
 		spec.Telemetry.Tracing = nil
 	}
 	if m := spec.Telemetry.Metrics; m != nil {
-		m.Sinks = pickIndices(m.Sinks, keptMetricSinks(m.Sinks))
+		indices.metricSinks = keptMetricSinks(m.Sinks)
+		m.Sinks = pickIndices(m.Sinks, indices.metricSinks)
 		if m.ClusterStatName != nil && ValidateClusterStatName(*m.ClusterStatName) != nil {
 			m.ClusterStatName = nil
 		}
@@ -111,7 +121,7 @@ func DropInvalidFields(proxy *egv1a1.EnvoyProxy) *egv1a1.EnvoyProxy {
 			m.Prometheus.Compression = nil
 		}
 	}
-	return out
+	return out, indices
 }
 
 func hasInvalidFields(spec *egv1a1.EnvoyProxySpec) bool {
@@ -169,31 +179,16 @@ func pickIndices[T any](items []T, indices []int) []T {
 	return out
 }
 
-// TelemetryIndices maps telemetry list entries of DropInvalidFields(proxy) back to proxy.
+// TelemetryIndices maps the telemetry list entries of DropInvalidFields(proxy) back to proxy.
+// The zero value, used when nothing was dropped, maps every index to itself.
 type TelemetryIndices struct {
-	// nil means the indices are unchanged.
 	accessLog   []keptAccessLogSetting
 	metricSinks []int
 }
 
-// SourceTelemetryIndices returns the TelemetryIndices of DropInvalidFields(proxy).
-func SourceTelemetryIndices(proxy *egv1a1.EnvoyProxy) TelemetryIndices {
-	var x TelemetryIndices
-	if proxy == nil || proxy.Spec.Telemetry == nil || !hasInvalidFields(&proxy.Spec) {
-		return x
-	}
-	if al := proxy.Spec.Telemetry.AccessLog; al != nil && !ptr.Deref(al.Disable, false) {
-		x.accessLog = keptAccessLogSettings(al.Settings)
-	}
-	if m := proxy.Spec.Telemetry.Metrics; m != nil {
-		x.metricSinks = keptMetricSinks(m.Sinks)
-	}
-	return x
-}
-
 // AccessLog returns the source indices of accessLog.settings[i].sinks[j]; a negative j is kept.
 func (x TelemetryIndices) AccessLog(i, j int) (int, int) {
-	if x.accessLog == nil || i < 0 || i >= len(x.accessLog) {
+	if i < 0 || i >= len(x.accessLog) {
 		return i, j
 	}
 	kept := x.accessLog[i]
@@ -205,7 +200,7 @@ func (x TelemetryIndices) AccessLog(i, j int) (int, int) {
 
 // MetricSink returns the source index of metrics.sinks[i].
 func (x TelemetryIndices) MetricSink(i int) int {
-	if x.metricSinks == nil || i < 0 || i >= len(x.metricSinks) {
+	if i < 0 || i >= len(x.metricSinks) {
 		return i
 	}
 	return x.metricSinks[i]
