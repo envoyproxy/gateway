@@ -1458,6 +1458,20 @@ func TestProcessAccessLogKeepsValidSinks(t *testing.T) {
 								},
 							},
 						},
+						{
+							// without a valid expression the setting would log everything, so it is skipped.
+							Matches: []string{")+++", "((("},
+							Format: &egv1a1.ProxyAccessLogFormat{
+								Type: new(egv1a1.ProxyAccessLogFormatTypeText),
+								Text: new("[%START_TIME%]"),
+							},
+							Sinks: []egv1a1.ProxyAccessLogSink{
+								{
+									Type: egv1a1.ProxyAccessLogSinkTypeFile,
+									File: &egv1a1.FileEnvoyProxyAccessLog{Path: "/dev/all-invalid"},
+								},
+							},
+						},
 					},
 				},
 			},
@@ -1469,6 +1483,7 @@ func TestProcessAccessLogKeepsValidSinks(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "telemetry.accessLog.settings[0].sinks[2]")
 	assert.Contains(t, err.Error(), "telemetry.accessLog.settings[1].matches")
+	assert.Contains(t, err.Error(), "telemetry.accessLog.settings[2].matches")
 	require.NotNil(t, accessLog)
 	// only the broken sink is dropped.
 	require.Len(t, accessLog.Text, 2)
