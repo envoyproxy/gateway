@@ -809,7 +809,7 @@ type telemetryError struct {
 	index int
 	// sink is the access log sink index, -1 when the error is not about a sink.
 	sink int
-	// field is the failing path below the entry, if any.
+	// field is the failing path below the entry, if any, or backendTLSClientCertField.
 	field string
 	err   error
 }
