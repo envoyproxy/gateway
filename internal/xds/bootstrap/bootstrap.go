@@ -10,14 +10,10 @@ import (
 	_ "embed"
 	"encoding/base64"
 	"fmt"
-	"net"
-	"strconv"
 	"strings"
 	"text/template"
 
 	protobuf "google.golang.org/protobuf/proto"
-	"k8s.io/apimachinery/pkg/util/sets"
-	"k8s.io/utils/ptr"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
@@ -199,7 +195,7 @@ type overloadManagerParameters struct {
 type RenderBootstrapConfigOptions struct {
 	IPFamily     *egv1a1.IPFamily
 	ProxyMetrics *egv1a1.ProxyMetrics
-	// TODO: remove after deprecating host/port in favor of backendRefs.
+	// ResolvedMetricSinks are the metrics sinks translation resolved, the only ones rendered.
 	ResolvedMetricSinks      []MetricSink
 	SdsConfig                SdsConfigPath
 	ServiceClusterName       *string
@@ -288,38 +284,8 @@ func GetRenderedBootstrapConfig(opts *RenderBootstrapConfigOptions) (string, err
 			}
 		}
 
-		// Use pre-resolved metric sinks if provided
-		if len(opts.ResolvedMetricSinks) > 0 {
-			metricSinks = opts.ResolvedMetricSinks
-		} else {
-			// fall back to the deprecated host/port only: backendRefs sinks need translation to resolve them.
-			addresses := sets.New[string]()
-			for _, sink := range proxyMetrics.Sinks {
-				// a sink with backendRefs is rendered from the resolved list only, never from its deprecated host.
-				if sink.OpenTelemetry == nil || sink.OpenTelemetry.Host == nil ||
-					len(sink.OpenTelemetry.BackendRefs) > 0 {
-					continue
-				}
-
-				host, port := *sink.OpenTelemetry.Host, uint32(sink.OpenTelemetry.Port)
-
-				// skip duplicate sinks
-				addr := net.JoinHostPort(host, strconv.Itoa(int(port)))
-				if addresses.Has(addr) {
-					continue
-				}
-				addresses.Insert(addr)
-
-				metricSinks = append(metricSinks, MetricSink{
-					Address:                  host,
-					Port:                     port,
-					ReportCountersAsDeltas:   ptr.Deref(sink.OpenTelemetry.ReportCountersAsDeltas, false),
-					ReportHistogramsAsDeltas: ptr.Deref(sink.OpenTelemetry.ReportHistogramsAsDeltas, false),
-					Prefix:                   ptr.Deref(sink.OpenTelemetry.Prefix, ""),
-					Headers:                  sink.OpenTelemetry.Headers,
-				})
-			}
-		}
+		// render only the sinks translation resolved: re-reading proxyMetrics.Sinks would bring back the rejected ones.
+		metricSinks = opts.ResolvedMetricSinks
 
 		if proxyMetrics.Matches != nil {
 			// Add custom envoy proxy stats
