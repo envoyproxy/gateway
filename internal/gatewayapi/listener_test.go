@@ -1729,6 +1729,21 @@ func TestProcessProxyObservabilityWarnsTheOwningLayer(t *testing.T) {
 			wantClass: []string{"telemetry.tracing.provider.backendSettings"},
 		},
 		{
+			// the merged backoff fails for a reason neither layer has on its own.
+			name: "tracing backendSettings failing only after the merge",
+			class: &egv1a1.ProxyTelemetry{
+				Tracing: tracingWithBackOff(new(gwapiv1.Duration("0s")), new(gwapiv1.Duration("1s"))),
+			},
+			gateway: &egv1a1.EnvoyProxySpec{
+				MergeType: new(egv1a1.StrategicMerge),
+				Telemetry: &egv1a1.ProxyTelemetry{
+					Tracing: tracingWithBackOff(new(gwapiv1.Duration("2s")), nil),
+				},
+			},
+			wantGateway: []string{"telemetry.tracing.provider.backendSettings: maxInterval cannot be less than baseInterval"},
+			wantClass:   []string{"telemetry.tracing.provider.backendSettings: maxInterval cannot be less than baseInterval"},
+		},
+		{
 			// the Gateway access log settings are all dropped, so the GatewayClass ones apply.
 			name: "access log settings dropped on the Gateway",
 			class: &egv1a1.ProxyTelemetry{
@@ -1818,6 +1833,25 @@ func TestProcessProxyObservabilityWarnsTheOwningLayer(t *testing.T) {
 				assertTelemetryWarning(t, classProxy, resource.KindGatewayClass, "test-class", tc.wantClass, tc.notInWarning)
 			}
 		})
+	}
+}
+
+// tracingWithBackOff returns an OpenTelemetry tracing config with the given retry backoff.
+func tracingWithBackOff(base, maxInterval *gwapiv1.Duration) *egv1a1.ProxyTracing {
+	return &egv1a1.ProxyTracing{
+		Provider: egv1a1.TracingProvider{
+			Type: egv1a1.TracingProviderTypeOpenTelemetry,
+			BackendCluster: egv1a1.BackendCluster{
+				BackendRefs: []egv1a1.BackendRef{otelBackendRef("otel-collector")},
+				BackendSettings: &egv1a1.BackendSettings{
+					Retry: &egv1a1.Retry{
+						PerRetry: &egv1a1.PerRetryPolicy{
+							BackOff: &egv1a1.BackOffPolicy{BaseInterval: base, MaxInterval: maxInterval},
+						},
+					},
+				},
+			},
+		},
 	}
 }
 

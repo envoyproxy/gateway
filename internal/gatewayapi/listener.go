@@ -871,6 +871,12 @@ func (e *backendSettingsError) Unwrap() error {
 	return e.error
 }
 
+// sameBackendSettingsError reports whether err is the backendSettings error wrapped in merged.
+func sameBackendSettingsError(err, merged error) bool {
+	var settingsErr *backendSettingsError
+	return errors.As(merged, &settingsErr) && err.Error() == settingsErr.Error()
+}
+
 func (t *Translator) processProxyObservability(gwCtx *GatewayContext, xdsIR *ir.Xds, proxyInfra *ir.ProxyInfra, resources *resource.Resources) {
 	envoyProxy := proxyInfra.Config
 
@@ -987,21 +993,22 @@ func telemetryLayers(gwCtx *GatewayContext, resources *resource.Resources) []*te
 // ownerTelemetryLayers returns the layers that set the field e failed on.
 func ownerTelemetryLayers(layers []*telemetryLayer, e *telemetryError) []*telemetryLayer {
 	if e.feature == telemetryTracing && e.field == tracingBackendSettingsField {
-		// backendSettings is merged field by field, so warn the layers whose own value fails.
+		// backendSettings is merged field by field, so warn the layers whose own value fails the same way.
 		var setting, failing []*telemetryLayer
 		for _, layer := range layers {
 			if !e.setIn(&layer.merged.Spec) {
 				continue
 			}
 			setting = append(setting, layer)
-			if _, err := translateExtServiceBackendSettings(layer.merged.Spec.Telemetry.Tracing.Provider.BackendSettings); err != nil {
+			_, err := translateExtServiceBackendSettings(layer.merged.Spec.Telemetry.Tracing.Provider.BackendSettings)
+			if err != nil && sameBackendSettingsError(err, e.err) {
 				failing = append(failing, layer)
 			}
 		}
 		if len(failing) > 0 {
 			return failing
 		}
-		// only the merged value fails.
+		// the error comes from the merged value.
 		return setting
 	}
 
