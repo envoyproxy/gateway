@@ -214,7 +214,7 @@ func mergeWarningReasons(a, b egv1a1.EnvoyProxyConditionReason) egv1a1.EnvoyProx
 	return egv1a1.EnvoyProxyReasonMultipleWarnings
 }
 
-// mergeBoundedWarningMessages merges next, cutting short existing so the newer warning survives.
+// mergeBoundedWarningMessages joins the messages, truncating existing so next always fits.
 func mergeBoundedWarningMessages(existing, next string) string {
 	const sep = "; "
 	merged := mergePolicyWarningMessages(existing, next)

@@ -143,7 +143,6 @@ func TestGetRenderedBootstrapConfig(t *testing.T) {
 			},
 		},
 		{
-			// a backendRefs sink is rendered from the list translation resolved for it.
 			name: "otel-metrics-backendref",
 			opts: &RenderBootstrapConfigOptions{
 				ProxyMetrics: &egv1a1.ProxyMetrics{
@@ -421,7 +420,7 @@ func TestGetRenderedBootstrapConfigErrors(t *testing.T) {
 	}
 }
 
-// TestGetRenderedBootstrapConfigSkipsUnresolvedSinks verifies a sink translation rejected is not rendered.
+// TestGetRenderedBootstrapConfigSkipsUnresolvedSinks verifies only resolved sinks are rendered.
 func TestGetRenderedBootstrapConfigSkipsUnresolvedSinks(t *testing.T) {
 	tests := []struct {
 		name string

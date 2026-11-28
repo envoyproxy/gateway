@@ -773,7 +773,6 @@ func getDrainStrategy(envoyProxy *egv1a1.EnvoyProxy) egv1a1.DrainStrategy {
 	return *envoyProxy.Spec.Shutdown.DrainStrategy
 }
 
-// telemetryFeature identifies a telemetry feature, so its failures can be reported on the layer that configures it.
 type telemetryFeature int
 
 const (
@@ -787,14 +786,14 @@ const (
 	tracingBackendSettingsField = "provider.backendSettings"
 )
 
-// telemetryError is a telemetry field that failed to translate, located in the effective EnvoyProxy.
+// telemetryError locates a translation failure in the effective EnvoyProxy.
 type telemetryError struct {
 	feature telemetryFeature
 	// index is the access log setting or metrics sink index, -1 for tracing.
 	index int
 	// sink is the access log sink index, -1 when the error is not about a sink.
 	sink int
-	// field is the path of the failing field below the located entry, if any.
+	// field is the failing path below the entry, if any.
 	field string
 	err   error
 }
@@ -832,7 +831,7 @@ func (e *telemetryError) setIn(spec *egv1a1.EnvoyProxySpec) bool {
 	if telemetry == nil {
 		return false
 	}
-	// lists are replaced, not merged, so the layer that sets one owns all its entries.
+	// lists are replaced on merge, so the layer that sets one owns all its entries.
 	switch e.feature {
 	case telemetryAccessLog:
 		return telemetry.AccessLog != nil && len(telemetry.AccessLog.Settings) > 0
@@ -850,7 +849,7 @@ func (e *telemetryError) setIn(spec *egv1a1.EnvoyProxySpec) bool {
 	return false
 }
 
-// sourcePath returns the path of the failing field in source, before DropInvalidFields compacted its lists.
+// sourcePath returns the failing path with the indices of source, before DropInvalidFields.
 func (e *telemetryError) sourcePath(source *egv1a1.EnvoyProxy) string {
 	indices := validation.SourceTelemetryIndices(source)
 	switch e.feature {
@@ -863,7 +862,7 @@ func (e *telemetryError) sourcePath(source *egv1a1.EnvoyProxy) string {
 	return e.path(e.index, e.sink)
 }
 
-// backendSettingsError marks a telemetry backend failure caused by backendSettings rather than backendRefs.
+// backendSettingsError marks a failure caused by backendSettings rather than backendRefs.
 type backendSettingsError struct {
 	error
 }
@@ -943,11 +942,11 @@ func (t *Translator) processProxyObservability(gwCtx *GatewayContext, xdsIR *ir.
 	}
 }
 
-// telemetryLayer is an EnvoyProxy the effective telemetry configuration is merged from.
+// telemetryLayer is an EnvoyProxy merged into the effective one.
 type telemetryLayer struct {
 	// source is the EnvoyProxy the warning is reported on.
 	source *egv1a1.EnvoyProxy
-	// merged is source without its invalid fields, as it was merged.
+	// merged is DropInvalidFields(source).
 	merged   *egv1a1.EnvoyProxy
 	ancestor *gwapiv1.ParentReference
 }
@@ -985,10 +984,10 @@ func telemetryLayers(gwCtx *GatewayContext, resources *resource.Resources) []*te
 	return layers
 }
 
-// ownerTelemetryLayers returns the layers that set the field e failed on, where it can be fixed.
+// ownerTelemetryLayers returns the layers that set the field e failed on.
 func ownerTelemetryLayers(layers []*telemetryLayer, e *telemetryError) []*telemetryLayer {
 	if e.feature == telemetryTracing && e.field == tracingBackendSettingsField {
-		// backendSettings is merged field by field, so warn the layers whose own settings fail.
+		// backendSettings is merged field by field, so warn the layers whose own value fails.
 		var setting, failing []*telemetryLayer
 		for _, layer := range layers {
 			if !e.setIn(&layer.merged.Spec) {
@@ -1002,7 +1001,7 @@ func ownerTelemetryLayers(layers []*telemetryLayer, e *telemetryError) []*teleme
 		if len(failing) > 0 {
 			return failing
 		}
-		// only the merged combination fails, so any layer that sets it can fix it.
+		// only the merged value fails.
 		return setting
 	}
 
@@ -1118,7 +1117,7 @@ func (t *Translator) processAccessLog(gwCtx *GatewayContext, envoyproxy *egv1a1.
 			validExprs = append(validExprs, expr)
 		}
 		if len(celErrs) > 0 {
-			// drop invalid expressions only; a setting with none left is skipped, since no match means log everything.
+			// skip a setting left without expressions, since no match logs everything.
 			errs = append(errs, &telemetryError{feature: telemetryAccessLog, index: i, sink: -1, field: "matches", err: utilerrors.NewAggregate(celErrs)})
 			if len(validExprs) == 0 {
 				continue
@@ -1497,7 +1496,6 @@ func (t *Translator) processMetrics(gwCtx *GatewayContext, envoyproxy *egv1a1.En
 	}
 
 	var resolvedSinks []ir.ResolvedMetricSink
-	// collect errors per sink, so one bad sink does not drop the rest.
 	var errs []error
 	seen := sets.New[string]()
 

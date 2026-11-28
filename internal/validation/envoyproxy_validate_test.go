@@ -1713,7 +1713,7 @@ func TestValidateEnvoyProxyFields(t *testing.T) {
 				require.Same(t, tc.proxy, sanitized)
 			}
 
-			// every entry DropInvalidFields keeps maps back to the same entry in the source.
+			// every kept entry maps back to the same source entry.
 			indices := SourceTelemetryIndices(tc.proxy)
 			if sanitized.Spec.Telemetry == nil {
 				return
@@ -1773,7 +1773,7 @@ func TestSourceTelemetryIndices(t *testing.T) {
 	require.Equal(t, []int{1, -1}, []int{i, j})
 	require.Equal(t, 1, indices.MetricSink(0))
 
-	// nothing is dropped from a valid EnvoyProxy, so its indices are unchanged.
+	// a valid EnvoyProxy keeps its indices.
 	valid := SourceTelemetryIndices(DropInvalidFields(proxy))
 	i, j = valid.AccessLog(0, 0)
 	require.Equal(t, []int{0, 0}, []int{i, j})

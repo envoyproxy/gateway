@@ -195,7 +195,7 @@ type overloadManagerParameters struct {
 type RenderBootstrapConfigOptions struct {
 	IPFamily     *egv1a1.IPFamily
 	ProxyMetrics *egv1a1.ProxyMetrics
-	// ResolvedMetricSinks are the metrics sinks translation resolved, the only ones rendered.
+	// ResolvedMetricSinks are the only metrics sinks rendered.
 	ResolvedMetricSinks      []MetricSink
 	SdsConfig                SdsConfigPath
 	ServiceClusterName       *string
@@ -284,7 +284,7 @@ func GetRenderedBootstrapConfig(opts *RenderBootstrapConfigOptions) (string, err
 			}
 		}
 
-		// render only the sinks translation resolved: re-reading proxyMetrics.Sinks would bring back the rejected ones.
+		// proxyMetrics.Sinks still holds the sinks translation rejected.
 		metricSinks = opts.ResolvedMetricSinks
 
 		if proxyMetrics.Matches != nil {

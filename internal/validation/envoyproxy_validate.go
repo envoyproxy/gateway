@@ -118,7 +118,7 @@ func hasInvalidFields(spec *egv1a1.EnvoyProxySpec) bool {
 	return len(invalidTelemetryFields(spec)) > 0 || len(invalidFilterOrderFields(spec)) > 0
 }
 
-// keptAccessLogSetting is an access log setting DropInvalidFields keeps, by its index and the indices of the sinks it keeps.
+// keptAccessLogSetting is the index of a kept setting and of its kept sinks.
 type keptAccessLogSetting struct {
 	index int
 	sinks []int
@@ -169,10 +169,9 @@ func pickIndices[T any](items []T, indices []int) []T {
 	return out
 }
 
-// TelemetryIndices maps the telemetry list entries of DropInvalidFields(proxy) back to their
-// index in proxy, so an error found on the sanitized copy can name the field the user wrote.
+// TelemetryIndices maps telemetry list entries of DropInvalidFields(proxy) back to proxy.
 type TelemetryIndices struct {
-	// accessLog and metricSinks are nil when DropInvalidFields keeps the list as is.
+	// nil means the indices are unchanged.
 	accessLog   []keptAccessLogSetting
 	metricSinks []int
 }
@@ -192,8 +191,7 @@ func SourceTelemetryIndices(proxy *egv1a1.EnvoyProxy) TelemetryIndices {
 	return x
 }
 
-// AccessLog returns the source index of accessLog.settings[i] and of its sinks[j]. A
-// negative j, for an error about the setting itself, is returned as is.
+// AccessLog returns the source indices of accessLog.settings[i].sinks[j]; a negative j is kept.
 func (x TelemetryIndices) AccessLog(i, j int) (int, int) {
 	if x.accessLog == nil || i < 0 || i >= len(x.accessLog) {
 		return i, j

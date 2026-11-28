@@ -1321,7 +1321,7 @@ func TestProcessAccessLog(t *testing.T) {
 	}
 }
 
-// telemetryTestResources returns one healthy collector, so only its backendRef resolves.
+// telemetryTestResources returns one collector, so any other backendRef is missing.
 func telemetryTestResources() *resource.Resources {
 	return &resource.Resources{
 		Services: []*corev1.Service{
@@ -1456,7 +1456,6 @@ func TestProcessAccessLogKeepsValidSinks(t *testing.T) {
 	// only the broken sink is dropped.
 	require.Len(t, accessLog.Text, 2)
 	assert.Equal(t, "/dev/stdout", accessLog.Text[0].Path)
-	// the setting keeps its file sink and the valid expression.
 	assert.Equal(t, "/dev/stderr", accessLog.Text[1].Path)
 	assert.Equal(t, []string{"response.code >= 400"}, accessLog.Text[1].CELMatches)
 	require.Len(t, accessLog.OpenTelemetry, 1)
@@ -1574,21 +1573,18 @@ func TestProcessProxyObservabilityKeepsWorkingFeatures(t *testing.T) {
 
 	translator.processProxyObservability(gwCtx, xdsIR, proxyInfra, resources)
 
-	// the Gateway keeps serving despite the telemetry problem.
 	assert.False(t, status.GatewayNotAccepted(gwCtx.Gateway))
 
-	// the valid access log sink, tracing, and health check logs are still translated.
 	require.NotNil(t, xdsIR.AccessLog)
 	require.Len(t, xdsIR.AccessLog.Text, 1)
 	assert.Empty(t, xdsIR.AccessLog.OpenTelemetry)
 	require.NotNil(t, xdsIR.Tracing)
 	require.NotNil(t, xdsIR.HealthCheckLog)
 	assert.True(t, xdsIR.HealthCheckLog.AlwaysLogHealthCheckFailures)
-	// the failing metrics sink is skipped, metrics stay enabled.
+	// metrics stay enabled without the failing sink.
 	require.NotNil(t, xdsIR.Metrics)
 	assert.Empty(t, proxyInfra.ResolvedMetricSinks)
 
-	// the warning names the failing fields and is attached to the Gateway.
 	require.Len(t, envoyProxy.Status.Ancestors, 1)
 	assert.Equal(t, gwapiv1.ObjectName("test-gateway"), envoyProxy.Status.Ancestors[0].AncestorRef.Name)
 	require.NotNil(t, envoyProxy.Status.Ancestors[0].AncestorRef.Kind)
@@ -1751,7 +1747,7 @@ func TestProcessProxyObservabilityWarnsTheOwningLayer(t *testing.T) {
 			wantClass: []string{"telemetry.accessLog.settings[0].sinks[0]"},
 		},
 		{
-			// entries dropped before translation do not shift the index the warning names.
+			// entries dropped before translation do not shift the reported index.
 			name: "indices of the source EnvoyProxy",
 			gateway: &egv1a1.EnvoyProxySpec{
 				Telemetry: &egv1a1.ProxyTelemetry{
@@ -1825,7 +1821,7 @@ func TestProcessProxyObservabilityWarnsTheOwningLayer(t *testing.T) {
 	}
 }
 
-// assertTelemetryWarning asserts ep warns about the wanted fields only, on the given ancestor, or has no status without them.
+// assertTelemetryWarning asserts ep warns about want but not notWant, or has no status when want is empty.
 func assertTelemetryWarning(t *testing.T, ep *egv1a1.EnvoyProxy, kind, name string, want, notWant []string) {
 	t.Helper()
 	if len(want) == 0 {
