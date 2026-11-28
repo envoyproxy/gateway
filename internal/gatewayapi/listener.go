@@ -981,23 +981,15 @@ func newTelemetryLayer(source *egv1a1.EnvoyProxy, ancestor gwapiv1.ParentReferen
 func telemetryLayers(gwCtx *GatewayContext, resources *resource.Resources) []*telemetryLayer {
 	var layers []*telemetryLayer
 	if gwCtx.envoyProxyFromGateway && gwCtx.gatewayEnvoyProxy != nil {
-		layers = append(layers, newTelemetryLayer(gwCtx.gatewayEnvoyProxy, gwapiv1.ParentReference{
-			Group:     GroupPtr(gwapiv1.GroupName),
-			Kind:      KindPtr(resource.KindGateway),
-			Name:      gwapiv1.ObjectName(gwCtx.Name),
-			Namespace: NamespacePtr(gwCtx.Namespace),
-		}))
+		layers = append(layers, newTelemetryLayer(gwCtx.gatewayEnvoyProxy, getAncestorRefForPolicy(utils.NamespacedName(gwCtx.Gateway), nil)))
 		// without a merge type, the Gateway-level EnvoyProxy replaces the GatewayClass-level one.
 		if mergeTypeOf(gwCtx.gatewayEnvoyProxy) == egv1a1.Replace {
 			return layers
 		}
 	}
 	if resources.EnvoyProxyForGatewayClass != nil && resources.GatewayClass != nil {
-		layers = append(layers, newTelemetryLayer(resources.EnvoyProxyForGatewayClass, gwapiv1.ParentReference{
-			Group: GroupPtr(gwapiv1.GroupName),
-			Kind:  KindPtr(resource.KindGatewayClass),
-			Name:  gwapiv1.ObjectName(resources.GatewayClass.Name),
-		}))
+		layers = append(layers, newTelemetryLayer(resources.EnvoyProxyForGatewayClass,
+			getAncestorRefForGatewayClassPolicy(gwapiv1.ObjectName(resources.GatewayClass.Name), nil)))
 	}
 	return layers
 }
