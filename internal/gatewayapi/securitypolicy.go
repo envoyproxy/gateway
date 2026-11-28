@@ -1009,7 +1009,13 @@ func validateSecurityPolicyForL4(p *egv1a1.SecurityPolicy, proto string) error {
 	if p.Spec.CORS != nil || p.Spec.CSRF != nil || p.Spec.JWT != nil || p.Spec.OIDC != nil || p.Spec.APIKeyAuth != nil || p.Spec.BasicAuth != nil || p.Spec.ExtAuth != nil {
 		return fmt.Errorf("only authorization is supported for %s (routes/listeners)", proto)
 	}
-	if p.Spec.Authorization == nil || len(p.Spec.Authorization.Rules) == 0 {
+	if p.Spec.Authorization == nil {
+		return nil
+	}
+	if proto == "UDP" && p.Spec.Authorization.Mode != nil && *p.Spec.Authorization.Mode == egv1a1.AuthorizationModeShadow {
+		return fmt.Errorf("shadow mode is not supported for UDP")
+	}
+	if len(p.Spec.Authorization.Rules) == 0 {
 		return nil
 	}
 	for i := range p.Spec.Authorization.Rules {
@@ -1848,7 +1854,9 @@ func (t *Translator) translateSecurityPolicyForListeners(
 	}
 
 	// Apply to UDP listeners (Authorization only).
-	if l4Authorization != nil {
+	// Shadow mode is not supported on UDP listeners because UDP proxy has no RBAC filter.
+	// Do not attach shadow authorization to UDP routes to prevent unintended enforcement.
+	if l4Authorization != nil && !l4Authorization.IsShadow() {
 		for _, ul := range x.UDP {
 			// A UDP listener holds at most one route.
 			if ul == nil || ul.Route == nil {
@@ -3523,6 +3531,7 @@ func (t *Translator) buildAuthorization(
 		defaultAction = *authorization.DefaultAction
 	}
 	irAuth.DefaultAction = defaultAction
+	irAuth.Mode = authorization.Mode
 
 	for i := range authorization.Rules {
 		rule := &authorization.Rules[i]
