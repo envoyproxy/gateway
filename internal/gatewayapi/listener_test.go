@@ -8,6 +8,7 @@ package gatewayapi
 import (
 	"bytes"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 
@@ -1631,10 +1632,12 @@ func TestProcessProxyObservabilityWarnsTheOwningLayer(t *testing.T) {
 
 	tests := []struct {
 		name         string
+		defaults     *egv1a1.ProxyTelemetry
 		class        *egv1a1.ProxyTelemetry
 		gateway      *egv1a1.EnvoyProxySpec
 		wantGateway  []string
 		wantClass    []string
+		wantLog      []string
 		notInWarning []string
 	}{
 		{
@@ -1646,6 +1649,28 @@ func TestProcessProxyObservabilityWarnsTheOwningLayer(t *testing.T) {
 			},
 			gateway:   &egv1a1.EnvoyProxySpec{MergeType: new(egv1a1.StrategicMerge)},
 			wantClass: []string{"telemetry.accessLog.settings[0].sinks[0]"},
+		},
+		{
+			// no layer sets the access log, so the most specific one is warned.
+			name: "telemetry inherited from the EnvoyGateway defaults",
+			defaults: &egv1a1.ProxyTelemetry{
+				AccessLog: &egv1a1.ProxyAccessLog{
+					Settings: []egv1a1.ProxyAccessLogSetting{{Sinks: []egv1a1.ProxyAccessLogSink{missingOtelSink}}},
+				},
+			},
+			class:       &egv1a1.ProxyTelemetry{Metrics: &egv1a1.ProxyMetrics{EnableVirtualHostStats: new(true)}},
+			gateway:     &egv1a1.EnvoyProxySpec{MergeType: new(egv1a1.StrategicMerge)},
+			wantGateway: []string{"telemetry.accessLog.settings[0].sinks[0] (from the EnvoyGateway envoyProxy defaults)"},
+		},
+		{
+			// without an EnvoyProxy there is no object to warn, so the failure is only logged.
+			name: "telemetry from the EnvoyGateway defaults without an EnvoyProxy",
+			defaults: &egv1a1.ProxyTelemetry{
+				AccessLog: &egv1a1.ProxyAccessLog{
+					Settings: []egv1a1.ProxyAccessLogSetting{{Sinks: []egv1a1.ProxyAccessLogSink{missingOtelSink}}},
+				},
+			},
+			wantLog: []string{"telemetry.accessLog.settings[0].sinks[0]"},
 		},
 		{
 			// the Gateway sets tracing, but the failing backendRefs come from the GatewayClass.
@@ -1795,6 +1820,9 @@ func TestProcessProxyObservabilityWarnsTheOwningLayer(t *testing.T) {
 			resources.GatewayClass = &gwapiv1.GatewayClass{
 				ObjectMeta: metav1.ObjectMeta{Name: "test-class"},
 			}
+			if tc.defaults != nil {
+				resources.EnvoyProxyDefaultSpec = &egv1a1.EnvoyProxySpec{Telemetry: tc.defaults}
+			}
 			var classProxy *egv1a1.EnvoyProxy
 			if tc.class != nil {
 				classProxy = &egv1a1.EnvoyProxy{
@@ -1803,28 +1831,29 @@ func TestProcessProxyObservabilityWarnsTheOwningLayer(t *testing.T) {
 				}
 				resources.EnvoyProxyForGatewayClass = classProxy
 			}
-			gatewayProxy := &egv1a1.EnvoyProxy{
-				ObjectMeta: metav1.ObjectMeta{Name: "gateway-proxy", Namespace: "test-namespace"},
-				Spec:       *tc.gateway,
-			}
 			gwCtx := &GatewayContext{
 				Gateway: &gwapiv1.Gateway{
 					ObjectMeta: metav1.ObjectMeta{Name: "test-gateway", Namespace: "test-namespace"},
-					Spec: gwapiv1.GatewaySpec{
-						Infrastructure: &gwapiv1.GatewayInfrastructure{
-							ParametersRef: &gwapiv1.LocalParametersReference{
-								Group: gwapiv1.Group(egv1a1.GroupVersion.Group),
-								Kind:  egv1a1.KindEnvoyProxy,
-								Name:  gatewayProxy.Name,
-							},
-						},
-					},
 				},
 			}
+			var gatewayProxy *egv1a1.EnvoyProxy
+			epMap := map[types.NamespacedName]*egv1a1.EnvoyProxy{}
+			if tc.gateway != nil {
+				gatewayProxy = &egv1a1.EnvoyProxy{
+					ObjectMeta: metav1.ObjectMeta{Name: "gateway-proxy", Namespace: "test-namespace"},
+					Spec:       *tc.gateway,
+				}
+				epMap[types.NamespacedName{Namespace: gatewayProxy.Namespace, Name: gatewayProxy.Name}] = gatewayProxy
+				gwCtx.Spec.Infrastructure = &gwapiv1.GatewayInfrastructure{
+					ParametersRef: &gwapiv1.LocalParametersReference{
+						Group: gwapiv1.Group(egv1a1.GroupVersion.Group),
+						Kind:  egv1a1.KindEnvoyProxy,
+						Name:  gatewayProxy.Name,
+					},
+				}
+			}
 			// build the effective EnvoyProxy the way the translator does.
-			require.NoError(t, gwCtx.attachEnvoyProxy(resources, map[types.NamespacedName]*egv1a1.EnvoyProxy{
-				{Namespace: gatewayProxy.Namespace, Name: gatewayProxy.Name}: gatewayProxy,
-			}))
+			require.NoError(t, gwCtx.attachEnvoyProxy(resources, epMap))
 
 			translator := newTelemetryTestTranslator(resources)
 			var logs bytes.Buffer
@@ -1832,13 +1861,15 @@ func TestProcessProxyObservabilityWarnsTheOwningLayer(t *testing.T) {
 			translator.processProxyObservability(gwCtx, &ir.Xds{}, &ir.ProxyInfra{Config: gwCtx.envoyProxy}, resources)
 
 			// the log names the same source paths as the warnings.
-			for _, path := range append(tc.wantGateway, tc.wantClass...) {
+			for _, path := range slices.Concat(tc.wantGateway, tc.wantClass, tc.wantLog) {
 				assert.Contains(t, logs.String(), path)
 			}
 			for _, path := range tc.notInWarning {
 				assert.NotContains(t, logs.String(), path)
 			}
-			assertTelemetryWarning(t, gatewayProxy, resource.KindGateway, "test-gateway", tc.wantGateway, tc.notInWarning)
+			if gatewayProxy != nil {
+				assertTelemetryWarning(t, gatewayProxy, resource.KindGateway, "test-gateway", tc.wantGateway, tc.notInWarning)
+			}
 			if classProxy != nil {
 				assertTelemetryWarning(t, classProxy, resource.KindGatewayClass, "test-class", tc.wantClass, tc.notInWarning)
 			}

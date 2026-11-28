@@ -922,9 +922,14 @@ func (t *Translator) processProxyObservability(gwCtx *GatewayContext, xdsIR *ir.
 		}
 		owners := ownerTelemetryLayers(layers, te)
 		field := validation.InvalidField{Path: te.path(validation.TelemetryIndices{}), Err: te.err}
-		if len(owners) > 0 {
+		switch {
+		case len(owners) > 0:
 			// only list entries have indices, and a list has a single owner.
 			field.Path = te.path(owners[0].indices)
+		case len(layers) > 0:
+			// no layer sets the field, so it comes from the EnvoyGateway defaults; warn the most specific layer.
+			owners = layers[:1]
+			field.Path += " (from the EnvoyGateway envoyProxy defaults)"
 		}
 		ignored = append(ignored, field)
 		for _, layer := range owners {
