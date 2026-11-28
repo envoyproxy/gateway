@@ -61,7 +61,7 @@ envoyProxyForGatewayClass:
           and will be removed in v1.11, use spec.telemetry.metrics.sinks[0].openTelemetry.backendRefs
           instead; spec.telemetry.tracing.provider.host is deprecated and will be
           removed in v1.11, use spec.telemetry.tracing.provider.backendRefs instead;
-          The following invalid telemetry fields were ignored: telemetry.accessLog.settings[0].sinks[1]:
+          The following invalid fields were ignored: telemetry.accessLog.settings[0].sinks[1]:
           service monitoring/service-not-found not found; telemetry.metrics.sinks[1]:
           service monitoring/service-not-found not found'
         reason: Warnings
@@ -192,7 +192,7 @@ infraIR:
                 and will be removed in v1.11, use spec.telemetry.metrics.sinks[0].openTelemetry.backendRefs
                 instead; spec.telemetry.tracing.provider.host is deprecated and will
                 be removed in v1.11, use spec.telemetry.tracing.provider.backendRefs
-                instead; The following invalid telemetry fields were ignored: telemetry.accessLog.settings[0].sinks[1]:
+                instead; The following invalid fields were ignored: telemetry.accessLog.settings[0].sinks[1]:
                 service monitoring/service-not-found not found; telemetry.metrics.sinks[1]:
                 service monitoring/service-not-found not found'
               reason: Warnings

@@ -913,38 +913,19 @@ func (t *Translator) processProxyObservability(gwCtx *GatewayContext, xdsIR *ir.
 		"gateway", gwCtx.Name, "namespace", gwCtx.Namespace)
 
 	// a merged config can take each field from a different layer, so warn the layer that sets it.
-	type warning struct {
-		layer *telemetryLayer
-		msgs  []string
-	}
-	var warnings []*warning
 	layers := telemetryLayers(gwCtx, resources)
+	warnings := make(map[*telemetryLayer][]validation.InvalidField, len(layers))
 	for _, err := range agg.Errors() {
 		var te *telemetryError
 		if !errors.As(err, &te) {
 			continue
 		}
 		for _, layer := range ownerTelemetryLayers(layers, te) {
-			var w *warning
-			for _, candidate := range warnings {
-				if candidate.layer == layer {
-					w = candidate
-					break
-				}
-			}
-			if w == nil {
-				w = &warning{layer: layer}
-				warnings = append(warnings, w)
-			}
-			w.msgs = append(w.msgs, fmt.Sprintf("%s: %v", te.sourcePath(layer), te.err))
+			warnings[layer] = append(warnings[layer], validation.InvalidField{Path: te.sourcePath(layer), Err: te.err})
 		}
 	}
-
-	for _, w := range warnings {
-		status.AddEnvoyProxyWarning(w.layer.source, w.layer.ancestor, &status.EnvoyProxyWarning{
-			Reason:  egv1a1.EnvoyProxyReasonInvalidField,
-			Message: fmt.Sprintf("The following invalid telemetry fields were ignored: %s", strings.Join(w.msgs, "; ")),
-		})
+	for _, layer := range layers {
+		status.AddEnvoyProxyWarning(layer.source, layer.ancestor, status.InvalidFieldsWarning(warnings[layer]))
 	}
 }
 
