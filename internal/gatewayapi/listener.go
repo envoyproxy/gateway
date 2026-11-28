@@ -919,22 +919,20 @@ func (t *Translator) processProxyObservability(gwCtx *GatewayContext, xdsIR *ir.
 		if !errors.As(err, &te) {
 			continue
 		}
-		layer := ownerTelemetryLayer(layers, te)
-		if layer == nil {
-			continue
-		}
-		var w *warning
-		for _, candidate := range warnings {
-			if candidate.layer == layer {
-				w = candidate
-				break
+		for _, layer := range ownerTelemetryLayers(layers, te) {
+			var w *warning
+			for _, candidate := range warnings {
+				if candidate.layer == layer {
+					w = candidate
+					break
+				}
 			}
+			if w == nil {
+				w = &warning{layer: layer}
+				warnings = append(warnings, w)
+			}
+			w.msgs = append(w.msgs, fmt.Sprintf("%s: %v", te.sourcePath(layer.source), te.err))
 		}
-		if w == nil {
-			w = &warning{layer: layer}
-			warnings = append(warnings, w)
-		}
-		w.msgs = append(w.msgs, fmt.Sprintf("%s: %v", te.sourcePath(layer.source), te.err))
 	}
 
 	for _, w := range warnings {
@@ -987,11 +985,30 @@ func telemetryLayers(gwCtx *GatewayContext, resources *resource.Resources) []*te
 	return layers
 }
 
-// ownerTelemetryLayer returns the most specific layer that sets the field e failed on, where it can be fixed.
-func ownerTelemetryLayer(layers []*telemetryLayer, e *telemetryError) *telemetryLayer {
+// ownerTelemetryLayers returns the layers that set the field e failed on, where it can be fixed.
+func ownerTelemetryLayers(layers []*telemetryLayer, e *telemetryError) []*telemetryLayer {
+	if e.feature == telemetryTracing && e.field == tracingBackendSettingsField {
+		// backendSettings is merged field by field, so warn the layers whose own settings fail.
+		var setting, failing []*telemetryLayer
+		for _, layer := range layers {
+			if !e.setIn(&layer.merged.Spec) {
+				continue
+			}
+			setting = append(setting, layer)
+			if _, err := translateExtServiceBackendSettings(layer.merged.Spec.Telemetry.Tracing.Provider.BackendSettings); err != nil {
+				failing = append(failing, layer)
+			}
+		}
+		if len(failing) > 0 {
+			return failing
+		}
+		// only the merged combination fails, so any layer that sets it can fix it.
+		return setting
+	}
+
 	for _, layer := range layers {
 		if e.setIn(&layer.merged.Spec) {
-			return layer
+			return []*telemetryLayer{layer}
 		}
 	}
 	return nil

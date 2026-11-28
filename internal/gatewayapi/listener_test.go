@@ -1692,6 +1692,47 @@ func TestProcessProxyObservabilityWarnsTheOwningLayer(t *testing.T) {
 			wantGateway: []string{"telemetry.tracing.provider.backendSettings"},
 		},
 		{
+			// backendSettings is merged field by field, and only the GatewayClass field fails.
+			name: "tracing backendSettings field inherited from the GatewayClass",
+			class: &egv1a1.ProxyTelemetry{
+				Tracing: &egv1a1.ProxyTracing{
+					Provider: egv1a1.TracingProvider{
+						Type: egv1a1.TracingProviderTypeOpenTelemetry,
+						BackendCluster: egv1a1.BackendCluster{
+							BackendRefs: []egv1a1.BackendRef{otelBackendRef("otel-collector")},
+							BackendSettings: &egv1a1.BackendSettings{
+								ClusterSettings: egv1a1.ClusterSettings{
+									Timeout: &egv1a1.Timeout{
+										TCP: &egv1a1.TCPTimeout{ConnectTimeout: new(gwapiv1.Duration("invalid"))},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			gateway: &egv1a1.EnvoyProxySpec{
+				MergeType: new(egv1a1.StrategicMerge),
+				Telemetry: &egv1a1.ProxyTelemetry{
+					Tracing: &egv1a1.ProxyTracing{
+						Provider: egv1a1.TracingProvider{
+							Type: egv1a1.TracingProviderTypeOpenTelemetry,
+							BackendCluster: egv1a1.BackendCluster{
+								BackendSettings: &egv1a1.BackendSettings{
+									ClusterSettings: egv1a1.ClusterSettings{
+										Timeout: &egv1a1.Timeout{
+											HTTP: &egv1a1.HTTPTimeout{ConnectionIdleTimeout: new(gwapiv1.Duration("10s"))},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			wantClass: []string{"telemetry.tracing.provider.backendSettings"},
+		},
+		{
 			// the Gateway access log settings are all dropped, so the GatewayClass ones apply.
 			name: "access log settings dropped on the Gateway",
 			class: &egv1a1.ProxyTelemetry{
