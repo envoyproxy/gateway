@@ -12,7 +12,6 @@ import (
 	"net"
 	"net/netip"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/dominikbraun/graph"
@@ -76,7 +75,7 @@ func DropInvalidFields(proxy *egv1a1.EnvoyProxy) *egv1a1.EnvoyProxy {
 	if proxy == nil {
 		return nil
 	}
-	if len(invalidTelemetryFields(&proxy.Spec)) == 0 && len(invalidFilterOrderFields(&proxy.Spec)) == 0 {
+	if !hasInvalidFields(&proxy.Spec) {
 		return proxy
 	}
 
@@ -89,33 +88,21 @@ func DropInvalidFields(proxy *egv1a1.EnvoyProxy) *egv1a1.EnvoyProxy {
 		return out
 	}
 	if al := spec.Telemetry.AccessLog; al != nil && !ptr.Deref(al.Disable, false) {
-		// An invalid format makes the whole setting unusable, while an invalid sink only
-		// affects itself.
-		al.Settings = slices.DeleteFunc(al.Settings, func(setting egv1a1.ProxyAccessLogSetting) bool {
-			return validateProxyAccessLogFormat(setting.Format) != nil
-		})
-		for i := range al.Settings {
-			al.Settings[i].Sinks = slices.DeleteFunc(al.Settings[i].Sinks, func(sink egv1a1.ProxyAccessLogSink) bool {
-				return validateProxyAccessLogSink(&sink) != nil
-			})
-		}
-		// A setting needs at least one sink, so one whose sinks were all invalid is dropped
-		// too. When no setting is left, settings is unset rather than empty, so that a merged
+		// When no setting is left, settings is unset rather than empty, so that a merged
 		// EnvoyProxy keeps the settings of the less specific layer.
-		al.Settings = slices.DeleteFunc(al.Settings, func(setting egv1a1.ProxyAccessLogSetting) bool {
-			return len(setting.Sinks) == 0
-		})
-		if len(al.Settings) == 0 {
-			al.Settings = nil
+		var settings []egv1a1.ProxyAccessLogSetting
+		for _, kept := range keptAccessLogSettings(al.Settings) {
+			setting := al.Settings[kept.index]
+			setting.Sinks = pickIndices(setting.Sinks, kept.sinks)
+			settings = append(settings, setting)
 		}
+		al.Settings = settings
 	}
 	if validateProxyTracing(spec.Telemetry.Tracing) != nil {
 		spec.Telemetry.Tracing = nil
 	}
 	if m := spec.Telemetry.Metrics; m != nil {
-		m.Sinks = slices.DeleteFunc(m.Sinks, func(sink egv1a1.ProxyMetricSink) bool {
-			return len(validateProxyMetricSink(&sink)) > 0
-		})
+		m.Sinks = pickIndices(m.Sinks, keptMetricSinks(m.Sinks))
 		if m.ClusterStatName != nil && ValidateClusterStatName(*m.ClusterStatName) != nil {
 			m.ClusterStatName = nil
 		}
@@ -125,6 +112,105 @@ func DropInvalidFields(proxy *egv1a1.EnvoyProxy) *egv1a1.EnvoyProxy {
 		}
 	}
 	return out
+}
+
+func hasInvalidFields(spec *egv1a1.EnvoyProxySpec) bool {
+	return len(invalidTelemetryFields(spec)) > 0 || len(invalidFilterOrderFields(spec)) > 0
+}
+
+// keptAccessLogSetting is an access log setting DropInvalidFields keeps, by its index and the indices of the sinks it keeps.
+type keptAccessLogSetting struct {
+	index int
+	sinks []int
+}
+
+// keptAccessLogSettings returns the access log settings and sinks DropInvalidFields keeps, in order.
+func keptAccessLogSettings(settings []egv1a1.ProxyAccessLogSetting) []keptAccessLogSetting {
+	var kept []keptAccessLogSetting
+	for i := range settings {
+		// An invalid format makes the whole setting unusable, while an invalid sink only
+		// affects itself.
+		if validateProxyAccessLogFormat(settings[i].Format) != nil {
+			continue
+		}
+		var sinks []int
+		for j := range settings[i].Sinks {
+			if validateProxyAccessLogSink(&settings[i].Sinks[j]) == nil {
+				sinks = append(sinks, j)
+			}
+		}
+		// A setting needs at least one sink, so one whose sinks were all invalid is dropped too.
+		if len(sinks) > 0 {
+			kept = append(kept, keptAccessLogSetting{index: i, sinks: sinks})
+		}
+	}
+	return kept
+}
+
+// keptMetricSinks returns the indices of the metrics sinks DropInvalidFields keeps, in order.
+func keptMetricSinks(sinks []egv1a1.ProxyMetricSink) []int {
+	var kept []int
+	for i := range sinks {
+		if len(validateProxyMetricSink(&sinks[i])) == 0 {
+			kept = append(kept, i)
+		}
+	}
+	return kept
+}
+
+func pickIndices[T any](items []T, indices []int) []T {
+	if items == nil {
+		return nil
+	}
+	out := make([]T, 0, len(indices))
+	for _, i := range indices {
+		out = append(out, items[i])
+	}
+	return out
+}
+
+// TelemetryIndices maps the telemetry list entries of DropInvalidFields(proxy) back to their
+// index in proxy, so an error found on the sanitized copy can name the field the user wrote.
+type TelemetryIndices struct {
+	// accessLog and metricSinks are nil when DropInvalidFields keeps the list as is.
+	accessLog   []keptAccessLogSetting
+	metricSinks []int
+}
+
+// SourceTelemetryIndices returns the TelemetryIndices of DropInvalidFields(proxy).
+func SourceTelemetryIndices(proxy *egv1a1.EnvoyProxy) TelemetryIndices {
+	var x TelemetryIndices
+	if proxy == nil || proxy.Spec.Telemetry == nil || !hasInvalidFields(&proxy.Spec) {
+		return x
+	}
+	if al := proxy.Spec.Telemetry.AccessLog; al != nil && !ptr.Deref(al.Disable, false) {
+		x.accessLog = keptAccessLogSettings(al.Settings)
+	}
+	if m := proxy.Spec.Telemetry.Metrics; m != nil {
+		x.metricSinks = keptMetricSinks(m.Sinks)
+	}
+	return x
+}
+
+// AccessLog returns the source index of accessLog.settings[i] and of its sinks[j]. A
+// negative j, for an error about the setting itself, is returned as is.
+func (x TelemetryIndices) AccessLog(i, j int) (int, int) {
+	if x.accessLog == nil || i < 0 || i >= len(x.accessLog) {
+		return i, j
+	}
+	kept := x.accessLog[i]
+	if j >= 0 && j < len(kept.sinks) {
+		j = kept.sinks[j]
+	}
+	return kept.index, j
+}
+
+// MetricSink returns the source index of metrics.sinks[i].
+func (x TelemetryIndices) MetricSink(i int) int {
+	if x.metricSinks == nil || i < 0 || i >= len(x.metricSinks) {
+		return i
+	}
+	return x.metricSinks[i]
 }
 
 // validateEnvoyProxySpec validates the provided EnvoyProxy spec.

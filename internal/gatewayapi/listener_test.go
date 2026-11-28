@@ -1600,25 +1600,88 @@ func TestProcessProxyObservabilityKeepsWorkingFeatures(t *testing.T) {
 	assert.Contains(t, cond.Message, "telemetry.metrics.sinks[0]")
 }
 
-func TestProcessProxyObservabilityWarnsAboutInheritedTelemetry(t *testing.T) {
-	resources := telemetryTestResources()
-	resources.GatewayClass = &gwapiv1.GatewayClass{
-		ObjectMeta: metav1.ObjectMeta{Name: "test-class"},
+func TestProcessProxyObservabilityWarnsTheOwningLayer(t *testing.T) {
+	textFormat := &egv1a1.ProxyAccessLogFormat{
+		Type: new(egv1a1.ProxyAccessLogFormatTypeText),
+		Text: new("[%START_TIME%]"),
 	}
-	classProxy := &egv1a1.EnvoyProxy{
-		ObjectMeta: metav1.ObjectMeta{Name: "class-proxy", Namespace: "test-namespace"},
-		Spec: egv1a1.EnvoyProxySpec{
-			Telemetry: &egv1a1.ProxyTelemetry{
+	missingOtelSink := egv1a1.ProxyAccessLogSink{
+		Type: egv1a1.ProxyAccessLogSinkTypeOpenTelemetry,
+		OpenTelemetry: &egv1a1.OpenTelemetryEnvoyProxyAccessLog{
+			BackendCluster: egv1a1.BackendCluster{
+				BackendRefs: []egv1a1.BackendRef{otelBackendRef("service-not-found")},
+			},
+		},
+	}
+	// a File sink without a file block is dropped before translation.
+	droppedFileSink := egv1a1.ProxyAccessLogSink{Type: egv1a1.ProxyAccessLogSinkTypeFile}
+	missingMetricSink := egv1a1.ProxyMetricSink{
+		Type: egv1a1.MetricSinkTypeOpenTelemetry,
+		OpenTelemetry: &egv1a1.ProxyOpenTelemetrySink{
+			BackendCluster: egv1a1.BackendCluster{
+				BackendRefs: []egv1a1.BackendRef{otelBackendRef("service-not-found")},
+			},
+		},
+	}
+	missingTracing := &egv1a1.ProxyTracing{
+		Provider: egv1a1.TracingProvider{
+			Type: egv1a1.TracingProviderTypeOpenTelemetry,
+			BackendCluster: egv1a1.BackendCluster{
+				BackendRefs: []egv1a1.BackendRef{otelBackendRef("service-not-found")},
+			},
+		},
+	}
+
+	tests := []struct {
+		name         string
+		class        *egv1a1.ProxyTelemetry
+		gateway      *egv1a1.EnvoyProxySpec
+		wantGateway  []string
+		wantClass    []string
+		notInWarning []string
+	}{
+		{
+			name: "telemetry inherited through a merge type",
+			class: &egv1a1.ProxyTelemetry{
 				AccessLog: &egv1a1.ProxyAccessLog{
-					Settings: []egv1a1.ProxyAccessLogSetting{
-						{
-							Sinks: []egv1a1.ProxyAccessLogSink{
-								{
-									Type: egv1a1.ProxyAccessLogSinkTypeOpenTelemetry,
-									OpenTelemetry: &egv1a1.OpenTelemetryEnvoyProxyAccessLog{
-										BackendCluster: egv1a1.BackendCluster{
-											BackendRefs: []egv1a1.BackendRef{otelBackendRef("service-not-found")},
-										},
+					Settings: []egv1a1.ProxyAccessLogSetting{{Sinks: []egv1a1.ProxyAccessLogSink{missingOtelSink}}},
+				},
+			},
+			gateway:   &egv1a1.EnvoyProxySpec{MergeType: new(egv1a1.StrategicMerge)},
+			wantClass: []string{"telemetry.accessLog.settings[0].sinks[0]"},
+		},
+		{
+			// the Gateway sets tracing, but the failing backendRefs come from the GatewayClass.
+			name:  "tracing backendRefs inherited from the GatewayClass",
+			class: &egv1a1.ProxyTelemetry{Tracing: missingTracing},
+			gateway: &egv1a1.EnvoyProxySpec{
+				MergeType: new(egv1a1.StrategicMerge),
+				Telemetry: &egv1a1.ProxyTelemetry{
+					Tracing: &egv1a1.ProxyTracing{
+						SamplingRate: new(uint32(50)),
+						Provider: egv1a1.TracingProvider{
+							Type: egv1a1.TracingProviderTypeOpenTelemetry,
+							Host: new("otel-collector.monitoring.svc"),
+							Port: 4317,
+						},
+					},
+				},
+			},
+			wantClass: []string{"telemetry.tracing.provider.backendRefs"},
+		},
+		{
+			name:  "tracing backendSettings set on the Gateway",
+			class: &egv1a1.ProxyTelemetry{Tracing: missingTracing},
+			gateway: &egv1a1.EnvoyProxySpec{
+				MergeType: new(egv1a1.StrategicMerge),
+				Telemetry: &egv1a1.ProxyTelemetry{
+					Tracing: &egv1a1.ProxyTracing{
+						Provider: egv1a1.TracingProvider{
+							Type: egv1a1.TracingProviderTypeOpenTelemetry,
+							BackendCluster: egv1a1.BackendCluster{
+								BackendSettings: &egv1a1.BackendSettings{
+									Timeout: &egv1a1.Timeout{
+										TCP: &egv1a1.TCPTimeout{ConnectTimeout: new(gwapiv1.Duration("invalid"))},
 									},
 								},
 							},
@@ -1626,40 +1689,121 @@ func TestProcessProxyObservabilityWarnsAboutInheritedTelemetry(t *testing.T) {
 					},
 				},
 			},
+			wantGateway: []string{"telemetry.tracing.provider.backendSettings"},
+		},
+		{
+			// the Gateway access log settings are all dropped, so the GatewayClass ones apply.
+			name: "access log settings dropped on the Gateway",
+			class: &egv1a1.ProxyTelemetry{
+				AccessLog: &egv1a1.ProxyAccessLog{
+					Settings: []egv1a1.ProxyAccessLogSetting{{Sinks: []egv1a1.ProxyAccessLogSink{missingOtelSink}}},
+				},
+			},
+			gateway: &egv1a1.EnvoyProxySpec{
+				MergeType: new(egv1a1.StrategicMerge),
+				Telemetry: &egv1a1.ProxyTelemetry{
+					AccessLog: &egv1a1.ProxyAccessLog{
+						Settings: []egv1a1.ProxyAccessLogSetting{{Format: textFormat, Sinks: []egv1a1.ProxyAccessLogSink{droppedFileSink}}},
+					},
+				},
+			},
+			wantClass: []string{"telemetry.accessLog.settings[0].sinks[0]"},
+		},
+		{
+			// entries dropped before translation do not shift the index the warning names.
+			name: "indices of the source EnvoyProxy",
+			gateway: &egv1a1.EnvoyProxySpec{
+				Telemetry: &egv1a1.ProxyTelemetry{
+					AccessLog: &egv1a1.ProxyAccessLog{
+						Settings: []egv1a1.ProxyAccessLogSetting{
+							{
+								Format: &egv1a1.ProxyAccessLogFormat{Type: new(egv1a1.ProxyAccessLogFormatTypeText)},
+								Sinks:  []egv1a1.ProxyAccessLogSink{missingOtelSink},
+							},
+							{Format: textFormat, Sinks: []egv1a1.ProxyAccessLogSink{droppedFileSink, missingOtelSink}},
+						},
+					},
+					Metrics: &egv1a1.ProxyMetrics{
+						Sinks: []egv1a1.ProxyMetricSink{{Type: egv1a1.MetricSinkTypeOpenTelemetry}, missingMetricSink},
+					},
+				},
+			},
+			wantGateway: []string{
+				"telemetry.accessLog.settings[1].sinks[1]",
+				"telemetry.metrics.sinks[1]",
+			},
+			notInWarning: []string{"settings[0]", "sinks[0]"},
 		},
 	}
-	resources.EnvoyProxyForGatewayClass = classProxy
 
-	// the Gateway-level EnvoyProxy only sets a merge type, telemetry is inherited.
-	gatewayProxy := &egv1a1.EnvoyProxy{
-		ObjectMeta: metav1.ObjectMeta{Name: "gateway-proxy", Namespace: "test-namespace"},
-		Spec:       egv1a1.EnvoyProxySpec{MergeType: new(egv1a1.StrategicMerge)},
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			resources := telemetryTestResources()
+			resources.GatewayClass = &gwapiv1.GatewayClass{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-class"},
+			}
+			var classProxy *egv1a1.EnvoyProxy
+			if tc.class != nil {
+				classProxy = &egv1a1.EnvoyProxy{
+					ObjectMeta: metav1.ObjectMeta{Name: "class-proxy", Namespace: "test-namespace"},
+					Spec:       egv1a1.EnvoyProxySpec{Telemetry: tc.class},
+				}
+				resources.EnvoyProxyForGatewayClass = classProxy
+			}
+			gatewayProxy := &egv1a1.EnvoyProxy{
+				ObjectMeta: metav1.ObjectMeta{Name: "gateway-proxy", Namespace: "test-namespace"},
+				Spec:       *tc.gateway,
+			}
+			gwCtx := &GatewayContext{
+				Gateway: &gwapiv1.Gateway{
+					ObjectMeta: metav1.ObjectMeta{Name: "test-gateway", Namespace: "test-namespace"},
+					Spec: gwapiv1.GatewaySpec{
+						Infrastructure: &gwapiv1.GatewayInfrastructure{
+							ParametersRef: &gwapiv1.LocalParametersReference{
+								Group: gwapiv1.Group(egv1a1.GroupVersion.Group),
+								Kind:  egv1a1.KindEnvoyProxy,
+								Name:  gatewayProxy.Name,
+							},
+						},
+					},
+				},
+			}
+			// build the effective EnvoyProxy the way the translator does.
+			require.NoError(t, gwCtx.attachEnvoyProxy(resources, map[types.NamespacedName]*egv1a1.EnvoyProxy{
+				{Namespace: gatewayProxy.Namespace, Name: gatewayProxy.Name}: gatewayProxy,
+			}))
+
+			translator := newTelemetryTestTranslator(resources)
+			translator.processProxyObservability(gwCtx, &ir.Xds{}, &ir.ProxyInfra{Config: gwCtx.envoyProxy}, resources)
+
+			assertTelemetryWarning(t, gatewayProxy, resource.KindGateway, "test-gateway", tc.wantGateway, tc.notInWarning)
+			if classProxy != nil {
+				assertTelemetryWarning(t, classProxy, resource.KindGatewayClass, "test-class", tc.wantClass, tc.notInWarning)
+			}
+		})
 	}
+}
 
-	translator := newTelemetryTestTranslator(resources)
-	gwCtx := &GatewayContext{
-		Gateway: &gwapiv1.Gateway{
-			ObjectMeta: metav1.ObjectMeta{Name: "test-gateway", Namespace: "test-namespace"},
-		},
-		envoyProxy:            classProxy,
-		envoyProxyFromGateway: true,
-		gatewayEnvoyProxy:     gatewayProxy,
+// assertTelemetryWarning asserts ep warns about the wanted fields only, on the given ancestor, or has no status without them.
+func assertTelemetryWarning(t *testing.T, ep *egv1a1.EnvoyProxy, kind, name string, want, notWant []string) {
+	t.Helper()
+	if len(want) == 0 {
+		assert.Empty(t, ep.Status.Ancestors, "unexpected warning on %s", ep.Name)
+		return
 	}
-	proxyInfra := &ir.ProxyInfra{Config: gwCtx.envoyProxy}
-
-	translator.processProxyObservability(gwCtx, &ir.Xds{}, proxyInfra, resources)
-
-	// the warning belongs to the EnvoyProxy that configures the failing field.
-	assert.Empty(t, gatewayProxy.Status.Ancestors)
-	require.Len(t, classProxy.Status.Ancestors, 1)
-	ancestor := classProxy.Status.Ancestors[0].AncestorRef
+	require.Len(t, ep.Status.Ancestors, 1)
+	ancestor := ep.Status.Ancestors[0].AncestorRef
 	require.NotNil(t, ancestor.Kind)
-	assert.Equal(t, resource.KindGatewayClass, string(*ancestor.Kind))
-	assert.Equal(t, gwapiv1.ObjectName("test-class"), ancestor.Name)
-	cond := meta.FindStatusCondition(classProxy.Status.Ancestors[0].Conditions,
-		string(egv1a1.EnvoyProxyConditionWarning))
+	assert.Equal(t, kind, string(*ancestor.Kind))
+	assert.Equal(t, gwapiv1.ObjectName(name), ancestor.Name)
+	cond := meta.FindStatusCondition(ep.Status.Ancestors[0].Conditions, string(egv1a1.EnvoyProxyConditionWarning))
 	require.NotNil(t, cond)
-	assert.Contains(t, cond.Message, "telemetry.accessLog.settings[0].sinks[0]")
+	for _, path := range want {
+		assert.Contains(t, cond.Message, path)
+	}
+	for _, path := range notWant {
+		assert.NotContains(t, cond.Message, path)
+	}
 }
 
 func TestProcessTelemetryWithAbsoluteHostname(t *testing.T) {
