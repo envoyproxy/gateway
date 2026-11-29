@@ -1249,7 +1249,17 @@ func (t *Translator) processHTTPRouteRule(
 				}
 			}
 		}
+		seenHeaderNames := sets.New[string]()
 		for _, headerMatch := range match.Headers {
+			// Header names are case-insensitive. When several entries use
+			// equivalent names, Gateway API requires that only the first one
+			// is considered and the rest are ignored.
+			headerName := strings.ToLower(string(headerMatch.Name))
+			if seenHeaderNames.Has(headerName) {
+				continue
+			}
+			seenHeaderNames.Insert(headerName)
+
 			switch HeaderMatchTypeDerefOr(headerMatch.Type, gwapiv1.HeaderMatchExact) {
 			case gwapiv1.HeaderMatchExact:
 				irRoute.HeaderMatches = append(irRoute.HeaderMatches, &ir.StringMatch{
@@ -1811,7 +1821,17 @@ func (t *Translator) processGRPCRouteRule(grpcRoute *GRPCRouteContext, ruleIdx i
 			SessionPersistence: sessionPersistence,
 		}
 		irRoute.Metadata = buildResourceMetadata(grpcRoute, rule.Name)
+		seenHeaderNames := sets.New[string]()
 		for _, headerMatch := range match.Headers {
+			// Header names are case-insensitive. When several entries use
+			// equivalent names, Gateway API requires that only the first one
+			// is considered and the rest are ignored.
+			headerName := strings.ToLower(string(headerMatch.Name))
+			if seenHeaderNames.Has(headerName) {
+				continue
+			}
+			seenHeaderNames.Insert(headerName)
+
 			switch GRPCHeaderMatchTypeDerefOr(headerMatch.Type, gwapiv1.GRPCHeaderMatchExact) {
 			case gwapiv1.GRPCHeaderMatchExact:
 				irRoute.HeaderMatches = append(irRoute.HeaderMatches, &ir.StringMatch{
