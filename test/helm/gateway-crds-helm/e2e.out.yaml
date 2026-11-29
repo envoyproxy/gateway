@@ -11121,6 +11121,9 @@ spec:
                   - message: http1 is not supported for ExtProc backends, which always
                       use gRPC.
                     rule: '!has(self.backendSettings) || !has(self.backendSettings.http1)'
+                  - message: Retry idleTimeout is not supported.
+                    rule: '!has(self.backendSettings) || !has(self.backendSettings.retry)
+                      || !has(self.backendSettings.retry.perRetry) || !has(self.backendSettings.retry.perRetry.idleTimeout)'
                   - message: http3 is only supported for route backends
                     rule: '!has(self.backendSettings) || !has(self.backendSettings.http3)'
                 maxItems: 16
@@ -35993,6 +35996,9 @@ spec:
                     - message: http1 is not supported for gRPC ExtAuth backends, which
                         always use gRPC.
                       rule: '!has(self.backendSettings) || !has(self.backendSettings.http1)'
+                    - message: Retry idleTimeout is not supported.
+                      rule: '!has(self.backendSettings) || !has(self.backendSettings.retry)
+                        || !has(self.backendSettings.retry.perRetry) || !has(self.backendSettings.retry.perRetry.idleTimeout)'
                     - message: http3 is only supported for route backends
                       rule: '!has(self.backendSettings) || !has(self.backendSettings.http3)'
                   headersToExtAuth:
@@ -37700,6 +37706,9 @@ spec:
                         ''gateway.envoyproxy.io'')) : true'
                     - message: only one of path or pathOverride can be specified
                       rule: '!(has(self.path) && has(self.pathOverride))'
+                    - message: Retry idleTimeout is not supported.
+                      rule: '!has(self.backendSettings) || !has(self.backendSettings.retry)
+                        || !has(self.backendSettings.retry.perRetry) || !has(self.backendSettings.retry.perRetry.idleTimeout)'
                     - message: http3 is only supported for route backends
                       rule: '!has(self.backendSettings) || !has(self.backendSettings.http3)'
                   includeRouteMetadata:

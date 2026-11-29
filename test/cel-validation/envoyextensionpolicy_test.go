@@ -1718,6 +1718,46 @@ func TestEnvoyExtensionPolicyTarget(t *testing.T) {
 			},
 			wantErrors: []string{"http1 is not supported for ExtProc backends, which always use gRPC."},
 		},
+		{
+			desc: "ExtProc with perRetry idleTimeout is rejected",
+			mutate: func(eep *egv1a1.EnvoyExtensionPolicy) {
+				eep.Spec = egv1a1.EnvoyExtensionPolicySpec{
+					ExtProc: []egv1a1.ExtProc{
+						{
+							BackendCluster: egv1a1.BackendCluster{
+								BackendRefs: []egv1a1.BackendRef{
+									{
+										BackendObjectReference: gwapiv1.BackendObjectReference{
+											Name: "grpc-proc-service",
+											Port: new(gwapiv1.PortNumber(80)),
+										},
+									},
+								},
+								BackendSettings: &egv1a1.BackendSettings{
+									Retry: &egv1a1.Retry{
+										PerRetry: &egv1a1.PerRetryPolicy{
+											IdleTimeout: new(gwapiv1.Duration("10s")),
+										},
+									},
+								},
+							},
+						},
+					},
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Group: "gateway.networking.k8s.io",
+									Kind:  "Gateway",
+									Name:  "eg",
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"Retry idleTimeout is not supported."},
+		},
 	}
 
 	for _, tc := range cases {

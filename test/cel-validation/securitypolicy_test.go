@@ -1899,6 +1899,86 @@ func TestSecurityPolicyTarget(t *testing.T) {
 			},
 			wantErrors: []string{"http1 is not supported for gRPC ExtAuth backends, which always use gRPC."},
 		},
+		{
+			desc: "GRPC external auth service with perRetry idleTimeout is rejected",
+			mutate: func(sp *egv1a1.SecurityPolicy) {
+				sp.Spec = egv1a1.SecurityPolicySpec{
+					ExtAuth: &egv1a1.ExtAuth{
+						GRPC: &egv1a1.GRPCExtAuthService{
+							BackendCluster: egv1a1.BackendCluster{
+								BackendRefs: []egv1a1.BackendRef{
+									{
+										BackendObjectReference: gwapiv1.BackendObjectReference{
+											Name: "grpc-auth-service",
+											Port: new(gwapiv1.PortNumber(15001)),
+										},
+									},
+								},
+								BackendSettings: &egv1a1.BackendSettings{
+									Retry: &egv1a1.Retry{
+										PerRetry: &egv1a1.PerRetryPolicy{
+											IdleTimeout: new(gwapiv1.Duration("10s")),
+										},
+									},
+								},
+							},
+						},
+					},
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Group: "gateway.networking.k8s.io",
+									Kind:  "Gateway",
+									Name:  "eg",
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"Retry idleTimeout is not supported."},
+		},
+		{
+			desc: "HTTP external auth service with perRetry idleTimeout is rejected",
+			mutate: func(sp *egv1a1.SecurityPolicy) {
+				sp.Spec = egv1a1.SecurityPolicySpec{
+					ExtAuth: &egv1a1.ExtAuth{
+						HTTP: &egv1a1.HTTPExtAuthService{
+							BackendCluster: egv1a1.BackendCluster{
+								BackendRefs: []egv1a1.BackendRef{
+									{
+										BackendObjectReference: gwapiv1.BackendObjectReference{
+											Name: "http-auth-service",
+											Port: new(gwapiv1.PortNumber(80)),
+										},
+									},
+								},
+								BackendSettings: &egv1a1.BackendSettings{
+									Retry: &egv1a1.Retry{
+										PerRetry: &egv1a1.PerRetryPolicy{
+											IdleTimeout: new(gwapiv1.Duration("10s")),
+										},
+									},
+								},
+							},
+						},
+					},
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Group: "gateway.networking.k8s.io",
+									Kind:  "Gateway",
+									Name:  "eg",
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"Retry idleTimeout is not supported."},
+		},
 
 		// JWT
 		{
