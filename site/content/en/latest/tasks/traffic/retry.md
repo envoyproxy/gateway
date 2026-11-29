@@ -72,7 +72,7 @@ spec:
         baseInterval: 100ms
         maxInterval: 10s
       timeout: 250ms
-      idleTimeout: 100ms
+      idleTimeout: 60ms
     retryOn:
       httpStatusCodes:
         - 500
@@ -104,7 +104,7 @@ spec:
         baseInterval: 100ms
         maxInterval: 10s
       timeout: 250ms
-      idleTimeout: 100ms
+      idleTimeout: 60ms
     retryOn:
       httpStatusCodes:
         - 500
