@@ -269,7 +269,9 @@ For each EnvoyPatchPolicy, for each `jsonPatches[i]`:
 | `jsonPath` too complex to rewrite safely | unchanged | error: listed for a manual fix |
 | `name` is a v1 name of a QUIC Listener, or of a resource that serves only ListenerSet listeners | unchanged | error: no selector exists; listed for a manual fix, with the v2 name |
 | A v1 name of a renamed resource elsewhere in the patch, e.g. an HCM `rds.route_config_name` in `operation.value`, or a `jsonPath` filter on a filter chain or RouteConfiguration name | unchanged | error: listed for a manual fix |
-| `op: add` with an empty path (adds a new resource) | unchanged | none for the new resource's own name, which the user picks, nor for later patches that target it by that name, or by a name an earlier patch set with `/name`; v1 names inside it, e.g. an HCM `rds.route_config_name`, are checked like any other value |
+| `op: add` with an empty path (adds a new resource) | unchanged | none for the new resource's own name, which the user picks unless it collides with a v2 name (next row), nor for later patches that target it by that name, or by a name an earlier patch set with `/name`; v1 names inside it, e.g. an HCM `rds.route_config_name`, are checked like any other value |
+| `op: add` with an empty path whose new resource's name is the v2 name of a generated resource of the same type, e.g. a Listener named `tcp-80` | unchanged | error: with the flag on the translator generates a resource with the same name, and later patches by that name would hit the generated one; listed for a manual rename |
+| `op: copy` or `op: move` whose `from` reads a name the scheme changes, e.g. a Listener's `/name` copied into an HCM `rds.route_config_name` | unchanged | error: v1 gives a Listener and its RouteConfiguration the same name and v2 doesn't, so the copied value is wrong under v2; listed for a manual fix |
 
 The tool looks for v1 names of renamed resources everywhere in a patch: the target, `jsonPath`,
 and `operation.value`, including the body of a new resource added with an empty path. A patch is
