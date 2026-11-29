@@ -598,10 +598,18 @@ spec:
 {{% /tab %}}
 {{< /tabpane >}}
 
-Curl the example app through Envoy proxy:
+Open a connection to the Gateway listener from the quickstart (HTTP on port 80) and leave it idle:
 
 ```shell
-openssl s_client -crlf -connect $GATEWAY_HOST:443
+nc $GATEWAY_HOST 80
+```
+
+If your cluster has no external load balancer, port-forward the Envoy service instead and connect to the local port. The quickstart Gateway has no listener on port 443, so connecting to 443 is refused.
+
+```shell
+export ENVOY_SERVICE=$(kubectl get svc -n envoy-gateway-system --selector=gateway.envoyproxy.io/owning-gateway-namespace=default,gateway.envoyproxy.io/owning-gateway-name=eg -o jsonpath='{.items[0].metadata.name}')
+kubectl -n envoy-gateway-system port-forward service/${ENVOY_SERVICE} 8888:80 &
+nc localhost 8888
 ```
 
 You should expect the connection to be closed after 5s.
