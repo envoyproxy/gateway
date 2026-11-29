@@ -1931,6 +1931,45 @@ func TestSecurityPolicyTarget(t *testing.T) {
 			wantErrors: []string{},
 		},
 		{
+			desc: "jwt-remote-jwks-retry-idle-timeout-unsupported",
+			mutate: func(sp *egv1a1.SecurityPolicy) {
+				sp.Spec = egv1a1.SecurityPolicySpec{
+					JWT: &egv1a1.JWT{
+						Providers: []egv1a1.JWTProvider{
+							{
+								Name: "example",
+								RemoteJWKS: &egv1a1.RemoteJWKS{
+									BackendCluster: egv1a1.BackendCluster{
+										BackendSettings: &egv1a1.BackendSettings{
+											Retry: &egv1a1.Retry{
+												NumRetries: new(int32(3)),
+												PerRetry: &egv1a1.PerRetryPolicy{
+													IdleTimeout: new(gwapiv1.Duration("10s")),
+												},
+											},
+										},
+									},
+									URI: "https://example.com/jwt/jwks.json",
+								},
+							},
+						},
+					},
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Group: "gateway.networking.k8s.io",
+									Kind:  "Gateway",
+									Name:  "eg",
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"Retry idleTimeout is not supported"},
+		},
+		{
 			desc: "http3 rejected in jwt backendSettings",
 			mutate: func(sp *egv1a1.SecurityPolicy) {
 				sp.Spec = egv1a1.SecurityPolicySpec{
@@ -2754,6 +2793,46 @@ func TestSecurityPolicyTarget(t *testing.T) {
 				}
 			},
 			wantErrors: []string{"Retry timeout is not supported", "HTTPStatusCodes is not supported"},
+		},
+		{
+			desc: "oidc-retry-idle-timeout-unsupported",
+			mutate: func(sp *egv1a1.SecurityPolicy) {
+				sp.Spec = egv1a1.SecurityPolicySpec{
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetSelectors: []egv1a1.TargetSelector{
+							{
+								Group: new(gwapiv1.Group("gateway.networking.k8s.io")),
+								Kind:  "HTTPRoute",
+								MatchLabels: map[string]string{
+									"eg/namespace": "reference-apps",
+								},
+							},
+						},
+					},
+					OIDC: &egv1a1.OIDC{
+						Provider: egv1a1.OIDCProvider{
+							BackendCluster: egv1a1.BackendCluster{
+								BackendSettings: &egv1a1.BackendSettings{
+									Retry: &egv1a1.Retry{
+										NumRetries: new(int32(3)),
+										PerRetry: &egv1a1.PerRetryPolicy{
+											IdleTimeout: new(gwapiv1.Duration("10s")),
+										},
+									},
+								},
+							},
+							Issuer:                "https://accounts.google.com",
+							AuthorizationEndpoint: new("https://accounts.google.com/o/oauth2/v2/auth"),
+							TokenEndpoint:         new("https://oauth2.googleapis.com/token"),
+						},
+						ClientID: new("client-id"),
+						ClientSecret: gwapiv1b1.SecretObjectReference{
+							Name: "secret",
+						},
+					},
+				}
+			},
+			wantErrors: []string{"Retry idleTimeout is not supported"},
 		},
 		{
 			desc: "oidc-issuer-http-scheme",
