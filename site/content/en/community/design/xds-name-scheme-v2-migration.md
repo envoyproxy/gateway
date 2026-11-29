@@ -37,7 +37,7 @@ to the same place under both schemes. Only the resource `name`, and any VirtualH
 | Who | Impact | Severity |
 |---|---|---|
 | EnvoyPatchPolicy targeting a renamed resource | The patch no longer finds its resource and is skipped. The policy reports `ResourceNotFound`, but traffic keeps flowing without the patch, e.g. without an auth filter or a header rule | High: silent behavior change |
-| EnvoyPatchPolicy `jsonPath` filtering on a VirtualHost name | Same as above | High |
+| EnvoyPatchPolicy `jsonPath` filtering on a VirtualHost name | If the RouteConfiguration was renamed (HTTP), it reports `ResourceNotFound` as above. If not (HTTPS), the resource is found but the filter matches nothing, so the patch fails and the policy reports `Invalid` with "no jsonPointers were found". Either way traffic keeps flowing without the patch | High |
 | Extension servers that look up resources by name | Depends on the extension | Medium |
 | User dashboards and alerts on the HCM stat prefix | Metric labels change where the container port differs from the listener port. The dashboards shipped with Envoy Gateway aren't affected | Low: observability only |
 | Live connections | Renaming a filter chain makes Envoy drain the old one | Low: graceful, see [Drain](#drain-on-the-flip) |
