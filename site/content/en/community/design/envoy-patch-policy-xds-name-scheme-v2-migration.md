@@ -1,11 +1,27 @@
 ---
-title: "Retiring the XDSNameSchemeV2 Runtime Flag"
+title: "EnvoyPatchPolicy Migration for Retiring XDSNameSchemeV2"
 ---
 
 `XDSNameSchemeV2` was added in v1.5 (off by default), and the v1.5 release notes said it would be
-turned on in v1.6. As of v1.10 it is still off. This proposal makes it safe to remove, which
-turns v2 on for everyone: users can move their EnvoyPatchPolicies off xDS names first, with
-tooling that does the rewrite for them.
+turned on in v1.6. As of v1.10 it is still off. Removing it turns v2 on for everyone. This
+proposal covers the EnvoyPatchPolicy side of that: users can move their EnvoyPatchPolicies off xDS
+names first, with tooling that does the rewrite for them.
+
+## Goals
+
+- Let EnvoyPatchPolicies target Listeners and RouteConfigurations without depending on the
+  naming scheme.
+- Provide `egctl` tooling that rewrites existing EnvoyPatchPolicies to the new targeting.
+- Keep patches applied, with no failed requests, when the flag turns on.
+
+## Non-goals
+
+- Extension server migration. This proposal only sets the direction, see
+  [Extension servers](#3-extension-servers); the API, compatibility window and timing belong to a
+  follow-up proposal.
+- The release that removes the flag. It depends on the extension server follow-up, so it is
+  decided there.
+- Migrating user dashboards and alerts on the HCM stat prefix; the release notes cover them.
 
 ## What v2 changes
 
@@ -49,8 +65,8 @@ That is documented rather than avoided.
 ## Design
 
 Selectors make a patch independent of the naming scheme, and the migration tool rewrites existing
-patches to use them. Neither changes the default; the flag is removed a release later. Extension
-servers get the same mapping in a follow-up, see [Extension servers](#3-extension-servers).
+patches to use them. Neither changes the default or removes the flag. Extension servers get the
+same mapping in a follow-up, see [Extension servers](#3-extension-servers).
 
 ```mermaid
 flowchart LR
@@ -177,6 +193,11 @@ spec:
   where only one of them happens to give the resource its name, so this makes it explicit
   rather than new.
 - A selector that matches nothing reports `ResourceNotFound`, as `name` does today.
+- Selectors resolve against the resources as generated, before any EnvoyPatchPolicy is applied,
+  and each one is bound to the resource itself rather than to its name. The index is keyed by
+  the generated name, so resolving by name after a patch replaced `/name` would find nothing.
+  With the binding, a selector still reaches its resource after an earlier patch, in this policy
+  or another, renames it. `name` keeps today's behavior and looks up the current name.
 - `sectionName` names a listener of the Gateway itself, as in a Gateway API `parentRef`. A
   resource that serves only ListenerSet listeners can't be selected; listener names can repeat
   across ListenerSets, so `sectionName` alone wouldn't identify one.
@@ -290,8 +311,8 @@ environment before applying them to production.
 
 ### 3. Extension servers
 
-This proposal focuses on EnvoyPatchPolicy. For extension servers it only sets the direction; the
-details are left to a follow-up.
+Out of scope for this proposal, see [Non-goals](#non-goals). This section only sets the
+direction for the follow-up.
 
 Extension servers that look up Listeners or RouteConfigurations by name break on the flip, the
 same way EnvoyPatchPolicies do. They need a name-independent way to map each xDS resource back to
@@ -304,23 +325,23 @@ the Gateway listeners behind it. The listener index above can provide that in tw
   index into `filter_metadata["envoy-gateway"]`, opt-in through an EnvoyProxy setting. A metadata
   change to a Listener or filter chain drains it, so this stays off by default.
 
-The follow-up should land before the flag is removed.
+The follow-up decides the extension server migration path and when the flag can be removed.
 
 ## Rollout
 
 ```mermaid
 flowchart LR
-  N["Release N: new API"] --> N1["Release N+1 and later: flag removed"]
+  N["Release N: new API"] --> L["Later release: flag removed"]
 ```
 
 | Release | Change | User action |
 |---|---|---|
 | N | `selector`, `egctl x migrate xds-name-scheme`. The flag stays off by default | Migrate EnvoyPatchPolicies. Turn the flag on in a non-production environment to verify before upgrading |
-| N+1 and later | Flag and v1 naming removed; v2 is always on | Remove the flag from EnvoyGateway config |
+| Later, set by the extension server follow-up | Flag and v1 naming removed; v2 is always on | Remove the flag from EnvoyGateway config |
 
-The new API ships first so users can migrate while v1 names still work. The flag is removed in
-N+1 or later. There is no release with v2 on by default and the flag as an opt-out, since the flag
-has been available since v1.5.
+The new API ships first so users can migrate while v1 names still work. The flag is removed no
+earlier than N+1; the exact release is set by the extension server follow-up. There is no release
+with v2 on by default and the flag as an opt-out, since the flag has been available since v1.5.
 
 `name` stays supported. With v1 gone it just means "the v2 name".
 
@@ -341,7 +362,10 @@ handles without a gap. The drain comes from the filter chains, not the Listener 
   with the flag on and off. Map the v2 names in the flag-on output back to v1 with the tool's
   name map, and the HCM stat prefix likewise; then both outputs must be identical to translating
   the original policy with the flag off. Without the mapping the comparison would fail on the
-  renames themselves.
+  renames themselves. This holds for inputs that use v1 names. An input that already uses a v2
+  name, which the tool leaves unchanged, finds nothing to patch with the flag off, so its
+  baseline is the original policy translated with the flag on, and only the flag-on output is
+  compared.
 - **E2E:** extend `test/e2e/upgrade` to flip the flag on a live gateway while a load generator
   runs. Assert zero failed requests, and that an EnvoyPatchPolicy using `selector` is still
   applied after the flip. This guards the gap-free Listener rename against Envoy regressions.
