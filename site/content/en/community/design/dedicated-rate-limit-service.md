@@ -681,8 +681,8 @@ that mount them. Envoy Gateway writes only the Secrets it owns for a dedicated R
 labels in [Service identity](#service-identity), and never modifies Secrets it did not create.
 Installations that manage RBAC themselves grant the same permissions before enabling dedicated RLS.
 
-If `enableDedicatedRateLimit` is true but the permission is missing, Envoy Gateway logs a warning at
-startup, and each dedicated RLS reports `RateLimitReady=False` with reason `ProvisioningFailed` and a
+If `enableDedicatedRateLimit` is true but the Secret permission is missing, Envoy Gateway logs a
+warning at startup, and each dedicated RLS reports `RateLimitReady=False` with reason `ProvisioningFailed` and a
 message naming the missing permission. Turning the knob off while dedicated RLS exist does not block
 their removal (see [Cleanup](#cleanup)).
 
@@ -962,8 +962,17 @@ is true, Envoy Gateway therefore also watches `ReferenceGrant` resources in the 
 as it already does for Secrets there. The Helm chart adds `get`, `list` and `watch` on
 `referencegrants` to the infra-manager Role in the controller namespace when
 `dedicatedRateLimit.rbac.enabled` is true, together with the Secret permission (see
-[Namespace](#namespace)). Without this, a valid grant
-would be invisible and the reference would report `InvalidCredentials`.
+[Namespace](#namespace)).
+
+**Unreadable grants are a provisioning failure, not a credential failure.** Without that permission, a
+valid grant would be invisible, and treating it as absent would blame the reference for a gap in the
+controller's RBAC. Envoy Gateway therefore checks whether it can list and watch `ReferenceGrant`
+resources in the controller namespace, with the same check that produces the startup warning, and
+repeats it until the permission is granted, then starts the watch. While it cannot read them, a
+reference that depends on such a grant reports `RateLimitReady=False` with reason `ProvisioningFailed`
+and a message naming the missing permission. The pod template is left unchanged: an existing mount
+stays, and a reference not yet mounted gains no mount. `InvalidCredentials` is reserved for a grant
+that Envoy Gateway could read and found absent or insufficient.
 
 How the RLS reads them depends on where the Secret is relative to the RLS (see [Namespace](#namespace)):
 
@@ -1081,7 +1090,7 @@ actual enforcement separately before restoring traffic after planned maintenance
 
 | Reason                   | Meaning                                                                                            |
 | ------------------------ | -------------------------------------------------------------------------------------------------- |
-| `InvalidCredentials`     | A required credential or its authorization cannot be resolved.                                     |
+| `InvalidCredentials`     | A required credential or its authorization cannot be resolved.²                                    |
 | `CertificateUnavailable` | The RLS CA is missing, invalid or expired, or a leaf certificate is invalid or expired.¹           |
 | `ProvisioningFailed`     | Creation or update of a required Kubernetes resource failed, including the RLS certificate Secret. |
 | `RolloutFailed`          | The Deployment reports that the desired rollout exceeded its progress deadline.                    |
@@ -1093,6 +1102,10 @@ actual enforcement separately before restoring traffic after planned maintenance
 controller lacks Secret write permission (see [Namespace](#namespace)), is reported as
 `ProvisioningFailed`, not `CertificateUnavailable`. A missing leaf counts as `CertificateUnavailable`
 only when the controller cannot issue it, because the RLS CA is unusable.
+
+² A `ReferenceGrant` that the controller lacks permission to read is reported as `ProvisioningFailed`,
+not `InvalidCredentials` (see [Redis credentials](#redis-credentials)). Otherwise the higher-priority
+`InvalidCredentials` would hide the missing RBAC.
 
 An unknown observation state uses `RateLimitReady=Unknown` with reason `PendingObservation`. Successful
 convergence uses reason `Ready`. A Gateway that no longer uses global rate limiting has this condition
@@ -1325,7 +1338,9 @@ Implementation must cover the following cases with meaningful automated tests:
   namespace mode, the grant is on each per-namespace Role. In both modes every dedicated RLS is
   rendered with the fully qualified configuration server address; in Gateway namespace mode it loads
   its rules from a pod in a namespace other than the controller's. With `watch.namespaces` that omits the controller namespace,
-  a `ReferenceGrant` there still enables the default-mode TLS exception.
+  a `ReferenceGrant` there still enables the default-mode TLS exception. Without permission to read
+  grants there, a reference relying on one reports `ProvisioningFailed`, not `InvalidCredentials`, and
+  gains no mount; once the permission is granted, the reference resolves without a controller restart.
 * **Counter reuse:** switching back to a previously used shared or dedicated keyspace preserves matching
   unexpired counters rather than promising a reset.
 * **Credentials:** initial missing references, rotation, deletion and ReferenceGrant revocation update
