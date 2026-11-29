@@ -790,6 +790,15 @@ func buildRetry(r *egv1a1.Retry) (*ir.Retry, error) {
 			bpr = true
 		}
 
+		if r.PerRetry.IdleTimeout != nil {
+			d, err := time.ParseDuration(string(*r.PerRetry.IdleTimeout))
+			if err != nil {
+				return nil, err
+			}
+			pr.IdleTimeout = ir.MetaV1DurationPtr(d)
+			bpr = true
+		}
+
 		if r.PerRetry.BackOff != nil {
 			if r.PerRetry.BackOff.MaxInterval != nil || r.PerRetry.BackOff.BaseInterval != nil {
 				bop := &ir.BackOffPolicy{}

@@ -5266,6 +5266,7 @@ _Appears in:_
 | Field | Type | Required | Default | Description |
 | ---   | ---  | ---      | ---     | ---         |
 | `timeout` | _[Duration](https://gateway-api.sigs.k8s.io/reference/api-spec/1.5/spec/#duration)_ |  false  |  | Timeout is the timeout per retry attempt. |
+| `idleTimeout` | _[Duration](https://gateway-api.sigs.k8s.io/reference/api-spec/1.5/spec/#duration)_ |  false  |  | IdleTimeout is the idle timeout per attempt, including the initial attempt.<br />An attempt is considered failed, and becomes eligible for a retry according to<br />the configured retryOn triggers, when no data is received from the upstream for this duration.<br />The timer is reset whenever response data is received, so, unlike Timeout, it does not bound<br />the total duration of an attempt and does not interrupt long-running responses that keep making progress.<br />Like Timeout, it only starts after the entire request has been received and a connection to the upstream<br />has been obtained.<br />For additional details, see https://www.envoyproxy.io/docs/envoy/latest/api-v3/config/route/v3/route_components.proto#config-route-v3-retrypolicy |
 | `backOff` | _[BackOffPolicy](#backoffpolicy)_ |  false  |  | Backoff is the backoff policy to be applied per retry attempt. gateway uses a fully jittered exponential<br />back-off algorithm for retries. For additional details,<br />see https://www.envoyproxy.io/docs/envoy/latest/configuration/http/http_filters/router_filter#config-http-filters-router-x-envoy-max-retries |
 
 

@@ -97,6 +97,17 @@ type PerRetryPolicy struct {
 	//
 	// +optional
 	Timeout *gwapiv1.Duration `json:"timeout,omitempty"`
+	// IdleTimeout is the idle timeout per attempt, including the initial attempt.
+	// An attempt is considered failed, and becomes eligible for a retry according to
+	// the configured retryOn triggers, when no data is received from the upstream for this duration.
+	// The timer is reset whenever response data is received, so, unlike Timeout, it does not bound
+	// the total duration of an attempt and does not interrupt long-running responses that keep making progress.
+	// Like Timeout, it only starts after the entire request has been received and a connection to the upstream
+	// has been obtained.
+	// For additional details, see https://www.envoyproxy.io/docs/envoy/latest/api-v3/config/route/v3/route_components.proto#config-route-v3-retrypolicy
+	//
+	// +optional
+	IdleTimeout *gwapiv1.Duration `json:"idleTimeout,omitempty"`
 	// Backoff is the backoff policy to be applied per retry attempt. gateway uses a fully jittered exponential
 	// back-off algorithm for retries. For additional details,
 	// see https://www.envoyproxy.io/docs/envoy/latest/configuration/http/http_filters/router_filter#config-http-filters-router-x-envoy-max-retries

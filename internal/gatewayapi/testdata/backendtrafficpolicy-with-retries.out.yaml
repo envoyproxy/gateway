@@ -12,6 +12,7 @@ backendTrafficPolicies:
         backOff:
           baseInterval: 100ms
           maxInterval: 10s
+        idleTimeout: 60s
         timeout: 250ms
       retryOn:
         httpStatusCodes:
@@ -632,6 +633,7 @@ xdsIR:
               backOff:
                 baseInterval: 100ms
                 maxInterval: 10s
+              idleTimeout: 1m0s
               timeout: 250ms
             retryOn:
               httpStatusCodes:
