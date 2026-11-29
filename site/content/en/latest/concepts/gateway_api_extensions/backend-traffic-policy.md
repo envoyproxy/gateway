@@ -244,6 +244,16 @@ In this example, the route-level policy merges with the gateway-level policy, re
 - When `mergeType` is unset, no merging occurs - only the most specific policy takes effect
 - The merged configuration combines both policies, enabling layered protection strategies
 
+## Upstream Protocol Selection
+
+Envoy Gateway chooses the HTTP protocol it uses towards a backend from the backend and the route, not from the `http2` field of `BackendTrafficPolicy`. A backend uses HTTP/2 when one of the following applies:
+
+- The Kubernetes Service port sets `appProtocol: kubernetes.io/h2c`, or a `Backend` resource lists `gateway.envoyproxy.io/h2c` in `appProtocols`. This applies to `HTTPRoute` backends.
+- The route is a `GRPCRoute`, whose backends are treated as gRPC. An `HTTPRoute` backend whose `appProtocol` is `grpc` is treated as gRPC as well.
+- `useClientProtocol` is set to `true`, which makes Envoy send requests to the backend with the same HTTP protocol the client used. This overrides the protocol indicated by the backend.
+
+The `http2` field only tunes the HTTP/2 settings, such as the initial window sizes, for connections that already use HTTP/2. It does not turn HTTP/2 on. This lets a Gateway-level policy set sensible defaults for application owners who later opt in to HTTP/2 through one of the options above.
+
 ## Related Resources
 
 - [Circuit Breakers](../../tasks/traffic/circuit-breaker.md)
