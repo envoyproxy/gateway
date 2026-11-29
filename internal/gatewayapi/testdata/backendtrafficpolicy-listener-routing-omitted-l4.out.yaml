@@ -319,7 +319,7 @@ infraIR:
       name: envoy-gateway/gateway-1
       namespace: envoy-gateway-system
 tcpRoutes:
-- apiVersion: gateway.networking.k8s.io/v1alpha2
+- apiVersion: gateway.networking.k8s.io/v1
   kind: TCPRoute
   metadata:
     name: tcproute-1
@@ -331,6 +331,8 @@ tcpRoutes:
     rules:
     - backendRefs:
       - name: service-1
+        port: 8163
+      - name: headless
         port: 8163
   status:
     parents:
@@ -345,6 +347,11 @@ tcpRoutes:
         reason: ResolvedRefs
         status: "True"
         type: ResolvedRefs
+      - lastTransitionTime: null
+        message: no ready endpoints for the related Service default/headless
+        reason: EndpointsNotFound
+        status: "False"
+        type: BackendsAvailable
       controllerName: gateway.envoyproxy.io/gatewayclass-controller
       parentRef:
         name: gateway-1
@@ -369,6 +376,8 @@ tlsRoutes:
     - backendRefs:
       - name: service-2
         port: 8163
+      - name: headless
+        port: 8163
       name: rule-2
   status:
     parents:
@@ -383,12 +392,17 @@ tlsRoutes:
         reason: ResolvedRefs
         status: "True"
         type: ResolvedRefs
+      - lastTransitionTime: null
+        message: no ready endpoints for the related Service default/headless
+        reason: EndpointsNotFound
+        status: "False"
+        type: BackendsAvailable
       controllerName: gateway.envoyproxy.io/gatewayclass-controller
       parentRef:
         name: gateway-1
         namespace: envoy-gateway
 udpRoutes:
-- apiVersion: gateway.networking.k8s.io/v1alpha2
+- apiVersion: gateway.networking.k8s.io/v1
   kind: UDPRoute
   metadata:
     name: udproute-1
@@ -400,6 +414,8 @@ udpRoutes:
     rules:
     - backendRefs:
       - name: service-1
+        port: 8162
+      - name: headless
         port: 8162
   status:
     parents:
@@ -414,6 +430,11 @@ udpRoutes:
         reason: ResolvedRefs
         status: "True"
         type: ResolvedRefs
+      - lastTransitionTime: null
+        message: no ready endpoints for the related Service default/headless
+        reason: EndpointsNotFound
+        status: "False"
+        type: BackendsAvailable
       controllerName: gateway.envoyproxy.io/gatewayclass-controller
       parentRef:
         name: gateway-1
