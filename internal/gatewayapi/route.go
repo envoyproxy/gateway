@@ -3644,18 +3644,10 @@ func getIREndpointsFromEndpointSlice(endpointSlice *discoveryv1.EndpointSlice, p
 			if *endpointPort.Name != portName || *endpointPort.Protocol != portProtocol {
 				continue
 			}
+			// Drain the endpoint if it is not ready or is terminating; unknown Ready (nil) means ready, see https://pkg.go.dev/k8s.io/api/discovery/v1#EndpointConditions
+			// Serving is not read: with publishNotReadyAddresses a not-ready pod is ready and must get traffic.
 			conditions := endpoint.Conditions
-
-			// Unknown Serving/Terminating (nil) should fall-back to Ready, see https://pkg.go.dev/k8s.io/api/discovery/v1#EndpointConditions
-			// So drain the endpoint if:
-			// 1. Both `Terminating` and `Serving` are != null, and either `Terminating=true` or `Serving=false`
-			// 2. Or `Ready=false`
-			var draining bool
-			if conditions.Serving != nil && conditions.Terminating != nil {
-				draining = *conditions.Terminating || !*conditions.Serving
-			} else {
-				draining = conditions.Ready != nil && !*conditions.Ready
-			}
+			draining := !ptr.Deref(conditions.Ready, true) || ptr.Deref(conditions.Terminating, false)
 
 			for _, address := range endpoint.Addresses {
 				ep := ir.NewDestEndpoint(nil, address, uint32(*endpointPort.Port), draining, endpoint.Zone)
