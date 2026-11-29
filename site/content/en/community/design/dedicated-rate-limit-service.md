@@ -699,6 +699,9 @@ permissions:
   Secrets, so removal needs only the infrastructure permissions the controller always has, and still
   works where an admin has removed the Secret permission. In Gateway namespace mode, all other RLS
   resources are owned by the Gateway, so deleting the Gateway also removes the Deployment and its Secrets.
+  In the default mode, no RLS resource has a Gateway owner reference: the RLS runs in the controller
+  namespace and the Gateway usually does not, and Kubernetes ignores owner references across
+  namespaces. As for proxy resources, removal there relies on Envoy Gateway observing the change.
 
 **Changes Envoy Gateway does not observe leave resources behind.** The first iteration has no sweep
 of stale resources. A configuration reload starts a new infrastructure runner without the previous
@@ -710,8 +713,9 @@ therefore stay behind when:
 * in the default mode, a Gateway is deleted while Envoy Gateway is stopped. In Gateway namespace mode,
   the owner reference removes them;
 * the deployment mode is switched and the RLS namespace changes. The reloaded control plane provisions
-  the new placement without deleting the old one. Existing Gateways keep the old resources' owner
-  references live, so garbage collection does not remove them.
+  the new placement without deleting the old one. Default-mode resources have no Gateway owner, and
+  after a switch from Gateway namespace mode the existing Gateways keep the old resources' owner
+  references live, so garbage collection removes neither.
 
 Leftover RLS keep consuming resources and holding Redis credentials. For each Gateway, verify that
 its proxies no longer use the old RLS and that the selected resources belong to this installation and
@@ -727,7 +731,6 @@ Use this procedure for feature disablement, deployment mode changes and individu
 After a mode change, only the placement outside the Gateway's current RLS namespace is stale.
 Gateways in the controller namespace keep the same placement in either mode; do not delete their RLS.
 Always specify the old RLS namespace and both Gateway labels; do not use `-A`.
-
 
 Because label-selected deletion relies on each Gateway's namespace and name being unique to one
 controller, multiple Envoy Gateway installations managing Gateways in the same namespace are not
@@ -1310,9 +1313,10 @@ Implementation must cover the following cases with meaningful automated tests:
   to complete its rollout.
 * **Namespace placement:** in the default mode every dedicated RLS resource is created in the controller
   namespace; in Gateway namespace mode every dedicated RLS resource, including its certificate Secret,
-  is created in the Gateway's namespace, and nothing for it in the controller namespace. Every resource
-  except the Secrets has an owner reference to the Gateway; the Secrets have only their Deployment as
-  owner. The Helm chart grants Secret write access, and `ReferenceGrant` reads in
+  is created in the Gateway's namespace, and nothing for it in the controller namespace. In Gateway
+  namespace mode every resource except the Secrets has an owner reference to the Gateway; in the default
+  mode, including for a Gateway outside the controller namespace, no resource has a Gateway owner
+  reference. In both modes the Secrets have only their Deployment as owner. The Helm chart grants Secret write access, and `ReferenceGrant` reads in
   the controller namespace, only with `dedicatedRateLimit.rbac.enabled`, in the controller namespace
   in the default mode and in Gateway namespaces in Gateway namespace mode, and the controller never
   modifies Secrets it did not create. With the knob enabled, turning `enableDedicatedRateLimit` on by
