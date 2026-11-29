@@ -1415,7 +1415,6 @@ spec:
     storage: false
     subresources:
       status: {}
-
 ---
 # Source: gateway-crds-helm/templates/experimental-gatewayapi-crds.yaml
 #
@@ -1933,7 +1932,6 @@ spec:
     storage: false
     subresources:
       status: {}
-
 ---
 # Source: gateway-crds-helm/templates/experimental-gatewayapi-crds.yaml
 #
@@ -5276,7 +5274,6 @@ spec:
     storage: false
     subresources:
       status: {}
-
 ---
 # Source: gateway-crds-helm/templates/experimental-gatewayapi-crds.yaml
 #
@@ -7554,7 +7551,6 @@ spec:
     storage: true
     subresources:
       status: {}
-
 ---
 # Source: gateway-crds-helm/templates/experimental-gatewayapi-crds.yaml
 #
@@ -16089,7 +16085,6 @@ spec:
     storage: false
     subresources:
       status: {}
-
 ---
 # Source: gateway-crds-helm/templates/experimental-gatewayapi-crds.yaml
 #
@@ -16869,7 +16864,6 @@ spec:
     storage: true
     subresources:
       status: {}
-
 ---
 # Source: gateway-crds-helm/templates/experimental-gatewayapi-crds.yaml
 #
@@ -17226,7 +17220,6 @@ spec:
     served: true
     storage: true
     subresources: {}
-
 ---
 # Source: gateway-crds-helm/templates/experimental-gatewayapi-crds.yaml
 #
@@ -18696,7 +18689,6 @@ spec:
     storage: false
     subresources:
       status: {}
-
 ---
 # Source: gateway-crds-helm/templates/experimental-gatewayapi-crds.yaml
 #
@@ -21081,7 +21073,6 @@ spec:
     storage: false
     subresources:
       status: {}
-
 ---
 # Source: gateway-crds-helm/templates/experimental-gatewayapi-crds.yaml
 #
@@ -22551,7 +22542,6 @@ spec:
     storage: false
     subresources:
       status: {}
-
 ---
 # Source: gateway-crds-helm/templates/experimental-gatewayapi-crds.yaml
 #
@@ -23225,7 +23215,6 @@ spec:
     storage: true
     subresources:
       status: {}
-
 ---
 # Source: gateway-crds-helm/templates/experimental-gatewayapi-crds.yaml
 #
@@ -23824,7 +23813,6 @@ spec:
     storage: true
     subresources:
       status: {}
-
 ---
 # Source: gateway-crds-helm/templates/experimental-gatewayapi-crds.yaml
 #
@@ -24072,7 +24060,6 @@ spec:
     storage: true
     subresources:
       status: {}
-
 ---
 # Source: gateway-crds-helm/templates/generated/gateway.envoyproxy.io_backends.yaml
 apiVersion: apiextensions.k8s.io/v1
@@ -24669,7 +24656,6 @@ spec:
     storage: true
     subresources:
       status: {}
-
 ---
 # Source: gateway-crds-helm/templates/generated/gateway.envoyproxy.io_backendtrafficpolicies.yaml
 apiVersion: apiextensions.k8s.io/v1
@@ -29209,7 +29195,6 @@ spec:
     storage: true
     subresources:
       status: {}
-
 ---
 # Source: gateway-crds-helm/templates/generated/gateway.envoyproxy.io_clienttrafficpolicies.yaml
 apiVersion: apiextensions.k8s.io/v1
@@ -31816,7 +31801,6 @@ spec:
     storage: true
     subresources:
       status: {}
-
 ---
 # Source: gateway-crds-helm/templates/generated/gateway.envoyproxy.io_envoyextensionpolicies.yaml
 apiVersion: apiextensions.k8s.io/v1
@@ -36263,7 +36247,6 @@ spec:
     storage: true
     subresources:
       status: {}
-
 ---
 # Source: gateway-crds-helm/templates/generated/gateway.envoyproxy.io_envoypatchpolicies.yaml
 apiVersion: apiextensions.k8s.io/v1
@@ -36775,7 +36758,6 @@ spec:
     storage: true
     subresources:
       status: {}
-
 ---
 # Source: gateway-crds-helm/templates/generated/gateway.envoyproxy.io_envoyproxies.yaml
 apiVersion: apiextensions.k8s.io/v1
@@ -56925,7 +56907,6 @@ spec:
     storage: true
     subresources:
       status: {}
-
 ---
 # Source: gateway-crds-helm/templates/generated/gateway.envoyproxy.io_httproutefilters.yaml
 apiVersion: apiextensions.k8s.io/v1
@@ -57625,7 +57606,6 @@ spec:
     served: true
     storage: true
     subresources: {}
-
 ---
 # Source: gateway-crds-helm/templates/generated/gateway.envoyproxy.io_securitypolicies.yaml
 apiVersion: apiextensions.k8s.io/v1
@@ -66757,7 +66737,6 @@ spec:
     storage: true
     subresources:
       status: {}
-
 ---
 # Source: gateway-crds-helm/templates/experimental-gatewayapi-crds.yaml
 # Copyright The Kubernetes Authors.
@@ -66777,7 +66756,6 @@ spec:
 #
 # Gateway API Experimental channel install
 #
-
 ---
 # Source: gateway-crds-helm/templates/experimental-gatewayapi-crds.yaml
 #
@@ -66814,8 +66792,6 @@ spec:
          !matches(object.metadata.annotations['gateway.networking.k8s.io/bundle-version'], '^v1\\.[0-4](\\.|$)'))))
       message: "Installing CRDs with version other than v0.0.0-dev or v1.5+ is prohibited by default. Uninstall ValidatingAdmissionPolicy safe-upgrades.gateway.networking.k8s.io to install other versions."
       reason: Invalid
-
-
 ---
 # Source: gateway-crds-helm/templates/experimental-gatewayapi-crds.yaml
 apiVersion: admissionregistration.k8s.io/v1
