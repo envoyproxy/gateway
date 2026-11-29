@@ -72,6 +72,7 @@ spec:
         baseInterval: 100ms
         maxInterval: 10s
       timeout: 250ms
+      idleTimeout: 100ms
     retryOn:
       httpStatusCodes:
         - 500
@@ -103,6 +104,7 @@ spec:
         baseInterval: 100ms
         maxInterval: 10s
       timeout: 250ms
+      idleTimeout: 100ms
     retryOn:
       httpStatusCodes:
         - 500
@@ -147,37 +149,6 @@ You will expect to see the stats.
 
 ```console
 envoy_cluster_upstream_rq_retry{envoy_cluster_name="httproute/default/backend/rule/0"} 5
-```
-
-## Retry a stalled upstream with a per-attempt idle timeout
-
-`perRetry.timeout` applies to every attempt, including the initial one, and bounds the total duration of the attempt.
-Setting it short enough to catch an upstream that is connected but silent also cuts healthy responses that are
-simply long-running, such as long-polling or server-streaming responses.
-
-`perRetry.idleTimeout` is idle-gap based instead: the timer is reset whenever response data is received from the
-upstream, so an attempt is only considered failed when the upstream stops sending data for the configured duration.
-A failed attempt is then retried according to the configured `retryOn` triggers, which allows the request to fail
-over to another endpoint. Like `perRetry.timeout`, it applies to every attempt including the initial one, and only starts
-after the entire request has been received and a connection to the upstream has been obtained.
-
-```yaml
-apiVersion: gateway.envoyproxy.io/v1alpha1
-kind: BackendTrafficPolicy
-metadata:
-  name: retry-idle-timeout
-spec:
-  targetRefs:
-    - group: gateway.networking.k8s.io
-      kind: HTTPRoute
-      name: backend
-  retry:
-    numRetries: 3
-    retryOn:
-      triggers:
-        - reset
-    perRetry:
-      idleTimeout: 60s
 ```
 
 [HTTPRoute Retries(GEP-1731)]: https://gateway-api.sigs.k8s.io/geps/gep-1731/
