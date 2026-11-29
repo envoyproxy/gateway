@@ -79,8 +79,26 @@ backendTrafficPolicies:
       name: gateway-1
       sectionName: tls-1
     routingType: Service
+# This Service has no endpoints, regardless of the listener's routing type.
+services:
+- apiVersion: v1
+  kind: Service
+  metadata:
+    namespace: default
+    name: headless
+  spec:
+    clusterIP: None
+    ports:
+    - name: tcp
+      port: 8163
+      targetPort: 8163
+      protocol: TCP
+    - name: udp
+      port: 8162
+      targetPort: 8162
+      protocol: UDP
 tcpRoutes:
-- apiVersion: gateway.networking.k8s.io/v1alpha2
+- apiVersion: gateway.networking.k8s.io/v1
   kind: TCPRoute
   metadata:
     namespace: default
@@ -93,8 +111,10 @@ tcpRoutes:
     - backendRefs:
       - name: service-1
         port: 8163
+      - name: headless
+        port: 8163
 udpRoutes:
-- apiVersion: gateway.networking.k8s.io/v1alpha2
+- apiVersion: gateway.networking.k8s.io/v1
   kind: UDPRoute
   metadata:
     namespace: default
@@ -106,6 +126,8 @@ udpRoutes:
     rules:
     - backendRefs:
       - name: service-1
+        port: 8162
+      - name: headless
         port: 8162
 # Both rules pool into one destination per listener.
 tlsRoutes:
@@ -128,4 +150,6 @@ tlsRoutes:
     - name: rule-2
       backendRefs:
       - name: service-2
+        port: 8163
+      - name: headless
         port: 8163

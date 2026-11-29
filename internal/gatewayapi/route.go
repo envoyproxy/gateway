@@ -308,6 +308,8 @@ type l4RouteBackends struct {
 	hasDynamicResolver       bool
 }
 
+const routingDestinationNameSeparator = "/routing/"
+
 // routingDestinationName scopes name by routing type when parentRef's routingListener resolves
 // any of ruleNames to a different routing type than the parentRef itself, so the inline clusters
 // of listeners that diverge don't share a name with those of listeners that agree with the
@@ -327,7 +329,7 @@ func (t *Translator) routingDestinationName(name string, gatewayCtx *GatewayCont
 		if serviceRouting {
 			routingType = egv1a1.ServiceRoutingType
 		}
-		return fmt.Sprintf("%s/routing/%s", name, strings.ToLower(string(routingType)))
+		return name + routingDestinationNameSeparator + strings.ToLower(string(routingType))
 	}
 	return name
 }
@@ -2390,7 +2392,9 @@ func (t *Translator) checkIneffectiveBackendPriority(httpRoutes []*HTTPRouteCont
 			rules := make(map[int][]string)
 			for _, listener := range routeParent.listeners {
 				for destName, reasons := range byListener[irListenerName(listener)] {
-					ruleIdx, err := strconv.Atoi(strings.TrimPrefix(destName, rulePrefix))
+					// A listener-specific routing type can suffix the destination, not the rule index.
+					ruleName, _, _ := strings.Cut(destName, routingDestinationNameSeparator)
+					ruleIdx, err := strconv.Atoi(strings.TrimPrefix(ruleName, rulePrefix))
 					if err != nil {
 						continue
 					}
