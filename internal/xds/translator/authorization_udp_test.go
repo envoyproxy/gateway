@@ -45,6 +45,18 @@ func TestBuildUDPProxyMatcher(t *testing.T) {
 			wantOnNoMatch: true,
 		},
 		{
+			name: "shadow mode routes everything non-enforcing",
+			authorization: &ir.Authorization{
+				Mode:          new(egv1a1.AuthorizationModeShadow),
+				DefaultAction: egv1a1.AuthorizationActionDeny,
+				Rules: []*ir.AuthorizationRule{
+					cidrRule(egv1a1.AuthorizationActionAllow, "192.168.100.0/24", 24),
+				},
+			},
+			wantMatchers:  0,
+			wantOnNoMatch: true,
+		},
+		{
 			name: "allowlist emits one matcher per allow rule and drops the rest",
 			authorization: &ir.Authorization{
 				DefaultAction: egv1a1.AuthorizationActionDeny,

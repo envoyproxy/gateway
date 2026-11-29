@@ -31,7 +31,9 @@ func buildUDPProxyMatcher(routeAction *cncfv3.TypedExtensionConfig, authorizatio
 		OnMatch: &matcherv3.Matcher_OnMatch_Action{Action: routeAction},
 	}
 
-	if authorization == nil {
+	// UDP proxy does not support shadow authorization because it has no RBAC filter.
+	// If shadow mode is configured, treat it as non-enforcing by routing all datagrams.
+	if authorization == nil || authorization.IsShadow() {
 		return &matcherv3.Matcher{OnNoMatch: onRoute}, nil
 	}
 
