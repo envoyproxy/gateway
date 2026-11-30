@@ -875,7 +875,7 @@ func (t *Translator) addRouteToRouteConfig(
 
 		var xdsRoute *routev3.Route
 		// 1:1 between IR HTTPRoute and xDS config.route.v3.Route
-		xdsRoute, err = buildXdsRoute(httpRoute, httpListener, t.backendIndex, geoIPHeaders, downstreamHTTP3Enabled)
+		xdsRoute, err = buildXdsRoute(httpRoute, httpListener, t.backendIndex, geoIPHeaders)
 		if err != nil {
 			// skip this route if failed to build xds route
 			errs = errors.Join(errs, err)
@@ -895,15 +895,8 @@ func (t *Translator) addRouteToRouteConfig(
 			}
 		}
 
-		// A route proxying over upstream HTTP/3 adds this header in its header mutation filter
-		// instead, after the alternate protocols cache filter has run, so the cache never
-		// records the gateway's own alt-svc as the backend's.
-		if downstreamHTTP3Enabled && !routeUsesUpstreamHTTP3(httpRoute, t.backendIndex) {
-			advertisedPort := httpListener.ExternalPort
-			if httpListener.HTTP3 != nil && httpListener.HTTP3.AdvertisedPort != nil {
-				advertisedPort = *httpListener.HTTP3.AdvertisedPort
-			}
-			http3AltSvcHeader := buildHTTP3AltSvcHeader(advertisedPort)
+		if downstreamHTTP3Enabled {
+			http3AltSvcHeader := buildHTTP3AltSvcHeader(http3AdvertisedPort(httpListener))
 			if xdsRoute.ResponseHeadersToAdd == nil {
 				xdsRoute.ResponseHeadersToAdd = make([]*corev3.HeaderValueOption, 0)
 			}

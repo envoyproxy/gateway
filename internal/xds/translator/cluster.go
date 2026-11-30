@@ -1392,7 +1392,7 @@ func buildTypedExtensionProtocolOptions(args *xdsClusterArgs, requiresAutoHTTPCo
 	autoHTTP3 := requiresHTTP3 && !alwaysHTTP3
 
 	requiresHTTPFilters := (len(args.settings) > 0 && args.settings[0].Filters != nil && args.settings[0].Filters.CredentialInjection != nil) ||
-		args.admissionControl != nil
+		args.admissionControl != nil || autoHTTP3
 
 	var clusterHashPolicy []*routev3.RouteAction_HashPolicy
 	if !args.isRoute && args.loadBalancer != nil {
@@ -1467,8 +1467,8 @@ func buildTypedExtensionProtocolOptions(args *xdsClusterArgs, requiresAutoHTTPCo
 	// In Auto mode Envoy decides per request whether to use QUIC, based on the alt-svc cache named below:
 	//  1. A backend with no cache entry is dialed over TLS on TCP, with ALPN picking h2 or http/1.1.
 	//  2. A backend that supports HTTP/3 says so with an alt-svc header on that h2 or http/1.1
-	//     response. The alternate_protocols_cache filter on the listener stores it in the cache,
-	//     which is in memory only.
+	//     response. The alternate_protocols_cache filter in this cluster's upstream filter chain
+	//     stores it in the cache, which is in memory only.
 	//  3. Once the cache says the backend advertises h3 on the dialed port, Envoy tries QUIC
 	//     first and opens a TCP connection too if QUIC has not connected within ~300ms.
 	// A backend that supports HTTP/3 but never sends alt-svc is never discovered and stays on
@@ -1573,6 +1573,16 @@ func buildClusterHTTPFilters(args *xdsClusterArgs) ([]*hcmv3.HttpFilter, []*tlsv
 
 	if args.admissionControl != nil {
 		filter, err := buildUpstreamAdmissionControlFilter(args.admissionControl)
+		if err != nil {
+			return nil, nil, err
+		}
+		filters = append(filters, filter)
+	}
+
+	// HTTP/3 mode Auto learns which backends speak HTTP/3 from their alt-svc headers. The cache
+	// filter sits right before the codec so it sees each response straight from the backend.
+	if args.http3Settings != nil && args.http3Settings.Mode != string(egv1a1.BackendHTTP3ModeAlways) {
+		filter, err := buildAlternateProtocolsCacheFilter()
 		if err != nil {
 			return nil, nil, err
 		}

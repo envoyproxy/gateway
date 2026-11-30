@@ -13142,8 +13142,6 @@ spec:
 
                   - envoy.filters.http.dynamic_forward_proxy
 
-                  - envoy.filters.http.alternate_protocols_cache
-
                   - envoy.filters.http.router
 
                   Note: "envoy.filters.http.router" cannot be reordered, it's always the last filter in the chain.
