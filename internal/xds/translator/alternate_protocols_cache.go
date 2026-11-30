@@ -32,6 +32,12 @@ func routeUsesUpstreamHTTP3(route *ir.HTTPRoute, backendIndex backendClusterInde
 	return false
 }
 
+// clusterUsesAutoHTTP3 reports whether the cluster uses HTTP/3 mode Auto, which learns from
+// the backend's alt-svc whether to use QUIC, as opposed to Always, which uses it unconditionally.
+func clusterUsesAutoHTTP3(args *xdsClusterArgs) bool {
+	return args.http3Settings != nil && args.http3Settings.Mode != string(egv1a1.BackendHTTP3ModeAlways)
+}
+
 // buildAlternateProtocolsCacheFilter builds the upstream filter that records the backend's
 // alt-svc into the cluster's cache, which is what lets HTTP/3 mode Auto discover backends that
 // speak HTTP/3. The filter's own alternate_protocols_cache_options field is deprecated and
