@@ -64,12 +64,12 @@ values, changing the resource target and VirtualHost name predicates is sufficie
 | EnvoyPatchPolicy `jsonPath` filtering on a VirtualHost name | If the RouteConfiguration was renamed (HTTP), it reports `ResourceNotFound` as above. If not (HTTPS), the resource is found but the filter matches nothing, so the patch fails and the policy reports `Invalid` with "no jsonPointers were found". Either way traffic keeps flowing without the patch | High |
 | Extension servers that look up resources by name | Depends on the extension | Medium |
 | User dashboards and alerts on the HCM stat prefix | Metric labels change where the container port differs from the listener port. The dashboards shipped with Envoy Gateway aren't affected | Low: observability only |
-| Live connections | Renaming a filter chain makes Envoy drain the old one | Low: graceful, see [Drain](#drain-on-the-flip) |
+| Live connections | Every renamed Listener is replaced, so Envoy drains all its existing connections, including TCP and TLS passthrough. Renamed filter chains drain too | Low: graceful, see [Drain](#drain-on-the-flip) |
 
 For policies that work under both schemes, the goal is no failed requests and no skipped patches.
-Envoy renames a Listener on the same address
-in one LDS update without a gap, so the flip costs one graceful drain of the renamed filter chains.
-That is documented rather than avoided.
+Envoy replaces a renamed Listener on the same address in one LDS update without a gap for new
+connections, so the flip costs one graceful drain of the existing connections on every renamed
+Listener. That is documented rather than avoided.
 
 ## Design
 
@@ -241,6 +241,7 @@ name splits unambiguously.
 | A v2 name, or a resource type v2 doesn't rename | no change |
 | QUIC Listener, or a resource that serves only ListenerSet listeners | keep `name`; use the separate production rollout below |
 | A v1 name inside `operation.value`, e.g. an HCM `rds.route_config_name` | no scheme-independent form; use the separate production rollout below |
+| `jsonPath` filter on another generated name: the default filter chain, a RouteConfiguration, or an HCM `rds.route_config_name`, e.g. `$..[?(@.name=='default/gw/http')]` | for the default filter chain, a `/default_filter_chain/...` path, which is the same under both schemes; otherwise use the separate production rollout below |
 
 The guide also lists patterns that need a closer look, since they depend on the scheme in ways
 other than a target name:
@@ -327,12 +328,16 @@ with v2 on by default and the flag as an opt-out, since the flag has been availa
 
 ### Drain on the flip
 
-Renaming a filter chain makes Envoy drain the old one: new connections use the new chain, existing
-ones are closed after the drain timeout. Long-lived streams (WebSocket, gRPC) reconnect once. This
-is the same cost as any listener-level config change and is noted in the release notes.
+LDS identifies Listeners by name, so renaming a Listener is a remove plus an add on the same
+address in one LDS update. Envoy handles that without a gap for new connections, which go to the
+new Listener, but it drains the old Listener: its existing connections are closed after the drain
+timeout. This applies to every Listener v2 renames, which is all of them, including TCP and TLS
+passthrough Listeners whose filter chain names don't change. Renamed filter chains on HTTP
+Listeners drain the same way.
 
-Renaming a Listener is a remove plus an add on the same address in one LDS update, which Envoy
-handles without a gap. The drain comes from the filter chains, not the Listener rename.
+Long-lived connections (WebSocket, gRPC streams, raw TCP) reconnect once. This is the same cost as
+any Listener replacement, such as the drains the v1 names already cause today
+([#6534](https://github.com/envoyproxy/gateway/issues/6534)), and is noted in the release notes.
 
 ## Testing
 
@@ -348,3 +353,5 @@ handles without a gap. The drain comes from the filter chains, not the Listener 
 - **E2E:** extend `test/e2e/upgrade` to flip the flag on a live gateway while a load generator
   runs. Assert zero failed requests, and that an EnvoyPatchPolicy using `selector` is still
   applied after the flip. This guards the gap-free Listener rename against Envoy regressions.
+  Also hold a long-lived connection on an HTTP and a TCP Listener across the flip, and assert it
+  is closed only after the drain timeout and that a reconnect succeeds.
