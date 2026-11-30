@@ -747,6 +747,7 @@ func buildListenerMetadata(listener *ListenerContext, gateway *GatewayContext) *
 			Kind:        resource.KindListenerSet,
 			Name:        listener.listenerSet.GetName(),
 			Namespace:   listener.listenerSet.GetNamespace(),
+			Annotations: ir.MapToSlice(filterEGPrefix(listener.listenerSet.GetAnnotations())),
 			SectionName: string(listener.Name),
 		}
 	}
