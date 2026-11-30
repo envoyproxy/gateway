@@ -13445,12 +13445,16 @@ spec:
                                                     description: |-
                                                       IdleTimeout is the idle timeout per attempt, including the initial attempt.
                                                       The timer is reset whenever response data is received.
+                                                      This field is only used for route-level retries and is ignored in the
+                                                      backendSettings of extension backends such as ExtAuth, ExtProc and telemetry.
                                                       For additional details, see https://www.envoyproxy.io/docs/envoy/latest/api-v3/config/route/v3/route_components.proto#config-route-v3-retrypolicy
                                                     pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                                     type: string
                                                   timeout:
-                                                    description: Timeout is the timeout
-                                                      per retry attempt.
+                                                    description: |-
+                                                      Timeout is the timeout per retry attempt.
+                                                      This field is only used for route-level retries and is ignored in the
+                                                      backendSettings of extension backends such as ExtAuth, ExtProc and telemetry.
                                                     pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                                     type: string
                                                 type: object
@@ -13658,10 +13662,6 @@ spec:
                                       rule: '!has(self.backendSettings) || !has(self.backendSettings.http1)'
                                     - message: http3 is only supported for route backends
                                       rule: '!has(self.backendSettings) || !has(self.backendSettings.http3)'
-                                    - message: Retry idleTimeout is not supported.
-                                      rule: '!has(self.backendSettings) || !has(self.backendSettings.retry)
-                                        || !has(self.backendSettings.retry.perRetry)
-                                        || !has(self.backendSettings.retry.perRetry.idleTimeout)'
                                   file:
                                     description: File defines the file accesslog sink.
                                     properties:
@@ -15272,12 +15272,16 @@ spec:
                                                     description: |-
                                                       IdleTimeout is the idle timeout per attempt, including the initial attempt.
                                                       The timer is reset whenever response data is received.
+                                                      This field is only used for route-level retries and is ignored in the
+                                                      backendSettings of extension backends such as ExtAuth, ExtProc and telemetry.
                                                       For additional details, see https://www.envoyproxy.io/docs/envoy/latest/api-v3/config/route/v3/route_components.proto#config-route-v3-retrypolicy
                                                     pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                                     type: string
                                                   timeout:
-                                                    description: Timeout is the timeout
-                                                      per retry attempt.
+                                                    description: |-
+                                                      Timeout is the timeout per retry attempt.
+                                                      This field is only used for route-level retries and is ignored in the
+                                                      backendSettings of extension backends such as ExtAuth, ExtProc and telemetry.
                                                     pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                                     type: string
                                                 type: object
@@ -15516,10 +15520,6 @@ spec:
                                       rule: '!has(self.backendSettings) || !has(self.backendSettings.http1)'
                                     - message: http3 is only supported for route backends
                                       rule: '!has(self.backendSettings) || !has(self.backendSettings.http3)'
-                                    - message: Retry idleTimeout is not supported.
-                                      rule: '!has(self.backendSettings) || !has(self.backendSettings.retry)
-                                        || !has(self.backendSettings.retry.perRetry)
-                                        || !has(self.backendSettings.retry.perRetry.idleTimeout)'
                                   type:
                                     description: Type defines the type of accesslog
                                       sink.
@@ -17481,12 +17481,16 @@ spec:
                                               description: |-
                                                 IdleTimeout is the idle timeout per attempt, including the initial attempt.
                                                 The timer is reset whenever response data is received.
+                                                This field is only used for route-level retries and is ignored in the
+                                                backendSettings of extension backends such as ExtAuth, ExtProc and telemetry.
                                                 For additional details, see https://www.envoyproxy.io/docs/envoy/latest/api-v3/config/route/v3/route_components.proto#config-route-v3-retrypolicy
                                               pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                               type: string
                                             timeout:
-                                              description: Timeout is the timeout
-                                                per retry attempt.
+                                              description: |-
+                                                Timeout is the timeout per retry attempt.
+                                                This field is only used for route-level retries and is ignored in the
+                                                backendSettings of extension backends such as ExtAuth, ExtProc and telemetry.
                                               pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                               type: string
                                           type: object
@@ -17723,10 +17727,6 @@ spec:
                                 rule: '!has(self.backendSettings) || !has(self.backendSettings.http1)'
                               - message: http3 is only supported for route backends
                                 rule: '!has(self.backendSettings) || !has(self.backendSettings.http3)'
-                              - message: Retry idleTimeout is not supported.
-                                rule: '!has(self.backendSettings) || !has(self.backendSettings.retry)
-                                  || !has(self.backendSettings.retry.perRetry) ||
-                                  !has(self.backendSettings.retry.perRetry.idleTimeout)'
                             type:
                               default: OpenTelemetry
                               description: |-
@@ -19405,12 +19405,16 @@ spec:
                                         description: |-
                                           IdleTimeout is the idle timeout per attempt, including the initial attempt.
                                           The timer is reset whenever response data is received.
+                                          This field is only used for route-level retries and is ignored in the
+                                          backendSettings of extension backends such as ExtAuth, ExtProc and telemetry.
                                           For additional details, see https://www.envoyproxy.io/docs/envoy/latest/api-v3/config/route/v3/route_components.proto#config-route-v3-retrypolicy
                                         pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                         type: string
                                       timeout:
-                                        description: Timeout is the timeout per retry
-                                          attempt.
+                                        description: |-
+                                          Timeout is the timeout per retry attempt.
+                                          This field is only used for route-level retries and is ignored in the
+                                          backendSettings of extension backends such as ExtAuth, ExtProc and telemetry.
                                         pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                         type: string
                                     type: object
@@ -19725,9 +19729,6 @@ spec:
                             || !has(self.backendSettings.http1)
                         - message: http3 is only supported for route backends
                           rule: '!has(self.backendSettings) || !has(self.backendSettings.http3)'
-                        - message: Retry idleTimeout is not supported.
-                          rule: '!has(self.backendSettings) || !has(self.backendSettings.retry)
-                            || !has(self.backendSettings.retry.perRetry) || !has(self.backendSettings.retry.perRetry.idleTimeout)'
                       samplingFraction:
                         description: |-
                           SamplingFraction represents the fraction of requests that should be

@@ -638,7 +638,6 @@ type BackendRef struct {
 // managing the connection to all these endpoints.
 //
 // +kubebuilder:validation:XValidation:rule="!has(self.backendSettings) || !has(self.backendSettings.http3)",message="http3 is only supported for route backends"
-// +kubebuilder:validation:XValidation:rule="!has(self.backendSettings) || !has(self.backendSettings.retry) || !has(self.backendSettings.retry.perRetry) || !has(self.backendSettings.retry.perRetry.idleTimeout)",message="Retry idleTimeout is not supported."
 type BackendCluster struct {
 	// BackendRef references a Kubernetes object that represents the
 	// backend server to which the authorization request will be sent.
