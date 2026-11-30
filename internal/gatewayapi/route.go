@@ -3049,6 +3049,12 @@ func (t *Translator) processDestination(name string, backendRefContext BackendRe
 		}
 	}
 
+	// TCP/TLS/UDP routes drop zero-weight backends, so skip them here before a missing endpoint
+	// fails the route's ResolvedRefs. HTTP and GRPC routes keep them to warm their clusters.
+	if weight == 0 && routeType != resource.KindHTTPRoute && routeType != resource.KindGRPCRoute {
+		return emptyDS, nil, nil
+	}
+
 	var envoyProxy *egv1a1.EnvoyProxy
 	if gatewayCtx != nil {
 		envoyProxy = gatewayCtx.envoyProxy
