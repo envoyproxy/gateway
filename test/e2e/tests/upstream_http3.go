@@ -149,7 +149,7 @@ var UpstreamHTTP3Test = suite.ConformanceTest{
 			BackendTrafficPolicyMustBeAccepted(t, suite.Client,
 				types.NamespacedName{Name: "h3-mixed-auto", Namespace: ns}, suite.ControllerName, mixedAncestor)
 			// Count the Auto cluster alone: connections to the Always cluster cannot
-			// demonstrate that this route's alternate protocols cache filter is enabled.
+			// demonstrate that the Auto cluster's alternate protocols cache filter records alt-svc.
 			testMode(t, mixedAddr, mixedNN.Name, "/", fmt.Sprintf("backend/%s/h3-mixed-auto/0/http", ns))
 		})
 	},

@@ -1,0 +1,1 @@
+Moved the alternate protocols cache filter used by upstream HTTP/3 mode Auto from the listener's filter chain into the cluster's upstream filter chain, and replaced the extra header mutation filter that stripped the backend's alt-svc with route-level header removal. Listing envoy.filters.http.alternate_protocols_cache in EnvoyProxy filterOrder no longer has any effect.
