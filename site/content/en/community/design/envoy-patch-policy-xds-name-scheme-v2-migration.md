@@ -330,10 +330,18 @@ with v2 on by default and the flag as an opt-out, since the flag has been availa
 
 LDS identifies Listeners by name, so renaming a Listener is a remove plus an add on the same
 address in one LDS update. Envoy handles that without a gap for new connections, which go to the
-new Listener, but it drains the old Listener: its existing connections are closed after the drain
-timeout. This applies to every Listener v2 renames, which is all of them, including TCP and TLS
-passthrough Listeners whose filter chain names don't change. Renamed filter chains on HTTP
-Listeners drain the same way.
+new Listener, but it drains the old Listener. This applies to every Listener v2 renames, which
+is all of them, including TCP and TLS passthrough Listeners whose filter chain names don't
+change. Renamed filter chains on HTTP Listeners drain the same way.
+
+The drain timeout (`shutdown.drainTimeout`, Envoy `--drain-time-s`) is an upper bound, not when
+connections close. When they close depends on the drain strategy (`shutdown.drainStrategy`):
+
+- `Immediate`, the default: HTTP connections are told to close as soon as draining starts, with
+  HTTP/1 `Connection: close` or HTTP/2 GOAWAY, and close once in-flight requests finish.
+- `Gradual`: HTTP connections are told to close progressively over the drain timeout.
+- Either way, connections that don't take part in HTTP draining, such as TCP proxy and TLS
+  passthrough, are closed when the drain timeout ends.
 
 Long-lived connections (WebSocket, gRPC streams, raw TCP) reconnect once. This is the same cost as
 any Listener replacement, such as the drains the v1 names already cause today
@@ -353,5 +361,7 @@ any Listener replacement, such as the drains the v1 names already cause today
 - **E2E:** extend `test/e2e/upgrade` to flip the flag on a live gateway while a load generator
   runs. Assert zero failed requests, and that an EnvoyPatchPolicy using `selector` is still
   applied after the flip. This guards the gap-free Listener rename against Envoy regressions.
-  Also hold a long-lived connection on an HTTP and a TCP Listener across the flip, and assert it
-  is closed only after the drain timeout and that a reconnect succeeds.
+  Also hold a long-lived connection on an HTTP and a TCP Listener across the flip, and assert
+  that each is closed no later than the drain timeout plus a margin, and that a reconnect
+  succeeds. The test doesn't assert a minimum lifetime, since with the default `Immediate`
+  strategy HTTP connections close as soon as draining starts.
