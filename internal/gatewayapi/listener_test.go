@@ -1584,11 +1584,28 @@ func TestProcessProxyObservabilityWarnsTheOwningLayer(t *testing.T) {
 		},
 	}
 	backendTLSWarning := []string{"backendTLS.clientCertificateRef: failed to locate TLS secret for client auth"}
+	tlsTracing := &egv1a1.ProxyTelemetry{
+		Tracing: &egv1a1.ProxyTracing{
+			Provider: egv1a1.TracingProvider{Type: egv1a1.TracingProviderTypeOpenTelemetry, BackendCluster: tlsBackendRefs},
+		},
+	}
+	// the GatewayClass EnvoyProxy is in its own namespace, so its namespace is valid only there.
+	classCertRef := &egv1a1.BackendTLSConfig{
+		ClientCertificateRef: &gwapiv1.SecretObjectReference{Name: "class-cert", Namespace: new(gwapiv1.Namespace("class-namespace"))},
+	}
+	gatewayCertName := func(mergeType egv1a1.MergeType) *egv1a1.EnvoyProxySpec {
+		return &egv1a1.EnvoyProxySpec{
+			MergeType:  new(mergeType),
+			BackendTLS: &egv1a1.BackendTLSConfig{ClientCertificateRef: &gwapiv1.SecretObjectReference{Name: "gateway-cert"}},
+		}
+	}
+	crossNamespaceWarning := []string{"backendTLS.clientCertificateRef: ClientCertificateRef Secret is not located in the same namespace as EnvoyProxy"}
 
 	tests := []struct {
 		name         string
 		defaults     *egv1a1.ProxyTelemetry
 		class        *egv1a1.ProxyTelemetry
+		classTLS     *egv1a1.BackendTLSConfig
 		gateway      *egv1a1.EnvoyProxySpec
 		wantGateway  []string
 		wantClass    []string
@@ -1767,6 +1784,36 @@ func TestProcessProxyObservabilityWarnsTheOwningLayer(t *testing.T) {
 			notInWarning: []string{"telemetry.metrics"},
 		},
 		{
+			// the merged reference takes the name from the Gateway and the namespace from the GatewayClass.
+			name:        "backendTLS clientCertificateRef merged with StrategicMerge",
+			class:       tlsTracing,
+			classTLS:    classCertRef,
+			gateway:     gatewayCertName(egv1a1.StrategicMerge),
+			wantGateway: crossNamespaceWarning,
+			wantClass:   crossNamespaceWarning,
+		},
+		{
+			name:        "backendTLS clientCertificateRef merged with JSONMerge",
+			class:       tlsTracing,
+			classTLS:    classCertRef,
+			gateway:     gatewayCertName(egv1a1.JSONMerge),
+			wantGateway: crossNamespaceWarning,
+			wantClass:   crossNamespaceWarning,
+		},
+		{
+			// the Gateway sets the whole reference, so the GatewayClass one does not apply.
+			name:     "backendTLS clientCertificateRef overridden by the Gateway",
+			class:    tlsTracing,
+			classTLS: classCertRef,
+			gateway: &egv1a1.EnvoyProxySpec{
+				MergeType: new(egv1a1.StrategicMerge),
+				BackendTLS: &egv1a1.BackendTLSConfig{
+					ClientCertificateRef: &gwapiv1.SecretObjectReference{Name: "gateway-cert", Namespace: new(gwapiv1.Namespace("class-namespace"))},
+				},
+			},
+			wantGateway: crossNamespaceWarning,
+		},
+		{
 			// the Gateway access log settings are all dropped, so the GatewayClass ones apply.
 			name: "access log settings dropped on the Gateway",
 			class: &egv1a1.ProxyTelemetry{
@@ -1824,7 +1871,10 @@ func TestProcessProxyObservabilityWarnsTheOwningLayer(t *testing.T) {
 			if tc.class != nil {
 				classProxy = &egv1a1.EnvoyProxy{
 					ObjectMeta: metav1.ObjectMeta{Name: "class-proxy", Namespace: "test-namespace"},
-					Spec:       egv1a1.EnvoyProxySpec{Telemetry: tc.class},
+					Spec:       egv1a1.EnvoyProxySpec{Telemetry: tc.class, BackendTLS: tc.classTLS},
+				}
+				if tc.classTLS != nil {
+					classProxy.Namespace = "class-namespace"
 				}
 				resources.EnvoyProxyForGatewayClass = classProxy
 			}
