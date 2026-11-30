@@ -443,9 +443,6 @@ func (*jwt) patchResources(tCtx *types.ResourceVersionTable, routes []*ir.HTTPRo
 					jwks.Destination, jwks.Traffic, tCtx); err != nil {
 					errs = errors.Join(errs, err)
 				}
-				if err := processClientCertificates(tCtx, jwks.Destination.Settings, nil); err != nil {
-					errs = errors.Join(errs, err)
-				}
 			} else {
 				// Create a cluster with the token endpoint url.
 				if err := addClusterFromURL(jwks.URI, jwks.Traffic, tCtx); err != nil {

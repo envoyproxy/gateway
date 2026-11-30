@@ -1771,8 +1771,8 @@ func buildXdsUpstreamTLSSocketWthCert(tlsConfig *ir.TLSUpstreamConfig, requiresA
 }
 
 // processClientCertificates adds the xDS secret for each client certificate in settings. idx
-// resolves name-only references; it is nil on the policy backend paths (ext auth, JWKS, OIDC,
-// extension backends), whose certificates always carry their own bytes.
+// resolves name-only references; it is nil for ext service clusters (ext proc, ext auth, JWKS,
+// OIDC, extension backends), whose certificates always carry their own bytes.
 func processClientCertificates(tCtx *types.ResourceVersionTable, settings []*ir.DestinationSetting, idx clientCertificateIndex) error {
 	var errs error
 	for _, st := range settings {
