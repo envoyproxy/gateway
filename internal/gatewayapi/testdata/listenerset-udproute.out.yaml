@@ -217,6 +217,11 @@ xdsIR:
       externalPort: 8162
       metadata:
         kind: Gateway
+        listenerSet:
+          kind: ListenerSet
+          name: udproute-xls
+          namespace: gateway-xls
+          sectionName: extra-udp
         name: composite-gateway
         namespace: gateway-xls
         sectionName: extra-udp

@@ -341,6 +341,11 @@ xdsIR:
       - '*'
       metadata:
         kind: Gateway
+        listenerSet:
+          kind: ListenerSet
+          name: cross-namespace-allowed
+          namespace: cross-allowed
+          sectionName: cross-http-allowed
         name: composite-gateway
         namespace: gateway-xls
         sectionName: cross-http-allowed
@@ -382,6 +387,11 @@ xdsIR:
       - '*'
       metadata:
         kind: Gateway
+        listenerSet:
+          kind: ListenerSet
+          name: cross-namespace-same
+          namespace: cross-allowed
+          sectionName: cross-http-same
         name: composite-gateway
         namespace: gateway-xls
         sectionName: cross-http-same

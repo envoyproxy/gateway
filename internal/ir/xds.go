@@ -4615,6 +4615,10 @@ type ResourceMetadata struct {
 	Annotations []MapEntry `json:"annotations,omitempty" yaml:"annotations,omitempty"`
 	// SectionName is the name of a section of a resource
 	SectionName string `json:"sectionName,omitempty" yaml:"sectionName,omitempty"`
+	// ListenerSet identifies the ListenerSet a listener comes from, when it comes from one.
+	// Kind, Name and Namespace keep identifying the parent Gateway, so a Gateway listener and a
+	// ListenerSet listener with the same section name can be told apart.
+	ListenerSet *ResourceMetadata `json:"listenerSet,omitempty" yaml:"listenerSet,omitempty"`
 
 	// Policies is the information of the xPolicy resource associated with this resource
 	// If merged with parent policy, users need to check the status to find more details.

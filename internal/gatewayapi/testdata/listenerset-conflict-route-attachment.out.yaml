@@ -380,6 +380,11 @@ xdsIR:
       - listenerset-winner.example.com
       metadata:
         kind: Gateway
+        listenerSet:
+          kind: ListenerSet
+          name: listenerset-winner
+          namespace: envoy-gateway
+          sectionName: listenerset-winner
         name: gateway-with-conflicting-listenersets
         namespace: envoy-gateway
         sectionName: listenerset-winner

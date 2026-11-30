@@ -30,6 +30,11 @@ func buildXdsMetadata(metadata *ir.ResourceMetadata) *corev3.Metadata {
 
 	resourcesList := &structpb.ListValue{}
 	resourcesList.Values = append(resourcesList.Values, buildResourceMetadata(metadata))
+	// A listener from a ListenerSet gets a second entry for the ListenerSet; the first one stays the
+	// parent Gateway, so consumers that only look for the Gateway are unaffected.
+	if metadata.ListenerSet != nil {
+		resourcesList.Values = append(resourcesList.Values, buildResourceMetadata(metadata.ListenerSet))
+	}
 
 	md := &corev3.Metadata{
 		FilterMetadata: map[string]*structpb.Struct{

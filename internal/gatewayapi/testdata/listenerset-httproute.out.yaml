@@ -386,6 +386,11 @@ xdsIR:
       - '*'
       metadata:
         kind: Gateway
+        listenerSet:
+          kind: ListenerSet
+          name: same-namespace-valid
+          namespace: gateway-xls
+          sectionName: extra-http-one
         name: composite-gateway
         namespace: gateway-xls
         sectionName: extra-http-one
@@ -457,6 +462,11 @@ xdsIR:
       - '*'
       metadata:
         kind: Gateway
+        listenerSet:
+          kind: ListenerSet
+          name: same-namespace-valid
+          namespace: gateway-xls
+          sectionName: extra-http-two
         name: composite-gateway
         namespace: gateway-xls
         sectionName: extra-http-two
