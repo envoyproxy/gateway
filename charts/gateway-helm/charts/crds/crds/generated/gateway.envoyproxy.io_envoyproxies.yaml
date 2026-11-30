@@ -19822,6 +19822,46 @@ spec:
                 x-kubernetes-list-map-keys:
                 - name
                 x-kubernetes-list-type: map
+              xds:
+                description: XDS configures optional aspects of the xDS that Envoy
+                  Gateway generates for this Envoy Proxy.
+                properties:
+                  metadata:
+                    description: Metadata configures the metadata that Envoy Gateway
+                      attaches to resources in the generated xDS.
+                    properties:
+                      endpoint:
+                        description: |-
+                          Endpoint configures Envoy Gateway to attach the identity of the backend as metadata on every
+                          endpoint in the generated xDS, under the `envoy-gateway.backend` filter metadata namespace.
+                          This makes it available to Envoy's `%METADATA(UPSTREAM_HOST:...)%` operator, for example in
+                          access logs: `%METADATA(UPSTREAM_HOST:envoy-gateway:backend:name)%`.
+
+                          The metadata is added to every endpoint, which increases xDS size. Individual fields can be
+                          disabled to reduce it.
+
+                          Disabled when unset; specifying this field at all (even empty) enables it, with every field
+                          included.
+                        properties:
+                          kind:
+                            default: true
+                            description: Kind includes the kind of the backend (for example Service or Backend) as `kind`.
+                            type: boolean
+                          name:
+                            default: true
+                            description: Name includes the name of the backend as `name`.
+                            type: boolean
+                          namespace:
+                            default: true
+                            description: Namespace includes the namespace of the backend as `namespace`.
+                            type: boolean
+                          sectionName:
+                            default: true
+                            description: SectionName includes the section name of the backend, for example the Service port, as `sectionName`.
+                            type: boolean
+                        type: object
+                    type: object
+                type: object
             type: object
             x-kubernetes-validations:
             - message: only one of luaValidation or lua may be set

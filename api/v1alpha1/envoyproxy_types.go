@@ -118,6 +118,11 @@ type EnvoyProxySpec struct {
 	// +optional
 	Shutdown *ShutdownConfig `json:"shutdown,omitempty"`
 
+	// XDS configures optional aspects of the xDS that Envoy Gateway generates for this Envoy Proxy.
+	//
+	// +optional
+	XDS *XDSConfig `json:"xds,omitempty"`
+
 	// FilterOrder defines the order of filters in the Envoy proxy's HTTP filter chain.
 	// The FilterPosition in the list will be applied in the order they are defined.
 	// If unspecified, the default filter order is applied.
@@ -280,6 +285,59 @@ type MergeBackendsConfig struct {
 	//
 	// +optional
 	Selector *metav1.LabelSelector `json:"selector,omitempty"`
+}
+
+// XDSConfig configures optional aspects of the generated xDS.
+type XDSConfig struct {
+	// Metadata configures the metadata that Envoy Gateway attaches to resources in the generated xDS.
+	//
+	// +optional
+	Metadata *XDSMetadataConfig `json:"metadata,omitempty"`
+}
+
+// XDSMetadataConfig configures the metadata attached to resources in the generated xDS.
+type XDSMetadataConfig struct {
+	// Endpoint configures Envoy Gateway to attach the identity of the backend as metadata on every
+	// endpoint in the generated xDS, under the `envoy-gateway.backend` filter metadata namespace.
+	// This makes it available to Envoy's `%METADATA(UPSTREAM_HOST:...)%` operator, for example in
+	// access logs: `%METADATA(UPSTREAM_HOST:envoy-gateway:backend:name)%`.
+	//
+	// The metadata is added to every endpoint, which increases xDS size. Individual fields can be
+	// disabled to reduce it.
+	//
+	// Disabled when unset; specifying this field at all (even empty) enables it, with every field
+	// included.
+	//
+	// +optional
+	Endpoint *EndpointMetadataConfig `json:"endpoint,omitempty"`
+}
+
+// EndpointMetadataConfig selects which backend identity fields are emitted as endpoint metadata.
+// Every field is included unless explicitly set to false.
+type EndpointMetadataConfig struct {
+	// Kind includes the kind of the backend (for example Service or Backend) as `kind`.
+	//
+	// +kubebuilder:default=true
+	// +optional
+	Kind *bool `json:"kind,omitempty"`
+
+	// Name includes the name of the backend as `name`.
+	//
+	// +kubebuilder:default=true
+	// +optional
+	Name *bool `json:"name,omitempty"`
+
+	// Namespace includes the namespace of the backend as `namespace`.
+	//
+	// +kubebuilder:default=true
+	// +optional
+	Namespace *bool `json:"namespace,omitempty"`
+
+	// SectionName includes the section name of the backend, for example the Service port, as `sectionName`.
+	//
+	// +kubebuilder:default=true
+	// +optional
+	SectionName *bool `json:"sectionName,omitempty"`
 }
 
 // EnvoyProxyGeoIP defines shared GeoIP provider settings for EnvoyProxy.
