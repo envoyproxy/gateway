@@ -49,6 +49,41 @@ func TestSDSClusterNameFromURLUsesStrongHashWithoutReadablePrefix(t *testing.T) 
 	require.Len(t, strings.TrimPrefix(name, "sds_"), 32)
 }
 
+func TestSDSClusterNameFromURLReturnsLiteralNameForExternalClusterReference(t *testing.T) {
+	require.Equal(t, "external-sds-cluster", sdsClusterNameFromURL("sds://external-sds-cluster"))
+}
+
+func TestCreateSDSClusterSkipsExternalClusterReference(t *testing.T) {
+	tCtx := &types.ResourceVersionTable{}
+
+	err := createSDSCluster(tCtx, "sds://external-sds-cluster")
+
+	require.NoError(t, err)
+	require.Empty(t, tCtx.XdsResources[resourcev3.ClusterType])
+}
+
+func TestProcessSDSClustersSkipsClusterCreationForExternalClusterReference(t *testing.T) {
+	tCtx := &types.ResourceVersionTable{}
+	xdsIR := xdsWithHTTPSDSURLs("sds://external-sds-cluster")
+
+	err := processSDSClusters(tCtx, xdsIR)
+
+	require.NoError(t, err)
+	require.Empty(t, tCtx.XdsResources[resourcev3.ClusterType])
+}
+
+func TestProcessSDSClustersSkipsExternalClusterReferenceEvenWhenNamedClusterAlreadyExists(t *testing.T) {
+	tCtx := &types.ResourceVersionTable{}
+	tCtx.XdsResources = types.XdsResources{
+		resourcev3.ClusterType: {&cluster.Cluster{Name: "external-sds-cluster"}},
+	}
+
+	err := processSDSClusters(tCtx, xdsWithHTTPSDSURLs("sds://external-sds-cluster"))
+
+	require.NoError(t, err)
+	require.Len(t, tCtx.XdsResources[resourcev3.ClusterType], 1)
+}
+
 func TestProcessSDSClustersCreatesDistinctClustersForAmbiguousUnixPaths(t *testing.T) {
 	tCtx := &types.ResourceVersionTable{}
 	xdsIR := xdsWithHTTPSDSURLs("unix:///run/a/b/socket", "unix:///run/a_b/socket")
@@ -178,12 +213,16 @@ func xdsWithHTTPSDSURLs(urls ...string) *ir.Xds {
 func tlsConfigWithSDSURLs(urls ...string) *ir.TLSConfig {
 	certificates := make([]ir.TLSCertificate, 0, len(urls))
 	for _, url := range urls {
+		scheme, address := "unix", strings.TrimPrefix(url, "unix://")
+		if clusterName, ok := strings.CutPrefix(url, "sds://"); ok {
+			scheme, address = "sds", clusterName
+		}
 		certificates = append(certificates, ir.TLSCertificate{
 			Name: strings.Trim(url, "/"),
 			SDS: &ir.SDSConfig{
 				SecretName: "default",
-				Scheme:     "unix",
-				Address:    strings.TrimPrefix(url, "unix://"),
+				Scheme:     scheme,
+				Address:    address,
 			},
 		})
 	}

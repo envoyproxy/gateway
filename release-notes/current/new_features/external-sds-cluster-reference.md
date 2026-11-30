@@ -1,0 +1,1 @@
+Added support for referencing an existing Envoy cluster from an SDS Secret's `url` field via the `sds://<cluster-name>` scheme, allowing Envoy to fetch TLS certificates from an SDS server reachable over the network instead of only over a Unix domain socket in the same pod.

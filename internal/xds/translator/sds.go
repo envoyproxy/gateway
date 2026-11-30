@@ -28,7 +28,16 @@ import (
 
 const defaultConnectionTimeout = 10 * time.Second
 
+// externalSDSClusterScheme is the URL scheme used to reference an existing Envoy
+// cluster (defined via EnvoyProxy.spec.bootstrap or EnvoyPatchPolicy) that connects
+// to an SDS server running outside the Envoy Proxy pod.
+const externalSDSClusterScheme = "sds://"
+
 func sdsClusterNameFromURL(url string) string {
+	if clusterName, ok := strings.CutPrefix(url, externalSDSClusterScheme); ok {
+		return clusterName
+	}
+
 	address := strings.TrimPrefix(url, "unix://")
 	hash := sha256.Sum256([]byte(address))
 	const maxReadablePrefixLength = 48
@@ -105,6 +114,12 @@ func buildSDSCluster(sdsURL string) *cluster.Cluster {
 
 // createSDSCluster creates an SDS cluster for the given URL
 func createSDSCluster(tCtx *types.ResourceVersionTable, sdsURL string) error {
+	// sds://<cluster-name> references an existing, user-defined cluster, so Envoy
+	// Gateway does not manage it here: it does not build or own that cluster.
+	if strings.HasPrefix(sdsURL, externalSDSClusterScheme) {
+		return nil
+	}
+
 	c := buildSDSCluster(sdsURL)
 
 	if existing := findXdsCluster(tCtx, c.Name); existing != nil {

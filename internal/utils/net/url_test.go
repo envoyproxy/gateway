@@ -105,6 +105,29 @@ func TestParseURL(t *testing.T) {
 			wantErr:         true,
 			errContains:     "unsupported URL scheme",
 		},
+		{
+			name:            "valid external sds cluster reference",
+			url:             "sds://external-sds-cluster",
+			wantScheme:      "sds",
+			wantHostAndPort: "external-sds-cluster",
+			wantErr:         false,
+		},
+		{
+			name:            "sds url without cluster name",
+			url:             "sds://",
+			wantScheme:      "",
+			wantHostAndPort: "",
+			wantErr:         true,
+			errContains:     "must specify a cluster name",
+		},
+		{
+			name:            "sds url with path",
+			url:             "sds://external-sds-cluster/extra",
+			wantScheme:      "",
+			wantHostAndPort: "",
+			wantErr:         true,
+			errContains:     "must not contain a path",
+		},
 	}
 
 	for _, tt := range tests {

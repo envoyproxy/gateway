@@ -103,6 +103,10 @@ func TestTranslate(t *testing.T) {
 			SDSEnabled:     true,
 		},
 		{
+			name:       "sds-external",
+			SDSEnabled: true,
+		},
+		{
 			name: "envoyextensionpolicy-with-extproc-with-backendtlspolicy-shared-secret",
 		},
 		{
