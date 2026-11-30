@@ -1411,7 +1411,8 @@ func TestRouteDestination_NeedsClusterPerSetting(t *testing.T) {
 					{Weight: new(uint32(0))},
 				},
 			},
-			expected: true,
+			// Only the zero-weight setting gets its own cluster; the others keep sharing one.
+			expected: false,
 		},
 	}
 

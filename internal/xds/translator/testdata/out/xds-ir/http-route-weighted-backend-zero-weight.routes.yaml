@@ -14,7 +14,7 @@
         - upgradeType: websocket
         weightedClusters:
           clusters:
-          - name: first-route-dest/backend/0
+          - name: first-route-dest
             weight: 100
           - name: first-route-dest/backend/1
             weight: 0

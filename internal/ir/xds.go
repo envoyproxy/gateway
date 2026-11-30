@@ -2331,9 +2331,6 @@ func (r *RouteDestination) ClusterPerSettingReasons() []string {
 	if r.HasMixedAutoSNISettings() {
 		reasons = append(reasons, "only some backends use autoSNI from the endpoint hostname")
 	}
-	if r.HasZeroWeightSettings() {
-		reasons = append(reasons, "backendRefs have weight 0")
-	}
 	return reasons
 }
 
@@ -2353,7 +2350,9 @@ func (r *RouteDestination) HasPriorityFailover() bool {
 
 // HasZeroWeightSettings returns true if any setting has an explicit zero weight. A zero locality
 // weight is invalid in a shared cluster, so such a setting gets its own cluster and a zero-weight
-// weighted_clusters entry.
+// weighted_clusters entry, while the other settings keep sharing the destination's cluster: raising
+// the weight later then only moves the setting into a cluster that already exists, and priority
+// failover between the other settings keeps working.
 func (r *RouteDestination) HasZeroWeightSettings() bool {
 	for _, s := range r.Settings {
 		if s.Weight != nil && *s.Weight == 0 {
