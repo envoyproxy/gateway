@@ -95,8 +95,8 @@ does not support:
 - `jwt.failOpen`, which would accept requests with invalid tokens.
 - `recomputeRoute` on JWT providers.
 - A JWT header extractor on the `Authorization` header with a `valuePrefix` other than
-  `Bearer `. JWT authentication would read Basic credentials as an invalid token and
-  reject the request.
+  `Bearer` followed by one ASCII space. JWT authentication would read Basic credentials
+  as an invalid token and reject the request.
 - `basicAuth.forwardUsernameHeader`. Envoy's Basic authentication filter leaves that
   header untouched when it lets a request through without Basic credentials, so a client
   authenticated by JWT could set it to any username
