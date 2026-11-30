@@ -946,6 +946,7 @@ A CIDR can be an IPv4 address range such as "192.168.1.0/24" or an IPv6 address 
 
 _Appears in:_
 - [ConnectionPrincipal](#connectionprincipal)
+- [IPTag](#iptag)
 - [Principal](#principal)
 - [UDPPrincipal](#udpprincipal)
 - [XForwardedForSettings](#xforwardedforsettings)
@@ -1183,6 +1184,7 @@ _Appears in:_
 | `grpc` | _[GRPCSettings](#grpcsettings)_ |  false  |  | GRPC provides gRPC configuration on the listener. |
 | `healthCheck` | _[HealthCheckSettings](#healthchecksettings)_ |  false  |  | HealthCheck provides configuration for determining whether the HTTP/HTTPS listener is healthy. |
 | `scheme` | _[SchemeHeaderTransform](#schemeheadertransform)_ |  false  |  | Scheme configures how the :scheme pseudo-header is set for requests forwarded to backends.<br />- Preserve (default): Preserves the :scheme from the original client request.<br />  Use this when backends need to know the original client scheme for URL generation or redirects.<br />- MatchBackend: Sets the :scheme to match the backend transport protocol.<br />  If the backend uses TLS, the scheme is "https", otherwise "http".<br />  Use this when backends require the scheme to match the actual transport protocol,<br />  such as strictly HTTPS services that validate the :scheme header. |
+| `ipTagging` | _[IPTagging](#iptagging)_ |  false  |  | IPTagging tags incoming requests based on the client IP address. When the client IP<br />falls within a tag's CIDR ranges, the tag name is added to a request header,<br />which can then be used for things like routing or rate limiting. |
 
 
 #### ClientValidationContext
@@ -4057,6 +4059,38 @@ _Appears in:_
 | `IPv6` | IPv6 defines the IPv6 family.<br /> | 
 | `DualStack` | DualStack defines the dual-stack family.<br />When set to DualStack, Envoy proxy will listen on both IPv4 and IPv6 addresses<br />for incoming client traffic, enabling support for both IP protocol versions.<br /> | 
 | `PreferDualStack` | PreferDualStack defines the dual-stack family, degrading to the single family<br />the cluster provides instead of failing when the cluster is not dual-stack.<br /> | 
+
+
+#### IPTag
+
+
+
+IPTag associates a tag name with a list of CIDR ranges.
+
+_Appears in:_
+- [IPTagging](#iptagging)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `name` | _string_ |  true  |  | Name is the tag value written to the IP tag header when a request matches.<br />HTTP-forbidden ASCII control characters (0x00-0x1F and 0x7F) are not allowed. |
+| `cidrs` | _[CIDR](#cidr) array_ |  true  |  | CIDRs is the list of IPv4 or IPv6 CIDR ranges that will be tagged with Name.<br />You can use the `ClientIPDetection` or the `ProxyProtocol` field in the<br />`ClientTrafficPolicy` to configure how the client IP is detected. |
+
+
+#### IPTagging
+
+
+
+IPTagging tags requests based on the client IP address. When the client IP
+falls within a tag's CIDR ranges, the tag name is added to a request header,
+which can then be used for things like routing or rate limiting.
+
+_Appears in:_
+- [ClientTrafficPolicySpec](#clienttrafficpolicyspec)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `header` | _string_ |  false  |  | Header specifies the HTTP header name to which matched IP tags are written.<br />Any client-supplied header of this name is always sanitized (removed) before<br />writing matched tags.<br />If unset, tags are written to the "x-envoy-ip-tags" header.<br />Pseudo-headers (names starting with ":") and the "Host" header are not allowed. |
+| `tags` | _[IPTag](#iptag) array_ |  true  |  | Tags defines the list of tag names and their associated IPv4/IPv6 CIDR ranges.<br />If a request's client IP matches multiple tags, Envoy joins them into a single<br />comma-separated header value (for example, "vpn,office"), so an Exact header match<br />on a single tag name will not match. Because Envoy's regex matcher matches the full<br />header value, use a full-value RegularExpression match such as "(^\|.*,)office(,.*\|$)"<br />when matching individual tags. |
 
 
 #### ImagePullPolicy
