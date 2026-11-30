@@ -50,6 +50,8 @@ func mustUnmarshal(t *testing.T, val []byte, out any) {
 }
 
 func TestTranslate(t *testing.T) {
+	useLocalOIDCDiscovery(t)
+
 	testCasesConfig := []struct {
 		name                            string
 		EnvoyPatchPolicyEnabled         bool
@@ -1303,6 +1305,7 @@ func xdsWithoutEqual(a *ir.Xds) any {
 		Tracing                 *ir.Tracing
 		Metrics                 *ir.Metrics
 		HealthCheckLog          *ir.ProxyHealthCheckLog
+		DrainStrategy           egv1a1.DrainStrategy
 		HTTP                    []*ir.HTTPListener
 		TCP                     []*ir.TCPListener
 		UDP                     []*ir.UDPListener
@@ -1314,12 +1317,14 @@ func xdsWithoutEqual(a *ir.Xds) any {
 		BackendClusters         []*ir.BackendCluster
 		ExtensionBackends       []*ir.ExtensionBackend
 		CACertificates          []*ir.CACertificateEntry
+		ClientCertificates      []*ir.TLSCertificate
 	}{
 		ReadyListener:           a.ReadyListener,
 		AccessLog:               a.AccessLog,
 		Tracing:                 a.Tracing,
 		Metrics:                 a.Metrics,
 		HealthCheckLog:          a.HealthCheckLog,
+		DrainStrategy:           a.DrainStrategy,
 		HTTP:                    a.HTTP,
 		TCP:                     a.TCP,
 		UDP:                     a.UDP,
@@ -1331,6 +1336,7 @@ func xdsWithoutEqual(a *ir.Xds) any {
 		BackendClusters:         a.BackendClusters,
 		ExtensionBackends:       a.ExtensionBackends,
 		CACertificates:          a.CACertificates,
+		ClientCertificates:      a.ClientCertificates,
 	}
 
 	// Ensure we didn't drop an exported field.
