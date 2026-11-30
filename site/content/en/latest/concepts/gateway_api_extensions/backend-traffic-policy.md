@@ -250,7 +250,7 @@ Envoy Gateway chooses the HTTP protocol it uses towards a backend from the backe
 
 - The Kubernetes Service port sets `appProtocol: kubernetes.io/h2c`, or a `Backend` resource lists `gateway.envoyproxy.io/h2c` in `appProtocols`. This applies to `HTTPRoute` backends.
 - The route is a `GRPCRoute`, whose backends are treated as gRPC. An `HTTPRoute` backend whose `appProtocol` is `grpc` is treated as gRPC as well.
-- `useClientProtocol` is set to `true`, which makes Envoy send requests to the backend with the same HTTP protocol the client used. This overrides the protocol indicated by the backend.
+- `useClientProtocol` is set to `true`, which makes Envoy send requests to the backend with the same HTTP protocol the client used. This overrides the protocol indicated by the backend. It covers HTTP/1 and HTTP/2 clients: a client that connects over HTTP/3 is not forwarded over HTTP/3, and `useClientProtocol` cannot be used together with `http3`.
 
 The `http2` field only tunes the HTTP/2 settings, such as the initial window sizes, for connections that already use HTTP/2. It does not turn HTTP/2 on. This lets a Gateway-level policy set sensible defaults for application owners who later opt in to HTTP/2 through one of the options above.
 
