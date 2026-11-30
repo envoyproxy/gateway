@@ -308,6 +308,15 @@ environment before applying them to production.
   is built can affect the map, and more may turn up during implementation.
 - With `--from-cluster` it reads them all. With `-f` they must be in the input; a patch whose
   resource is missing gets an error rather than a guess.
+- The EnvoyGateway configuration is an input too. Its default EnvoyProxy spec
+  (`envoyProxy`) can turn on `mergeGateways` without any EnvoyProxy object, and the controller
+  applies it through `EnvoyProxyDefaultSpec`. `egctl x translate` passes no EnvoyGateway
+  configuration today, so the tool would group listeners wrongly in that case. With
+  `--from-cluster` it reads the `envoy-gateway-config` ConfigMap; with `-f` it takes the file
+  with `--envoy-gateway-config`. Either way it sets `EnvoyProxyDefaultSpec` from it, as the
+  controller does. `LoadResourcesFromYAMLBytes` already takes an EnvoyGateway but only reads its
+  extension managers, so this is new. Without the configuration the tool assumes no default
+  EnvoyProxy spec and says so in the report.
 - The tool doesn't touch extension servers or dashboards. For extension servers see
   [Extension servers](#3-extension-servers); the release notes cover dashboards.
 
