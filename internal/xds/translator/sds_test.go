@@ -49,39 +49,79 @@ func TestSDSClusterNameFromURLUsesStrongHashWithoutReadablePrefix(t *testing.T) 
 	require.Len(t, strings.TrimPrefix(name, "sds_"), 32)
 }
 
-func TestSDSClusterNameFromURLReturnsLiteralNameForExternalClusterReference(t *testing.T) {
-	require.Equal(t, "external-sds-cluster", sdsClusterNameFromURL("sds://external-sds-cluster"))
+func TestSDSClusterNameFromURLDistinguishesExternalServerAddresses(t *testing.T) {
+	first := sdsClusterNameFromURL("sds://external-sds.example.com:8234")
+	second := sdsClusterNameFromURL("sds://external-sds.example.com:8235")
+
+	require.NotEqual(t, first, second)
+	require.Contains(t, first, "external-sds.example.com:8234")
 }
 
-func TestCreateSDSClusterSkipsExternalClusterReference(t *testing.T) {
+func TestProcessSDSClustersBuildsClusterForExternalServerAddress(t *testing.T) {
 	tCtx := &types.ResourceVersionTable{}
-
-	err := createSDSCluster(tCtx, "sds://external-sds-cluster")
-
-	require.NoError(t, err)
-	require.Empty(t, tCtx.XdsResources[resourcev3.ClusterType])
-}
-
-func TestProcessSDSClustersSkipsClusterCreationForExternalClusterReference(t *testing.T) {
-	tCtx := &types.ResourceVersionTable{}
-	xdsIR := xdsWithHTTPSDSURLs("sds://external-sds-cluster")
+	xdsIR := xdsWithHTTPSDSURLs("sds://external-sds.example.com:8234")
 
 	err := processSDSClusters(tCtx, xdsIR)
 
 	require.NoError(t, err)
-	require.Empty(t, tCtx.XdsResources[resourcev3.ClusterType])
+	clusters := tCtx.XdsResources[resourcev3.ClusterType]
+	require.Len(t, clusters, 1)
+
+	c := clusters[0].(*cluster.Cluster)
+	require.Equal(t, cluster.Cluster_STRICT_DNS, c.GetClusterDiscoveryType().(*cluster.Cluster_Type).Type)
+	socketAddr := c.GetLoadAssignment().GetEndpoints()[0].GetLbEndpoints()[0].GetEndpoint().GetAddress().GetSocketAddress()
+	require.Equal(t, "external-sds.example.com", socketAddr.GetAddress())
+	require.EqualValues(t, 8234, socketAddr.GetPortValue())
 }
 
-func TestProcessSDSClustersSkipsExternalClusterReferenceEvenWhenNamedClusterAlreadyExists(t *testing.T) {
+func TestProcessSDSClustersBuildsStaticClusterForExternalServerIPAddress(t *testing.T) {
 	tCtx := &types.ResourceVersionTable{}
-	tCtx.XdsResources = types.XdsResources{
-		resourcev3.ClusterType: {&cluster.Cluster{Name: "external-sds-cluster"}},
-	}
+	xdsIR := xdsWithHTTPSDSURLs("sds://10.0.0.1:8234")
 
-	err := processSDSClusters(tCtx, xdsWithHTTPSDSURLs("sds://external-sds-cluster"))
+	err := processSDSClusters(tCtx, xdsIR)
 
 	require.NoError(t, err)
-	require.Len(t, tCtx.XdsResources[resourcev3.ClusterType], 1)
+	c := tCtx.XdsResources[resourcev3.ClusterType][0].(*cluster.Cluster)
+	require.Equal(t, cluster.Cluster_STATIC, c.GetClusterDiscoveryType().(*cluster.Cluster_Type).Type)
+}
+
+func TestProcessSDSClustersAddsUpstreamTLSSocketForExternalServer(t *testing.T) {
+	tCtx := &types.ResourceVersionTable{}
+	xdsIR := &ir.Xds{
+		HTTP: []*ir.HTTPListener{{
+			TLS: &ir.TLSConfig{
+				Certificates: []ir.TLSCertificate{
+					{
+						Name: "cert",
+						SDS: &ir.SDSConfig{
+							SecretName: "default",
+							Scheme:     "sds",
+							Address:    "external-sds.example.com:8234",
+							TLS: &ir.SDSTLSSettings{
+								CertificatePath:   "/certs/sds/tls.crt",
+								PrivateKeyPath:    "/certs/sds/tls.key",
+								CACertificatePath: "/certs/sds-ca/ca.crt",
+							},
+						},
+					},
+				},
+			},
+		}},
+	}
+
+	err := processSDSClusters(tCtx, xdsIR)
+
+	require.NoError(t, err)
+	c := tCtx.XdsResources[resourcev3.ClusterType][0].(*cluster.Cluster)
+	require.NotNil(t, c.GetTransportSocket())
+}
+
+func TestCreateSDSClusterRejectsInvalidExternalServerAddress(t *testing.T) {
+	tCtx := &types.ResourceVersionTable{}
+
+	err := createSDSCluster(tCtx, &ir.SDSConfig{SecretName: "default", Scheme: "sds", Address: "no-port-here"})
+
+	require.Error(t, err)
 }
 
 func TestProcessSDSClustersCreatesDistinctClustersForAmbiguousUnixPaths(t *testing.T) {
@@ -154,7 +194,7 @@ func TestProcessSDSClustersReturnsCollisionForPreexistingNonSDSCluster(t *testin
 func TestProcessSDSClustersAcceptsPreexistingCanonicalSDSCluster(t *testing.T) {
 	sdsURL := "unix:///var/run/sds/socket"
 	tCtx := &types.ResourceVersionTable{}
-	require.NoError(t, createSDSCluster(tCtx, sdsURL))
+	require.NoError(t, createSDSCluster(tCtx, &ir.SDSConfig{SecretName: "default", Scheme: "unix", Address: strings.TrimPrefix(sdsURL, "unix://")}))
 
 	err := processSDSClusters(tCtx, xdsWithHTTPSDSURLs(sdsURL))
 
@@ -165,7 +205,7 @@ func TestProcessSDSClustersAcceptsPreexistingCanonicalSDSCluster(t *testing.T) {
 func TestProcessSDSClustersReturnsCollisionWhenPreexistingClusterMissesHTTP2Options(t *testing.T) {
 	sdsURL := "unix:///var/run/sds/socket"
 	tCtx := &types.ResourceVersionTable{}
-	require.NoError(t, createSDSCluster(tCtx, sdsURL))
+	require.NoError(t, createSDSCluster(tCtx, &ir.SDSConfig{SecretName: "default", Scheme: "unix", Address: strings.TrimPrefix(sdsURL, "unix://")}))
 	existing := findXdsCluster(tCtx, sdsClusterNameFromURL(sdsURL))
 	require.NotNil(t, existing)
 	http2Options := existing.ProtoReflect().Descriptor().Fields().ByName("http2_protocol_options")
@@ -180,7 +220,7 @@ func TestProcessSDSClustersReturnsCollisionWhenPreexistingClusterMissesHTTP2Opti
 func TestProcessSDSClustersReturnsCollisionWhenPreexistingClusterHasWrongConnectTimeout(t *testing.T) {
 	sdsURL := "unix:///var/run/sds/socket"
 	tCtx := &types.ResourceVersionTable{}
-	require.NoError(t, createSDSCluster(tCtx, sdsURL))
+	require.NoError(t, createSDSCluster(tCtx, &ir.SDSConfig{SecretName: "default", Scheme: "unix", Address: strings.TrimPrefix(sdsURL, "unix://")}))
 	findXdsCluster(tCtx, sdsClusterNameFromURL(sdsURL)).ConnectTimeout = durationpb.New(5 * time.Second)
 
 	err := processSDSClusters(tCtx, xdsWithHTTPSDSURLs(sdsURL))
@@ -192,7 +232,7 @@ func TestProcessSDSClustersReturnsCollisionWhenPreexistingClusterHasWrongConnect
 func TestProcessSDSClustersReturnsCollisionWhenPreexistingClusterHasEmptyLoadAssignment(t *testing.T) {
 	sdsURL := "unix:///var/run/sds/socket"
 	tCtx := &types.ResourceVersionTable{}
-	require.NoError(t, createSDSCluster(tCtx, sdsURL))
+	require.NoError(t, createSDSCluster(tCtx, &ir.SDSConfig{SecretName: "default", Scheme: "unix", Address: strings.TrimPrefix(sdsURL, "unix://")}))
 	clusterName := sdsClusterNameFromURL(sdsURL)
 	findXdsCluster(tCtx, clusterName).LoadAssignment = &endpoint.ClusterLoadAssignment{ClusterName: clusterName}
 
@@ -214,8 +254,8 @@ func tlsConfigWithSDSURLs(urls ...string) *ir.TLSConfig {
 	certificates := make([]ir.TLSCertificate, 0, len(urls))
 	for _, url := range urls {
 		scheme, address := "unix", strings.TrimPrefix(url, "unix://")
-		if clusterName, ok := strings.CutPrefix(url, "sds://"); ok {
-			scheme, address = "sds", clusterName
+		if addr, ok := strings.CutPrefix(url, "sds://"); ok {
+			scheme, address = "sds", addr
 		}
 		certificates = append(certificates, ir.TLSCertificate{
 			Name: strings.Trim(url, "/"),

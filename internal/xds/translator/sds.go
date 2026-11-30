@@ -9,7 +9,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"net"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -19,26 +22,19 @@ import (
 	endpoint "github.com/envoyproxy/go-control-plane/envoy/config/endpoint/v3"
 	tlsv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
 	resourcev3 "github.com/envoyproxy/go-control-plane/pkg/resource/v3"
-	"google.golang.org/protobuf/proto"
+	"github.com/envoyproxy/go-control-plane/pkg/wellknown"
+	protobuf "google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
 
 	"github.com/envoyproxy/gateway/internal/ir"
+	"github.com/envoyproxy/gateway/internal/utils/proto"
 	"github.com/envoyproxy/gateway/internal/xds/types"
 )
 
 const defaultConnectionTimeout = 10 * time.Second
 
-// externalSDSClusterScheme is the URL scheme used to reference an existing Envoy
-// cluster (defined via EnvoyProxy.spec.bootstrap or EnvoyPatchPolicy) that connects
-// to an SDS server running outside the Envoy Proxy pod.
-const externalSDSClusterScheme = "sds://"
-
 func sdsClusterNameFromURL(url string) string {
-	if clusterName, ok := strings.CutPrefix(url, externalSDSClusterScheme); ok {
-		return clusterName
-	}
-
-	address := strings.TrimPrefix(url, "unix://")
+	address := strings.TrimPrefix(strings.TrimPrefix(url, "unix://"), "sds://")
 	hash := sha256.Sum256([]byte(address))
 	const maxReadablePrefixLength = 48
 
@@ -76,14 +72,48 @@ func sdsSecretConfig(secretName, clusterName string) *tlsv3.SdsSecretConfig {
 	}
 }
 
-func buildSDSCluster(sdsURL string) *cluster.Cluster {
-	clusterName := sdsClusterNameFromURL(sdsURL)
-	pipePath := strings.TrimPrefix(sdsURL, "unix://")
+// buildSDSCluster builds the Envoy cluster Envoy Gateway owns to reach the SDS server
+// described by sds: a Unix domain socket in the same pod, or an external server reachable
+// over the network, optionally secured with an upstream TLS transport socket.
+func buildSDSCluster(sds *ir.SDSConfig) (*cluster.Cluster, error) {
+	clusterName := sdsClusterNameFromURL(sds.GetURL())
 
-	return &cluster.Cluster{
+	discoveryType := cluster.Cluster_STATIC
+	var address *corev3.Address
+	if sds.Scheme == "unix" {
+		address = &corev3.Address{
+			Address: &corev3.Address_Pipe{
+				Pipe: &corev3.Pipe{Path: sds.Address},
+			},
+		}
+	} else {
+		host, portStr, err := net.SplitHostPort(sds.Address)
+		if err != nil {
+			return nil, fmt.Errorf("invalid external SDS server address %q: %w", sds.Address, err)
+		}
+		port, err := strconv.ParseUint(portStr, 10, 32)
+		if err != nil {
+			return nil, fmt.Errorf("invalid external SDS server port %q: %w", portStr, err)
+		}
+		if net.ParseIP(host) == nil {
+			discoveryType = cluster.Cluster_STRICT_DNS
+		}
+		address = &corev3.Address{
+			Address: &corev3.Address_SocketAddress{
+				SocketAddress: &corev3.SocketAddress{
+					Address: host,
+					PortSpecifier: &corev3.SocketAddress_PortValue{
+						PortValue: uint32(port),
+					},
+				},
+			},
+		}
+	}
+
+	c := &cluster.Cluster{
 		Name: clusterName,
 		ClusterDiscoveryType: &cluster.Cluster_Type{
-			Type: cluster.Cluster_STATIC,
+			Type: discoveryType,
 		},
 		LoadAssignment: &endpoint.ClusterLoadAssignment{
 			ClusterName: clusterName,
@@ -93,13 +123,7 @@ func buildSDSCluster(sdsURL string) *cluster.Cluster {
 						{
 							HostIdentifier: &endpoint.LbEndpoint_Endpoint{
 								Endpoint: &endpoint.Endpoint{
-									Address: &corev3.Address{
-										Address: &corev3.Address_Pipe{
-											Pipe: &corev3.Pipe{
-												Path: pipePath,
-											},
-										},
-									},
+									Address: address,
 								},
 							},
 						},
@@ -110,20 +134,81 @@ func buildSDSCluster(sdsURL string) *cluster.Cluster {
 		ConnectTimeout:       durationpb.New(defaultConnectionTimeout),
 		Http2ProtocolOptions: &corev3.Http2ProtocolOptions{},
 	}
-}
 
-// createSDSCluster creates an SDS cluster for the given URL
-func createSDSCluster(tCtx *types.ResourceVersionTable, sdsURL string) error {
-	// sds://<cluster-name> references an existing, user-defined cluster, so Envoy
-	// Gateway does not manage it here: it does not build or own that cluster.
-	if strings.HasPrefix(sdsURL, externalSDSClusterScheme) {
-		return nil
+	if sds.TLS != nil {
+		socket, err := buildSDSUpstreamTLSSocket(sds.TLS)
+		if err != nil {
+			return nil, err
+		}
+		c.TransportSocket = socket
 	}
 
-	c := buildSDSCluster(sdsURL)
+	return c, nil
+}
+
+// buildSDSUpstreamTLSSocket builds the transport socket Envoy uses to secure its own
+// connection to an external SDS server. The certificate material is always referenced by
+// filesystem path, never inlined: Envoy Gateway doesn't read it, and it can't be sourced from
+// SDS itself without making the SDS connection depend on the SDS connection.
+//
+// Each DataSource sets watched_directory so Envoy watches the mounted directory and reloads
+// the cert/key or CA bundle itself on rotation, without Envoy Gateway pushing a new xDS update.
+func buildSDSUpstreamTLSSocket(tlsSettings *ir.SDSTLSSettings) (*corev3.TransportSocket, error) {
+	tlsCtx := &tlsv3.UpstreamTlsContext{
+		CommonTlsContext: &tlsv3.CommonTlsContext{},
+	}
+
+	if tlsSettings.CACertificatePath != "" {
+		tlsCtx.CommonTlsContext.ValidationContextType = &tlsv3.CommonTlsContext_ValidationContext{
+			ValidationContext: &tlsv3.CertificateValidationContext{
+				TrustedCa: &corev3.DataSource{
+					Specifier: &corev3.DataSource_Filename{Filename: tlsSettings.CACertificatePath},
+				},
+				WatchedDirectory: &corev3.WatchedDirectory{
+					Path: filepath.Dir(tlsSettings.CACertificatePath),
+				},
+			},
+		}
+	}
+
+	if tlsSettings.CertificatePath != "" {
+		tlsCtx.CommonTlsContext.TlsCertificates = []*tlsv3.TlsCertificate{
+			{
+				CertificateChain: &corev3.DataSource{
+					Specifier: &corev3.DataSource_Filename{Filename: tlsSettings.CertificatePath},
+				},
+				PrivateKey: &corev3.DataSource{
+					Specifier: &corev3.DataSource_Filename{Filename: tlsSettings.PrivateKeyPath},
+				},
+				WatchedDirectory: &corev3.WatchedDirectory{
+					Path: filepath.Dir(tlsSettings.CertificatePath),
+				},
+			},
+		}
+	}
+
+	tlsCtxAny, err := proto.ToAnyWithValidation(tlsCtx)
+	if err != nil {
+		return nil, err
+	}
+
+	return &corev3.TransportSocket{
+		Name: wellknown.TransportSocketTLS,
+		ConfigType: &corev3.TransportSocket_TypedConfig{
+			TypedConfig: tlsCtxAny,
+		},
+	}, nil
+}
+
+// createSDSCluster creates an SDS cluster for the given SDS config.
+func createSDSCluster(tCtx *types.ResourceVersionTable, sds *ir.SDSConfig) error {
+	c, err := buildSDSCluster(sds)
+	if err != nil {
+		return err
+	}
 
 	if existing := findXdsCluster(tCtx, c.Name); existing != nil {
-		if !proto.Equal(existing, c) {
+		if !protobuf.Equal(existing, c) {
 			return fmt.Errorf("SDS cluster %q conflicts with an existing cluster", c.Name)
 		}
 		return nil
@@ -135,45 +220,47 @@ func createSDSCluster(tCtx *types.ResourceVersionTable, sdsURL string) error {
 	return nil
 }
 
-// processSDSClusters scans the IR for SDS URLs and creates clusters for them
+// processSDSClusters scans the IR for SDS references and creates clusters for them
 func processSDSClusters(tCtx *types.ResourceVersionTable, xdsIR *ir.Xds) error {
-	sdsURLs := make(map[string]struct{})
+	sdsConfigs := make(map[string]*ir.SDSConfig)
 
-	collectSDSURLs := func(dest []*ir.DestinationSetting) {
+	collectSDS := func(sds *ir.SDSConfig) {
+		if sds != nil && sds.GetURL() != "" {
+			sdsConfigs[sds.GetURL()] = sds
+		}
+	}
+
+	collectSDSFromDestinations := func(dest []*ir.DestinationSetting) {
 		for _, d := range dest {
 			if d.TLS == nil {
 				continue
 			}
-			if caCert := d.TLS.CACertificate; caCert != nil && caCert.SDS != nil && caCert.SDS.GetURL() != "" {
-				sdsURLs[caCert.SDS.GetURL()] = struct{}{}
+			if caCert := d.TLS.CACertificate; caCert != nil {
+				collectSDS(caCert.SDS)
 			}
 			for _, cert := range d.TLS.ClientCertificates {
-				if cert.SDS != nil && cert.SDS.GetURL() != "" {
-					sdsURLs[cert.SDS.GetURL()] = struct{}{}
-				}
+				collectSDS(cert.SDS)
 			}
 		}
 	}
 
 	for _, bc := range xdsIR.BackendClusters {
-		collectSDSURLs([]*ir.DestinationSetting{bc.Setting})
+		collectSDSFromDestinations([]*ir.DestinationSetting{bc.Setting})
 	}
 	for _, backend := range xdsIR.ExtensionBackends {
-		collectSDSURLs(backend.Settings)
+		collectSDSFromDestinations(backend.Settings)
 	}
 
 	for _, httpListener := range xdsIR.HTTP {
 		if httpListener.TLS != nil {
 			for _, cert := range httpListener.TLS.Certificates {
-				if cert.SDS != nil && cert.SDS.GetURL() != "" {
-					sdsURLs[cert.SDS.GetURL()] = struct{}{}
-				}
+				collectSDS(cert.SDS)
 			}
 		}
 
 		for _, route := range httpListener.Routes {
 			if route.Destination != nil {
-				collectSDSURLs(route.Destination.Settings)
+				collectSDSFromDestinations(route.Destination.Settings)
 			}
 		}
 	}
@@ -182,26 +269,24 @@ func processSDSClusters(tCtx *types.ResourceVersionTable, xdsIR *ir.Xds) error {
 		for _, route := range tcpListener.Routes {
 			if route.TLS != nil && route.TLS.Terminate != nil {
 				for _, cert := range route.TLS.Terminate.Certificates {
-					if cert.SDS != nil && cert.SDS.GetURL() != "" {
-						sdsURLs[cert.SDS.GetURL()] = struct{}{}
-					}
+					collectSDS(cert.SDS)
 				}
 			}
 
 			if route.Destination != nil {
-				collectSDSURLs(route.Destination.Settings)
+				collectSDSFromDestinations(route.Destination.Settings)
 			}
 		}
 	}
 
-	urls := make([]string, 0, len(sdsURLs))
-	for url := range sdsURLs {
+	urls := make([]string, 0, len(sdsConfigs))
+	for url := range sdsConfigs {
 		urls = append(urls, url)
 	}
 	slices.Sort(urls)
 
 	for _, url := range urls {
-		if err := createSDSCluster(tCtx, url); err != nil {
+		if err := createSDSCluster(tCtx, sdsConfigs[url]); err != nil {
 			return err
 		}
 	}

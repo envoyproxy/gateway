@@ -56,7 +56,7 @@
                   apiType: GRPC
                   grpcServices:
                   - envoyGrpc:
-                      clusterName: external-sds-cluster
+                      clusterName: sds_external-sds.example.com:8234_2809fb47702df86195537c339dc9e7bc
           tlsCertificateSdsSecretConfigs:
           - name: default
             sdsConfig:
@@ -64,7 +64,7 @@
                 apiType: GRPC
                 grpcServices:
                 - envoyGrpc:
-                    clusterName: external-sds-cluster
+                    clusterName: sds_external-sds.example.com:8234_2809fb47702df86195537c339dc9e7bc
         sni: example.com
   type: EDS
   typedExtensionProtocolOptions:
@@ -75,3 +75,33 @@
           initialConnectionWindowSize: 1048576
           initialStreamWindowSize: 65536
         httpProtocolOptions: {}
+- connectTimeout: 10s
+  http2ProtocolOptions: {}
+  loadAssignment:
+    clusterName: sds_external-sds.example.com:8234_2809fb47702df86195537c339dc9e7bc
+    endpoints:
+    - lbEndpoints:
+      - endpoint:
+          address:
+            socketAddress:
+              address: external-sds.example.com
+              portValue: 8234
+  name: sds_external-sds.example.com:8234_2809fb47702df86195537c339dc9e7bc
+  transportSocket:
+    name: envoy.transport_sockets.tls
+    typedConfig:
+      '@type': type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+      commonTlsContext:
+        tlsCertificates:
+        - certificateChain:
+            filename: /certs/sds/tls.crt
+          privateKey:
+            filename: /certs/sds/tls.key
+          watchedDirectory:
+            path: /certs/sds
+        validationContext:
+          trustedCa:
+            filename: /certs/sds-ca/ca.crt
+          watchedDirectory:
+            path: /certs/sds-ca
+  type: STRICT_DNS

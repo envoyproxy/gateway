@@ -366,7 +366,7 @@ Affected listeners report the Envoy Gateway condition `gateway.envoyproxy.io/TLS
 
 ### Connecting to an External SDS Server
 
-The `url` above points at a Unix domain socket served by a process running alongside Envoy in the same pod. To fetch secrets from an SDS server reachable over the network instead, set `url` to `sds://<cluster-name>`, where `<cluster-name>` is the name of an Envoy cluster that already exists in the proxy's bootstrap configuration:
+The `url` above points at a Unix domain socket served by a process running alongside Envoy in the same pod. To fetch secrets from an SDS server reachable over the network instead, set `url` to `sds://<host>:<port>`. Envoy Gateway builds and owns the Envoy cluster for this address itself, the same way it does for the Unix domain socket case:
 
 ```yaml
 apiVersion: v1
@@ -375,15 +375,32 @@ metadata:
   name: sds-cert
 type: gateway.envoyproxy.io/sds
 stringData:
-  url: sds://external-sds-cluster
+  url: sds://external-sds.example.com:8234
   secretName: default
 ```
 
-Envoy Gateway does not build or manage the `external-sds-cluster` cluster referenced by this scheme: it only wires the `clusterName` into the generated `SdsSecretConfig`. The cluster, including its address and any TLS transport socket needed to authenticate to the SDS server, must be defined separately using [`EnvoyProxy.spec.bootstrap`][EnvoyProxy.spec.bootstrap] or an `EnvoyPatchPolicy`.
+If the external SDS server requires TLS, add a `tlsSettings` field containing a JSON object with filesystem paths to the client certificate, private key, and CA certificate Envoy uses to authenticate the connection:
 
-A CA certificate and a client certificate can share the same external SDS cluster: create separate Secrets with the same `sds://` URL but different `secretName` values, one referenced from `caCertificateRefs` and the other from `clientCertificateRef`. `processSDSClusters` deduplicates by URL, so Envoy Gateway resolves both references against the single cluster.
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: sds-cert
+type: gateway.envoyproxy.io/sds
+stringData:
+  url: sds://external-sds.example.com:8234
+  secretName: default
+  tlsSettings: |
+    {
+      "certificatePath": "/certs/sds/tls.crt",
+      "privateKeyPath": "/certs/sds/tls.key",
+      "caCertificatePath": "/certs/sds-ca/ca.crt"
+    }
+```
 
-[EnvoyProxy.spec.bootstrap]: ../../../api/extension_types#envoyproxy
+These are paths to files mounted into the Envoy Proxy pod, not the certificate bytes themselves: the files must be mounted the same way the socket directory is mounted for a Unix domain socket SDS server. This material can't be sourced from SDS itself, since that would make establishing the SDS connection depend on the SDS connection. Envoy watches each mounted directory and reloads the certificate, key, or CA bundle itself on rotation, without Envoy Gateway pushing a new xDS update.
+
+A CA certificate and a client certificate can share the same external SDS server: create separate Secrets with the same `sds://` URL but different `secretName` values, one referenced from `caCertificateRefs` and the other from `clientCertificateRef`. `processSDSClusters` deduplicates by URL, so Envoy Gateway resolves both references against the single cluster.
 
 [TCPRoute]: https://gateway-api.sigs.k8s.io/reference/api-spec/main/spec/#tcproute
 [TLSRoute]: https://gateway-api.sigs.k8s.io/reference/api-spec/main/spec/#tlsroute

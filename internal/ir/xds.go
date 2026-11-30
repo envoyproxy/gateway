@@ -622,9 +622,25 @@ type SDSConfig struct {
 	Scheme string `json:"scheme" yaml:"scheme"`
 	// Address is the host and port of the SDS server
 	Address string `json:"address" yaml:"address"`
+	// TLS holds the TLS settings Envoy Gateway uses to establish its own connection to an
+	// external SDS server reachable over the network. Nil when the SDS server is reached over
+	// a Unix domain socket in the same pod, or does not require TLS.
+	TLS *SDSTLSSettings `json:"tls,omitempty" yaml:"tls,omitempty"`
+}
 
-	// TODO: support additional SDS configuration options
-	// such as TLS settings for the SDS server, or authentication credentials if needed.
+// SDSTLSSettings holds filesystem paths to the certificate material Envoy uses to connect to
+// an external SDS server. These are paths, not the certificate bytes themselves: the files must
+// be mounted into the Envoy Proxy pod (e.g. via EnvoyProxy's pod patch, the same way the socket
+// directory is mounted for a Unix domain socket SDS server). The material can't be sourced from
+// SDS itself, since that would make establishing the SDS connection depend on the SDS connection.
+// +k8s:deepcopy-gen=true
+type SDSTLSSettings struct {
+	// CertificatePath is the path to the client certificate Envoy presents to the SDS server.
+	CertificatePath string `json:"certificatePath,omitempty" yaml:"certificatePath,omitempty"`
+	// PrivateKeyPath is the path to the private key for CertificatePath.
+	PrivateKeyPath string `json:"privateKeyPath,omitempty" yaml:"privateKeyPath,omitempty"`
+	// CACertificatePath is the path to the CA certificate used to validate the SDS server's certificate.
+	CACertificatePath string `json:"caCertificatePath,omitempty" yaml:"caCertificatePath,omitempty"`
 }
 
 func (s *SDSConfig) GetURL() string {
@@ -638,7 +654,6 @@ func (s *SDSConfig) GetURL() string {
 func NewSDSConfig(s *corev1.Secret) (*SDSConfig, error) {
 	sdsSecretName, hasSecretName := s.Data["secretName"]
 	sdsURLBytes, hasURL := s.Data["url"]
-	// TODO: support more sds options if needed.
 	if !hasSecretName || len(sdsSecretName) == 0 {
 		return nil, fmt.Errorf("no secretName found in SDS reference secret %s/%s", s.Namespace, s.Name)
 	}
@@ -650,11 +665,24 @@ func NewSDSConfig(s *corev1.Secret) (*SDSConfig, error) {
 		return nil, fmt.Errorf("invalid URL in SDS reference secret %s/%s: %w", s.Namespace, s.Name, err)
 	}
 
-	return &SDSConfig{
+	cfg := &SDSConfig{
 		SecretName: string(sdsSecretName),
 		Scheme:     scheme,
 		Address:    hostAndPort,
-	}, nil
+	}
+
+	if tlsSettingsBytes, ok := s.Data["tlsSettings"]; ok && len(tlsSettingsBytes) > 0 {
+		var tls SDSTLSSettings
+		if err := json.Unmarshal(tlsSettingsBytes, &tls); err != nil {
+			return nil, fmt.Errorf("invalid tlsSettings in SDS reference secret %s/%s: %w", s.Namespace, s.Name, err)
+		}
+		if (tls.CertificatePath == "") != (tls.PrivateKeyPath == "") {
+			return nil, fmt.Errorf("tlsSettings in SDS reference secret %s/%s must set both certificatePath and privateKeyPath, or neither", s.Namespace, s.Name)
+		}
+		cfg.TLS = &tls
+	}
+
+	return cfg, nil
 }
 
 // TLSCrl holds a single CRL's details

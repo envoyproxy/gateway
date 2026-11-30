@@ -210,15 +210,23 @@ xdsIR:
               caCertificate:
                 name: policy-btls/default-ca
                 sds:
-                  address: external-sds-cluster
+                  address: external-sds.example.com:8234
                   scheme: sds
                   secretName: ROOTCA
+                  tls:
+                    caCertificatePath: /certs/sds-ca/ca.crt
+                    certificatePath: /certs/sds/tls.crt
+                    privateKeyPath: /certs/sds/tls.key
               clientCertificates:
               - name: ""
                 sds:
-                  address: external-sds-cluster
+                  address: external-sds.example.com:8234
                   scheme: sds
                   secretName: default
+                  tls:
+                    caCertificatePath: /certs/sds-ca/ca.crt
+                    certificatePath: /certs/sds/tls.crt
+                    privateKeyPath: /certs/sds/tls.key
               maxVersion: "1.3"
               minVersion: "1.2"
               sni: example.com

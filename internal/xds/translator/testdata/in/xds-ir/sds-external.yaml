@@ -39,12 +39,20 @@ http:
                   sds:
                     secretName: ROOTCA
                     scheme: sds
-                    address: external-sds-cluster
+                    address: external-sds.example.com:8234
+                    tls:
+                      certificatePath: /certs/sds/tls.crt
+                      privateKeyPath: /certs/sds/tls.key
+                      caCertificatePath: /certs/sds-ca/ca.crt
                 clientCertificates:
                   - sds:
                       secretName: default
                       scheme: sds
-                      address: external-sds-cluster
+                      address: external-sds.example.com:8234
+                      tls:
+                        certificatePath: /certs/sds/tls.crt
+                        privateKeyPath: /certs/sds/tls.key
+                        caCertificatePath: /certs/sds-ca/ca.crt
                 sni: example.com
               weight: 1
         hostname: "*"

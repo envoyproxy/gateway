@@ -36,13 +36,20 @@ func ParseURL(urlStr string) (scheme, hostAndPort string, err error) {
 
 		return u.Scheme, u.Host + u.Path, nil
 	case "sds":
-		// sds://<cluster-name> references an existing Envoy cluster (defined via
-		// EnvoyProxy.spec.bootstrap or EnvoyPatchPolicy) that Envoy Gateway does not manage.
-		if u.Host == "" {
-			return "", "", fmt.Errorf("sds URL must specify a cluster name, use sds://<cluster-name>")
+		// sds://<host>:<port> addresses an external SDS server reachable over the network.
+		// Envoy Gateway builds and owns the cluster that connects to it, the same way it does
+		// for an SDS server reached over a Unix domain socket.
+		if u.User != nil {
+			return "", "", fmt.Errorf("sds URL must not contain user info, use sds://<host>:<port>")
+		}
+		if u.Hostname() == "" {
+			return "", "", fmt.Errorf("sds URL must specify a host, use sds://<host>:<port>")
+		}
+		if u.Port() == "" {
+			return "", "", fmt.Errorf("sds URL must specify a port, use sds://<host>:<port>")
 		}
 		if u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
-			return "", "", fmt.Errorf("sds URL must not contain a path, query, or fragment, use sds://<cluster-name>")
+			return "", "", fmt.Errorf("sds URL must not contain a path, query, or fragment, use sds://<host>:<port>")
 		}
 		return u.Scheme, u.Host, nil
 	default:
