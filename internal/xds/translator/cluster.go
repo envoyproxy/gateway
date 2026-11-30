@@ -1388,8 +1388,8 @@ func buildTypedExtensionProtocolOptions(args *xdsClusterArgs, requiresAutoHTTPCo
 
 	// Always uses HTTP/3 unconditionally; Auto only reaches for it once the backend has
 	// advertised support through alt-svc, and falls back to TCP otherwise.
-	alwaysHTTP3 := requiresHTTP3 && args.http3Settings.Mode == string(egv1a1.BackendHTTP3ModeAlways)
-	autoHTTP3 := requiresHTTP3 && !alwaysHTTP3
+	autoHTTP3 := clusterUsesAutoHTTP3(args)
+	alwaysHTTP3 := requiresHTTP3 && !autoHTTP3
 
 	requiresHTTPFilters := (len(args.settings) > 0 && args.settings[0].Filters != nil && args.settings[0].Filters.CredentialInjection != nil) ||
 		args.admissionControl != nil || autoHTTP3
@@ -1581,7 +1581,7 @@ func buildClusterHTTPFilters(args *xdsClusterArgs) ([]*hcmv3.HttpFilter, []*tlsv
 
 	// HTTP/3 mode Auto learns which backends speak HTTP/3 from their alt-svc headers. The cache
 	// filter sits right before the codec so it sees each response straight from the backend.
-	if args.http3Settings != nil && args.http3Settings.Mode != string(egv1a1.BackendHTTP3ModeAlways) {
+	if clusterUsesAutoHTTP3(args) {
 		filter, err := buildAlternateProtocolsCacheFilter()
 		if err != nil {
 			return nil, nil, err
