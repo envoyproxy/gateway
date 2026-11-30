@@ -56,8 +56,8 @@ needs to be isolated.
 * Dedicated RLS with any infrastructure other than Envoy Gateway's built-in Kubernetes infrastructure
   in the first iteration.
 * Changing how rate limit rules or domains are generated.
-* Validating RLS workload overrides or guaranteeing they are safe. Overrides are gated behind a
-  default-off switch, and admins enforce their own requirements with tools such as Kyverno (see
+* Validating RLS workload overrides or guaranteeing they are safe. Like proxy workload settings, they
+  are applied as written, and admins enforce their own requirements with tools such as Kyverno (see
   [Trust boundary](#trust-boundary)).
 * Per-Gateway `timeout`, `failClosed` or other proxy-side settings while keeping the shared RLS. That
   needs a separate shared-mode design.
@@ -167,11 +167,13 @@ only when the `EnvoyProxyPatch` runtime flag is enabled, the same as for the pro
 >   impersonate any Gateway to any dedicated RLS, just as a proxy pod that mounts the control plane
 >   Secrets there can already impersonate the control plane.
 >
-> **Workload overrides are not validated.** Envoy Gateway does not make them safe; that is why they
-> sit behind a separate switch, `enableDedicatedRateLimitWorkloadOverrides`, that is off by default.
-> Admins who enable it accept these risks and choose their own controls, such as restricting who can
-> author the supplying `EnvoyProxy` through RBAC, or with admission policy tools such as Kyverno, OPA
-> Gatekeeper or Kubernetes `ValidatingAdmissionPolicy`, as they would for proxy workload settings.
+> **Workload overrides are not validated.** Envoy Gateway does not make them safe, as it does not for
+> proxy workload settings. Because they add no reach beyond what the same `EnvoyProxy` already has over
+> the proxy pods, they need no switch of their own: enabling dedicated RLS also delegates its workload
+> settings. Admins who enable it accept these risks and apply the controls they already use for proxy
+> workload settings in that `EnvoyProxy`, such as restricting who can author it through RBAC, or
+> admission policy tools such as Kyverno, OPA Gatekeeper or Kubernetes `ValidatingAdmissionPolicy`.
+> One policy on `EnvoyProxy` covers both the proxy and the RLS fields.
 >
 > With only `enableDedicatedRateLimit` enabled, Gateway owners still choose addresses that the RLS
 > connects to: the Redis URL and the OTLP endpoint in `telemetry.tracing.provider.url`. In Gateway
@@ -181,8 +183,8 @@ only when the `EnvoyProxyPatch` runtime flag is enabled, the same as for the pro
 
 ### Operator responsibility for tenant isolation
 
-Both dedicated RLS and its workload overrides are disabled by default. Enabling either switch is an
-administrator decision to delegate the corresponding capabilities and accept their risks. Envoy Gateway
+Dedicated RLS is disabled by default. Enabling it is an administrator decision to delegate dedicated
+RLS, including its workload settings, and accept the risks. Envoy Gateway
 does not validate workload overrides for safety, enforce tenant hardening, or verify operator security
 policies. This proposal adds no admission hook or tenant-hardening checks.
 
@@ -218,7 +220,6 @@ apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: EnvoyGateway
 extensionApis:
   enableDedicatedRateLimit: true   # defaults to false
-  enableDedicatedRateLimitWorkloadOverrides: false   # defaults to false
 ```
 
 The switch does not grant the controller the RBAC that dedicated RLS needs. That comes from a separate
@@ -250,19 +251,18 @@ therefore confirm the controller's permissions each time they turn the feature o
   `dedicatedRateLimit.rbac.enabled: false` to return the controller to its previous privileges.
   Removal does not depend on the permission (see [Cleanup](#cleanup)).
 
-The table shows what happens to a Gateway whose own `EnvoyProxy` sets `rateLimit`, for each
-combination of the two switches. For an otherwise valid Gateway and `EnvoyProxy` configuration, the
-switches alone do not change `Accepted=True`. The table describes steady-state behavior after
+The table shows what happens to a Gateway whose own `EnvoyProxy` sets `rateLimit`, for each value of
+the switch. For an otherwise valid Gateway and `EnvoyProxy` configuration, the switch alone does not
+change `Accepted=True`. The table describes steady-state behavior after
 reconciliation.
 
-| `enableDedicatedRateLimit` | `enableDedicatedRateLimitWorkloadOverrides` | Dedicated RLS | Workload fields¹ | Routes with global rate limits                                                       | Other routes | Gateway status                                              |
-| -------------------------- | ------------------------------------------- | ------------- | ---------------- | ------------------------------------------------------------------------------------ | ------------ | ----------------------------------------------------------- |
-| `false`                    | any (no effect)                             | Not deployed  | Ignored          | Same as without `rateLimit`: the shared RLS, or rejected if none is configured       | Unaffected   | `EnvoyProxy` warning; no dedicated `RateLimitReady`         |
-| `true`                     | `false`                                     | Deployed      | Ignored, warning | Rate limited by the dedicated RLS                                                    | Unaffected   | `RateLimitReady` reflects the RLS                           |
-| `true`                     | `true`                                      | Deployed      | Applied          | Rate limited by the dedicated RLS                                                    | Unaffected   | `RateLimitReady` reflects the RLS                           |
+| `enableDedicatedRateLimit` | Dedicated RLS | Workload fields¹ | Routes with global rate limits                                                 | Other routes | Gateway status                                      |
+| -------------------------- | ------------- | ---------------- | ------------------------------------------------------------------------------ | ------------ | --------------------------------------------------- |
+| `false`                    | Not deployed  | Ignored          | Same as without `rateLimit`: the shared RLS, or rejected if none is configured | Unaffected   | `EnvoyProxy` warning; no dedicated `RateLimitReady` |
+| `true`                     | Deployed      | Applied          | Rate limited by the dedicated RLS                                              | Unaffected   | `RateLimitReady` reflects the RLS                   |
 
-¹ `rateLimitDeployment`, `rateLimitHpa` and `rateLimitPDB`. When they are ignored, the RLS uses
-built-in workload defaults.
+¹ `rateLimitDeployment`, `rateLimitHpa` and `rateLimitPDB` on the Gateway's `EnvoyProxy`. Omitted
+settings use built-in workload defaults.
 
 Ignored settings produce warnings on `EnvoyProxy` status naming the switch to enable. A disabled
 switch does not reject the Gateway or remove its listeners. With dedicated RLS disabled, adding a
@@ -308,32 +308,23 @@ without `rateLimit` have no effect either way.
 > configuration and that the intended rate limits are enforced. Keep proxies whose configuration
 > cannot be verified out of service. Turn the setting off only after no Gateway uses a dedicated RLS.
 
-The two settings are control-plane-wide opt-ins. `enableDedicatedRateLimit` allows Gateway owners to
-configure a dedicated RLS using built-in workload defaults. It does not permit RLS workload customization.
-When `enableDedicatedRateLimitWorkloadOverrides` is false, `rateLimitDeployment`, `rateLimitHpa` and
-`rateLimitPDB` on a Gateway-level `EnvoyProxy` are ignored with a warning naming the setting, and the
-dedicated RLS runs with built-in workload defaults. Rate limiting keeps working. Fields on a
-GatewayClass or without `rateLimit` retain the scope behavior described below.
-
-Admins may additionally enable `enableDedicatedRateLimitWorkloadOverrides` to accept those workload
-fields. It only takes effect together with `enableDedicatedRateLimit: true`. While
-`enableDedicatedRateLimit` is false, `enableDedicatedRateLimitWorkloadOverrides` has no effect whatever
-its value, and Envoy Gateway logs a warning at startup when it is true. This lets admins disable
-dedicated RLS by changing only `enableDedicatedRateLimit`, as described above. The RBAC or admission
-controls described above remain optional operator-owned mitigations when customization is enabled.
-Disabling customization rolls existing dedicated RLS back to built-in workload defaults and reports the
-ignored fields as warnings; Gateways are not rejected.
+`enableDedicatedRateLimit` is a control-plane-wide opt-in. It allows Gateway owners to configure a
+dedicated RLS and its workload settings: `rateLimitDeployment`, `rateLimitHpa` and `rateLimitPDB` on a
+Gateway-level `EnvoyProxy` with `rateLimit` are applied, on top of built-in workload defaults for
+anything omitted. Fields on a GatewayClass or without `rateLimit` retain the scope behavior described
+below. These settings reach the same namespace, with the same authority, as the proxy settings in
+that `EnvoyProxy` (see the [security note](#api)), so they have no separate switch. Admins who do not
+want Gateway owners to customize the RLS workload restrict those fields with the same RBAC or
+admission controls they use for proxy workload settings.
 
 `rateLimit` is not accepted in the control-plane default `EnvoyGateway.envoyProxy`. Control-plane-wide
 rate limiting stays configured in one place, `EnvoyGateway.rateLimit`.
 
 ### Example
 
-This example customizes replicas and therefore requires both
-`extensionApis.enableDedicatedRateLimit: true` and
-`extensionApis.enableDedicatedRateLimitWorkloadOverrides: true`
-(see [Enabling dedicated RLS](#enabling-dedicated-rls)).
-Omit the `provider` block to use built-in workload defaults with only the first switch enabled.
+This example requires `extensionApis.enableDedicatedRateLimit: true` (see
+[Enabling dedicated RLS](#enabling-dedicated-rls)). It also customizes replicas; omit the `provider`
+block to use built-in workload defaults.
 
 ```yaml
 apiVersion: gateway.envoyproxy.io/v1alpha1
@@ -465,7 +456,7 @@ The exception is where the RLS image comes from. Private-registry and air-gapped
 RLS image, pull secrets and pull policy in `EnvoyGateway.provider.kubernetes.rateLimitDeployment`, for
 example through the Helm values `global.imageRegistry`, `global.images.ratelimit` and
 `global.imagePullSecrets`. Without them, a built-in dedicated RLS would pull the compiled default image
-and fail with `ImagePullBackOff`, with no admin-level fix while workload overrides are disabled.
+and fail with `ImagePullBackOff` unless every Gateway owner set the image themselves.
 The built-in defaults for a dedicated RLS therefore take these settings from the shared RLS
 configuration:
 
@@ -473,10 +464,9 @@ configuration:
 * the pod's `imagePullSecrets`;
 * the container's `imagePullPolicy`, including when set through a patch as the Helm chart does.
 
-These are admin-authored and apply to every dedicated RLS whether or not workload overrides are
-enabled. No other shared RLS setting is inherited. `EnvoyGateway.rateLimit` does not need to be set for
-these defaults to apply, so dedicated-only installations can use them too. When workload overrides
-are enabled, a Gateway's `EnvoyProxy` can still override them, subject to the
+These are admin-authored defaults for every dedicated RLS. No other shared RLS setting is inherited.
+`EnvoyGateway.rateLimit` does not need to be set for these defaults to apply, so dedicated-only
+installations can use them too. A Gateway's `EnvoyProxy` can still override them, subject to the
 [security note](#api).
 
 Pull secrets are referenced by name from the namespace where the RLS runs (see
@@ -608,9 +598,8 @@ Workload overrides and patches are applied on top without validation, as they ar
 today. Changing generated values through them is unsupported: it can break isolation between RLS,
 credential rotation or readiness reporting, and the behavior in this design then no longer applies.
 The same is true of additions such as extra environment variables, `envFrom` sources, custom images,
-other Deployment strategies or extra containers. This is why overrides need the separate, default-off
-`enableDedicatedRateLimitWorkloadOverrides` switch, and why admins who enable it own the resulting
-risk (see the [security note](#api)).
+other Deployment strategies or extra containers. Admins who enable dedicated RLS own the resulting
+risk, as they do for proxy workload settings (see the [security note](#api)).
 
 ### Namespace
 
@@ -1211,9 +1200,13 @@ support lands.
   reason. `extensionApis` already holds the permanent, disabled-by-default switches for risky features.
 * **The switch under `EnvoyGateway.rateLimit`.** That block configures the shared RLS, and one goal is
   to allow dedicated RLS without a shared RLS, so users would have to set it only to reach the switch.
-* **A single switch for dedicated RLS and workload customization.** Simpler API, but enabling per-Gateway
-  Redis configuration would also allow RLS workload customization. Separate switches
-  let admins offer built-in workloads without requiring workload admission policies.
+* **A separate switch for RLS workload customization.** An earlier draft gated `rateLimitDeployment`,
+  `rateLimitHpa` and `rateLimitPDB` behind `enableDedicatedRateLimitWorkloadOverrides`, so admins
+  could offer built-in workloads without workload admission policies. Once the RLS runs in the same
+  namespace as its proxies, these settings reach nothing that the proxy settings in the same
+  `EnvoyProxy` cannot already reach, and admins who must restrict them must already restrict the proxy
+  fields there. The second switch would add API surface and a configuration matrix without a security
+  boundary.
 * **Named rate limit profiles in the `EnvoyGateway` config**, referenced by name from `EnvoyProxy`. This
   keeps Redis credentials admin-only, but `EnvoyGateway` changes need a control plane restart, and it adds
   a second place to configure per-Gateway infrastructure.
@@ -1253,9 +1246,9 @@ These are the author's recommendations and are open for review.
 
 * Support Gateway scope on the built-in Kubernetes infrastructure, with each dedicated RLS in the same
   namespace as its Gateway's proxies. GatewayClass scope and merged Gateways remain on the shared RLS.
-* Reuse `EnvoyProxy` for configuration, with separate default-off switches for dedicated RLS and
-  workload overrides. Disabled settings are ignored with warnings, as defined in the
-  [behavior table](#enabling-dedicated-rls).
+* Reuse `EnvoyProxy` for configuration, with a single default-off switch for dedicated RLS that also
+  covers its workload settings. With the switch off, `rateLimit` is ignored with a warning, as defined
+  in the [behavior table](#enabling-dedicated-rls).
 * Resolve dedicated settings from the Gateway's unmerged `EnvoyProxy`. Use built-in workload defaults,
   inheriting only administrator-configured image, pull secrets and pull policy from shared RLS settings.
 * Keep workload customization and tenant hardening operator-owned, without new admission hooks,
@@ -1288,16 +1281,14 @@ These are the author's recommendations and are open for review.
 
 Implementation must cover the following cases with meaningful automated tests:
 
-* **Opt-ins and scope:** both switches default off; built-in workloads work with only dedicated RLS
-  enabled and use the image, pull secrets and pull policy from the shared RLS settings, also without
-  `EnvoyGateway.rateLimit`; workload overrides require both switches; the overrides switch alone has no effect and does
-  not block startup, so disabling only `enableDedicatedRateLimit` works; class fields are ignored and
-  never inherited.
-* **Disabled switches:** Gateways stay accepted and serving with an `EnvoyProxy` warning; with dedicated
+* **Opt-ins and scope:** the switch defaults off; with it on, built-in workloads use the image, pull
+  secrets and pull policy from the shared RLS settings, also without `EnvoyGateway.rateLimit`, and a
+  Gateway's `rateLimitDeployment`, `rateLimitHpa` and `rateLimitPDB` are applied on top, including
+  overrides of the inherited image settings; class fields are ignored and never inherited.
+* **Disabled switch:** Gateways stay accepted and serving with an `EnvoyProxy` warning; with dedicated
   RLS disabled, a Gateway with `rateLimit` (including `failClosed` false or unset) stays on the shared
   RLS and its shared limits keep being enforced, or its policies are rejected as today without a
-  shared RLS; disabling the switch moves dedicated Gateways back to the shared RLS; with workload
-  overrides disabled, the RLS runs with built-in defaults.
+  shared RLS; disabling the switch moves dedicated Gateways back to the shared RLS.
 * **Coexistence:** shared and dedicated RLS operate together; dedicated-only operation works without a
   shared RLS; multiple Gateways referencing one `EnvoyProxy` receive distinct services and snapshots.
 * **Counter isolation:** two dedicated RLS and the shared RLS using the same Redis database keep
