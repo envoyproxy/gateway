@@ -6,12 +6,16 @@
 package gatewayapi
 
 import (
+	"context"
 	"fmt"
+	"os"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -22,7 +26,152 @@ import (
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/status"
 	"github.com/envoyproxy/gateway/internal/ir"
+	"github.com/envoyproxy/gateway/internal/logging"
 )
+
+func TestBackendPriorityIneffectiveWithRoutingName(t *testing.T) {
+	for _, tc := range []struct {
+		namespace, name string
+	}{
+		{namespace: "default", name: "routing"},
+		{namespace: "routing", name: "route"},
+	} {
+		for _, suffix := range []string{"", "/routing/service", "/routing/endpoint"} {
+			t.Run(tc.namespace+"/"+tc.name+"/rule/0"+suffix, func(t *testing.T) {
+				parent := gwapiv1.ParentReference{Name: "gateway"}
+				metadata := metav1.ObjectMeta{Namespace: tc.namespace, Name: tc.name}
+				httpRoute := &HTTPRouteContext{HTTPRoute: &gwapiv1.HTTPRoute{ObjectMeta: metadata}}
+				grpcRoute := &GRPCRouteContext{GRPCRoute: &gwapiv1.GRPCRoute{ObjectMeta: metadata}}
+				httpRoute.Spec.ParentRefs = []gwapiv1.ParentReference{parent}
+				grpcRoute.Spec.ParentRefs = []gwapiv1.ParentReference{parent}
+				listener := &ListenerContext{
+					Listener: &gwapiv1.Listener{Name: "listener"},
+					gateway: &GatewayContext{Gateway: &gwapiv1.Gateway{
+						ObjectMeta: metav1.ObjectMeta{Namespace: tc.namespace, Name: "gateway"},
+					}},
+				}
+				irListener := &ir.HTTPListener{CoreListenerDetails: ir.CoreListenerDetails{Name: irListenerName(listener)}}
+				for _, route := range []RouteContext{httpRoute, grpcRoute} {
+					GetRouteParentContext(route, parent, egv1a1.GatewayControllerName).SetListeners(listener)
+					irListener.Routes = append(irListener.Routes, &ir.HTTPRoute{
+						Metadata: &ir.ResourceMetadata{Kind: string(route.GetRouteType()), Namespace: tc.namespace, Name: tc.name},
+						Destination: &ir.RouteDestination{
+							Name: irRouteDestinationName(route, 0) + suffix,
+							// The FQDN and IP destinations must use different clusters, so priority is ineffective.
+							Settings: []*ir.DestinationSetting{
+								{AddressType: new(ir.FQDN), Endpoints: []*ir.DestinationEndpoint{{Host: "backend.example.com", Port: 80}}},
+								{AddressType: new(ir.IP), Endpoints: []*ir.DestinationEndpoint{{Host: "10.0.0.1", Port: 80}}, Priority: new(uint32(1))},
+							},
+						},
+					})
+				}
+
+				translator := &Translator{}
+				translator.checkIneffectiveBackendPriority([]*HTTPRouteContext{httpRoute}, []*GRPCRouteContext{grpcRoute},
+					resource.XdsIRMap{"gateway": {HTTP: []*ir.HTTPListener{irListener}}})
+				for _, route := range []RouteContext{httpRoute, grpcRoute} {
+					condition := meta.FindStatusCondition(route.GetRouteStatus().Parents[0].Conditions, string(status.RouteConditionBackendPriorityIneffective))
+					if assert.NotNil(t, condition, "%s should report ineffective priority", route.GetRouteType()) {
+						assert.Equal(t, metav1.ConditionTrue, condition.Status)
+						assert.Contains(t, condition.Message, "rule 0")
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestRequestMirrorAcceptanceAcrossRoutingGroups(t *testing.T) {
+	input, err := os.ReadFile("testdata/listener-routing-mirror.yaml")
+	require.NoError(t, err)
+	base, err := os.ReadFile("testdata/base/base.yaml")
+	require.NoError(t, err)
+	for _, kind := range []string{"HTTPRoute", "GRPCRoute"} {
+		for _, scenario := range []string{"mixed", "all-rejected", "single-group"} {
+			t.Run(kind+"/"+scenario, func(t *testing.T) {
+				resources := &resource.Resources{}
+				mustUnmarshal(t, base, resources)
+				mustUnmarshal(t, input, resources)
+				if kind == "HTTPRoute" {
+					resources.GRPCRoutes = nil
+				} else {
+					resources.HTTPRoutes = nil
+				}
+				switch scenario {
+				case "all-rejected":
+					// Both routing groups now resolve the mirror to an IP.
+					resources.EndpointSlices[1].AddressType = discoveryv1.AddressTypeIPv4
+					resources.EndpointSlices[1].Endpoints[0].Addresses = []string{"10.0.0.2"}
+				case "single-group":
+					resources.Gateways[0].Spec.Listeners = resources.Gateways[0].Spec.Listeners[1:]
+				}
+				translator := &Translator{
+					GatewayControllerName: egv1a1.GatewayControllerName,
+					GatewayClassName:      "envoy-gateway-class",
+					ControllerNamespace:   "envoy-gateway-system",
+					Logger:                logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
+				}
+				result, err := translator.Translate(context.Background(), resources)
+				require.NoError(t, err)
+				var parents []gwapiv1.RouteParentStatus
+				if kind == "HTTPRoute" {
+					require.Len(t, result.HTTPRoutes, 1)
+					parents = result.HTTPRoutes[0].Status.Parents
+				} else {
+					require.Len(t, result.GRPCRoutes, 1)
+					parents = result.GRPCRoutes[0].Status.Parents
+				}
+				require.Len(t, parents, 1)
+				conditions := parents[0].Conditions
+				accepted := meta.FindStatusCondition(conditions, string(gwapiv1.RouteConditionAccepted))
+				require.NotNil(t, accepted)
+				partial := meta.FindStatusCondition(conditions, string(gwapiv1.RouteConditionPartiallyInvalid))
+
+				xds := result.XdsIR["default/gateway"]
+				require.NotNil(t, xds)
+				service := xds.GetHTTPListener("default/gateway/service")
+				require.NotNil(t, service)
+				endpoint := xds.GetHTTPListener("default/gateway/endpoint")
+				if scenario == "mixed" {
+					assert.Equal(t, metav1.ConditionTrue, accepted.Status)
+					require.NotNil(t, endpoint)
+					if assert.Len(t, endpoint.Routes, 1) {
+						route := endpoint.Routes[0]
+						assert.Nil(t, route.DirectResponse)
+						assert.NotNil(t, route.Destination)
+						require.Len(t, route.Mirrors, 1)
+						assert.Equal(t, new("mirror.example.com"), route.Mirrors[0].HostRewrite)
+					}
+					if assert.NotNil(t, partial) {
+						assert.Equal(t, metav1.ConditionTrue, partial.Status)
+						assert.Contains(t, partial.Message, "Rejected Rule(s) [0] on one or more listeners")
+						assert.Contains(t, partial.Message, "must resolve to an FQDN endpoint")
+					}
+				} else {
+					assert.Equal(t, metav1.ConditionFalse, accepted.Status)
+					assert.Equal(t, string(gwapiv1.RouteReasonUnsupportedValue), accepted.Reason)
+					assert.Contains(t, accepted.Message, "must resolve to an FQDN endpoint")
+					assert.Nil(t, partial)
+				}
+
+				// A rejected translation must not forward traffic. HTTP installs its existing
+				// error response, and gRPC skips fanout entirely if the parent is rejected.
+				for _, listener := range []*ir.HTTPListener{service, endpoint} {
+					if listener == nil || (listener == endpoint && scenario == "mixed") {
+						continue
+					}
+					if kind == "GRPCRoute" && scenario != "mixed" {
+						assert.Empty(t, listener.Routes)
+					} else if assert.Len(t, listener.Routes, 1) {
+						assert.Nil(t, listener.Routes[0].Destination)
+						require.NotNil(t, listener.Routes[0].DirectResponse)
+						assert.Equal(t, new(uint32(500)), listener.Routes[0].DirectResponse.StatusCode)
+					}
+				}
+			})
+		}
+	}
+}
 
 func TestAppProtocolToIRAppProtocol(t *testing.T) {
 	tests := []struct {

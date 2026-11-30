@@ -118,15 +118,16 @@ func (t *Translator) processHTTPRouteParentRefs(httpRoute *HTTPRouteContext, res
 		// Need to compute Route rules within the parentRef loop because
 		// any conditions that come out of it have to go on each RouteParentStatus,
 		// not on the Route as a whole.
-		errorCollector, unaccepted := &status.TypedErrorCollector{}, sets.NewInt()
+		errorCollector := &status.TypedErrorCollector{}
+		var rejections routeRuleRejections
 		routesByListener := translatePerRoutingGroup(t, httpRoute, parentRef,
 			func(parentRef *RouteParentContext) []*httpRouteWithBackendDestinations {
 				routes, routeErrs, routeUnaccepted := t.processHTTPRouteRules(httpRoute, parentRef, resources, xdsIR)
 				errorCollector.AddFrom(routeErrs)
-				unaccepted.Insert(routeUnaccepted.UnsortedList()...)
+				rejections.add(routeUnaccepted)
 				return routes
 			})
-		errs, unacceptedRules := errorCollector.GetAllErrors(), unaccepted.List()
+		errs := errorCollector.GetAllErrors()
 		if len(errs) > 0 {
 			routeStatus := GetRouteStatus(httpRoute)
 			// errs are already grouped by condition type in TypedErrorCollector
@@ -137,8 +138,8 @@ func (t *Translator) processHTTPRouteParentRefs(httpRoute *HTTPRouteContext, res
 				//   should be set to True and a RouteConditionPartiallyInvalid condition should be added with status=True.
 				// Ref: https://gateway-api.sigs.k8s.io/geps/gep-1364
 				if err.Type() == gwapiv1.RouteConditionAccepted {
-					// Set RouteConditionAccepted=False only when all rules have failed to be accepted.
-					if allRulesFailedAccepted := len(unacceptedRules) == len(httpRoute.Spec.Rules); allRulesFailedAccepted {
+					// Reject the parent only when every group rejected every rule.
+					if rejections.all.Len() == len(httpRoute.Spec.Rules) {
 						status.SetRouteStatusCondition(routeStatus,
 							parentRef.routeParentStatusIdx,
 							httpRoute.GetGeneration(),
@@ -155,7 +156,7 @@ func (t *Translator) processHTTPRouteParentRefs(httpRoute *HTTPRouteContext, res
 							gwapiv1.RouteConditionPartiallyInvalid,
 							metav1.ConditionTrue,
 							err.Reason(),
-							formatDroppedRuleMessage(unacceptedRules, err),
+							rejections.partialInvalidMessage(err),
 						)
 						// Set RouteConditionAccepted=True when some rules have succeeded.
 						status.SetRouteStatusCondition(routeStatus,
@@ -334,8 +335,26 @@ func (t *Translator) routingDestinationName(name string, gatewayCtx *GatewayCont
 	return name
 }
 
-func formatDroppedRuleMessage(unacceptedRules []int, err status.Error) string {
-	return fmt.Sprintf("Dropped Rule(s) %v: %s", unacceptedRules, status.Error2ConditionMsg(err))
+// routeRuleRejections tracks rules rejected by any routing group for diagnostics and by all
+// routing groups for parent acceptance. A rule accepted by any group can still serve traffic.
+type routeRuleRejections struct {
+	any, all sets.Int
+}
+
+func (r *routeRuleRejections) add(rejected sets.Int) {
+	if r.any == nil {
+		r.any, r.all = rejected, rejected
+		return
+	}
+	r.any = r.any.Union(rejected)
+	r.all = r.all.Intersection(rejected)
+}
+
+func (r routeRuleRejections) partialInvalidMessage(err status.Error) string {
+	if r.any.Len() != r.all.Len() {
+		return fmt.Sprintf("Rejected Rule(s) %v on one or more listeners: %s", r.any.List(), status.Error2ConditionMsg(err))
+	}
+	return fmt.Sprintf("Dropped Rule(s) %v: %s", r.all.List(), status.Error2ConditionMsg(err))
 }
 
 // routeBackendRefDestination pairs one backendRef's already-computed DestinationSetting with the
@@ -1533,15 +1552,16 @@ func (t *Translator) processGRPCRouteParentRefs(grpcRoute *GRPCRouteContext, res
 		// Need to compute Route rules within the parentRef loop because
 		// any conditions that come out of it have to go on each RouteParentStatus,
 		// not on the Route as a whole.
-		errorCollector, unaccepted := &status.TypedErrorCollector{}, sets.NewInt()
+		errorCollector := &status.TypedErrorCollector{}
+		var rejections routeRuleRejections
 		routesByListener := translatePerRoutingGroup(t, grpcRoute, parentRef,
 			func(parentRef *RouteParentContext) []*httpRouteWithBackendDestinations {
 				routes, routeErrs, routeUnaccepted := t.processGRPCRouteRules(grpcRoute, parentRef, resources, xdsIR)
 				errorCollector.AddFrom(routeErrs)
-				unaccepted.Insert(routeUnaccepted.UnsortedList()...)
+				rejections.add(routeUnaccepted)
 				return routes
 			})
-		errs, unacceptedRules := errorCollector.GetAllErrors(), unaccepted.List()
+		errs := errorCollector.GetAllErrors()
 		if len(errs) > 0 {
 			routeStatus := GetRouteStatus(grpcRoute)
 			// errs are already grouped by condition type in TypedErrorCollector
@@ -1552,8 +1572,8 @@ func (t *Translator) processGRPCRouteParentRefs(grpcRoute *GRPCRouteContext, res
 				//   should be set to True and a RouteConditionPartiallyInvalid condition should be added with status=True.
 				// Ref: https://gateway-api.sigs.k8s.io/geps/gep-1364
 				if err.Type() == gwapiv1.RouteConditionAccepted {
-					// Set RouteConditionAccepted=False only when all rules have failed.
-					if allRulesFailedAccepted := len(unacceptedRules) == len(grpcRoute.Spec.Rules); allRulesFailedAccepted {
+					// Reject the parent only when every group rejected every rule.
+					if rejections.all.Len() == len(grpcRoute.Spec.Rules) {
 						status.SetRouteStatusCondition(routeStatus,
 							parentRef.routeParentStatusIdx,
 							grpcRoute.GetGeneration(),
@@ -1570,7 +1590,7 @@ func (t *Translator) processGRPCRouteParentRefs(grpcRoute *GRPCRouteContext, res
 							gwapiv1.RouteConditionPartiallyInvalid,
 							metav1.ConditionTrue,
 							err.Reason(),
-							formatDroppedRuleMessage(unacceptedRules, err),
+							rejections.partialInvalidMessage(err),
 						)
 						// Set RouteConditionAccepted=True when some rules have succeeded.
 						status.SetRouteStatusCondition(routeStatus,
@@ -2392,9 +2412,13 @@ func (t *Translator) checkIneffectiveBackendPriority(httpRoutes []*HTTPRouteCont
 			rules := make(map[int][]string)
 			for _, listener := range routeParent.listeners {
 				for destName, reasons := range byListener[irListenerName(listener)] {
-					// A listener-specific routing type can suffix the destination, not the rule index.
-					ruleName, _, _ := strings.Cut(destName, routingDestinationNameSeparator)
-					ruleIdx, err := strconv.Atoi(strings.TrimPrefix(ruleName, rulePrefix))
+					// Only look for a routing suffix after the route prefix, which can itself contain "/routing/".
+					rest, ok := strings.CutPrefix(destName, rulePrefix)
+					if !ok {
+						continue
+					}
+					ruleIdxStr, _, _ := strings.Cut(rest, routingDestinationNameSeparator)
+					ruleIdx, err := strconv.Atoi(ruleIdxStr)
 					if err != nil {
 						continue
 					}
