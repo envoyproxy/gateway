@@ -158,12 +158,8 @@ func newOrderedHTTPFilter(filter *hcmv3.HttpFilter) *OrderedHTTPFilter {
 		order = 309
 	case isFilterType(filter, egv1a1.EnvoyFilterDynamicForwardProxy):
 		order = 310
-	// Sits next to the router so that on the response path it sees the alt-svc header
-	// straight from upstream, before any other filter can rewrite or strip it.
-	case isFilterType(filter, egv1a1.EnvoyFilterAlternateProtocolsCache):
-		order = 311
 	case isFilterType(filter, egv1a1.EnvoyFilterRouter):
-		order = 312
+		order = 311
 	}
 
 	return &OrderedHTTPFilter{
@@ -298,14 +294,6 @@ func (t *Translator) patchHCMWithFilters(mgr *hcmv3.HttpConnectionManager, irLis
 		if err := filter.patchHCM(mgr, irListener); err != nil {
 			return err
 		}
-	}
-
-	// Handled outside the filter loop because they need the backend cluster index.
-	if err := t.patchHCMWithAlternateProtocolsCache(mgr, irListener); err != nil {
-		return err
-	}
-	if err := t.patchHCMWithUpstreamHTTP3AltSvc(mgr, irListener); err != nil {
-		return err
 	}
 
 	// RateLimit filter is handled separately because it relies on the global
