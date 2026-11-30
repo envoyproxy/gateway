@@ -379,13 +379,9 @@ stringData:
   secretName: default
 ```
 
-Envoy Gateway does not build or manage the `external-sds-cluster` cluster referenced by this scheme: it only wires the `clusterName` into the generated `SdsSecretConfig`. The cluster, including its address and any TLS transport socket needed to authenticate to the SDS server, must be defined separately using [`EnvoyProxy.spec.bootstrap`][EnvoyProxy.spec.bootstrap] or an `EnvoyPatchPolicy`. This also means Envoy Gateway cannot detect a typo in `<cluster-name>`; an `sds://` URL that does not match any configured cluster causes Envoy to fail to resolve the SDS secret at runtime, rather than a validation error at apply time.
-
-mTLS to the SDS server typically requires a client certificate. Since that certificate authenticates *to* the SDS server, it cannot itself be fetched from the same server; provision it independently, for example from a static Secret issued by cert-manager, and reference it in the cluster's `UpstreamTlsContext`.
+Envoy Gateway does not build or manage the `external-sds-cluster` cluster referenced by this scheme: it only wires the `clusterName` into the generated `SdsSecretConfig`. The cluster, including its address and any TLS transport socket needed to authenticate to the SDS server, must be defined separately using [`EnvoyProxy.spec.bootstrap`][EnvoyProxy.spec.bootstrap] or an `EnvoyPatchPolicy`. 
 
 A CA certificate and a client certificate can share the same external SDS cluster: create separate Secrets with the same `sds://` URL but different `secretName` values, one referenced from `caCertificateRefs` and the other from `clientCertificateRef`. `processSDSClusters` deduplicates by URL, so Envoy Gateway resolves both references against the single cluster.
-
-Because `<cluster-name>` is a flat namespace shared across the whole proxy's bootstrap configuration, any SDS Secret that any user can create or reference can point at any cluster name that exists in that bootstrap, not just clusters intended for SDS. Apply the same trust boundary described above for the Secret itself to the set of users permitted to define bootstrap clusters, and use separate Envoy Proxy deployments for mutually untrusted tenants.
 
 [EnvoyProxy.spec.bootstrap]: ../../../api/extension_types#envoyproxy
 
