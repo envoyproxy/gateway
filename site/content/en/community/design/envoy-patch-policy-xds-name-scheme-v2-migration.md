@@ -5,14 +5,17 @@ title: "EnvoyPatchPolicy Migration for Retiring XDSNameSchemeV2"
 `XDSNameSchemeV2` was added in v1.5 (off by default), and the v1.5 release notes said it would be
 turned on in v1.6. As of v1.10 it is still off. Removing it turns v2 on for everyone. This
 proposal covers the EnvoyPatchPolicy side of that: users can move their EnvoyPatchPolicies off xDS
-names first, with tooling that does the rewrite for them.
+names first, following a migration guide.
 
 ## Goals
 
 - Let EnvoyPatchPolicies target Listeners and RouteConfigurations without depending on the
   naming scheme.
-- Provide `egctl` tooling that rewrites existing EnvoyPatchPolicies to the new targeting.
-- Keep patches applied, with no failed requests, when the flag turns on.
+- Document how to move existing EnvoyPatchPolicies to the new targeting, and how to verify them
+  before turning the flag on in production.
+- Keep patches applied, with no failed requests, when the flag turns on for policies verified
+  to work under both schemes. Name-only patches that require a coordinated change are excluded
+  from this uninterrupted-migration goal; see [Production rollout](#production-rollout).
 
 ## Non-goals
 
@@ -22,6 +25,11 @@ names first, with tooling that does the rewrite for them.
 - The release that removes the flag. It depends on the extension server follow-up, so it is
   decided there.
 - Migrating user dashboards and alerts on the HCM stat prefix; the release notes cover them.
+- Automated rewriting of EnvoyPatchPolicies. A tool would have to rebuild the controller's view
+  of the cluster offline and still couldn't prove a rewritten patch behaves the same, so users
+  would verify with the flag on either way. The rewrite is mechanical for the common cases (see
+  [Migrating EnvoyPatchPolicies](#2-migrating-envoypatchpolicies)); a tool can be proposed
+  separately if users ask for it.
 
 ## What v2 changes
 
@@ -36,17 +44,17 @@ the shared resource after one of the Gateway listeners (`<namespace>/<gateway>/<
 | UDP Listener | `<ns>/<gw>/<section>` | `udp-<port>` |
 | Default HTTP filter chain | `<ns>/<gw>/<section>` | `http-<port>` |
 | HTTP RouteConfiguration | `<ns>/<gw>/<section>` | `http-<port>` |
-| HTTPS filter chain and RouteConfiguration | unchanged | unchanged |
+| HTTPS filter chain and RouteConfiguration | unchanged | none needed |
 | VirtualHost | `<ns>/<gw>/<section>/<host>` | `<host>` (dots replaced by `_` in both) |
 | HCM stat prefix | `http-<container port>`, `https-<container port>` | `http-<listener port>`, `https-<listener port>` |
-| Clusters, endpoints, secrets | unchanged | unchanged |
+| Clusters, endpoints, secrets | unchanged | none needed |
 
 `<port>` is the Gateway listener port. The container port differs for privileged ports, e.g. 80
 becomes 10080.
 
 Because the structure is the same, a patch path like `/default_filter_chain/filters/0/...` points
-to the same place under both schemes. Only the resource `name`, and any VirtualHost name inside a
-`jsonPath` expression, have to change.
+to the same place under both schemes. For patches that do not otherwise depend on scheme-specific
+values, changing the resource target and VirtualHost name predicates is sufficient.
 
 ## What breaks when the flag turns on
 
@@ -58,19 +66,20 @@ to the same place under both schemes. Only the resource `name`, and any VirtualH
 | User dashboards and alerts on the HCM stat prefix | Metric labels change where the container port differs from the listener port. The dashboards shipped with Envoy Gateway aren't affected | Low: observability only |
 | Live connections | Renaming a filter chain makes Envoy drain the old one | Low: graceful, see [Drain](#drain-on-the-flip) |
 
-The goal is no failed requests and no skipped patches. Envoy renames a Listener on the same address
+For policies that work under both schemes, the goal is no failed requests and no skipped patches.
+Envoy renames a Listener on the same address
 in one LDS update without a gap, so the flip costs one graceful drain of the renamed filter chains.
 That is documented rather than avoided.
 
 ## Design
 
-Selectors make a patch independent of the naming scheme, and the migration tool rewrites existing
-patches to use them. Neither changes the default or removes the flag. Extension servers get the
-same mapping in a follow-up, see [Extension servers](#3-extension-servers).
+Selectors make a patch independent of the naming scheme, and users move existing patches to them
+by following the migration guide. Neither changes the default or removes the flag. Extension
+servers get the same mapping in a follow-up, see [Extension servers](#3-extension-servers).
 
 ```mermaid
 flowchart LR
-  A["EPP with v1 names"] -->|"egctl x migrate xds-name-scheme"| B["EPP with selectors"]
+  A["EPP with v1 names"] -->|"migrate by hand"| B["EPP with selectors"]
   B -->|"flag off: resolves to v1 names"| C["Patch applied"]
   B -->|"flag on: resolves to v2 names"| C
   A -.->|"flag on"| D["Patch skipped"]
@@ -204,10 +213,10 @@ spec:
 - With HTTP/3, one Gateway listener has a TCP and a QUIC Listener. A Listener selector matches
   the TCP one; the QUIC Listener can only be targeted by `name`.
 - The first iteration supports only `sectionName`. Patches on ListenerSet-only or QUIC Listeners
-  keep using `name`, and the migration tool lists them for a manual change when the flag is
-  turned on. Other match fields, such as a ListenerSet, a protocol or a port, can be added later
-  without breaking anything: a new optional field is additive, and making `sectionName` optional
-  with an exactly-one-of rule only relaxes validation.
+  keep using `name` and switch to the v2 name when the flag is turned on. Other match fields,
+  such as a ListenerSet, a protocol or a port, can be added later without breaking anything: a
+  new optional field is additive, and making `sectionName` optional with an exactly-one-of rule
+  only relaxes validation.
 
 VirtualHosts aren't top-level xDS resources. Patches reach them through a `jsonPath` on the
 RouteConfiguration, usually filtering on `name`. Filter on `domains` instead, which is the same
@@ -217,108 +226,68 @@ under both schemes:
 jsonPath: "$.virtual_hosts[?(@.domains[0]=='www.example.com')]"
 ```
 
-The tool rewrites the name filter to this form (see below).
 
-### 2. `egctl x migrate xds-name-scheme`
+### 2. Migrating EnvoyPatchPolicies
 
-A new path under the `egctl x migrate` command from the deprecated-fields proposal. It reuses the
-shared flags (`-f`, `--from-cluster`, `-n`/`-A`, `--mode print|in-place|check-only`), the report
-format and the exit codes.
+The migration guide covers the common cases. A v1 name already contains what the new form needs,
+so no lookup is required. Namespaces, Gateway names and section names can't contain `/`, so the
+name splits unambiguously.
 
-```shell
-# Rewrite EnvoyPatchPolicies in files; Gateways, routes and policies must be in the same input
-egctl x migrate xds-name-scheme -f manifests/
-
-# CI gate: exit 1 if any EnvoyPatchPolicy still depends on a name v2 changes
-egctl x migrate xds-name-scheme -f manifests/ --mode check-only
-
-# Read everything from the cluster
-egctl x migrate xds-name-scheme --from-cluster -A
-```
-
-#### How it maps names
-
-The tool doesn't reimplement the naming rules. It runs the existing translator (as
-`egctl x translate` does) on the input Gateways twice, once per scheme, and pairs the resources by
-a key that doesn't depend on the name. Both runs leave out the EnvoyPatchPolicies: a patch only
-finds its target under one scheme, and could change a port or a reference the pairing relies on.
-The map comes from the same unpatched baseline on both sides, and the policies are scanned
-against it separately.
-
-| xDS resource | Pairing key |
+| Patch today | After migration |
 |---|---|
-| Listener | address, port, protocol |
-| RouteConfiguration | the Listener and filter chain that reference it |
-| VirtualHost | RouteConfiguration plus `domains` |
+| Listener or RouteConfiguration `name: <ns>/<gw>/<section>`, `targetRef` is the Gateway | `selector.sectionName: <section>` |
+| Same, with `mergeGateways` (`targetRef` is the GatewayClass) | `selector.sectionName: <section>`, `selector.name: <gw>`, `selector.namespace: <ns>` |
+| `jsonPath` filter on a VirtualHost `name` (`<ns>/<gw>/<section>/<host>`) | filter on `domains`, e.g. `$.virtual_hosts[?(@.domains[0]=='<host>')]` |
+| A v2 name, or a resource type v2 doesn't rename | no change |
+| QUIC Listener, or a resource that serves only ListenerSet listeners | keep `name`; use the separate production rollout below |
+| A v1 name inside `operation.value`, e.g. an HCM `rds.route_config_name` | no scheme-independent form; use the separate production rollout below |
 
-That gives an exact v1 name → v2 name map, plus the Gateway listeners behind each resource from
-the translator's index. The tool can't drift from the translator, and it covers ListenerSets and merged
-Gateways without special cases.
+The guide also lists patterns that need a closer look, since they depend on the scheme in ways
+other than a target name:
 
-#### Rewrite rules
+- a filter or value using the HCM stat prefix (`http-10080` becomes `http-80`);
+- a `copy` or `move` whose `from` reads a name, e.g. a Listener's `/name` copied into its HCM
+  `rds.route_config_name`, which v1 gives the same name and v2 doesn't;
+- a patch that sets a resource, VirtualHost or filter chain name to one that v2 gives a generated
+  object, e.g. a custom Listener named `tcp-80`.
 
-For each EnvoyPatchPolicy, for each `jsonPatches[i]`:
+#### Verifying the migration
 
-| Input | Output | Result |
-|---|---|---|
-| `name` is a v1 name of a Listener or RouteConfiguration | `selector.sectionName` (plus `name`/`namespace` under `mergeGateways`) | migrated |
-| `name` is already a v2 name | unchanged | none: v2 names stay valid after the flag is removed |
-| `name` of a type v2 doesn't rename | unchanged | none |
-| `jsonPath` filters on a v1 VirtualHost name | filter on `domains` | migrated |
-| `name` matches no resource in the input | unchanged | error: a Gateway, route or policy is missing from the input, or the patch is already broken |
-| `jsonPath` too complex to rewrite safely | unchanged | error: listed for a manual fix |
-| `name` is a v1 name of a QUIC Listener, or of a resource that serves only ListenerSet listeners | unchanged | error: no selector exists; listed for a manual fix, with the v2 name |
-| A v1 name of a renamed resource elsewhere in the patch, e.g. an HCM `rds.route_config_name` in `operation.value`, or a `jsonPath` filter on a filter chain or RouteConfiguration name | unchanged | error: listed for a manual fix |
-| `op: add` with an empty path (adds a new resource) | unchanged | none for the new resource's own name, which the user picks unless it collides with a v2 name (see the next row), nor for later patches that target it by that name, or by a name an earlier patch set with `/name`; v1 names inside it, e.g. an HCM `rds.route_config_name`, are checked like any other value |
-| A patch that sets a resource name to the v2 name of another generated resource of the same type: an `op: add` with an empty path, an `add` or `replace` of `/name`, a `copy` or `move` into `/name`, or a whole-resource replacement. E.g. a new Listener named `tcp-80`, or the port-80 Listener renamed to `tcp-81` | unchanged | error: with the flag on the translator already generates a resource with that name, so the xDS table gets two, and later patches by that name hit whichever comes first; listed for a manual rename. Setting a resource to its own v2 name is allowed |
-| `op: copy` or `op: move` whose `from` reads a name the scheme changes, e.g. a Listener's `/name` copied into an HCM `rds.route_config_name` | unchanged | error: v1 gives a Listener and its RouteConfiguration the same name and v2 doesn't, so the copied value is wrong under v2; listed for a manual fix |
+Users verify migrated policies in a non-production environment that runs the same Envoy Gateway
+version and configuration before applying them to production:
 
-The tool looks for v1 names of renamed resources everywhere in a patch: the target, `jsonPath`,
-and `operation.value`, including the body of a new resource added with an empty path. A patch is
-reported as migrated only if it finds none left. A name inside a value has no scheme-independent
-form, so the user has to change it when turning the flag on. The report shows where the name is
-but not its replacement: one v1 name can stand for several resources that v2 names differently,
-e.g. `tcp-80` for the Listener and `http-80` for its RouteConfiguration.
+1. For policies intended to work under both schemes, apply the migrated form with the flag
+   still off. Every policy should report `Programmed: True`. Resolve any `ResourceNotFound` or
+   `Invalid` reason before proceeding.
+2. Turn on `XDSNameSchemeV2` in the EnvoyGateway `runtimeFlags`. For policies that require v2
+   names or values, apply their v2 form in this non-production environment. Every policy should
+   now report `Programmed: True`. This step does not demonstrate an uninterrupted transition
+   for those policies.
+3. Check that the patches still take effect: compare the patched fields in
+   `egctl config envoy-proxy` output before and after the flip, and send test traffic for the
+   behavior the patches add, such as an auth filter or a header rule. For v2-only policies,
+   verify the intended behavior with the flag on; their v2 form has no working flag-off baseline.
+4. Follow the production procedure below for the verified policies.
 
-Selectors are scheme-independent, so the rewritten policy works before and after the flip. Users
-can apply it at any time, and the flip doesn't have to happen at the same moment.
+#### Production rollout
 
-#### Best effort
+If every affected policy has been verified to work under both schemes, apply the migrated
+policies with the flag off, confirm their status and behavior, and then turn the flag on.
 
-The migration is best effort. It rewrites the forms of reference listed above, but it doesn't
-evaluate the patches, so "migrated" means the tool found nothing more to change, not that the
-patched xDS is the same under v2. It can miss, for example:
+This sequence does not cover patches that still require scheme-specific names or values,
+including QUIC or ListenerSet-only targets and references inside `operation.value`. Keep their
+working v1 form while production uses v1. Applying the v2 form early can remove patch behavior
+or invalidate references. Updating the policies and flag together is not atomic: separate
+reconciliations can expose either intermediate state.
 
-- a scheme-dependent value other than a name, such as a `jsonPath` filter on the HCM stat prefix
-  (`http-10080` becomes `http-80`);
-- a patch that depends on an earlier one, such as a VirtualHost filter rewritten to its original
-  domain after an earlier patch, in this policy or another, changed that domain.
+For these cases, this proposal provides no uninterrupted in-place migration guarantee. Keep the
+flag off until a separate rollout is ready. One option is an isolated v2 deployment with its
+v2 policies already applied and verified before traffic is moved to it. Another is a maintenance
+window that stops affected traffic, changes the flag and policies, and verifies status and patch
+behavior before traffic resumes. Do not serve affected traffic through an intermediate state
+with missing patches, especially authentication or authorization patches.
 
-Users review the rewritten policies and test them with the flag on in a non-production
-environment before applying them to production.
-
-#### Inputs and limits
-
-- Names depend on more than Gateways. VirtualHosts come from the HTTPRoutes and GRPCRoutes
-  attached to a listener, a QUIC Listener exists only when a ClientTrafficPolicy enables HTTP/3,
-  and EnvoyProxy changes names through `mergeGateways`. The tool reads the same resources as
-  `egctl x translate`, including Gateways, ListenerSets, GatewayClasses, EnvoyProxies, routes,
-  ClientTrafficPolicies, and the TLS Secrets and ReferenceGrants that HTTPS listeners need.
-  This list isn't complete: any resource that decides whether a listener, route or VirtualHost
-  is built can affect the map, and more may turn up during implementation.
-- With `--from-cluster` it reads them all. With `-f` they must be in the input; a patch whose
-  resource is missing gets an error rather than a guess.
-- The EnvoyGateway configuration is an input too. Its default EnvoyProxy spec
-  (`envoyProxy`) can turn on `mergeGateways` without any EnvoyProxy object, and the controller
-  applies it through `EnvoyProxyDefaultSpec`. `egctl x translate` passes no EnvoyGateway
-  configuration today, so the tool would group listeners wrongly in that case. With
-  `--from-cluster` it reads the `envoy-gateway-config` ConfigMap; with `-f` it takes the file
-  with `--envoy-gateway-config`. Either way it sets `EnvoyProxyDefaultSpec` from it, as the
-  controller does. `LoadResourcesFromYAMLBytes` already takes an EnvoyGateway but only reads its
-  extension managers, so this is new. Without the configuration the tool assumes no default
-  EnvoyProxy spec and says so in the report.
-- The tool doesn't touch extension servers or dashboards. For extension servers see
-  [Extension servers](#3-extension-servers); the release notes cover dashboards.
+The release notes link to the guide and include this limitation alongside the verification steps.
 
 ### 3. Extension servers
 
@@ -347,7 +316,7 @@ flowchart LR
 
 | Release | Change | User action |
 |---|---|---|
-| N | `selector`, `egctl x migrate xds-name-scheme`. The flag stays off by default | Migrate EnvoyPatchPolicies. Turn the flag on in a non-production environment to verify before upgrading |
+| N | `selector` and the migration guide. The flag stays off by default | Migrate EnvoyPatchPolicies. Turn the flag on in a non-production environment to verify before upgrading |
 | Later, set by the extension server follow-up | Flag and v1 naming removed; v2 is always on | Remove the flag from EnvoyGateway config |
 
 The new API ships first so users can migrate while v1 names still work. The flag is removed no
@@ -367,16 +336,15 @@ handles without a gap. The drain comes from the filter chains, not the Listener 
 
 ## Testing
 
-- **Unit:** golden tests for the listener index, the selector resolution under both schemes, and
-  the egctl rewrite rules (the same `testdata/migrate/<path>` layout as `deprecated`).
-- **Round trip:** for every EnvoyPatchPolicy golden input, run the egctl rewrite, then translate
-  with the flag on and off. Map the v2 names in the flag-on output back to v1 with the tool's
-  name map, and the HCM stat prefix likewise; then both outputs must be identical to translating
-  the original policy with the flag off. Without the mapping the comparison would fail on the
-  renames themselves. This holds for inputs that use v1 names. An input that already uses a v2
-  name, which the tool leaves unchanged, finds nothing to patch with the flag off, so its
-  baseline is the original policy translated with the flag on, and only the flag-on output is
-  compared.
+- **Unit:** golden tests for the listener index and the selector resolution under both schemes,
+  including a selector whose resource an earlier patch renamed.
+- **Migration examples:** for each scheme-independent case in the guide, a golden test with the
+  v1 policy and its migrated form. With the flag off, the migrated policy must produce the same xDS as the
+  original. With the flag on, it must produce the same xDS as the original with the flag off,
+  apart from the renamed resources and the HCM stat prefix.
+- **Name-only examples:** verify the original policy under v1 and its replacement under v2
+  separately, including QUIC, ListenerSet-only targets, and references in `operation.value`.
+  These cases do not assert that the replacement works under v1 or that the transition is atomic.
 - **E2E:** extend `test/e2e/upgrade` to flip the flag on a live gateway while a load generator
   runs. Assert zero failed requests, and that an EnvoyPatchPolicy using `selector` is still
   applied after the flip. This guards the gap-free Listener rename against Envoy regressions.
