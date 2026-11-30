@@ -132,6 +132,13 @@
           initialStreamWindowSize: 65536
         http3ProtocolOptions: {}
         httpProtocolOptions: {}
+      httpFilters:
+      - name: envoy.filters.http.alternate_protocols_cache
+        typedConfig:
+          '@type': type.googleapis.com/envoy.extensions.filters.http.alternate_protocols_cache.v3.FilterConfig
+      - name: envoy.extensions.filters.http.upstream_codec.v3.UpstreamCodec
+        typedConfig:
+          '@type': type.googleapis.com/envoy.extensions.filters.http.upstream_codec.v3.UpstreamCodec
 - circuitBreakers:
     thresholds:
     - maxRetries: 1024
