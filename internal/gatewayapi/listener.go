@@ -11,6 +11,7 @@ import (
 	"math"
 	"net"
 	"net/netip"
+	"reflect"
 	"strconv"
 	"strings"
 
@@ -934,7 +935,7 @@ func (t *Translator) processProxyObservability(gwCtx *GatewayContext, xdsIR *ir.
 		if !errors.As(err, &te) {
 			continue
 		}
-		owners := ownerTelemetryLayers(layers, te)
+		owners := ownerTelemetryLayers(layers, te, envoyProxy)
 		field := validation.InvalidField{Path: te.path(validation.TelemetryIndices{}), Err: te.err}
 		switch {
 		case len(owners) > 0:
@@ -994,8 +995,22 @@ func telemetryLayers(gwCtx *GatewayContext, resources *resource.Resources) []*te
 	return layers
 }
 
-// ownerTelemetryLayers returns the layers that set the field e failed on.
-func ownerTelemetryLayers(layers []*telemetryLayer, e *telemetryError) []*telemetryLayer {
+// ownerTelemetryLayers returns the layers that set the field e failed on in effective.
+func ownerTelemetryLayers(layers []*telemetryLayer, e *telemetryError, effective *egv1a1.EnvoyProxy) []*telemetryLayer {
+	if e.field == backendTLSClientCertField {
+		// the reference is merged field by field, so the most specific layer owns it only if it sets all of it.
+		var setting []*telemetryLayer
+		for _, layer := range layers {
+			if e.setIn(&layer.merged.Spec) {
+				setting = append(setting, layer)
+			}
+		}
+		if len(setting) > 0 && effective != nil && effective.Spec.BackendTLS != nil &&
+			reflect.DeepEqual(setting[0].merged.Spec.BackendTLS.ClientCertificateRef, effective.Spec.BackendTLS.ClientCertificateRef) {
+			return setting[:1]
+		}
+		return setting
+	}
 	if e.feature == telemetryTracing && e.field == tracingBackendSettingsField {
 		// backendSettings is merged field by field, so warn the layers whose own value fails the same way.
 		var setting, failing []*telemetryLayer
