@@ -48,6 +48,10 @@ import (
 	xtypes "github.com/envoyproxy/gateway/internal/xds/types"
 )
 
+// XdsServerPort is the listening port of the xds-server. It is a variable so tests
+// running in parallel packages can use different ports.
+var XdsServerPort = bootstrap.DefaultXdsServerPort
+
 const (
 	// XdsServerAddress is the listening address of the xds-server.
 	XdsServerAddress = "0.0.0.0"
@@ -242,9 +246,15 @@ func (r *Runner) Start(ctx context.Context) error {
 	r.grpc = grpc.NewServer(grpcOpts...)
 	registerServer(serverv3.NewServer(ctx, r.cache, r.cache), r.grpc)
 
-	// Start and listen xDS gRPC Server.
+	// Bind the xDS port before returning, so a bind failure stops startup and
+	// the readiness probe only passes once the port is actually open.
+	addr := net.JoinHostPort(XdsServerAddress, strconv.Itoa(XdsServerPort))
+	l, err := net.Listen("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("failed to listen on %s: %w", addr, err)
+	}
 	r.done.Go(func() {
-		r.serveXdsServer(ctx)
+		r.serveXdsServer(ctx, l)
 	})
 
 	// Do not call .Subscribe() inside Goroutine since it is supposed to be called from the same
@@ -257,14 +267,7 @@ func (r *Runner) Start(ctx context.Context) error {
 	return err
 }
 
-func (r *Runner) serveXdsServer(ctx context.Context) {
-	addr := net.JoinHostPort(XdsServerAddress, strconv.Itoa(bootstrap.DefaultXdsServerPort))
-	l, err := net.Listen("tcp", addr)
-	if err != nil {
-		r.Logger.Error(err, "failed to listen on address", "address", addr)
-		return
-	}
-
+func (r *Runner) serveXdsServer(ctx context.Context, l net.Listener) {
 	go func() {
 		<-ctx.Done()
 		r.Logger.Info("grpc server shutting down")
@@ -275,7 +278,7 @@ func (r *Runner) serveXdsServer(ctx context.Context) {
 		r.grpc.Stop()
 	}()
 
-	if err = r.grpc.Serve(l); err != nil {
+	if err := r.grpc.Serve(l); err != nil {
 		r.Logger.Error(err, "failed to start grpc based xds server")
 	}
 }
