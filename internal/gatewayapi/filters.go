@@ -1216,7 +1216,11 @@ func (t *Translator) processRequestMirrorFilter(
 	destName := fmt.Sprintf("%s-mirror-%d", irRouteDestinationName(filterContext.Route, filterContext.RuleIdx), filterIdx)
 	gatewayCtx := GetRouteParentContext(filterContext.Route, *filterContext.ParentRef.ParentReference, t.GatewayControllerName).GetGateway()
 	btpRoutingType := t.resolveBTPRoutingType(gatewayCtx, filterContext.Route, filterContext.ParentRef, filterContext.ruleName)
-	destName = t.routingDestinationName(destName, gatewayCtx, filterContext.Route, filterContext.ParentRef, filterContext.ruleName)
+	if routeType == resource.KindGRPCRoute {
+		destName = t.grpcMirrorDestinationName(destName, gatewayCtx, filterContext.Route, btpRoutingType)
+	} else {
+		destName = t.routingDestinationName(destName, gatewayCtx, filterContext.Route, filterContext.ParentRef, filterContext.ruleName)
+	}
 	settingName := irDestinationSettingName(destName, -1 /*unused*/)
 	ds, _, err := t.processDestination(settingName, mirrorBackendRef, filterContext.ParentRef, filterContext.Route, resources, gatewayCtx, btpRoutingType, xdsIR)
 	if err != nil {
@@ -1244,6 +1248,30 @@ func (t *Translator) processRequestMirrorFilter(
 
 	filterContext.Mirrors = append(filterContext.Mirrors, &ir.MirrorPolicy{Destination: routeDst, Percentage: percent})
 	return nil
+}
+
+// gRPC mirror names omit the rule index. Reserve the plain name for the route's
+// routing type without a rule or listener override. When several parentRefs feed
+// the same xDS table, use the first attached parent in spec order as their common baseline.
+func (t *Translator) grpcMirrorDestinationName(name string, gateway *GatewayContext, route RouteContext, effective *egv1a1.RoutingType) string {
+	if gateway == nil {
+		return name
+	}
+	key := t.getIRKey(gateway.Gateway)
+	for _, ref := range route.GetParentReferences() {
+		parent := route.GetRouteParentContext(ref)
+		gw := parent.GetGateway()
+		if gw == nil || t.getIRKey(gw.Gateway) != key {
+			continue
+		}
+		service := t.IsServiceRouting(gateway.envoyProxy, effective)
+		baseline := t.resolveBTPRoutingType(gw, route, parent, nil)
+		if service != t.IsServiceRouting(gw.envoyProxy, baseline) {
+			return nameWithRoutingType(name, service)
+		}
+		break
+	}
+	return name
 }
 
 func (t *Translator) applyRequestMirrorModifier(filterContext *HTTPFiltersContext) status.Error {
