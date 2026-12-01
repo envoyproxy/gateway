@@ -13,6 +13,8 @@ import (
 
 	cluster "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
 	endpoint "github.com/envoyproxy/go-control-plane/envoy/config/endpoint/v3"
+	tlsv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
+	matcherv3 "github.com/envoyproxy/go-control-plane/envoy/type/matcher/v3"
 	resourcev3 "github.com/envoyproxy/go-control-plane/pkg/resource/v3"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/durationpb"
@@ -114,6 +116,466 @@ func TestProcessSDSClustersAddsUpstreamTLSSocketForExternalServer(t *testing.T) 
 	require.NoError(t, err)
 	c := tCtx.XdsResources[resourcev3.ClusterType][0].(*cluster.Cluster)
 	require.NotNil(t, c.GetTransportSocket())
+}
+
+func TestProcessSDSClustersSetsSNIAndSANMatchForExternalServer(t *testing.T) {
+	tCtx := &types.ResourceVersionTable{}
+	xdsIR := &ir.Xds{
+		HTTP: []*ir.HTTPListener{{
+			TLS: &ir.TLSConfig{
+				Certificates: []ir.TLSCertificate{
+					{
+						Name: "cert",
+						SDS: &ir.SDSConfig{
+							SecretName: "default",
+							Scheme:     "sds",
+							Address:    "external-sds.example.com:8234",
+							TLS: &ir.SDSTLSSettings{
+								CertificatePath:   "/certs/sds/tls.crt",
+								PrivateKeyPath:    "/certs/sds/tls.key",
+								CACertificatePath: "/certs/sds-ca/ca.crt",
+							},
+						},
+					},
+				},
+			},
+		}},
+	}
+
+	err := processSDSClusters(tCtx, xdsIR)
+	require.NoError(t, err)
+
+	c := tCtx.XdsResources[resourcev3.ClusterType][0].(*cluster.Cluster)
+	tlsCtx := &tlsv3.UpstreamTlsContext{}
+	require.NoError(t, c.GetTransportSocket().GetTypedConfig().UnmarshalTo(tlsCtx))
+
+	require.Equal(t, "external-sds.example.com", tlsCtx.GetSni())
+	validationCtx := tlsCtx.GetCommonTlsContext().GetValidationContext()
+	require.Equal(t, []*tlsv3.SubjectAltNameMatcher{
+		{
+			SanType: tlsv3.SubjectAltNameMatcher_DNS,
+			Matcher: &matcherv3.StringMatcher{
+				MatchPattern: &matcherv3.StringMatcher_Exact{Exact: "external-sds.example.com"},
+			},
+		},
+	}, validationCtx.GetMatchTypedSubjectAltNames())
+}
+
+func TestProcessSDSClustersOmitsSNIAndSANMatchForUnixSocket(t *testing.T) {
+	tCtx := &types.ResourceVersionTable{}
+	xdsIR := &ir.Xds{
+		HTTP: []*ir.HTTPListener{{
+			TLS: &ir.TLSConfig{
+				Certificates: []ir.TLSCertificate{
+					{
+						Name: "cert",
+						SDS: &ir.SDSConfig{
+							SecretName: "default",
+							Scheme:     "unix",
+							Address:    "/var/run/secrets/sds/socket",
+							TLS: &ir.SDSTLSSettings{
+								CertificatePath:   "/certs/sds/tls.crt",
+								PrivateKeyPath:    "/certs/sds/tls.key",
+								CACertificatePath: "/certs/sds-ca/ca.crt",
+							},
+						},
+					},
+				},
+			},
+		}},
+	}
+
+	err := processSDSClusters(tCtx, xdsIR)
+	require.NoError(t, err)
+
+	c := tCtx.XdsResources[resourcev3.ClusterType][0].(*cluster.Cluster)
+	tlsCtx := &tlsv3.UpstreamTlsContext{}
+	require.NoError(t, c.GetTransportSocket().GetTypedConfig().UnmarshalTo(tlsCtx))
+
+	require.Empty(t, tlsCtx.GetSni())
+	require.Empty(t, tlsCtx.GetCommonTlsContext().GetValidationContext().GetMatchTypedSubjectAltNames())
+}
+
+func TestProcessSDSClustersSNIOverrideTakesPrecedenceOverAddressHostname(t *testing.T) {
+	tCtx := &types.ResourceVersionTable{}
+	xdsIR := &ir.Xds{
+		HTTP: []*ir.HTTPListener{{
+			TLS: &ir.TLSConfig{
+				Certificates: []ir.TLSCertificate{
+					{
+						Name: "cert",
+						SDS: &ir.SDSConfig{
+							SecretName: "default",
+							Scheme:     "sds",
+							Address:    "external-sds.example.com:8234",
+							TLS: &ir.SDSTLSSettings{
+								CertificatePath:   "/certs/sds/tls.crt",
+								PrivateKeyPath:    "/certs/sds/tls.key",
+								CACertificatePath: "/certs/sds-ca/ca.crt",
+								SNI:               "sds.internal.example.com",
+							},
+						},
+					},
+				},
+			},
+		}},
+	}
+
+	err := processSDSClusters(tCtx, xdsIR)
+	require.NoError(t, err)
+
+	c := tCtx.XdsResources[resourcev3.ClusterType][0].(*cluster.Cluster)
+	tlsCtx := &tlsv3.UpstreamTlsContext{}
+	require.NoError(t, c.GetTransportSocket().GetTypedConfig().UnmarshalTo(tlsCtx))
+
+	require.Equal(t, "sds.internal.example.com", tlsCtx.GetSni())
+	validationCtx := tlsCtx.GetCommonTlsContext().GetValidationContext()
+	require.Equal(t, []*tlsv3.SubjectAltNameMatcher{
+		{
+			SanType: tlsv3.SubjectAltNameMatcher_DNS,
+			Matcher: &matcherv3.StringMatcher{
+				MatchPattern: &matcherv3.StringMatcher_Exact{Exact: "sds.internal.example.com"},
+			},
+		},
+	}, validationCtx.GetMatchTypedSubjectAltNames())
+}
+
+func TestProcessSDSClustersSNIOverrideEnablesVerificationForIPAddress(t *testing.T) {
+	tCtx := &types.ResourceVersionTable{}
+	xdsIR := &ir.Xds{
+		HTTP: []*ir.HTTPListener{{
+			TLS: &ir.TLSConfig{
+				Certificates: []ir.TLSCertificate{
+					{
+						Name: "cert",
+						SDS: &ir.SDSConfig{
+							SecretName: "default",
+							Scheme:     "sds",
+							Address:    "10.0.0.1:8234",
+							TLS: &ir.SDSTLSSettings{
+								CertificatePath:   "/certs/sds/tls.crt",
+								PrivateKeyPath:    "/certs/sds/tls.key",
+								CACertificatePath: "/certs/sds-ca/ca.crt",
+								SNI:               "external-sds.example.com",
+							},
+						},
+					},
+				},
+			},
+		}},
+	}
+
+	err := processSDSClusters(tCtx, xdsIR)
+	require.NoError(t, err)
+
+	c := tCtx.XdsResources[resourcev3.ClusterType][0].(*cluster.Cluster)
+	tlsCtx := &tlsv3.UpstreamTlsContext{}
+	require.NoError(t, c.GetTransportSocket().GetTypedConfig().UnmarshalTo(tlsCtx))
+
+	require.Equal(t, "external-sds.example.com", tlsCtx.GetSni())
+	require.Equal(t, []*tlsv3.SubjectAltNameMatcher{
+		{
+			SanType: tlsv3.SubjectAltNameMatcher_DNS,
+			Matcher: &matcherv3.StringMatcher{
+				MatchPattern: &matcherv3.StringMatcher_Exact{Exact: "external-sds.example.com"},
+			},
+		},
+	}, tlsCtx.GetCommonTlsContext().GetValidationContext().GetMatchTypedSubjectAltNames())
+}
+
+func TestProcessSDSClustersOmitsSNIAndSANMatchForIPAddressWithoutOverride(t *testing.T) {
+	tCtx := &types.ResourceVersionTable{}
+	xdsIR := &ir.Xds{
+		HTTP: []*ir.HTTPListener{{
+			TLS: &ir.TLSConfig{
+				Certificates: []ir.TLSCertificate{
+					{
+						Name: "cert",
+						SDS: &ir.SDSConfig{
+							SecretName: "default",
+							Scheme:     "sds",
+							Address:    "10.0.0.1:8234",
+							TLS: &ir.SDSTLSSettings{
+								CertificatePath:   "/certs/sds/tls.crt",
+								PrivateKeyPath:    "/certs/sds/tls.key",
+								CACertificatePath: "/certs/sds-ca/ca.crt",
+							},
+						},
+					},
+				},
+			},
+		}},
+	}
+
+	err := processSDSClusters(tCtx, xdsIR)
+	require.NoError(t, err)
+
+	c := tCtx.XdsResources[resourcev3.ClusterType][0].(*cluster.Cluster)
+	tlsCtx := &tlsv3.UpstreamTlsContext{}
+	require.NoError(t, c.GetTransportSocket().GetTypedConfig().UnmarshalTo(tlsCtx))
+
+	require.Empty(t, tlsCtx.GetSni())
+	require.Empty(t, tlsCtx.GetCommonTlsContext().GetValidationContext().GetMatchTypedSubjectAltNames())
+}
+
+func TestProcessSDSClustersSubjectAltNamesOverridesDefaultSANList(t *testing.T) {
+	tCtx := &types.ResourceVersionTable{}
+	xdsIR := &ir.Xds{
+		HTTP: []*ir.HTTPListener{{
+			TLS: &ir.TLSConfig{
+				Certificates: []ir.TLSCertificate{
+					{
+						Name: "cert",
+						SDS: &ir.SDSConfig{
+							SecretName: "default",
+							Scheme:     "sds",
+							Address:    "external-sds.example.com:8234",
+							TLS: &ir.SDSTLSSettings{
+								CertificatePath:   "/certs/sds/tls.crt",
+								PrivateKeyPath:    "/certs/sds/tls.key",
+								CACertificatePath: "/certs/sds-ca/ca.crt",
+								SubjectAltNames:   []string{"sds-1.example.com", "sds-2.example.com", "10.0.0.5"},
+							},
+						},
+					},
+				},
+			},
+		}},
+	}
+
+	err := processSDSClusters(tCtx, xdsIR)
+	require.NoError(t, err)
+
+	c := tCtx.XdsResources[resourcev3.ClusterType][0].(*cluster.Cluster)
+	tlsCtx := &tlsv3.UpstreamTlsContext{}
+	require.NoError(t, c.GetTransportSocket().GetTypedConfig().UnmarshalTo(tlsCtx))
+
+	require.Equal(t, "external-sds.example.com", tlsCtx.GetSni())
+	require.Equal(t, []*tlsv3.SubjectAltNameMatcher{
+		{
+			SanType: tlsv3.SubjectAltNameMatcher_DNS,
+			Matcher: &matcherv3.StringMatcher{MatchPattern: &matcherv3.StringMatcher_Exact{Exact: "sds-1.example.com"}},
+		},
+		{
+			SanType: tlsv3.SubjectAltNameMatcher_DNS,
+			Matcher: &matcherv3.StringMatcher{MatchPattern: &matcherv3.StringMatcher_Exact{Exact: "sds-2.example.com"}},
+		},
+		{
+			SanType: tlsv3.SubjectAltNameMatcher_IP_ADDRESS,
+			Matcher: &matcherv3.StringMatcher{MatchPattern: &matcherv3.StringMatcher_Exact{Exact: "10.0.0.5"}},
+		},
+	}, tlsCtx.GetCommonTlsContext().GetValidationContext().GetMatchTypedSubjectAltNames())
+}
+
+func TestProcessSDSClustersReturnsErrorForConflictingTLSSettingsOnSameURL(t *testing.T) {
+	tCtx := &types.ResourceVersionTable{}
+	xdsIR := &ir.Xds{
+		HTTP: []*ir.HTTPListener{{
+			TLS: &ir.TLSConfig{
+				Certificates: []ir.TLSCertificate{
+					{
+						Name: "default-cert",
+						SDS: &ir.SDSConfig{
+							SecretName: "default",
+							Scheme:     "sds",
+							Address:    "external-sds.example.com:8234",
+							TLS: &ir.SDSTLSSettings{
+								CertificatePath:   "/certs/sds/tls.crt",
+								PrivateKeyPath:    "/certs/sds/tls.key",
+								CACertificatePath: "/certs/sds-ca/ca.crt",
+							},
+						},
+					},
+					{
+						Name: "rootca-cert",
+						SDS: &ir.SDSConfig{
+							SecretName: "ROOTCA",
+							Scheme:     "sds",
+							Address:    "external-sds.example.com:8234",
+							TLS: &ir.SDSTLSSettings{
+								CertificatePath:   "/other/tls.crt",
+								PrivateKeyPath:    "/other/tls.key",
+								CACertificatePath: "/certs/sds-ca/ca.crt",
+							},
+						},
+					},
+				},
+			},
+		}},
+	}
+
+	err := processSDSClusters(tCtx, xdsIR)
+
+	require.EqualError(t, err, `SDS references for "sds://external-sds.example.com:8234" have conflicting tlsSettings`)
+	require.Empty(t, tCtx.XdsResources[resourcev3.ClusterType])
+}
+
+func TestProcessSDSClustersAllowsSameTLSSettingsOnSameURL(t *testing.T) {
+	tCtx := &types.ResourceVersionTable{}
+	tlsSettings := &ir.SDSTLSSettings{
+		CertificatePath:   "/certs/sds/tls.crt",
+		PrivateKeyPath:    "/certs/sds/tls.key",
+		CACertificatePath: "/certs/sds-ca/ca.crt",
+	}
+	xdsIR := &ir.Xds{
+		HTTP: []*ir.HTTPListener{{
+			TLS: &ir.TLSConfig{
+				Certificates: []ir.TLSCertificate{
+					{
+						Name: "default-cert",
+						SDS: &ir.SDSConfig{
+							SecretName: "default",
+							Scheme:     "sds",
+							Address:    "external-sds.example.com:8234",
+							TLS:        tlsSettings,
+						},
+					},
+					{
+						Name: "rootca-cert",
+						SDS: &ir.SDSConfig{
+							SecretName: "ROOTCA",
+							Scheme:     "sds",
+							Address:    "external-sds.example.com:8234",
+							TLS:        tlsSettings,
+						},
+					},
+				},
+			},
+		}},
+	}
+
+	err := processSDSClusters(tCtx, xdsIR)
+
+	require.NoError(t, err)
+	require.Len(t, tCtx.XdsResources[resourcev3.ClusterType], 1)
+}
+
+// sdsRefWithTLS builds an *ir.SDSConfig referencing the given secret and TLS settings, all
+// sharing one URL, so tests can construct two references that collide on tlsSettings.
+func sdsRefWithTLS(secretName string, tlsSettings *ir.SDSTLSSettings) *ir.SDSConfig {
+	return &ir.SDSConfig{
+		SecretName: secretName,
+		Scheme:     "sds",
+		Address:    "external-sds.example.com:8234",
+		TLS:        tlsSettings,
+	}
+}
+
+var (
+	sdsTLSSettingsA = &ir.SDSTLSSettings{CertificatePath: "/certs/sds/tls.crt", PrivateKeyPath: "/certs/sds/tls.key"}
+	sdsTLSSettingsB = &ir.SDSTLSSettings{CertificatePath: "/other/tls.crt", PrivateKeyPath: "/other/tls.key"}
+)
+
+func TestProcessSDSClustersReturnsErrorForConflictingCACertificateAcrossBackendClusters(t *testing.T) {
+	tCtx := &types.ResourceVersionTable{}
+	xdsIR := &ir.Xds{
+		BackendClusters: []*ir.BackendCluster{
+			{
+				Name: "backend-1",
+				Setting: &ir.DestinationSetting{
+					TLS: &ir.TLSUpstreamConfig{CACertificate: &ir.TLSCACertificate{SDS: sdsRefWithTLS("default", sdsTLSSettingsA)}},
+				},
+			},
+			{
+				Name: "backend-2",
+				Setting: &ir.DestinationSetting{
+					TLS: &ir.TLSUpstreamConfig{CACertificate: &ir.TLSCACertificate{SDS: sdsRefWithTLS("ROOTCA", sdsTLSSettingsB)}},
+				},
+			},
+		},
+	}
+
+	err := processSDSClusters(tCtx, xdsIR)
+
+	require.EqualError(t, err, `SDS references for "sds://external-sds.example.com:8234" have conflicting tlsSettings`)
+}
+
+func TestProcessSDSClustersReturnsErrorForConflictingCACertificateAcrossExtensionBackends(t *testing.T) {
+	tCtx := &types.ResourceVersionTable{}
+	xdsIR := &ir.Xds{
+		ExtensionBackends: []*ir.ExtensionBackend{
+			{RouteDestination: ir.RouteDestination{Settings: []*ir.DestinationSetting{{
+				TLS: &ir.TLSUpstreamConfig{CACertificate: &ir.TLSCACertificate{SDS: sdsRefWithTLS("default", sdsTLSSettingsA)}},
+			}}}},
+			{RouteDestination: ir.RouteDestination{Settings: []*ir.DestinationSetting{{
+				TLS: &ir.TLSUpstreamConfig{CACertificate: &ir.TLSCACertificate{SDS: sdsRefWithTLS("ROOTCA", sdsTLSSettingsB)}},
+			}}}},
+		},
+	}
+
+	err := processSDSClusters(tCtx, xdsIR)
+
+	require.EqualError(t, err, `SDS references for "sds://external-sds.example.com:8234" have conflicting tlsSettings`)
+}
+
+func TestProcessSDSClustersReturnsErrorForConflictingClientCertificateAcrossHTTPRouteDestinations(t *testing.T) {
+	tCtx := &types.ResourceVersionTable{}
+	destinationWithClientCert := func(secretName string, tlsSettings *ir.SDSTLSSettings) *ir.RouteDestination {
+		return &ir.RouteDestination{Settings: []*ir.DestinationSetting{{
+			TLS: &ir.TLSUpstreamConfig{TLSConfig: ir.TLSConfig{
+				ClientCertificates: []ir.TLSCertificate{{SDS: sdsRefWithTLS(secretName, tlsSettings)}},
+			}},
+		}}}
+	}
+	xdsIR := &ir.Xds{
+		HTTP: []*ir.HTTPListener{{
+			Routes: []*ir.HTTPRoute{
+				{Destination: destinationWithClientCert("default", sdsTLSSettingsA)},
+				{Destination: destinationWithClientCert("ROOTCA", sdsTLSSettingsB)},
+			},
+		}},
+	}
+
+	err := processSDSClusters(tCtx, xdsIR)
+
+	require.EqualError(t, err, `SDS references for "sds://external-sds.example.com:8234" have conflicting tlsSettings`)
+}
+
+func TestProcessSDSClustersReturnsErrorForConflictingTLSSettingsOnTCPRouteTerminate(t *testing.T) {
+	tCtx := &types.ResourceVersionTable{}
+	xdsIR := &ir.Xds{
+		TCP: []*ir.TCPListener{{
+			Routes: []*ir.TCPRoute{
+				{TLS: &ir.TLS{Terminate: &ir.TLSConfig{Certificates: []ir.TLSCertificate{{SDS: sdsRefWithTLS("default", sdsTLSSettingsA)}}}}},
+				{TLS: &ir.TLS{Terminate: &ir.TLSConfig{Certificates: []ir.TLSCertificate{{SDS: sdsRefWithTLS("ROOTCA", sdsTLSSettingsB)}}}}},
+			},
+		}},
+	}
+
+	err := processSDSClusters(tCtx, xdsIR)
+
+	require.EqualError(t, err, `SDS references for "sds://external-sds.example.com:8234" have conflicting tlsSettings`)
+}
+
+func TestProcessSDSClustersReturnsErrorForConflictingClientCertificateAcrossTCPRouteDestinations(t *testing.T) {
+	tCtx := &types.ResourceVersionTable{}
+	destinationWithClientCert := func(secretName string, tlsSettings *ir.SDSTLSSettings) *ir.RouteDestination {
+		return &ir.RouteDestination{Settings: []*ir.DestinationSetting{{
+			TLS: &ir.TLSUpstreamConfig{TLSConfig: ir.TLSConfig{
+				ClientCertificates: []ir.TLSCertificate{{SDS: sdsRefWithTLS(secretName, tlsSettings)}},
+			}},
+		}}}
+	}
+	xdsIR := &ir.Xds{
+		TCP: []*ir.TCPListener{{
+			Routes: []*ir.TCPRoute{
+				{Destination: destinationWithClientCert("default", sdsTLSSettingsA)},
+				{Destination: destinationWithClientCert("ROOTCA", sdsTLSSettingsB)},
+			},
+		}},
+	}
+
+	err := processSDSClusters(tCtx, xdsIR)
+
+	require.EqualError(t, err, `SDS references for "sds://external-sds.example.com:8234" have conflicting tlsSettings`)
+}
+
+func TestCreateSDSClusterRejectsInvalidExternalServerPort(t *testing.T) {
+	tCtx := &types.ResourceVersionTable{}
+
+	err := createSDSCluster(tCtx, &ir.SDSConfig{SecretName: "default", Scheme: "sds", Address: "external-sds.example.com:not-a-port"})
+
+	require.ErrorContains(t, err, `invalid external SDS server port "not-a-port"`)
 }
 
 func TestCreateSDSClusterRejectsInvalidExternalServerAddress(t *testing.T) {
@@ -267,6 +729,26 @@ func tlsConfigWithSDSURLs(urls ...string) *ir.TLSConfig {
 		})
 	}
 	return &ir.TLSConfig{Certificates: certificates}
+}
+
+func TestSDSTLSSettingsEqual(t *testing.T) {
+	settings := &ir.SDSTLSSettings{CertificatePath: "/a", PrivateKeyPath: "/b", CACertificatePath: "/c"}
+	same := &ir.SDSTLSSettings{CertificatePath: "/a", PrivateKeyPath: "/b", CACertificatePath: "/c"}
+	different := &ir.SDSTLSSettings{CertificatePath: "/a", PrivateKeyPath: "/b", CACertificatePath: "/other"}
+
+	require.True(t, sdsTLSSettingsEqual(nil, nil))
+	require.True(t, sdsTLSSettingsEqual(settings, same))
+	require.False(t, sdsTLSSettingsEqual(settings, nil))
+	require.False(t, sdsTLSSettingsEqual(nil, settings))
+	require.False(t, sdsTLSSettingsEqual(settings, different))
+
+	withSANs := &ir.SDSTLSSettings{CertificatePath: "/a", PrivateKeyPath: "/b", CACertificatePath: "/c", SubjectAltNames: []string{"a.example.com", "b.example.com"}}
+	sameSANs := &ir.SDSTLSSettings{CertificatePath: "/a", PrivateKeyPath: "/b", CACertificatePath: "/c", SubjectAltNames: []string{"a.example.com", "b.example.com"}}
+	differentSANs := &ir.SDSTLSSettings{CertificatePath: "/a", PrivateKeyPath: "/b", CACertificatePath: "/c", SubjectAltNames: []string{"a.example.com"}}
+
+	require.True(t, sdsTLSSettingsEqual(withSANs, sameSANs))
+	require.False(t, sdsTLSSettingsEqual(withSANs, differentSANs))
+	require.False(t, sdsTLSSettingsEqual(settings, withSANs))
 }
 
 func sdsCollisionError(sdsURL string) string {

@@ -21,6 +21,7 @@ import (
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	endpoint "github.com/envoyproxy/go-control-plane/envoy/config/endpoint/v3"
 	tlsv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
+	matcherv3 "github.com/envoyproxy/go-control-plane/envoy/type/matcher/v3"
 	resourcev3 "github.com/envoyproxy/go-control-plane/pkg/resource/v3"
 	"github.com/envoyproxy/go-control-plane/pkg/wellknown"
 	protobuf "google.golang.org/protobuf/proto"
@@ -80,6 +81,10 @@ func buildSDSCluster(sds *ir.SDSConfig) (*cluster.Cluster, error) {
 
 	discoveryType := cluster.Cluster_STATIC
 	var address *corev3.Address
+	// addressSNI is the default TLS SNI/SAN hostname derived from sds.Address. It's only
+	// meaningful for a DNS hostname; an IP literal isn't a valid SNI value, so addressSNI stays
+	// empty and SNI/SAN verification is skipped unless tlsSettings.SNI overrides it explicitly.
+	var addressSNI string
 	if sds.Scheme == "unix" {
 		address = &corev3.Address{
 			Address: &corev3.Address_Pipe{
@@ -97,6 +102,7 @@ func buildSDSCluster(sds *ir.SDSConfig) (*cluster.Cluster, error) {
 		}
 		if net.ParseIP(host) == nil {
 			discoveryType = cluster.Cluster_STRICT_DNS
+			addressSNI = host
 		}
 		address = &corev3.Address{
 			Address: &corev3.Address_SocketAddress{
@@ -136,7 +142,11 @@ func buildSDSCluster(sds *ir.SDSConfig) (*cluster.Cluster, error) {
 	}
 
 	if sds.TLS != nil {
-		socket, err := buildSDSUpstreamTLSSocket(sds.TLS)
+		sni := addressSNI
+		if sds.TLS.SNI != "" {
+			sni = sds.TLS.SNI
+		}
+		socket, err := buildSDSUpstreamTLSSocket(sds.TLS, sni)
 		if err != nil {
 			return nil, err
 		}
@@ -153,21 +163,46 @@ func buildSDSCluster(sds *ir.SDSConfig) (*cluster.Cluster, error) {
 //
 // Each DataSource sets watched_directory so Envoy watches the mounted directory and reloads
 // the cert/key or CA bundle itself on rotation, without Envoy Gateway pushing a new xDS update.
-func buildSDSUpstreamTLSSocket(tlsSettings *ir.SDSTLSSettings) (*corev3.TransportSocket, error) {
+//
+// sni is used as the TLS ClientHello SNI, and, when tlsSettings.SubjectAltNames is empty, as the
+// sole name verified against the presented certificate's Subject Alternative Names. Without SAN
+// verification, Envoy trusts any certificate signed by the configured CA regardless of which host
+// presented it. The caller derives sni from tlsSettings.SNI if set, falling back to the external
+// SDS server's hostname; it's empty for a Unix domain socket SDS server or an IP-addressed one
+// with no SNI override, neither of which has a hostname to verify.
+func buildSDSUpstreamTLSSocket(tlsSettings *ir.SDSTLSSettings, sni string) (*corev3.TransportSocket, error) {
 	tlsCtx := &tlsv3.UpstreamTlsContext{
 		CommonTlsContext: &tlsv3.CommonTlsContext{},
+		Sni:              sni,
 	}
 
 	if tlsSettings.CACertificatePath != "" {
-		tlsCtx.CommonTlsContext.ValidationContextType = &tlsv3.CommonTlsContext_ValidationContext{
-			ValidationContext: &tlsv3.CertificateValidationContext{
-				TrustedCa: &corev3.DataSource{
-					Specifier: &corev3.DataSource_Filename{Filename: tlsSettings.CACertificatePath},
-				},
-				WatchedDirectory: &corev3.WatchedDirectory{
-					Path: filepath.Dir(tlsSettings.CACertificatePath),
-				},
+		validationContext := &tlsv3.CertificateValidationContext{
+			TrustedCa: &corev3.DataSource{
+				Specifier: &corev3.DataSource_Filename{Filename: tlsSettings.CACertificatePath},
 			},
+			WatchedDirectory: &corev3.WatchedDirectory{
+				Path: filepath.Dir(tlsSettings.CACertificatePath),
+			},
+		}
+		subjectAltNames := tlsSettings.SubjectAltNames
+		if len(subjectAltNames) == 0 && sni != "" {
+			subjectAltNames = []string{sni}
+		}
+		for _, san := range subjectAltNames {
+			sanType := tlsv3.SubjectAltNameMatcher_DNS
+			if net.ParseIP(san) != nil {
+				sanType = tlsv3.SubjectAltNameMatcher_IP_ADDRESS
+			}
+			validationContext.MatchTypedSubjectAltNames = append(validationContext.MatchTypedSubjectAltNames, &tlsv3.SubjectAltNameMatcher{
+				SanType: sanType,
+				Matcher: &matcherv3.StringMatcher{
+					MatchPattern: &matcherv3.StringMatcher_Exact{Exact: san},
+				},
+			})
+		}
+		tlsCtx.CommonTlsContext.ValidationContextType = &tlsv3.CommonTlsContext_ValidationContext{
+			ValidationContext: validationContext,
 		}
 	}
 
@@ -224,43 +259,62 @@ func createSDSCluster(tCtx *types.ResourceVersionTable, sds *ir.SDSConfig) error
 func processSDSClusters(tCtx *types.ResourceVersionTable, xdsIR *ir.Xds) error {
 	sdsConfigs := make(map[string]*ir.SDSConfig)
 
-	collectSDS := func(sds *ir.SDSConfig) {
-		if sds != nil && sds.GetURL() != "" {
-			sdsConfigs[sds.GetURL()] = sds
+	collectSDS := func(sds *ir.SDSConfig) error {
+		if sds == nil || sds.GetURL() == "" {
+			return nil
 		}
+		url := sds.GetURL()
+		if existing, ok := sdsConfigs[url]; ok && !sdsTLSSettingsEqual(existing.TLS, sds.TLS) {
+			return fmt.Errorf("SDS references for %q have conflicting tlsSettings", url)
+		}
+		sdsConfigs[url] = sds
+		return nil
 	}
 
-	collectSDSFromDestinations := func(dest []*ir.DestinationSetting) {
+	collectSDSFromDestinations := func(dest []*ir.DestinationSetting) error {
 		for _, d := range dest {
 			if d.TLS == nil {
 				continue
 			}
 			if caCert := d.TLS.CACertificate; caCert != nil {
-				collectSDS(caCert.SDS)
+				if err := collectSDS(caCert.SDS); err != nil {
+					return err
+				}
 			}
 			for _, cert := range d.TLS.ClientCertificates {
-				collectSDS(cert.SDS)
+				if err := collectSDS(cert.SDS); err != nil {
+					return err
+				}
 			}
 		}
+		return nil
 	}
 
 	for _, bc := range xdsIR.BackendClusters {
-		collectSDSFromDestinations([]*ir.DestinationSetting{bc.Setting})
+		if err := collectSDSFromDestinations([]*ir.DestinationSetting{bc.Setting}); err != nil {
+			return err
+		}
 	}
 	for _, backend := range xdsIR.ExtensionBackends {
-		collectSDSFromDestinations(backend.Settings)
+		if err := collectSDSFromDestinations(backend.Settings); err != nil {
+			return err
+		}
 	}
 
 	for _, httpListener := range xdsIR.HTTP {
 		if httpListener.TLS != nil {
 			for _, cert := range httpListener.TLS.Certificates {
-				collectSDS(cert.SDS)
+				if err := collectSDS(cert.SDS); err != nil {
+					return err
+				}
 			}
 		}
 
 		for _, route := range httpListener.Routes {
 			if route.Destination != nil {
-				collectSDSFromDestinations(route.Destination.Settings)
+				if err := collectSDSFromDestinations(route.Destination.Settings); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -269,12 +323,16 @@ func processSDSClusters(tCtx *types.ResourceVersionTable, xdsIR *ir.Xds) error {
 		for _, route := range tcpListener.Routes {
 			if route.TLS != nil && route.TLS.Terminate != nil {
 				for _, cert := range route.TLS.Terminate.Certificates {
-					collectSDS(cert.SDS)
+					if err := collectSDS(cert.SDS); err != nil {
+						return err
+					}
 				}
 			}
 
 			if route.Destination != nil {
-				collectSDSFromDestinations(route.Destination.Settings)
+				if err := collectSDSFromDestinations(route.Destination.Settings); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -292,4 +350,20 @@ func processSDSClusters(tCtx *types.ResourceVersionTable, xdsIR *ir.Xds) error {
 	}
 
 	return nil
+}
+
+// sdsTLSSettingsEqual reports whether two SDS references agree on the TLS settings used to
+// secure the connection to their (shared) SDS server. Two SDS Secrets can legitimately share a
+// URL with different secretNames (e.g. a client cert and a CA cert served by the same external
+// SDS server), but since they collapse onto a single Envoy cluster, they must agree on how that
+// cluster's connection is secured.
+func sdsTLSSettingsEqual(a, b *ir.SDSTLSSettings) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.CertificatePath == b.CertificatePath &&
+		a.PrivateKeyPath == b.PrivateKeyPath &&
+		a.CACertificatePath == b.CACertificatePath &&
+		a.SNI == b.SNI &&
+		slices.Equal(a.SubjectAltNames, b.SubjectAltNames)
 }

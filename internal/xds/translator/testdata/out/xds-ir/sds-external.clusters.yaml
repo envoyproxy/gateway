@@ -100,8 +100,13 @@
           watchedDirectory:
             path: /certs/sds
         validationContext:
+          matchTypedSubjectAltNames:
+          - matcher:
+              exact: external-sds.example.com
+            sanType: DNS
           trustedCa:
             filename: /certs/sds-ca/ca.crt
           watchedDirectory:
             path: /certs/sds-ca
+      sni: external-sds.example.com
   type: STRICT_DNS

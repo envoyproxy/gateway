@@ -400,6 +400,31 @@ stringData:
 
 These are paths to files mounted into the Envoy Proxy pod, not the certificate bytes themselves: the files must be mounted the same way the socket directory is mounted for a Unix domain socket SDS server. This material can't be sourced from SDS itself, since that would make establishing the SDS connection depend on the SDS connection. Envoy watches each mounted directory and reloads the certificate, key, or CA bundle itself on rotation, without Envoy Gateway pushing a new xDS update.
 
+Envoy also verifies the SDS server's certificate hostname: it sends the address's hostname as the TLS ClientHello SNI and checks it against the certificate's DNS SAN. If `url` uses an IP address instead of a hostname, or the certificate's SAN doesn't match the address, add `sni` to `tlsSettings` to set the hostname explicitly:
+
+```yaml
+  tlsSettings: |
+    {
+      "certificatePath": "/certs/sds/tls.crt",
+      "privateKeyPath": "/certs/sds/tls.key",
+      "caCertificatePath": "/certs/sds-ca/ca.crt",
+      "sni": "external-sds.example.com"
+    }
+```
+
+By default, Envoy verifies the single `sni` value against the certificate's SAN. To verify against a different name, multiple names, or an IP SAN instead, set `subjectAltNames` explicitly — each entry is matched as an IP SAN if it parses as an IP address, otherwise as a DNS SAN:
+
+```yaml
+  tlsSettings: |
+    {
+      "certificatePath": "/certs/sds/tls.crt",
+      "privateKeyPath": "/certs/sds/tls.key",
+      "caCertificatePath": "/certs/sds-ca/ca.crt",
+      "sni": "external-sds.example.com",
+      "subjectAltNames": ["sds-replica-1.example.com", "sds-replica-2.example.com"]
+    }
+```
+
 A CA certificate and a client certificate can share the same external SDS server: create separate Secrets with the same `sds://` URL but different `secretName` values, one referenced from `caCertificateRefs` and the other from `clientCertificateRef`. `processSDSClusters` deduplicates by URL, so Envoy Gateway resolves both references against the single cluster.
 
 [TCPRoute]: https://gateway-api.sigs.k8s.io/reference/api-spec/main/spec/#tcproute

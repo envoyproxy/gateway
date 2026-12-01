@@ -641,6 +641,17 @@ type SDSTLSSettings struct {
 	PrivateKeyPath string `json:"privateKeyPath,omitempty" yaml:"privateKeyPath,omitempty"`
 	// CACertificatePath is the path to the CA certificate used to validate the SDS server's certificate.
 	CACertificatePath string `json:"caCertificatePath,omitempty" yaml:"caCertificatePath,omitempty"`
+	// SNI overrides the hostname used for the TLS ClientHello SNI, and, when SubjectAltNames is
+	// unset, the hostname verified against the SDS server's presented certificate. Defaults to the
+	// hostname in the SDS server's address. Set this when the address is an IP literal, or
+	// otherwise differs from the hostname the server's certificate is issued for.
+	SNI string `json:"sni,omitempty" yaml:"sni,omitempty"`
+	// SubjectAltNames overrides the set of names verified against the SDS server's presented
+	// certificate's Subject Alternative Names. Defaults to a single entry equal to SNI. Each entry
+	// is matched as a DNS SAN, or as an IP address SAN if it parses as one, so this can validate a
+	// certificate's IP SAN, or a certificate presenting multiple valid names (e.g. several SDS
+	// replicas behind one address, each with its own SAN).
+	SubjectAltNames []string `json:"subjectAltNames,omitempty" yaml:"subjectAltNames,omitempty"`
 }
 
 func (s *SDSConfig) GetURL() string {
