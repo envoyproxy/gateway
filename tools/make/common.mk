@@ -44,9 +44,10 @@ endif
 # Common Go tool command including the custom -modfile flag for tools dependencies
 GO_TOOL = go tool -modfile=$(ROOT_DIR)/tools/go.mod
 
-# Retry downloads so a brief GitHub hiccup doesn't fail the build.
-# --retry-all-errors also retries HTTP errors that --fail turns into failures.
-CURL_RETRY = --retry 5 --retry-delay 2 --retry-all-errors
+# Retry downloads on transient errors (timeouts, 408, 429, 5xx and refused
+# connections) with curl's exponential backoff, so a brief GitHub hiccup
+# doesn't fail the build.
+CURL_RETRY = --retry 5 --retry-connrefused
 
 # REV is the short git sha of latest commit.
 REV=$(shell git rev-parse --short HEAD)
