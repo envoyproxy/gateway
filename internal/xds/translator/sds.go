@@ -10,7 +10,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -146,7 +145,7 @@ func buildSDSCluster(sds *ir.SDSConfig) (*cluster.Cluster, error) {
 		if sds.TLS.SNI != "" {
 			sni = sds.TLS.SNI
 		}
-		socket, err := buildSDSUpstreamTLSSocket(sds.TLS, sni)
+		socket, err := buildSDSUpstreamTLSSocket(clusterName, sds.TLS, sni)
 		if err != nil {
 			return nil, err
 		}
@@ -161,8 +160,16 @@ func buildSDSCluster(sds *ir.SDSConfig) (*cluster.Cluster, error) {
 // filesystem path, never inlined: Envoy Gateway doesn't read it, and it can't be sourced from
 // SDS itself without making the SDS connection depend on the SDS connection.
 //
-// Each DataSource sets watched_directory so Envoy watches the mounted directory and reloads
-// the cert/key or CA bundle itself on rotation, without Envoy Gateway pushing a new xDS update.
+// For the same reason, the cert/key and CA bundle can't be delivered as SDS secrets over Envoy
+// Gateway's own ADS channel either: that would make this bootstrapping connection depend on a
+// live subscription to Envoy Gateway's control plane for content that's static once written.
+// Instead, each is referenced via a PathConfigSource pointing directly at
+// tlsSettings.CertificatePath/CACertificatePath: Envoy requires that file to exist at config load
+// time, in the shape of an SDS resource (an envoy.extensions.transport_sockets.tls.v3.Secret,
+// wrapped exactly like an SDS DiscoveryResponse: {"resources":[{"@type":".../Secret","name":"...
+// ","tls_certificate":{...}}]}, or "validation_context" for the CA). Envoy Gateway doesn't write
+// this file; whatever provisions tlsSettings.CertificatePath/CACertificatePath is expected to
+// provision it in that shape, and Envoy picks up rotations by watching the path for moves.
 //
 // sni is used as the TLS ClientHello SNI, and, when tlsSettings.SubjectAltNames is empty, as the
 // sole name verified against the presented certificate's Subject Alternative Names. Without SAN
@@ -170,21 +177,15 @@ func buildSDSCluster(sds *ir.SDSConfig) (*cluster.Cluster, error) {
 // presented it. The caller derives sni from tlsSettings.SNI if set, falling back to the external
 // SDS server's hostname; it's empty for a Unix domain socket SDS server or an IP-addressed one
 // with no SNI override, neither of which has a hostname to verify.
-func buildSDSUpstreamTLSSocket(tlsSettings *ir.SDSTLSSettings, sni string) (*corev3.TransportSocket, error) {
+func buildSDSUpstreamTLSSocket(clusterName string, tlsSettings *ir.SDSTLSSettings, sni string) (*corev3.TransportSocket, error) {
 	tlsCtx := &tlsv3.UpstreamTlsContext{
 		CommonTlsContext: &tlsv3.CommonTlsContext{},
 		Sni:              sni,
 	}
 
 	if tlsSettings.CACertificatePath != "" {
-		validationContext := &tlsv3.CertificateValidationContext{
-			TrustedCa: &corev3.DataSource{
-				Specifier: &corev3.DataSource_Filename{Filename: tlsSettings.CACertificatePath},
-			},
-			WatchedDirectory: &corev3.WatchedDirectory{
-				Path: filepath.Dir(tlsSettings.CACertificatePath),
-			},
-		}
+		defaultValidationContext := &tlsv3.CertificateValidationContext{}
+
 		subjectAltNames := tlsSettings.SubjectAltNames
 		if len(subjectAltNames) == 0 && sni != "" {
 			subjectAltNames = []string{sni}
@@ -194,32 +195,30 @@ func buildSDSUpstreamTLSSocket(tlsSettings *ir.SDSTLSSettings, sni string) (*cor
 			if net.ParseIP(san) != nil {
 				sanType = tlsv3.SubjectAltNameMatcher_IP_ADDRESS
 			}
-			validationContext.MatchTypedSubjectAltNames = append(validationContext.MatchTypedSubjectAltNames, &tlsv3.SubjectAltNameMatcher{
+			defaultValidationContext.MatchTypedSubjectAltNames = append(defaultValidationContext.MatchTypedSubjectAltNames, &tlsv3.SubjectAltNameMatcher{
 				SanType: sanType,
 				Matcher: &matcherv3.StringMatcher{
 					MatchPattern: &matcherv3.StringMatcher_Exact{Exact: san},
 				},
 			})
 		}
-		tlsCtx.CommonTlsContext.ValidationContextType = &tlsv3.CommonTlsContext_ValidationContext{
-			ValidationContext: validationContext,
+
+		tlsCtx.CommonTlsContext.ValidationContextType = &tlsv3.CommonTlsContext_CombinedValidationContext{
+			CombinedValidationContext: &tlsv3.CommonTlsContext_CombinedCertificateValidationContext{
+				DefaultValidationContext: defaultValidationContext,
+				ValidationContextSdsSecretConfig: &tlsv3.SdsSecretConfig{
+					Name:      clusterName + "/ca",
+					SdsConfig: pathConfigSource(tlsSettings.CACertificatePath),
+				},
+			},
 		}
 	}
 
 	if tlsSettings.CertificatePath != "" {
-		tlsCtx.CommonTlsContext.TlsCertificates = []*tlsv3.TlsCertificate{
-			{
-				CertificateChain: &corev3.DataSource{
-					Specifier: &corev3.DataSource_Filename{Filename: tlsSettings.CertificatePath},
-				},
-				PrivateKey: &corev3.DataSource{
-					Specifier: &corev3.DataSource_Filename{Filename: tlsSettings.PrivateKeyPath},
-				},
-				WatchedDirectory: &corev3.WatchedDirectory{
-					Path: filepath.Dir(tlsSettings.CertificatePath),
-				},
-			},
-		}
+		tlsCtx.CommonTlsContext.TlsCertificateSdsSecretConfigs = append(tlsCtx.CommonTlsContext.TlsCertificateSdsSecretConfigs, &tlsv3.SdsSecretConfig{
+			Name:      clusterName + "/cert",
+			SdsConfig: pathConfigSource(tlsSettings.CertificatePath),
+		})
 	}
 
 	tlsCtxAny, err := proto.ToAnyWithValidation(tlsCtx)
@@ -233,6 +232,20 @@ func buildSDSUpstreamTLSSocket(tlsSettings *ir.SDSTLSSettings, sni string) (*cor
 			TypedConfig: tlsCtxAny,
 		},
 	}, nil
+}
+
+// pathConfigSource builds a ConfigSource that reads a static SDS resource from a local file,
+// rather than subscribing to it dynamically. Envoy requires the file to exist at config load
+// time; it isn't delivered or written by Envoy Gateway.
+func pathConfigSource(path string) *corev3.ConfigSource {
+	return &corev3.ConfigSource{
+		ResourceApiVersion: resourcev3.DefaultAPIVersion,
+		ConfigSourceSpecifier: &corev3.ConfigSource_PathConfigSource{
+			PathConfigSource: &corev3.PathConfigSource{
+				Path: path,
+			},
+		},
+	}
 }
 
 // createSDSCluster creates an SDS cluster for the given SDS config.

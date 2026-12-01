@@ -8,6 +8,7 @@ package net
 import (
 	"fmt"
 	"net/url"
+	"strconv"
 )
 
 // ParseURL return host and port if the URL is a valid HTTP, HTTPS or UDS,
@@ -47,6 +48,9 @@ func ParseURL(urlStr string) (scheme, hostAndPort string, err error) {
 		}
 		if u.Port() == "" {
 			return "", "", fmt.Errorf("sds URL must specify a port, use sds://<host>:<port>")
+		}
+		if port, err := strconv.ParseUint(u.Port(), 10, 16); err != nil || port == 0 {
+			return "", "", fmt.Errorf("sds URL must specify a port in the range 1-65535, got %q", u.Port())
 		}
 		if u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
 			return "", "", fmt.Errorf("sds URL must not contain a path, query, or fragment, use sds://<host>:<port>")

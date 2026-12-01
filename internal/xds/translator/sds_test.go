@@ -116,9 +116,22 @@ func TestProcessSDSClustersAddsUpstreamTLSSocketForExternalServer(t *testing.T) 
 	require.NoError(t, err)
 	c := tCtx.XdsResources[resourcev3.ClusterType][0].(*cluster.Cluster)
 	require.NotNil(t, c.GetTransportSocket())
+
+	tlsCtx := &tlsv3.UpstreamTlsContext{}
+	require.NoError(t, c.GetTransportSocket().GetTypedConfig().UnmarshalTo(tlsCtx))
+
+	// The cert/key and CA bundle are each referenced via a PathConfigSource pointing directly at
+	// tlsSettings.CertificatePath/CACertificatePath, rather than delivered dynamically over Envoy
+	// Gateway's ADS channel: Envoy loads the file once at config load time, so there's no live
+	// control-plane dependency for this static config.
+	certSdsConfig := tlsCtx.GetCommonTlsContext().GetTlsCertificateSdsSecretConfigs()[0]
+	require.Equal(t, "/certs/sds/tls.crt", certSdsConfig.GetSdsConfig().GetPathConfigSource().GetPath())
+
+	caSdsConfig := tlsCtx.GetCommonTlsContext().GetCombinedValidationContext().GetValidationContextSdsSecretConfig()
+	require.Equal(t, "/certs/sds-ca/ca.crt", caSdsConfig.GetSdsConfig().GetPathConfigSource().GetPath())
 }
 
-func TestProcessSDSClustersSetsSNIAndSANMatchForExternalServer(t *testing.T) {
+func TestProcessSDSClustersSetsSNIAndDefaultSANForExternalServer(t *testing.T) {
 	tCtx := &types.ResourceVersionTable{}
 	xdsIR := &ir.Xds{
 		HTTP: []*ir.HTTPListener{{
@@ -150,18 +163,58 @@ func TestProcessSDSClustersSetsSNIAndSANMatchForExternalServer(t *testing.T) {
 	require.NoError(t, c.GetTransportSocket().GetTypedConfig().UnmarshalTo(tlsCtx))
 
 	require.Equal(t, "external-sds.example.com", tlsCtx.GetSni())
-	validationCtx := tlsCtx.GetCommonTlsContext().GetValidationContext()
 	require.Equal(t, []*tlsv3.SubjectAltNameMatcher{
-		{
-			SanType: tlsv3.SubjectAltNameMatcher_DNS,
-			Matcher: &matcherv3.StringMatcher{
-				MatchPattern: &matcherv3.StringMatcher_Exact{Exact: "external-sds.example.com"},
-			},
-		},
-	}, validationCtx.GetMatchTypedSubjectAltNames())
+		{SanType: tlsv3.SubjectAltNameMatcher_DNS, Matcher: &matcherv3.StringMatcher{MatchPattern: &matcherv3.StringMatcher_Exact{Exact: "external-sds.example.com"}}},
+	}, caValidationContext(t, tlsCtx).GetMatchTypedSubjectAltNames())
 }
 
-func TestProcessSDSClustersOmitsSNIAndSANMatchForUnixSocket(t *testing.T) {
+func TestProcessSDSClustersSubjectAltNamesOverridesDefaultSANList(t *testing.T) {
+	tCtx := &types.ResourceVersionTable{}
+	xdsIR := &ir.Xds{
+		HTTP: []*ir.HTTPListener{{
+			TLS: &ir.TLSConfig{
+				Certificates: []ir.TLSCertificate{
+					{
+						Name: "cert",
+						SDS: &ir.SDSConfig{
+							SecretName: "default",
+							Scheme:     "sds",
+							Address:    "external-sds.example.com:8234",
+							TLS: &ir.SDSTLSSettings{
+								CertificatePath:   "/certs/sds/tls.crt",
+								PrivateKeyPath:    "/certs/sds/tls.key",
+								CACertificatePath: "/certs/sds-ca/ca.crt",
+								SubjectAltNames:   []string{"sds-replica-1.example.com", "10.0.0.5"},
+							},
+						},
+					},
+				},
+			},
+		}},
+	}
+
+	err := processSDSClusters(tCtx, xdsIR)
+	require.NoError(t, err)
+
+	c := tCtx.XdsResources[resourcev3.ClusterType][0].(*cluster.Cluster)
+	tlsCtx := &tlsv3.UpstreamTlsContext{}
+	require.NoError(t, c.GetTransportSocket().GetTypedConfig().UnmarshalTo(tlsCtx))
+
+	require.Equal(t, []*tlsv3.SubjectAltNameMatcher{
+		{SanType: tlsv3.SubjectAltNameMatcher_DNS, Matcher: &matcherv3.StringMatcher{MatchPattern: &matcherv3.StringMatcher_Exact{Exact: "sds-replica-1.example.com"}}},
+		{SanType: tlsv3.SubjectAltNameMatcher_IP_ADDRESS, Matcher: &matcherv3.StringMatcher{MatchPattern: &matcherv3.StringMatcher_Exact{Exact: "10.0.0.5"}}},
+	}, caValidationContext(t, tlsCtx).GetMatchTypedSubjectAltNames())
+}
+
+// caValidationContext returns the default (statically configured) CertificateValidationContext
+// combined with the CA bundle's SDS-sourced content, i.e. the part of the validation context that
+// carries the SAN matchers Envoy Gateway computes itself.
+func caValidationContext(t *testing.T, tlsCtx *tlsv3.UpstreamTlsContext) *tlsv3.CertificateValidationContext {
+	t.Helper()
+	return tlsCtx.GetCommonTlsContext().GetCombinedValidationContext().GetDefaultValidationContext()
+}
+
+func TestProcessSDSClustersOmitsSNIForUnixSocket(t *testing.T) {
 	tCtx := &types.ResourceVersionTable{}
 	xdsIR := &ir.Xds{
 		HTTP: []*ir.HTTPListener{{
@@ -193,7 +246,7 @@ func TestProcessSDSClustersOmitsSNIAndSANMatchForUnixSocket(t *testing.T) {
 	require.NoError(t, c.GetTransportSocket().GetTypedConfig().UnmarshalTo(tlsCtx))
 
 	require.Empty(t, tlsCtx.GetSni())
-	require.Empty(t, tlsCtx.GetCommonTlsContext().GetValidationContext().GetMatchTypedSubjectAltNames())
+	require.Empty(t, caValidationContext(t, tlsCtx).GetMatchTypedSubjectAltNames())
 }
 
 func TestProcessSDSClustersSNIOverrideTakesPrecedenceOverAddressHostname(t *testing.T) {
@@ -229,18 +282,12 @@ func TestProcessSDSClustersSNIOverrideTakesPrecedenceOverAddressHostname(t *test
 	require.NoError(t, c.GetTransportSocket().GetTypedConfig().UnmarshalTo(tlsCtx))
 
 	require.Equal(t, "sds.internal.example.com", tlsCtx.GetSni())
-	validationCtx := tlsCtx.GetCommonTlsContext().GetValidationContext()
 	require.Equal(t, []*tlsv3.SubjectAltNameMatcher{
-		{
-			SanType: tlsv3.SubjectAltNameMatcher_DNS,
-			Matcher: &matcherv3.StringMatcher{
-				MatchPattern: &matcherv3.StringMatcher_Exact{Exact: "sds.internal.example.com"},
-			},
-		},
-	}, validationCtx.GetMatchTypedSubjectAltNames())
+		{SanType: tlsv3.SubjectAltNameMatcher_DNS, Matcher: &matcherv3.StringMatcher{MatchPattern: &matcherv3.StringMatcher_Exact{Exact: "sds.internal.example.com"}}},
+	}, caValidationContext(t, tlsCtx).GetMatchTypedSubjectAltNames())
 }
 
-func TestProcessSDSClustersSNIOverrideEnablesVerificationForIPAddress(t *testing.T) {
+func TestProcessSDSClustersSNIOverrideAppliesForIPAddress(t *testing.T) {
 	tCtx := &types.ResourceVersionTable{}
 	xdsIR := &ir.Xds{
 		HTTP: []*ir.HTTPListener{{
@@ -274,16 +321,11 @@ func TestProcessSDSClustersSNIOverrideEnablesVerificationForIPAddress(t *testing
 
 	require.Equal(t, "external-sds.example.com", tlsCtx.GetSni())
 	require.Equal(t, []*tlsv3.SubjectAltNameMatcher{
-		{
-			SanType: tlsv3.SubjectAltNameMatcher_DNS,
-			Matcher: &matcherv3.StringMatcher{
-				MatchPattern: &matcherv3.StringMatcher_Exact{Exact: "external-sds.example.com"},
-			},
-		},
-	}, tlsCtx.GetCommonTlsContext().GetValidationContext().GetMatchTypedSubjectAltNames())
+		{SanType: tlsv3.SubjectAltNameMatcher_DNS, Matcher: &matcherv3.StringMatcher{MatchPattern: &matcherv3.StringMatcher_Exact{Exact: "external-sds.example.com"}}},
+	}, caValidationContext(t, tlsCtx).GetMatchTypedSubjectAltNames())
 }
 
-func TestProcessSDSClustersOmitsSNIAndSANMatchForIPAddressWithoutOverride(t *testing.T) {
+func TestProcessSDSClustersOmitsSNIForIPAddressWithoutOverride(t *testing.T) {
 	tCtx := &types.ResourceVersionTable{}
 	xdsIR := &ir.Xds{
 		HTTP: []*ir.HTTPListener{{
@@ -315,56 +357,7 @@ func TestProcessSDSClustersOmitsSNIAndSANMatchForIPAddressWithoutOverride(t *tes
 	require.NoError(t, c.GetTransportSocket().GetTypedConfig().UnmarshalTo(tlsCtx))
 
 	require.Empty(t, tlsCtx.GetSni())
-	require.Empty(t, tlsCtx.GetCommonTlsContext().GetValidationContext().GetMatchTypedSubjectAltNames())
-}
-
-func TestProcessSDSClustersSubjectAltNamesOverridesDefaultSANList(t *testing.T) {
-	tCtx := &types.ResourceVersionTable{}
-	xdsIR := &ir.Xds{
-		HTTP: []*ir.HTTPListener{{
-			TLS: &ir.TLSConfig{
-				Certificates: []ir.TLSCertificate{
-					{
-						Name: "cert",
-						SDS: &ir.SDSConfig{
-							SecretName: "default",
-							Scheme:     "sds",
-							Address:    "external-sds.example.com:8234",
-							TLS: &ir.SDSTLSSettings{
-								CertificatePath:   "/certs/sds/tls.crt",
-								PrivateKeyPath:    "/certs/sds/tls.key",
-								CACertificatePath: "/certs/sds-ca/ca.crt",
-								SubjectAltNames:   []string{"sds-1.example.com", "sds-2.example.com", "10.0.0.5"},
-							},
-						},
-					},
-				},
-			},
-		}},
-	}
-
-	err := processSDSClusters(tCtx, xdsIR)
-	require.NoError(t, err)
-
-	c := tCtx.XdsResources[resourcev3.ClusterType][0].(*cluster.Cluster)
-	tlsCtx := &tlsv3.UpstreamTlsContext{}
-	require.NoError(t, c.GetTransportSocket().GetTypedConfig().UnmarshalTo(tlsCtx))
-
-	require.Equal(t, "external-sds.example.com", tlsCtx.GetSni())
-	require.Equal(t, []*tlsv3.SubjectAltNameMatcher{
-		{
-			SanType: tlsv3.SubjectAltNameMatcher_DNS,
-			Matcher: &matcherv3.StringMatcher{MatchPattern: &matcherv3.StringMatcher_Exact{Exact: "sds-1.example.com"}},
-		},
-		{
-			SanType: tlsv3.SubjectAltNameMatcher_DNS,
-			Matcher: &matcherv3.StringMatcher{MatchPattern: &matcherv3.StringMatcher_Exact{Exact: "sds-2.example.com"}},
-		},
-		{
-			SanType: tlsv3.SubjectAltNameMatcher_IP_ADDRESS,
-			Matcher: &matcherv3.StringMatcher{MatchPattern: &matcherv3.StringMatcher_Exact{Exact: "10.0.0.5"}},
-		},
-	}, tlsCtx.GetCommonTlsContext().GetValidationContext().GetMatchTypedSubjectAltNames())
+	require.Empty(t, caValidationContext(t, tlsCtx).GetMatchTypedSubjectAltNames())
 }
 
 func TestProcessSDSClustersReturnsErrorForConflictingTLSSettingsOnSameURL(t *testing.T) {

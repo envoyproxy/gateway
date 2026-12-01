@@ -92,21 +92,23 @@
     typedConfig:
       '@type': type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
       commonTlsContext:
-        tlsCertificates:
-        - certificateChain:
-            filename: /certs/sds/tls.crt
-          privateKey:
-            filename: /certs/sds/tls.key
-          watchedDirectory:
-            path: /certs/sds
-        validationContext:
-          matchTypedSubjectAltNames:
-          - matcher:
-              exact: external-sds.example.com
-            sanType: DNS
-          trustedCa:
-            filename: /certs/sds-ca/ca.crt
-          watchedDirectory:
-            path: /certs/sds-ca
+        combinedValidationContext:
+          defaultValidationContext:
+            matchTypedSubjectAltNames:
+            - matcher:
+                exact: external-sds.example.com
+              sanType: DNS
+          validationContextSdsSecretConfig:
+            name: sds_external-sds.example.com:8234_2809fb47702df86195537c339dc9e7bc/ca
+            sdsConfig:
+              pathConfigSource:
+                path: /certs/sds-ca/ca.crt
+              resourceApiVersion: V3
+        tlsCertificateSdsSecretConfigs:
+        - name: sds_external-sds.example.com:8234_2809fb47702df86195537c339dc9e7bc/cert
+          sdsConfig:
+            pathConfigSource:
+              path: /certs/sds/tls.crt
+            resourceApiVersion: V3
       sni: external-sds.example.com
   type: STRICT_DNS

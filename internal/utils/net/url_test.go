@@ -144,6 +144,29 @@ func TestParseURL(t *testing.T) {
 			wantErr:         true,
 			errContains:     "must not contain a path",
 		},
+		{
+			name:            "sds url with port above valid range",
+			url:             "sds://external-sds.example.com:65536",
+			wantScheme:      "",
+			wantHostAndPort: "",
+			wantErr:         true,
+			errContains:     "port in the range 1-65535",
+		},
+		{
+			name:            "sds url with port zero",
+			url:             "sds://external-sds.example.com:0",
+			wantScheme:      "",
+			wantHostAndPort: "",
+			wantErr:         true,
+			errContains:     "port in the range 1-65535",
+		},
+		{
+			name:            "sds url with max valid port",
+			url:             "sds://external-sds.example.com:65535",
+			wantScheme:      "sds",
+			wantHostAndPort: "external-sds.example.com:65535",
+			wantErr:         false,
+		},
 	}
 
 	for _, tt := range tests {
