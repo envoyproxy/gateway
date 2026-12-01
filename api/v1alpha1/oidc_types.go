@@ -17,6 +17,7 @@ const (
 // OIDC defines the configuration for the OpenID Connect (OIDC) authentication.
 // +kubebuilder:validation:XValidation:rule="(has(self.clientID) && !has(self.clientIDRef)) || (!has(self.clientID) && has(self.clientIDRef))", message="only one of clientID or clientIDRef must be set"
 // +kubebuilder:validation:XValidation:rule="!(has(self.forwardAccessToken) && self.forwardAccessToken && has(self.forwardIDToken) && self.forwardIDToken.header.lowerAscii() == 'authorization')", message="forwardAccessToken cannot be true when forwardIDToken.header is Authorization"
+// +kubebuilder:validation:XValidation:rule="!has(self.cookieConfig) || !has(self.cookieConfig.path) || self.cookieConfig.path == '/' || !has(self.cookieNames) || !((has(self.cookieNames.accessToken) && self.cookieNames.accessToken.lowerAscii().startsWith('__host-')) || (has(self.cookieNames.idToken) && self.cookieNames.idToken.lowerAscii().startsWith('__host-')) || (has(self.cookieNames.refreshToken) && self.cookieNames.refreshToken.lowerAscii().startsWith('__host-')) || (has(self.cookieNames.oauthHmac) && self.cookieNames.oauthHmac.lowerAscii().startsWith('__host-')) || (has(self.cookieNames.oauthExpires) && self.cookieNames.oauthExpires.lowerAscii().startsWith('__host-')))", message="cookieConfig.path must be / when a session cookie name starts with the __Host- prefix"
 type OIDC struct {
 	// The OIDC Provider configuration.
 	Provider OIDCProvider `json:"provider"`
@@ -57,7 +58,7 @@ type OIDC struct {
 	// +optional
 	CookieNames *OIDCCookieNames `json:"cookieNames,omitempty"`
 
-	// CookieConfigs allows setting the SameSite attribute for OIDC cookies.
+	// CookieConfigs allows setting the SameSite and Path attributes for OIDC cookies.
 	// By default, its unset.
 	//
 	// +optional
@@ -413,4 +414,22 @@ type OIDCCookieConfig struct {
 	// +optional
 	// +kubebuilder:validation:Enum=Lax;Strict;None
 	SameSite *string `json:"sameSite,omitempty"`
+
+	// Path sets the Path attribute of the session cookies: the access token,
+	// ID token, refresh token, OAuth HMAC and OAuth expires cookies.
+	// The nonce and code verifier cookies are always scoped to the path of the
+	// redirectURL and are not affected by this field.
+	//
+	// Note: the path must cover all routes protected by this SecurityPolicy and
+	// the logoutPath. Otherwise, the browser does not send the session cookies on
+	// those requests and the user is redirected to the OIDC Provider again.
+	//
+	// The path must be "/" if any session cookie name in cookieNames starts with
+	// the "__Host-" prefix.
+	//
+	// If not specified, defaults to "/".
+	//
+	// +optional
+	// +kubebuilder:validation:Pattern=`^/[^\x00-\x1f\x7f ",;<>\\]*$`
+	Path *string `json:"path,omitempty"`
 }

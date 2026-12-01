@@ -3863,3 +3863,168 @@ func TestSecurityPolicyOIDCCookieNames(t *testing.T) {
 		})
 	}
 }
+
+func TestSecurityPolicyOIDCCookiePath(t *testing.T) {
+	ctx := context.Background()
+	baseSP := egv1a1.SecurityPolicy{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "sp",
+			Namespace: metav1.NamespaceDefault,
+		},
+		Spec: egv1a1.SecurityPolicySpec{
+			PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+				TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+					{
+						LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+							Group: gwapiv1.Group("gateway.networking.k8s.io"),
+							Kind:  gwapiv1.Kind("Gateway"),
+							Name:  gwapiv1.ObjectName("eg"),
+						},
+					},
+				},
+			},
+			OIDC: &egv1a1.OIDC{
+				Provider: egv1a1.OIDCProvider{
+					Issuer:                "https://accounts.google.com",
+					AuthorizationEndpoint: new("https://accounts.google.com/o/oauth2/v2/auth"),
+					TokenEndpoint:         new("https://oauth2.googleapis.com/token"),
+				},
+				ClientID:     new("client-id"),
+				ClientSecret: gwapiv1b1.SecretObjectReference{Name: "secret"},
+			},
+		},
+	}
+
+	cases := []struct {
+		desc        string
+		cookieNames *egv1a1.OIDCCookieNames
+		path        *string
+		wantErrors  []string
+	}{
+		{
+			desc: "root path",
+			path: new("/"),
+		},
+		{
+			desc: "path prefix",
+			path: new("/myapp"),
+		},
+		{
+			desc: "path prefix with a trailing slash",
+			path: new("/myapp/"),
+		},
+		{
+			desc: "empty path",
+			path: new(""),
+			wantErrors: []string{
+				"spec.oidc.cookieConfig.path",
+				"should match",
+			},
+		},
+		{
+			desc: "relative path",
+			path: new("myapp"),
+			wantErrors: []string{
+				"spec.oidc.cookieConfig.path",
+				"should match",
+			},
+		},
+		{
+			desc: "path with a semicolon",
+			path: new("/myapp;Domain=example.com"),
+			wantErrors: []string{
+				"spec.oidc.cookieConfig.path",
+				"should match",
+			},
+		},
+		{
+			desc: "path with a space",
+			path: new("/my app"),
+			wantErrors: []string{
+				"spec.oidc.cookieConfig.path",
+				"should match",
+			},
+		},
+		{
+			desc:        "__Host- session cookie with the root path",
+			cookieNames: &egv1a1.OIDCCookieNames{AccessToken: new("__Host-access-token")},
+			path:        new("/"),
+		},
+		{
+			desc:        "__Host- session cookie without a path",
+			cookieNames: &egv1a1.OIDCCookieNames{IDToken: new("__Host-id-token")},
+		},
+		{
+			desc:        "__Host- nonce cookie with a path prefix",
+			cookieNames: &egv1a1.OIDCCookieNames{OAuthNonce: new("__Host-oauth-nonce")},
+			path:        new("/myapp"),
+		},
+		{
+			desc:        "__Secure- session cookie with a path prefix",
+			cookieNames: &egv1a1.OIDCCookieNames{AccessToken: new("__Secure-access-token")},
+			path:        new("/myapp"),
+		},
+		{
+			desc:        "__Host- access token cookie with a path prefix",
+			cookieNames: &egv1a1.OIDCCookieNames{AccessToken: new("__Host-access-token")},
+			path:        new("/myapp"),
+			wantErrors:  []string{"cookieConfig.path must be / when a session cookie name starts with the __Host- prefix"},
+		},
+		{
+			desc:        "__Host- ID token cookie with a path prefix",
+			cookieNames: &egv1a1.OIDCCookieNames{IDToken: new("__Host-id-token")},
+			path:        new("/myapp"),
+			wantErrors:  []string{"cookieConfig.path must be / when a session cookie name starts with the __Host- prefix"},
+		},
+		{
+			desc:        "__Host- refresh token cookie with a path prefix",
+			cookieNames: &egv1a1.OIDCCookieNames{RefreshToken: new("__Host-refresh-token")},
+			path:        new("/myapp"),
+			wantErrors:  []string{"cookieConfig.path must be / when a session cookie name starts with the __Host- prefix"},
+		},
+		{
+			desc:        "__Host- HMAC cookie with a path prefix",
+			cookieNames: &egv1a1.OIDCCookieNames{OAuthHMAC: new("__Host-oauth-hmac")},
+			path:        new("/myapp"),
+			wantErrors:  []string{"cookieConfig.path must be / when a session cookie name starts with the __Host- prefix"},
+		},
+		{
+			desc:        "__Host- expires cookie with a path prefix",
+			cookieNames: &egv1a1.OIDCCookieNames{OAuthExpires: new("__Host-oauth-expires")},
+			path:        new("/myapp"),
+			wantErrors:  []string{"cookieConfig.path must be / when a session cookie name starts with the __Host- prefix"},
+		},
+		{
+			desc:        "lowercase __host- session cookie with a path prefix",
+			cookieNames: &egv1a1.OIDCCookieNames{AccessToken: new("__host-access-token")},
+			path:        new("/myapp"),
+			wantErrors:  []string{"cookieConfig.path must be / when a session cookie name starts with the __Host- prefix"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.desc, func(t *testing.T) {
+			sp := baseSP.DeepCopy()
+			sp.Name = fmt.Sprintf("sp-oidc-cookie-path-%v", time.Now().UnixNano())
+			sp.Spec.OIDC.CookieNames = tc.cookieNames
+			if tc.path != nil {
+				sp.Spec.OIDC.CookieConfig = &egv1a1.OIDCCookieConfig{Path: tc.path}
+			}
+
+			err := c.Create(ctx, sp)
+			if (len(tc.wantErrors) != 0) != (err != nil) {
+				t.Fatalf("Unexpected response while creating SecurityPolicy; got err=\n%v\n;want error=%v", err, tc.wantErrors)
+			}
+
+			var missingErrorStrings []string
+			for _, wantError := range tc.wantErrors {
+				if !strings.Contains(strings.ToLower(err.Error()), strings.ToLower(wantError)) {
+					missingErrorStrings = append(missingErrorStrings, wantError)
+				}
+			}
+			if len(missingErrorStrings) != 0 {
+				t.Errorf("Unexpected response while creating SecurityPolicy; got err=\n%v\n;missing strings within error=%q", err, missingErrorStrings)
+			}
+		})
+	}
+}
