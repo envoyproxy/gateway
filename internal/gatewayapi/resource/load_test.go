@@ -18,7 +18,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/utils/ptr"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 	"sigs.k8s.io/yaml"
 
@@ -204,23 +203,23 @@ func TestAddMissingServicesOnlySynthesizesCoreServices(t *testing.T) {
 				BackendRefs: []gwapiv1.HTTPBackendRef{
 					// Non-core group without a port: valid per the Gateway API schema.
 					{BackendRef: gwapiv1.BackendRef{BackendObjectReference: gwapiv1.BackendObjectReference{
-						Group: ptr.To(gwapiv1.Group("example.com")),
-						Kind:  ptr.To(gwapiv1.Kind(KindService)),
+						Group: new(gwapiv1.Group("example.com")),
+						Kind:  new(gwapiv1.Kind(KindService)),
 						Name:  "non-core-no-port",
 					}}},
 					// Non-core group with a port.
 					{BackendRef: gwapiv1.BackendRef{BackendObjectReference: gwapiv1.BackendObjectReference{
-						Group: ptr.To(gwapiv1.Group("example.com")),
-						Kind:  ptr.To(gwapiv1.Kind(KindService)),
+						Group: new(gwapiv1.Group("example.com")),
+						Kind:  new(gwapiv1.Kind(KindService)),
 						Name:  "non-core",
-						Port:  ptr.To(gwapiv1.PortNumber(9090)),
+						Port:  new(gwapiv1.PortNumber(9090)),
 					}}},
 					// Core Service with an explicit empty group.
 					{BackendRef: gwapiv1.BackendRef{BackendObjectReference: gwapiv1.BackendObjectReference{
-						Group: ptr.To(gwapiv1.Group("")),
-						Kind:  ptr.To(gwapiv1.Kind(KindService)),
+						Group: new(gwapiv1.Group("")),
+						Kind:  new(gwapiv1.Kind(KindService)),
 						Name:  "valid",
-						Port:  ptr.To(gwapiv1.PortNumber(8080)),
+						Port:  new(gwapiv1.PortNumber(8080)),
 					}}},
 				},
 			}},
