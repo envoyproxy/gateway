@@ -575,12 +575,10 @@ func TestStartWasmCacheRetriesUntilTLSConfigLoads(t *testing.T) {
 
 	r := New(&Config{Server: *cfg})
 	r.wasmListenAddr = "127.0.0.1:0"
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done := make(chan struct{})
+	r.wasmCacheRetry = true
+	errCh := make(chan error, 1)
 	go func() {
-		r.startWasmCache(ctx)
-		close(done)
+		errCh <- r.startWasmCache(t.Context())
 	}()
 
 	// The HMAC secret is missing at startup and becomes available shortly after.
@@ -588,14 +586,36 @@ func TestStartWasmCacheRetriesUntilTLSConfigLoads(t *testing.T) {
 	require.NoError(t, os.WriteFile(hmacFile, hmacSecret, 0o600))
 
 	select {
-	case <-r.wasmCacheDone:
-	case <-time.After(5 * time.Second):
-		t.Fatal("wasm cache was not initialized after the HMAC secret became available")
+	case err := <-errCh:
+		require.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("wasm cache was not started after the HMAC secret became available")
 	}
 	require.NotNil(t, r.wasmCache)
+}
 
-	cancel()
-	<-done
+// TestStartWasmCacheGivesUpAfterTimeout verifies that startWasmCache returns the
+// load error once its retry time is up, so the runner fails to start.
+func TestStartWasmCacheGivesUpAfterTimeout(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cfg, _, _ := writeHostModeCerts(t)
+
+	r := New(&Config{Server: *cfg})
+	r.wasmListenAddr = "127.0.0.1:0"
+	r.wasmCacheRetry = true
+	r.wasmCacheStartTimeout = 300 * time.Millisecond
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- r.startWasmCache(t.Context())
+	}()
+	select {
+	case err := <-errCh:
+		require.ErrorContains(t, err, "failed to get hmac secret")
+	case <-time.After(5 * time.Second):
+		t.Fatal("startWasmCache kept retrying past its timeout")
+	}
+	require.Nil(t, r.wasmCache)
 }
 
 // TestStartWasmCacheStopsRetryingOnContextDone verifies that startWasmCache returns
@@ -606,34 +626,30 @@ func TestStartWasmCacheStopsRetryingOnContextDone(t *testing.T) {
 
 	r := New(&Config{Server: *cfg})
 	r.wasmListenAddr = "127.0.0.1:0"
+	r.wasmCacheRetry = true
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	done := make(chan struct{})
+	errCh := make(chan error, 1)
 	go func() {
-		r.startWasmCache(ctx)
-		close(done)
+		errCh <- r.startWasmCache(ctx)
 	}()
 
 	time.Sleep(200 * time.Millisecond)
 	cancel()
 
 	select {
-	case <-done:
+	case err := <-errCh:
+		require.ErrorIs(t, err, context.Canceled)
+		require.NotContains(t, err.Error(), "gave up")
 	case <-time.After(5 * time.Second):
 		t.Fatal("startWasmCache did not return after the context was cancelled")
 	}
 	require.Nil(t, r.wasmCache)
-	select {
-	case <-r.wasmCacheDone:
-	default:
-		t.Fatal("wasmCacheDone was not closed, so translation would never start")
-	}
 }
 
-// TestStartWasmCacheGivesUpWithoutTLSConfig verifies that startWasmCache returns
-// straight away when the provider has no TLS config for the Wasm cache, so
-// translation is not held off forever.
-func TestStartWasmCacheGivesUpWithoutTLSConfig(t *testing.T) {
+// TestStartWasmCacheSkippedWithoutTLSConfig verifies that a provider with no TLS
+// config for the Wasm cache starts without it straight away, as before.
+func TestStartWasmCacheSkippedWithoutTLSConfig(t *testing.T) {
 	cfg, err := config.New(os.Stdout, os.Stderr)
 	require.NoError(t, err)
 	cfg.EnvoyGateway.Provider = &egv1a1.EnvoyGatewayProvider{
@@ -644,29 +660,49 @@ func TestStartWasmCacheGivesUpWithoutTLSConfig(t *testing.T) {
 	}
 
 	r := New(&Config{Server: *cfg})
-	done := make(chan struct{})
-	go func() {
-		r.startWasmCache(t.Context())
-		close(done)
-	}()
-
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("startWasmCache kept retrying although the provider has no TLS config")
-	}
+	start := time.Now()
+	require.NoError(t, r.startWasmCache(t.Context()))
+	require.Less(t, time.Since(start), time.Second, "startWasmCache retried although the provider has no TLS config")
 	require.Nil(t, r.wasmCache)
-	select {
-	case <-r.wasmCacheDone:
-	default:
-		t.Fatal("wasmCacheDone was not closed, so translation would never start")
-	}
 }
 
-// TestTranslationWaitsForWasmCache verifies that resources are not translated
-// while the Wasm cache is starting, so an EnvoyExtensionPolicy with an HTTP Wasm
-// source is accepted once the cache is up instead of being rejected first.
-func TestTranslationWaitsForWasmCache(t *testing.T) {
+// TestStartFailsWhenWasmCacheCannotStart verifies that Start returns an error,
+// and starts no translation, when the Wasm cache cannot be started in time.
+func TestStartFailsWhenWasmCacheCannotStart(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cfg, _, _ := writeHostModeCerts(t)
+
+	r := New(&Config{
+		Server:            *cfg,
+		ProviderResources: new(message.ProviderResources),
+		RunnerErrors:      new(message.RunnerErrors),
+		XdsIR:             new(message.XdsIR),
+		InfraIR:           new(message.InfraIR),
+	})
+	r.wasmListenAddr = "127.0.0.1:0"
+	r.wasmCacheRetry = true
+	r.wasmCacheStartTimeout = 300 * time.Millisecond
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- r.Start(t.Context())
+	}()
+	var err error
+	select {
+	case err = <-errCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Start kept retrying past the wasm cache timeout")
+	}
+	require.ErrorContains(t, err, "failed to start wasm cache")
+	require.ErrorContains(t, err, "failed to get hmac secret")
+	// No goroutine was started, so Close returns straight away.
+	require.NoError(t, r.Close())
+}
+
+// TestWasmPolicyAcceptedWhenSecretArrivesDuringStart verifies that Start waits
+// for an HMAC secret that appears during its retries, so an EnvoyExtensionPolicy
+// with an HTTP Wasm source is accepted rather than rejected for a missing cache.
+func TestWasmPolicyAcceptedWhenSecretArrivesDuringStart(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	cfg, hmacFile, hmacSecret := writeHostModeCerts(t)
 
@@ -685,12 +721,19 @@ func TestTranslationWaitsForWasmCache(t *testing.T) {
 		InfraIR:           new(message.InfraIR),
 	})
 	r.wasmListenAddr = "127.0.0.1:0"
+	r.wasmCacheRetry = true
 	ctx, cancel := context.WithCancel(context.Background())
+	// The HMAC secret is missing when Start begins and appears during its retries.
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		_ = os.WriteFile(hmacFile, hmacSecret, 0o600)
+	}()
 	require.NoError(t, r.Start(ctx))
 	defer func() {
 		cancel()
 		require.NoError(t, r.Close())
 	}()
+	require.NotNil(t, r.wasmCache)
 
 	policyKey := types.NamespacedName{Namespace: "default", Name: "wasm"}
 	pResources.GatewayAPIResources.Store(cfg.EnvoyGateway.Gateway.ControllerName, &resource.ControllerResourcesContext{
@@ -743,16 +786,48 @@ func TestTranslationWaitsForWasmCache(t *testing.T) {
 		return ""
 	}
 
-	// The HMAC secret is missing, so the Wasm cache cannot start and nothing is
-	// translated yet.
-	require.Never(t, func() bool {
-		return policyMessage() != ""
-	}, time.Second, 50*time.Millisecond, "policy status: %s", policyMessage())
-
-	// The HMAC secret becomes available, and the policy is accepted with no
-	// change to the resources.
-	require.NoError(t, os.WriteFile(hmacFile, hmacSecret, 0o600))
+	var last string
 	require.Eventually(t, func() bool {
-		return strings.HasPrefix(policyMessage(), string(metav1.ConditionTrue))
-	}, 10*time.Second, 50*time.Millisecond, "policy status: %s", policyMessage())
+		last = policyMessage()
+		return strings.HasPrefix(last, string(metav1.ConditionTrue))
+	}, 10*time.Second, 50*time.Millisecond)
+	require.NotContains(t, last, "wasm cache is not initialized")
+}
+
+// TestStartReturnsNilWhenStoppedDuringWasmCacheRetry verifies that a shutdown
+// while Start is retrying the Wasm cache is not reported as a startup failure.
+func TestStartReturnsNilWhenStoppedDuringWasmCacheRetry(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cfg, _, _ := writeHostModeCerts(t)
+
+	r := New(&Config{
+		Server:            *cfg,
+		ProviderResources: new(message.ProviderResources),
+		RunnerErrors:      new(message.RunnerErrors),
+		XdsIR:             new(message.XdsIR),
+		InfraIR:           new(message.InfraIR),
+	})
+	r.wasmListenAddr = "127.0.0.1:0"
+	r.wasmCacheRetry = true
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(200*time.Millisecond, cancel)
+
+	require.NoError(t, r.Start(ctx))
+	require.NoError(t, r.Close())
+	require.Nil(t, r.wasmCache)
+}
+
+// TestStartWasmCacheNoRetryInHostMode verifies that host mode, where the HMAC
+// secret is a local file, fails on the first attempt instead of retrying.
+func TestStartWasmCacheNoRetryInHostMode(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cfg, _, _ := writeHostModeCerts(t)
+
+	r := New(&Config{Server: *cfg})
+	start := time.Now()
+	err := r.startWasmCache(t.Context())
+	require.ErrorContains(t, err, "failed to get hmac secret")
+	require.NotContains(t, err.Error(), "gave up")
+	require.Less(t, time.Since(start), time.Second)
+	require.Nil(t, r.wasmCache)
 }

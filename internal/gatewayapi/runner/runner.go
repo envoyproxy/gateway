@@ -66,12 +66,13 @@ type Config struct {
 
 type Runner struct {
 	Config
-	// wasmCache is set by startWasmCache before it closes wasmCacheDone, and is
-	// only read by the translation, which waits for wasmCacheDone.
+	// wasmCache is set by Start before the translation goroutine starts.
 	wasmCache wasm.Cache
-	// wasmCacheDone is closed when startWasmCache returns, whether or not the
-	// Wasm cache was started.
-	wasmCacheDone chan struct{}
+	// wasmCacheStartTimeout bounds how long Start retries loading the Wasm
+	// cache's TLS config.
+	wasmCacheStartTimeout time.Duration
+	// wasmCacheRetry forces retries outside Kubernetes, for tests.
+	wasmCacheRetry bool
 	// wasmListenAddr overrides the Wasm HTTP server address in tests.
 	wasmListenAddr string
 
@@ -163,9 +164,9 @@ func mergeEnvoyProxyStatus(aggregated, incoming *egv1a1.EnvoyProxyStatus) *egv1a
 
 func New(cfg *Config) *Runner {
 	return &Runner{
-		Config:        *cfg,
-		keyCache:      newKeyCache(),
-		wasmCacheDone: make(chan struct{}),
+		Config:                *cfg,
+		keyCache:              newKeyCache(),
+		wasmCacheStartTimeout: defaultWasmCacheStartTimeout,
 	}
 }
 
@@ -183,40 +184,39 @@ func (r *Runner) Name() string {
 // Start starts the gateway-api translator runner
 func (r *Runner) Start(ctx context.Context) error {
 	r.Logger = r.Logger.WithName(r.Name()).WithValues("runner", r.Name())
-	r.done.Go(func() {
-		r.startWasmCache(ctx)
-	})
+	// The Wasm cache is required to translate EnvoyExtensionPolicies with HTTP or
+	// Image Wasm sources, so start it before translating anything. If it cannot
+	// be started, fail so the error shows up as a restarting pod.
+	if err := r.startWasmCache(ctx); err != nil {
+		if ctx.Err() != nil {
+			// Shutting down before the cache started; not a startup failure.
+			return nil
+		}
+		return fmt.Errorf("failed to start wasm cache: %w", err)
+	}
 	// Do not call .Subscribe() inside Goroutine since it is supposed to be called from the same
 	// Goroutine where Close() is called.
 	c := r.ProviderResources.GatewayAPIResources.Subscribe(ctx)
 	r.done.Go(func() {
-		// The Wasm cache is required to translate EnvoyExtensionPolicies with HTTP
-		// or Image Wasm sources, so hold off translation until it has started.
-		// Updates received meanwhile are coalesced by the subscription.
-		select {
-		case <-r.wasmCacheDone:
-		default:
-			r.Logger.Info("waiting for the wasm cache to start before translating resources")
-			<-r.wasmCacheDone
-		}
 		r.subscribeAndTranslate(c)
 	})
 	r.Logger.Info("started")
 	return nil
 }
 
-func (r *Runner) startWasmCache(ctx context.Context) {
-	defer close(r.wasmCacheDone)
-
+func (r *Runner) startWasmCache(ctx context.Context) error {
 	// Start the wasm cache server
 	// EG reuse the OIDC HMAC secret as a hash salt to generate an unguessable
 	// downloading path for the Wasm module.
-	// Loading the HMAC secret can fail transiently, e.g. when the API server is
-	// briefly unable to serve reads, so retry until it succeeds or ctx is done.
+	// On Kubernetes, loading the HMAC secret can fail transiently, e.g. when the
+	// API server is briefly unable to serve reads, so retry for a limited time.
+	// In host mode the secret and certs are local files, so a failure is final.
+	retry := r.wasmCacheRetry || r.EnvoyGateway.Provider.IsRunningOnKubernetes()
 	var (
 		tlsConfig *tls.Config
 		salt      []byte
 		attempt   int
+		lastErr   error
 	)
 	backoff := wait.Backoff{
 		Duration: time.Second,
@@ -225,24 +225,41 @@ func (r *Runner) startWasmCache(ctx context.Context) {
 		Steps:    math.MaxInt32,
 		Cap:      5 * time.Second,
 	}
-	err := backoff.DelayFunc().Until(ctx, true, false, func(ctx context.Context) (bool, error) {
+	retryCtx, cancel := context.WithTimeout(ctx, r.wasmCacheStartTimeout)
+	defer cancel()
+	err := backoff.DelayFunc().Until(retryCtx, true, false, func(ctx context.Context) (bool, error) {
 		attempt++
 		var loadErr error
 		if tlsConfig, salt, loadErr = r.loadTLSConfig(ctx); loadErr != nil {
-			if errors.Is(loadErr, errNoWasmCacheTLSConfig) {
-				// Retrying will not help, so translate without the Wasm cache.
+			if errors.Is(loadErr, errNoWasmCacheTLSConfig) || !retry {
+				// Retrying will not help.
 				return false, loadErr
+			}
+			// Keep the cause from an earlier attempt rather than the deadline
+			// that cut this one short.
+			if lastErr == nil || ctx.Err() == nil {
+				lastErr = loadErr
 			}
 			r.Logger.Error(loadErr, "failed to start wasm cache, retrying", "attempt", attempt)
 			return false, nil
 		}
 		return true, nil
 	})
+	if errors.Is(err, errNoWasmCacheTLSConfig) {
+		// This provider has no TLS config for the Wasm cache, so translate
+		// without it, as before.
+		r.Logger.Error(err, "failed to start wasm cache")
+		return nil
+	}
 	if err != nil {
-		if ctx.Err() == nil {
-			r.Logger.Error(err, "failed to start wasm cache")
+		if ctx.Err() != nil {
+			// Shutting down, so this is not a failure to start the cache.
+			return ctx.Err()
 		}
-		return
+		if lastErr != nil {
+			return fmt.Errorf("gave up after %d attempts: %w", attempt, lastErr)
+		}
+		return err
 	}
 	cacheOption := wasm.CacheOptions{}
 	if r.EnvoyGateway.Provider.IsRunningOnKubernetes() {
@@ -253,8 +270,7 @@ func (r *Runner) startWasmCache(ctx context.Context) {
 	}
 	// Create the file directory if it does not exist.
 	if err = os.MkdirAll(cacheOption.CacheDir, 0o755); err != nil {
-		r.Logger.Error(err, "Failed to create Wasm cache directory")
-		return
+		return fmt.Errorf("failed to create Wasm cache directory: %w", err)
 	}
 	wasmCache := wasm.NewHTTPServerWithFileCache(
 		// HTTP server options
@@ -266,6 +282,7 @@ func (r *Runner) startWasmCache(ctx context.Context) {
 		cacheOption, r.ControllerNamespace, r.Logger)
 	wasmCache.Start(ctx)
 	r.wasmCache = wasmCache
+	return nil
 }
 
 func (r *Runner) subscribeAndTranslate(sub <-chan watchable.Snapshot[string, *resource.ControllerResourcesContext]) {
@@ -697,6 +714,9 @@ func (r *Runner) subscribeAndTranslate(sub <-chan watchable.Snapshot[string, *re
 	)
 	r.Logger.Info("shutting down")
 }
+
+// defaultWasmCacheStartTimeout covers a brief API server outage at startup.
+const defaultWasmCacheStartTimeout = 30 * time.Second
 
 // errNoWasmCacheTLSConfig is returned by loadTLSConfig when the provider has no
 // TLS config for the Wasm cache.
