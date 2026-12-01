@@ -709,6 +709,12 @@ func (t *Translator) processBackendTrafficPolicyForBackend(
 	if deprecatedFields := deprecatedFieldsUsedInBackendTrafficPolicy(policy); len(deprecatedFields) > 0 {
 		status.SetDeprecatedFieldsWarningForPolicyAncestors(&policy.Status, ancestorRefs, t.GatewayControllerName, policy.Generation, deprecatedFields)
 	}
+	if err := validateHealthCheckPayloads(policy.Spec.HealthCheck); err != nil {
+		for _, ancestorRef := range ancestorRefs {
+			status.SetWarningForPolicyAncestor(&policy.Status, ancestorRef, t.GatewayControllerName,
+				status.PolicyReasonUnsupportedField, healthCheckIgnoredPrefix+err.Error(), policy.Generation)
+		}
+	}
 	return matchedGWs, notMerged
 }
 
@@ -1232,6 +1238,12 @@ func (t *Translator) processBackendTrafficPolicyForRoute(
 	if deprecatedFields := deprecatedFieldsUsedInBackendTrafficPolicy(policy); len(deprecatedFields) > 0 {
 		status.SetDeprecatedFieldsWarningForPolicyAncestors(&policy.Status, ancestorRefs, t.GatewayControllerName, policy.Generation, deprecatedFields)
 	}
+	if err := validateHealthCheckPayloads(policy.Spec.HealthCheck); err != nil {
+		for _, ancestorRef := range ancestorRefs {
+			status.SetWarningForPolicyAncestor(&policy.Status, ancestorRef, t.GatewayControllerName,
+				status.PolicyReasonUnsupportedField, healthCheckIgnoredPrefix+err.Error(), policy.Generation)
+		}
+	}
 
 	// Check if this policy is overridden by other policies targeting at route rule levels
 	// If policy target is route rule, we can skip the check
@@ -1374,6 +1386,10 @@ func (t *Translator) processBackendTrafficPolicyForListenerSet(
 	if deprecatedFields := deprecatedFieldsUsedInBackendTrafficPolicy(policy); len(deprecatedFields) > 0 {
 		status.SetDeprecatedFieldsWarningForPolicyAncestor(&policy.Status, &ancestorRef, t.GatewayControllerName, policy.Generation, deprecatedFields)
 	}
+	if err := validateHealthCheckPayloads(policy.Spec.HealthCheck); err != nil {
+		status.SetWarningForPolicyAncestor(&policy.Status, &ancestorRef, t.GatewayControllerName,
+			status.PolicyReasonUnsupportedField, healthCheckIgnoredPrefix+err.Error(), policy.Generation)
+	}
 }
 
 func (t *Translator) processBackendTrafficPolicyForGateway(
@@ -1439,6 +1455,10 @@ func (t *Translator) processBackendTrafficPolicyForGateway(
 	// Check for deprecated fields and set warning if any are found
 	if deprecatedFields := deprecatedFieldsUsedInBackendTrafficPolicy(policy); len(deprecatedFields) > 0 {
 		status.SetDeprecatedFieldsWarningForPolicyAncestor(&policy.Status, &ancestorRef, t.GatewayControllerName, policy.Generation, deprecatedFields)
+	}
+	if err := validateHealthCheckPayloads(policy.Spec.HealthCheck); err != nil {
+		status.SetWarningForPolicyAncestor(&policy.Status, &ancestorRef, t.GatewayControllerName,
+			status.PolicyReasonUnsupportedField, healthCheckIgnoredPrefix+err.Error(), policy.Generation)
 	}
 
 	// Determine this policy's own scope so we can look up merged and overriding
@@ -1855,7 +1875,7 @@ func (t *Translator) applyTrafficFeatureToRoute(route RouteContext,
 				// specific policy
 				setIfNil(&r.LoadBalancer, tf.LoadBalancer)
 				setIfNil(&r.ProxyProtocol, tf.ProxyProtocol)
-				setIfNil(&r.HealthCheck, tf.HealthCheck)
+				setIfNil(&r.HealthCheck, nonUDPHealthCheck(tf.HealthCheck))
 				setIfNil(&r.CircuitBreaker, tf.CircuitBreaker)
 				setIfNil(&r.TCPKeepalive, tf.TCPKeepalive)
 				setIfNil(&r.Timeout, tf.Timeout)
@@ -1883,6 +1903,7 @@ func (t *Translator) applyTrafficFeatureToRoute(route RouteContext,
 				// only set attributes which weren't already set by a more
 				// specific policy
 				setIfNil(&r.LoadBalancer, tf.LoadBalancer)
+				setIfNil(&r.HealthCheck, udpHealthCheck(tf.HealthCheck))
 				setIfNil(&r.DNS, tf.DNS)
 				setIfNil(&r.CircuitBreaker, tf.CircuitBreaker.UDPOnly())
 			}
@@ -1925,6 +1946,9 @@ func (t *Translator) applyTrafficFeatureToRoute(route RouteContext,
 				}
 
 				r.Traffic = tf.DeepCopy()
+				if r.Traffic != nil {
+					r.Traffic.HealthCheck = nonUDPHealthCheck(r.Traffic.HealthCheck)
+				}
 
 				if r.Traffic != nil && r.Traffic.LoadBalancer != nil &&
 					r.Traffic.LoadBalancer.BackendUtilization != nil &&
@@ -2234,7 +2258,7 @@ func (t *Translator) translateBackendTrafficPolicyForListeners(
 			// specific policy
 			setIfNil(&r.LoadBalancer, tf.LoadBalancer)
 			setIfNil(&r.ProxyProtocol, tf.ProxyProtocol)
-			setIfNil(&r.HealthCheck, tf.HealthCheck)
+			setIfNil(&r.HealthCheck, nonUDPHealthCheck(tf.HealthCheck))
 			setIfNil(&r.CircuitBreaker, tf.CircuitBreaker)
 			setIfNil(&r.TCPKeepalive, tf.TCPKeepalive)
 			setIfNil(&r.Timeout, tf.Timeout)
@@ -2259,6 +2283,7 @@ func (t *Translator) translateBackendTrafficPolicyForListeners(
 		// only set attributes which weren't already set by a more
 		// specific policy
 		setIfNil(&route.LoadBalancer, tf.LoadBalancer)
+		setIfNil(&route.HealthCheck, udpHealthCheck(tf.HealthCheck))
 		setIfNil(&route.DNS, tf.DNS)
 		setIfNil(&route.CircuitBreaker, tf.CircuitBreaker.UDPOnly())
 	}
@@ -2289,6 +2314,7 @@ func (t *Translator) translateBackendTrafficPolicyForListeners(
 			}
 
 			r.Traffic = tf.DeepCopy()
+			r.Traffic.HealthCheck = nonUDPHealthCheck(r.Traffic.HealthCheck)
 			if localTo, err := buildBackendSettingsTimeout(&policy.Spec.BackendSettings); err == nil {
 				r.Traffic.Timeout = localTo
 			}
@@ -2438,8 +2464,7 @@ func applyRouteHTTP3(r *ir.HTTPRoute, warnings http3Warnings) {
 //
 // Without MergeBackends a TCP/UDP backend's cluster is built from ir.TCPRoute / ir.UDPRoute, which
 // carry a deliberately narrower feature set than an HTTP route's - ir.UDPRoute, for instance, only
-// has LoadBalancer, DNS and the UDP subset of CircuitBreaker, so a health check can never reach the
-// cluster udp_proxy routes to.
+// has LoadBalancer, the UDP subset of HealthCheck, DNS and the UDP subset of CircuitBreaker.
 // Deduplicating clusters must not change that, so the subsets below mirror exactly what the TCP
 // and UDP loops in translateBackendTrafficPolicyForListeners set on their routes; keep them in
 // sync with those loops.
@@ -2456,6 +2481,7 @@ func applyGatewayPolicyToMergedCluster(bc *ir.BackendCluster, cf *ir.ClusterTraf
 	case ir.UDP:
 		bc.Traffic = &ir.ClusterTrafficFeatures{
 			LoadBalancer:   cf.LoadBalancer.DeepCopy(),
+			HealthCheck:    udpHealthCheck(cf.HealthCheck),
 			DNS:            cf.DNS.DeepCopy(),
 			CircuitBreaker: cf.CircuitBreaker.UDPOnly(),
 		}
@@ -2463,7 +2489,7 @@ func applyGatewayPolicyToMergedCluster(bc *ir.BackendCluster, cf *ir.ClusterTraf
 		bc.Traffic = &ir.ClusterTrafficFeatures{
 			LoadBalancer:   cf.LoadBalancer.DeepCopy(),
 			ProxyProtocol:  cf.ProxyProtocol.DeepCopy(),
-			HealthCheck:    cf.HealthCheck.DeepCopy(),
+			HealthCheck:    nonUDPHealthCheck(cf.HealthCheck),
 			CircuitBreaker: cf.CircuitBreaker.DeepCopy(),
 			TCPKeepalive:   cf.TCPKeepalive.DeepCopy(),
 			// Drop the route-scoped timeout members, exactly as TCPRouteTranslator does when it
@@ -2474,6 +2500,7 @@ func applyGatewayPolicyToMergedCluster(bc *ir.BackendCluster, cf *ir.ClusterTraf
 		}
 	default:
 		bc.Traffic = cf.DeepCopy()
+		bc.Traffic.HealthCheck = nonUDPHealthCheck(bc.Traffic.HealthCheck)
 		// Drop the route-scoped timeout members: they are never read from a cluster, and a
 		// merged cluster must not advertise settings it cannot honor.
 		bc.Traffic.Timeout = cf.Timeout.ClusterOnly().AsTimeout()
@@ -3434,21 +3461,74 @@ func buildRouteStatName(routeStatName string, metadata *ir.ResourceMetadata) *st
 	return &statName
 }
 
+// udpHealthCheck returns the part of hc that a UDP cluster can use. Only the UDP active checker
+// is kept, so existing policies with other checkers, which never reached UDPRoute before, don't
+// start probing UDP backends. Passive checks are dropped since udp_proxy only reports outlier
+// results for tunneled sessions. The panic threshold applies, as udp_proxy uses the cluster's LB.
+func udpHealthCheck(hc *ir.HealthCheck) *ir.HealthCheck {
+	if hc == nil {
+		return nil
+	}
+	out := &ir.HealthCheck{PanicThreshold: hc.PanicThreshold}
+	if hc.Active != nil && hc.Active.UDP != nil {
+		out.Active = hc.Active.DeepCopy()
+	}
+	if out.Active == nil && out.PanicThreshold == nil {
+		return nil
+	}
+	return out
+}
+
+// nonUDPHealthCheck returns the part of hc that an HTTP, gRPC, TCP or TLS cluster can use: the
+// UDP active checker only applies to UDPRoute, so it's dropped here.
+func nonUDPHealthCheck(hc *ir.HealthCheck) *ir.HealthCheck {
+	if hc == nil || hc.Active == nil || hc.Active.UDP == nil {
+		return hc.DeepCopy()
+	}
+	out := hc.DeepCopy()
+	out.Active = nil
+	if out.Passive == nil && out.PanicThreshold == nil {
+		return nil
+	}
+	return out
+}
+
 // validateBackendTrafficPolicyForRoute returns an error when the policy carries
-// http1 settings that are silently ignored for the given route kind:
+// settings that are silently ignored for the given route kind:
 //
 //   - GRPCRoute: http1 is meaningless (gRPC always uses HTTP/2).
 //   - TCPRoute, TLSRoute, UDPRoute: go through the TCP/UDP path; http1 has no effect.
+//   - UDPRoute: only the UDP active health checker applies, and passive checks have no effect.
+//   - Other routes: the UDP active health checker has no effect.
 func validateBackendTrafficPolicyForRoute(p *egv1a1.BackendTrafficPolicy, routeKind string) error {
+	var msgs []string
 	switch routeKind {
 	case resource.KindGRPCRoute:
 		if p.Spec.HTTP1 != nil {
-			return fmt.Errorf("HTTP/1 settings have no effect when targeting a GRPCRoute (gRPC always uses HTTP/2)")
+			msgs = append(msgs, "HTTP/1 settings have no effect when targeting a GRPCRoute (gRPC always uses HTTP/2)")
 		}
 	case resource.KindTCPRoute, resource.KindTLSRoute, resource.KindUDPRoute:
 		if p.Spec.HTTP1 != nil {
-			return fmt.Errorf("HTTP/1 settings have no effect when targeting a %s", routeKind)
+			msgs = append(msgs, fmt.Sprintf("HTTP/1 settings have no effect when targeting a %s", routeKind))
 		}
 	}
-	return nil
+
+	if hc := p.Spec.HealthCheck; hc != nil {
+		isUDP := routeKind == resource.KindUDPRoute
+		if isUDP && hc.Active != nil && hc.Active.Type != egv1a1.ActiveHealthCheckerTypeUDP {
+			msgs = append(msgs, fmt.Sprintf("only the UDP active health checker works with a UDPRoute, so the %s health checker is ignored", hc.Active.Type))
+		}
+		if !isUDP && hc.Active != nil && hc.Active.Type == egv1a1.ActiveHealthCheckerTypeUDP {
+			msgs = append(msgs, fmt.Sprintf("the UDP active health checker only works with a UDPRoute, so it is ignored for a %s", routeKind))
+		}
+		// udp_proxy only reports outlier detection results for tunneled sessions, which EG doesn't configure.
+		if isUDP && hc.Passive != nil {
+			msgs = append(msgs, "passive health checks have no effect when targeting a UDPRoute")
+		}
+	}
+
+	if len(msgs) == 0 {
+		return nil
+	}
+	return errors.New(strings.Join(msgs, "; "))
 }
