@@ -331,7 +331,7 @@ type OIDCCookieNames struct {
 	// Set this field to keep the cookie names stable across the lifetime of the
 	// policy, or to share a session between policies that authenticate the same
 	// users against the same provider. Policies sharing a suffix must also agree
-	// on the OIDC provider, the client, and the cookieDomain.
+	// on the OIDC provider, the client, the cookieDomain, and the cookieConfig.path.
 	//
 	// If not specified, the generated suffix is used.
 	// +optional
