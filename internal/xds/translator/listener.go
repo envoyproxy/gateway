@@ -370,6 +370,7 @@ func (t *Translator) addHCMToXDSListener(
 	http3Listener bool,
 	connection *ir.ClientConnection,
 	certResolutions map[string]*tlsv3.SdsSecretConfig,
+	grpcWebInHCM bool,
 ) error {
 	al, err := buildXdsAccessLog(accesslog, ir.ProxyAccessLogTypeRoute)
 	if err != nil {
@@ -494,7 +495,7 @@ func (t *Translator) addHCMToXDSListener(
 	patchProxyProtocolFilter(xdsListener, irListener.ProxyProtocol)
 
 	// Add gRPC specific filters if needed
-	if grpcWebEnabled(irListener) {
+	if grpcWebInHCM {
 		mgr.HttpFilters = append(mgr.HttpFilters, xdsfilters.GRPCWeb)
 	}
 	if irListener.GRPC != nil && ptr.Deref(irListener.GRPC.EnableGRPCStats, false) {
