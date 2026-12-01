@@ -326,13 +326,17 @@ func (t *Translator) routingDestinationName(name string, gatewayCtx *GatewayCont
 		if serviceRouting == t.IsServiceRouting(gatewayCtx.envoyProxy, t.resolveBTPRoutingType(gatewayCtx, route, &own, ruleName)) {
 			continue
 		}
-		routingType := egv1a1.EndpointRoutingType
-		if serviceRouting {
-			routingType = egv1a1.ServiceRoutingType
-		}
-		return name + routingDestinationNameSeparator + strings.ToLower(string(routingType))
+		return nameWithRoutingType(name, serviceRouting)
 	}
 	return name
+}
+
+func nameWithRoutingType(name string, serviceRouting bool) string {
+	routingType := egv1a1.EndpointRoutingType
+	if serviceRouting {
+		routingType = egv1a1.ServiceRoutingType
+	}
+	return name + routingDestinationNameSeparator + strings.ToLower(string(routingType))
 }
 
 // routeRuleRejections tracks rules rejected by any routing group for diagnostics and by all
