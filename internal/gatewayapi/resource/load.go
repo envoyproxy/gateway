@@ -640,7 +640,8 @@ func addMissingServices(requiredServices map[string]*corev1.Service, obj interfa
 	}
 
 	for _, ref := range refs {
-		if ref.Kind == nil || *ref.Kind != KindService {
+		if ref.Kind == nil || *ref.Kind != KindService ||
+			(ref.Group != nil && *ref.Group != "") {
 			continue
 		}
 
