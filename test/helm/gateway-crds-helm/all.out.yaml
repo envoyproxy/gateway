@@ -24919,9 +24919,9 @@ spec:
                 properties:
                   maxConnections:
                     default: 1024
-                    description: The maximum number of connections that Envoy will
-                      establish to the referenced backend defined within a xRoute
-                      rule.
+                    description: |-
+                      The maximum number of connections that Envoy will establish to the referenced backend defined within a xRoute rule.
+                      For a UDPRoute, this limits the number of concurrent UDP sessions. The other circuit breaker thresholds are ignored.
                     format: int64
                     maximum: 4294967295
                     minimum: 0
@@ -31907,9 +31907,9 @@ spec:
                           properties:
                             maxConnections:
                               default: 1024
-                              description: The maximum number of connections that
-                                Envoy will establish to the referenced backend defined
-                                within a xRoute rule.
+                              description: |-
+                                The maximum number of connections that Envoy will establish to the referenced backend defined within a xRoute rule.
+                                For a UDPRoute, this limits the number of concurrent UDP sessions. The other circuit breaker thresholds are ignored.
                               format: int64
                               maximum: 4294967295
                               minimum: 0
@@ -33526,9 +33526,9 @@ spec:
                           properties:
                             maxConnections:
                               default: 1024
-                              description: The maximum number of connections that
-                                Envoy will establish to the referenced backend defined
-                                within a xRoute rule.
+                              description: |-
+                                The maximum number of connections that Envoy will establish to the referenced backend defined within a xRoute rule.
+                                For a UDPRoute, this limits the number of concurrent UDP sessions. The other circuit breaker thresholds are ignored.
                               format: int64
                               maximum: 4294967295
                               minimum: 0
@@ -48706,10 +48706,9 @@ spec:
                                             properties:
                                               maxConnections:
                                                 default: 1024
-                                                description: The maximum number of
-                                                  connections that Envoy will establish
-                                                  to the referenced backend defined
-                                                  within a xRoute rule.
+                                                description: |-
+                                                  The maximum number of connections that Envoy will establish to the referenced backend defined within a xRoute rule.
+                                                  For a UDPRoute, this limits the number of concurrent UDP sessions. The other circuit breaker thresholds are ignored.
                                                 format: int64
                                                 maximum: 4294967295
                                                 minimum: 0
@@ -50522,10 +50521,9 @@ spec:
                                             properties:
                                               maxConnections:
                                                 default: 1024
-                                                description: The maximum number of
-                                                  connections that Envoy will establish
-                                                  to the referenced backend defined
-                                                  within a xRoute rule.
+                                                description: |-
+                                                  The maximum number of connections that Envoy will establish to the referenced backend defined within a xRoute rule.
+                                                  For a UDPRoute, this limits the number of concurrent UDP sessions. The other circuit breaker thresholds are ignored.
                                                 format: int64
                                                 maximum: 4294967295
                                                 minimum: 0
@@ -52762,9 +52760,9 @@ spec:
                                       properties:
                                         maxConnections:
                                           default: 1024
-                                          description: The maximum number of connections
-                                            that Envoy will establish to the referenced
-                                            backend defined within a xRoute rule.
+                                          description: |-
+                                            The maximum number of connections that Envoy will establish to the referenced backend defined within a xRoute rule.
+                                            For a UDPRoute, this limits the number of concurrent UDP sessions. The other circuit breaker thresholds are ignored.
                                           format: int64
                                           maximum: 4294967295
                                           minimum: 0
@@ -54700,9 +54698,9 @@ spec:
                                 properties:
                                   maxConnections:
                                     default: 1024
-                                    description: The maximum number of connections
-                                      that Envoy will establish to the referenced
-                                      backend defined within a xRoute rule.
+                                    description: |-
+                                      The maximum number of connections that Envoy will establish to the referenced backend defined within a xRoute rule.
+                                      For a UDPRoute, this limits the number of concurrent UDP sessions. The other circuit breaker thresholds are ignored.
                                     format: int64
                                     maximum: 4294967295
                                     minimum: 0
@@ -58500,9 +58498,9 @@ spec:
                             properties:
                               maxConnections:
                                 default: 1024
-                                description: The maximum number of connections that
-                                  Envoy will establish to the referenced backend defined
-                                  within a xRoute rule.
+                                description: |-
+                                  The maximum number of connections that Envoy will establish to the referenced backend defined within a xRoute rule.
+                                  For a UDPRoute, this limits the number of concurrent UDP sessions. The other circuit breaker thresholds are ignored.
                                 format: int64
                                 maximum: 4294967295
                                 minimum: 0
@@ -60171,9 +60169,9 @@ spec:
                             properties:
                               maxConnections:
                                 default: 1024
-                                description: The maximum number of connections that
-                                  Envoy will establish to the referenced backend defined
-                                  within a xRoute rule.
+                                description: |-
+                                  The maximum number of connections that Envoy will establish to the referenced backend defined within a xRoute rule.
+                                  For a UDPRoute, this limits the number of concurrent UDP sessions. The other circuit breaker thresholds are ignored.
                                 format: int64
                                 maximum: 4294967295
                                 minimum: 0
@@ -62157,9 +62155,9 @@ spec:
                                   properties:
                                     maxConnections:
                                       default: 1024
-                                      description: The maximum number of connections
-                                        that Envoy will establish to the referenced
-                                        backend defined within a xRoute rule.
+                                      description: |-
+                                        The maximum number of connections that Envoy will establish to the referenced backend defined within a xRoute rule.
+                                        For a UDPRoute, this limits the number of concurrent UDP sessions. The other circuit breaker thresholds are ignored.
                                       format: int64
                                       maximum: 4294967295
                                       minimum: 0
@@ -64317,9 +64315,9 @@ spec:
                             properties:
                               maxConnections:
                                 default: 1024
-                                description: The maximum number of connections that
-                                  Envoy will establish to the referenced backend defined
-                                  within a xRoute rule.
+                                description: |-
+                                  The maximum number of connections that Envoy will establish to the referenced backend defined within a xRoute rule.
+                                  For a UDPRoute, this limits the number of concurrent UDP sessions. The other circuit breaker thresholds are ignored.
                                 format: int64
                                 maximum: 4294967295
                                 minimum: 0
