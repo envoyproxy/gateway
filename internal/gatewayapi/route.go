@@ -397,7 +397,7 @@ func (t *Translator) processHTTPRouteRules(httpRoute *HTTPRouteContext, parentRe
 	for ruleIdx, rule := range httpRoute.Spec.Rules {
 		// process HTTP Route filters first, so that the filters can be applied to the IR route later
 		var processFilterError error
-		httpFiltersContext, errs := t.ProcessHTTPFilters(parentRef, httpRoute, rule.Filters, ruleIdx, resources, xdsIR)
+		httpFiltersContext, errs := t.ProcessHTTPFilters(parentRef, httpRoute, rule.Filters, ruleIdx, rule.Name, resources, xdsIR)
 		ruleFilterRefs := make([]*gwapiv1.LocalObjectReference, 0, len(rule.Filters))
 		for _, f := range rule.Filters {
 			ruleFilterRefs = append(ruleFilterRefs, f.ExtensionRef)
@@ -1675,7 +1675,7 @@ func (t *Translator) processGRPCRouteRules(grpcRoute *GRPCRouteContext, parentRe
 
 		// process GRPC route filters first, so that the filters can be applied to the IR route later
 		var processFilterError error
-		httpFiltersContext, errs := t.ProcessGRPCFilters(parentRef, grpcRoute, rule.Filters, resources, xdsIR)
+		httpFiltersContext, errs := t.ProcessGRPCFilters(parentRef, grpcRoute, rule.Filters, rule.Name, resources, xdsIR)
 		ruleFilterRefs := make([]*gwapiv1.LocalObjectReference, 0, len(rule.Filters))
 		for _, f := range rule.Filters {
 			ruleFilterRefs = append(ruleFilterRefs, f.ExtensionRef)
@@ -3674,11 +3674,12 @@ func (t *Translator) processDestinationFilters(routeType gwapiv1.Kind, backendRe
 	var httpFiltersContext *HTTPFiltersContext
 
 	var errs []status.Error
+	// DestinationFilters do not support request mirrors; only rule filters need ruleName.
 	switch filters := backendFilters.(type) {
 	case []gwapiv1.HTTPRouteFilter:
-		httpFiltersContext, errs = t.ProcessHTTPFilters(parentRef, route, filters, 0, resources, xdsIR)
+		httpFiltersContext, errs = t.ProcessHTTPFilters(parentRef, route, filters, 0, nil, resources, xdsIR)
 	case []gwapiv1.GRPCRouteFilter:
-		httpFiltersContext, errs = t.ProcessGRPCFilters(parentRef, route, filters, resources, xdsIR)
+		httpFiltersContext, errs = t.ProcessGRPCFilters(parentRef, route, filters, nil, resources, xdsIR)
 	}
 	if len(errs) > 0 {
 		var err error

@@ -44,6 +44,9 @@ type HTTPFiltersContext struct {
 	ParentRef *RouteParentContext
 	Route     RouteContext
 	RuleIdx   int
+
+	// ruleName selects rule-level policies independently of RuleIdx, which names mirror clusters.
+	ruleName *gwapiv1.SectionName
 }
 
 // HTTPFilterIR contains the ir processing results.
@@ -127,6 +130,7 @@ func (t *Translator) ProcessHTTPFilters(
 	route RouteContext,
 	filters []gwapiv1.HTTPRouteFilter,
 	ruleIdx int,
+	ruleName *gwapiv1.SectionName,
 	resources *resource.Resources,
 	xdsIR resource.XdsIRMap,
 ) (*HTTPFiltersContext, []status.Error) {
@@ -134,6 +138,7 @@ func (t *Translator) ProcessHTTPFilters(
 		ParentRef:    parentRef,
 		Route:        route,
 		RuleIdx:      ruleIdx,
+		ruleName:     ruleName,
 		HTTPFilterIR: &HTTPFilterIR{},
 	}
 	var errs status.TypedErrorCollector
@@ -253,13 +258,15 @@ func (t *Translator) ProcessGRPCFilters(
 	parentRef *RouteParentContext,
 	route RouteContext,
 	filters []gwapiv1.GRPCRouteFilter,
+	ruleName *gwapiv1.SectionName,
 	resources *resource.Resources,
 	xdsIR resource.XdsIRMap,
 ) (*HTTPFiltersContext, []status.Error) {
+	// Leave RuleIdx at zero to preserve existing gRPC mirror cluster names.
 	httpFiltersContext := &HTTPFiltersContext{
-		ParentRef: parentRef,
-		Route:     route,
-
+		ParentRef:    parentRef,
+		Route:        route,
+		ruleName:     ruleName,
 		HTTPFilterIR: &HTTPFilterIR{},
 	}
 
@@ -1208,8 +1215,8 @@ func (t *Translator) processRequestMirrorFilter(
 
 	destName := fmt.Sprintf("%s-mirror-%d", irRouteDestinationName(filterContext.Route, filterContext.RuleIdx), filterIdx)
 	gatewayCtx := GetRouteParentContext(filterContext.Route, *filterContext.ParentRef.ParentReference, t.GatewayControllerName).GetGateway()
-	btpRoutingType := t.resolveBTPRoutingType(gatewayCtx, filterContext.Route, filterContext.ParentRef, nil)
-	destName = t.routingDestinationName(destName, gatewayCtx, filterContext.Route, filterContext.ParentRef, nil)
+	btpRoutingType := t.resolveBTPRoutingType(gatewayCtx, filterContext.Route, filterContext.ParentRef, filterContext.ruleName)
+	destName = t.routingDestinationName(destName, gatewayCtx, filterContext.Route, filterContext.ParentRef, filterContext.ruleName)
 	settingName := irDestinationSettingName(destName, -1 /*unused*/)
 	ds, _, err := t.processDestination(settingName, mirrorBackendRef, filterContext.ParentRef, filterContext.Route, resources, gatewayCtx, btpRoutingType, xdsIR)
 	if err != nil {

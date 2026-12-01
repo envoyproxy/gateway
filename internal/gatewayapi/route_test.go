@@ -173,6 +173,134 @@ func TestRequestMirrorAcceptanceAcrossRoutingGroups(t *testing.T) {
 	}
 }
 
+func TestRequestMirrorRuleRouting(t *testing.T) {
+	input, err := os.ReadFile("testdata/listener-routing-mirror.yaml")
+	require.NoError(t, err)
+	base, err := os.ReadFile("testdata/base/base.yaml")
+	require.NoError(t, err)
+
+	for _, kind := range []gwapiv1.Kind{resource.KindHTTPRoute, resource.KindGRPCRoute} {
+		for _, scenario := range []string{"pinned", "pinned-second-rule", "inherited"} {
+			t.Run(string(kind)+"/"+scenario, func(t *testing.T) {
+				resources := &resource.Resources{}
+				mustUnmarshal(t, base, resources)
+				mustUnmarshal(t, input, resources)
+				ruleName := new(gwapiv1.SectionName("mirrored"))
+				var routeName string
+				var ruleIdx int
+				if kind == resource.KindHTTPRoute {
+					resources.GRPCRoutes = nil
+					route := resources.HTTPRoutes[0]
+					routeName = route.Name
+					route.Spec.Rules[0].Name = ruleName
+					if scenario == "pinned-second-rule" {
+						first := gwapiv1.HTTPRouteRule{
+							Matches:     []gwapiv1.HTTPRouteMatch{{Path: &gwapiv1.HTTPPathMatch{Value: new("/other")}}},
+							BackendRefs: route.Spec.Rules[0].BackendRefs,
+						}
+						route.Spec.Rules = append([]gwapiv1.HTTPRouteRule{first}, route.Spec.Rules...)
+						ruleIdx = 1
+					}
+				} else {
+					resources.HTTPRoutes = nil
+					route := resources.GRPCRoutes[0]
+					routeName = route.Name
+					route.Spec.Rules[0].Name = ruleName
+					if scenario == "pinned-second-rule" {
+						first := gwapiv1.GRPCRouteRule{
+							Matches:     []gwapiv1.GRPCRouteMatch{{Method: &gwapiv1.GRPCMethodMatch{Service: new("other.Service")}}},
+							BackendRefs: route.Spec.Rules[0].BackendRefs,
+						}
+						route.Spec.Rules = append([]gwapiv1.GRPCRouteRule{first}, route.Spec.Rules...)
+						ruleIdx = 1
+					}
+				}
+
+				if scenario == "inherited" {
+					// The Service listener resolves the mirror to an IP; don't require an FQDN host rewrite here.
+					resources.HTTPRouteFilters[0].Spec.RequestMirror = nil
+				} else {
+					resources.BackendTrafficPolicies = append(resources.BackendTrafficPolicies, &egv1a1.BackendTrafficPolicy{
+						ObjectMeta: metav1.ObjectMeta{Name: "rule-routing", Namespace: "default"},
+						Spec: egv1a1.BackendTrafficPolicySpec{
+							PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+								TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{{
+									LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+										Group: gwapiv1.GroupName,
+										Kind:  kind,
+										Name:  gwapiv1.ObjectName(routeName),
+									},
+									SectionName: ruleName,
+								}},
+							},
+							RoutingType: new(egv1a1.EndpointRoutingType),
+						},
+					})
+				}
+
+				translator := &Translator{
+					GatewayControllerName: egv1a1.GatewayControllerName,
+					GatewayClassName:      "envoy-gateway-class",
+					ControllerNamespace:   "envoy-gateway-system",
+					Logger:                logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
+				}
+				result, err := translator.Translate(t.Context(), resources)
+				require.NoError(t, err)
+				var parents []gwapiv1.RouteParentStatus
+				prefix := "httproute/default/http"
+				mirrorIdx := ruleIdx
+				if kind == resource.KindHTTPRoute {
+					parents = result.HTTPRoutes[0].Status.Parents
+				} else {
+					parents = result.GRPCRoutes[0].Status.Parents
+					prefix = "grpcroute/default/grpc"
+					mirrorIdx = 0 // Preserve the legacy gRPC mirror name even for later rules.
+				}
+				require.Len(t, parents, 1)
+				conditions := parents[0].Conditions
+				assert.True(t, meta.IsStatusConditionTrue(conditions, string(gwapiv1.RouteConditionAccepted)), "%v", conditions)
+				assert.Nil(t, meta.FindStatusCondition(conditions, string(gwapiv1.RouteConditionPartiallyInvalid)))
+
+				xds := result.XdsIR["default/gateway"]
+				require.NotNil(t, xds)
+				for _, listenerName := range []string{"endpoint", "service"} {
+					t.Run(listenerName, func(t *testing.T) {
+						listener := xds.GetHTTPListener("default/gateway/" + listenerName)
+						require.NotNil(t, listener)
+						var mirrored *ir.HTTPRoute
+						for _, route := range listener.Routes {
+							if route.Metadata.SectionName == string(*ruleName) {
+								mirrored = route
+								break
+							}
+						}
+						require.NotNil(t, mirrored)
+						require.Nil(t, mirrored.DirectResponse)
+						require.NotNil(t, mirrored.Destination)
+						require.Len(t, mirrored.Mirrors, 1)
+						mirror := mirrored.Mirrors[0]
+						suffix, primaryHost, mirrorHost := "", "10.0.0.1", "mirror.example.com"
+						if scenario == "inherited" && listenerName == "service" {
+							suffix, primaryHost, mirrorHost = "/routing/service", "10.96.0.1", "10.96.0.2"
+						}
+						if scenario != "inherited" {
+							assert.Equal(t, new(mirrorHost), mirror.HostRewrite)
+						}
+						assert.Equal(t, fmt.Sprintf("%s/rule/%d%s", prefix, ruleIdx, suffix), mirrored.Destination.Name)
+						assert.Equal(t, fmt.Sprintf("%s/rule/%d-mirror-0%s", prefix, mirrorIdx, suffix), mirror.Destination.Name)
+						for _, dest := range []*ir.RouteDestination{mirrored.Destination, mirror.Destination} {
+							require.Len(t, dest.Settings, 1)
+							require.Len(t, dest.Settings[0].Endpoints, 1)
+						}
+						assert.Equal(t, primaryHost, mirrored.Destination.Settings[0].Endpoints[0].Host)
+						assert.Equal(t, mirrorHost, mirror.Destination.Settings[0].Endpoints[0].Host)
+					})
+				}
+			})
+		}
+	}
+}
+
 func TestAppProtocolToIRAppProtocol(t *testing.T) {
 	tests := []struct {
 		name            string
