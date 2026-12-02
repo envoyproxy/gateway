@@ -147,6 +147,10 @@ and upgrade the CRDs with every release instead, render them as templates of the
 * `crds.envoyGateway.managed=true` manages the Envoy Gateway CRDs.
 * `crds.gatewayAPI.managed=true` manages the Gateway API CRDs (experimental channel).
 
+Both render from the chart's `crds` dependency, so they need `crds.enabled=true`, its default. A release installed with
+`--set crds.enabled=false`, as in the sections above, sets it back to `true` when it turns a set on; the chart refuses
+a managed set with `crds.enabled=false`.
+
 Helm still applies the `crds/` directory on install, so install the release with `--skip-crds`, or with
 `--take-ownership` (Helm 3.17 or later) to adopt CRDs that are already in the cluster, for example from an earlier
 release of this chart. `--skip-crds` skips every CRD in `crds/`, so use it only when each set is either managed or
