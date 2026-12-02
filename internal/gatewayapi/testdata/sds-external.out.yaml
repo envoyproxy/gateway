@@ -128,6 +128,11 @@ infraIR:
               name: sds-external-cert-default
           logging: {}
         status: {}
+      externalSDSDescriptors:
+      - content: '{"resources":[{"@type":"type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.Secret","name":"sds_external-sds.example.com:8234_2809fb47702df86195537c339dc9e7bc/ca","validation_context":{"trusted_ca":{"filename":"/certs/sds-ca/ca.crt"}}}]}'
+        filename: sds_external-sds.example.com:8234_2809fb47702df86195537c339dc9e7bc-ca.json
+      - content: '{"resources":[{"@type":"type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.Secret","name":"sds_external-sds.example.com:8234_2809fb47702df86195537c339dc9e7bc/cert","tls_certificate":{"certificate_chain":{"filename":"/certs/sds/tls.crt"},"private_key":{"filename":"/certs/sds/tls.key"}}}]}'
+        filename: sds_external-sds.example.com:8234_2809fb47702df86195537c339dc9e7bc-cert.json
       listeners:
       - name: envoy-gateway/gateway-1/http
         ports:
@@ -211,7 +216,7 @@ xdsIR:
                 name: policy-btls/default-ca
                 sds:
                   address: external-sds.example.com:8234
-                  scheme: sds
+                  scheme: https
                   secretName: ROOTCA
                   tls:
                     caCertificatePath: /certs/sds-ca/ca.crt
@@ -221,7 +226,7 @@ xdsIR:
               - name: ""
                 sds:
                   address: external-sds.example.com:8234
-                  scheme: sds
+                  scheme: https
                   secretName: default
                   tls:
                     caCertificatePath: /certs/sds-ca/ca.crt

@@ -69,8 +69,8 @@ secrets:
       namespace: envoy-gateway-system
     type: gateway.envoyproxy.io/sds
     data:
-      # sds://external-sds.example.com:8234
-      url: c2RzOi8vZXh0ZXJuYWwtc2RzLmV4YW1wbGUuY29tOjgyMzQ=
+      # https://external-sds.example.com:8234
+      url: aHR0cHM6Ly9leHRlcm5hbC1zZHMuZXhhbXBsZS5jb206ODIzNA==
       secretName: ZGVmYXVsdA==  # base64 for "default"
       # {"certificatePath":"/certs/sds/tls.crt","privateKeyPath":"/certs/sds/tls.key","caCertificatePath":"/certs/sds-ca/ca.crt"}
       tlsSettings: eyJjZXJ0aWZpY2F0ZVBhdGgiOiIvY2VydHMvc2RzL3Rscy5jcnQiLCJwcml2YXRlS2V5UGF0aCI6Ii9jZXJ0cy9zZHMvdGxzLmtleSIsImNhQ2VydGlmaWNhdGVQYXRoIjoiL2NlcnRzL3Nkcy1jYS9jYS5jcnQifQ==
@@ -81,8 +81,8 @@ secrets:
       namespace: default
     type: gateway.envoyproxy.io/sds
     data:
-      # sds://external-sds.example.com:8234
-      url: c2RzOi8vZXh0ZXJuYWwtc2RzLmV4YW1wbGUuY29tOjgyMzQ=
+      # https://external-sds.example.com:8234
+      url: aHR0cHM6Ly9leHRlcm5hbC1zZHMuZXhhbXBsZS5jb206ODIzNA==
       secretName: Uk9PVENB  # base64 for "ROOTCA"
       # {"certificatePath":"/certs/sds/tls.crt","privateKeyPath":"/certs/sds/tls.key","caCertificatePath":"/certs/sds-ca/ca.crt"}
       tlsSettings: eyJjZXJ0aWZpY2F0ZVBhdGgiOiIvY2VydHMvc2RzL3Rscy5jcnQiLCJwcml2YXRlS2V5UGF0aCI6Ii9jZXJ0cy9zZHMvdGxzLmtleSIsImNhQ2VydGlmaWNhdGVQYXRoIjoiL2NlcnRzL3Nkcy1jYS9jYS5jcnQifQ==

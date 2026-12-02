@@ -15,8 +15,47 @@ import (
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/infrastructure/common"
 	"github.com/envoyproxy/gateway/internal/infrastructure/kubernetes/resource"
+	"github.com/envoyproxy/gateway/internal/ir"
 )
+
+func TestSDSConfigMapItemsAppendsExternalDescriptors(t *testing.T) {
+	descriptors := []ir.SDSDescriptor{
+		{Filename: "sds_external-cluster-ca.json", Content: "ca-content"},
+		{Filename: "sds_external-cluster-cert.json", Content: "cert-content"},
+	}
+
+	items := sdsConfigMapItems(false, descriptors)
+
+	require.Equal(t, []corev1.KeyToPath{
+		{Key: common.SdsCAFilename, Path: common.SdsCAFilename},
+		{Key: common.SdsCertFilename, Path: common.SdsCertFilename},
+		{Key: "sds_external-cluster-ca.json", Path: "sds_external-cluster-ca.json"},
+		{Key: "sds_external-cluster-cert.json", Path: "sds_external-cluster-cert.json"},
+	}, items)
+}
+
+func TestSDSConfigMapItemsAppendsExternalDescriptorsInGatewayNamespaceMode(t *testing.T) {
+	descriptors := []ir.SDSDescriptor{
+		{Filename: "sds_external-cluster-ca.json", Content: "ca-content"},
+	}
+
+	items := sdsConfigMapItems(true, descriptors)
+
+	require.Equal(t, []corev1.KeyToPath{
+		{Key: common.SdsCAFilename, Path: common.SdsCAFilename},
+		{Key: common.SdsServiceAccountTokenFilename, Path: common.SdsServiceAccountTokenFilename},
+		{Key: "sds_external-cluster-ca.json", Path: "sds_external-cluster-ca.json"},
+	}, items)
+}
+
+func TestSDSConfigMapItemsNoExternalDescriptors(t *testing.T) {
+	require.Equal(t, []corev1.KeyToPath{
+		{Key: common.SdsCAFilename, Path: common.SdsCAFilename},
+		{Key: common.SdsCertFilename, Path: common.SdsCertFilename},
+	}, sdsConfigMapItems(false, nil))
+}
 
 func TestExpectedShutdownManagerSecurityContext(t *testing.T) {
 	defaultSecurityContext := func() *corev1.SecurityContext {

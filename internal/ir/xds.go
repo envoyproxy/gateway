@@ -662,38 +662,54 @@ func (s *SDSConfig) GetURL() string {
 	return fmt.Sprintf("%s://%s", s.Scheme, s.Address)
 }
 
-func NewSDSConfig(s *corev1.Secret) (*SDSConfig, error) {
+// NewSDSConfig parses an SDS reference Secret into an SDSConfig. downgradedFromHTTPS reports
+// whether an https:// URL was downgraded to http:// because the secret carried no tlsSettings to
+// secure that connection; callers that have access to a logger should log this, since it silently
+// changes how Envoy Gateway talks to the external SDS server.
+func NewSDSConfig(s *corev1.Secret) (cfg *SDSConfig, downgradedFromHTTPS bool, err error) {
 	sdsSecretName, hasSecretName := s.Data["secretName"]
 	sdsURLBytes, hasURL := s.Data["url"]
 	if !hasSecretName || len(sdsSecretName) == 0 {
-		return nil, fmt.Errorf("no secretName found in SDS reference secret %s/%s", s.Namespace, s.Name)
+		return nil, false, fmt.Errorf("no secretName found in SDS reference secret %s/%s", s.Namespace, s.Name)
 	}
 	if !hasURL || len(sdsURLBytes) == 0 {
-		return nil, fmt.Errorf("no url found in SDS reference secret %s/%s", s.Namespace, s.Name)
+		return nil, false, fmt.Errorf("no url found in SDS reference secret %s/%s", s.Namespace, s.Name)
 	}
 	scheme, hostAndPort, err := netutil.ParseURL(string(sdsURLBytes)) // validate the URL format
 	if err != nil {
-		return nil, fmt.Errorf("invalid URL in SDS reference secret %s/%s: %w", s.Namespace, s.Name, err)
+		return nil, false, fmt.Errorf("invalid URL in SDS reference secret %s/%s: %w", s.Namespace, s.Name, err)
 	}
 
-	cfg := &SDSConfig{
+	cfg = &SDSConfig{
 		SecretName: string(sdsSecretName),
 		Scheme:     scheme,
 		Address:    hostAndPort,
 	}
 
-	if tlsSettingsBytes, ok := s.Data["tlsSettings"]; ok && len(tlsSettingsBytes) > 0 {
+	tlsSettingsBytes, hasTLSSettings := s.Data["tlsSettings"]
+	hasTLSSettings = hasTLSSettings && len(tlsSettingsBytes) > 0
+
+	if scheme == "https" && !hasTLSSettings {
+		// No tlsSettings to secure the connection: fall back to http rather than connecting over
+		// TLS with no certificate material.
+		cfg.Scheme = "http"
+		return cfg, true, nil
+	}
+
+	// For an http SDS server, Envoy's connection is unencrypted regardless of what tlsSettings
+	// the secret supplies, so it's ignored entirely.
+	if hasTLSSettings && scheme != "http" {
 		var tls SDSTLSSettings
 		if err := json.Unmarshal(tlsSettingsBytes, &tls); err != nil {
-			return nil, fmt.Errorf("invalid tlsSettings in SDS reference secret %s/%s: %w", s.Namespace, s.Name, err)
+			return nil, false, fmt.Errorf("invalid tlsSettings in SDS reference secret %s/%s: %w", s.Namespace, s.Name, err)
 		}
 		if (tls.CertificatePath == "") != (tls.PrivateKeyPath == "") {
-			return nil, fmt.Errorf("tlsSettings in SDS reference secret %s/%s must set both certificatePath and privateKeyPath, or neither", s.Namespace, s.Name)
+			return nil, false, fmt.Errorf("tlsSettings in SDS reference secret %s/%s must set both certificatePath and privateKeyPath, or neither", s.Namespace, s.Name)
 		}
 		cfg.TLS = &tls
 	}
 
-	return cfg, nil
+	return cfg, false, nil
 }
 
 // TLSCrl holds a single CRL's details

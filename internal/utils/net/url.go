@@ -21,8 +21,25 @@ func ParseURL(urlStr string) (scheme, hostAndPort string, err error) {
 
 	switch u.Scheme {
 	case "http", "https":
-		// TODO: support http and https scheme
-		return "", "", fmt.Errorf("unsupported URL scheme: %s", u.Scheme)
+		// http(s)://<host>:<port> addresses an external SDS server reachable over the network.
+		// Envoy Gateway builds and owns the cluster that connects to it, the same way it does
+		// for an SDS server reached over a Unix domain socket.
+		if u.User != nil {
+			return "", "", fmt.Errorf("%s URL must not contain user info, use %s://<host>:<port>", u.Scheme, u.Scheme)
+		}
+		if u.Hostname() == "" {
+			return "", "", fmt.Errorf("%s URL must specify a host, use %s://<host>:<port>", u.Scheme, u.Scheme)
+		}
+		if u.Port() == "" {
+			return "", "", fmt.Errorf("%s URL must specify a port, use %s://<host>:<port>", u.Scheme, u.Scheme)
+		}
+		if port, err := strconv.ParseUint(u.Port(), 10, 16); err != nil || port == 0 {
+			return "", "", fmt.Errorf("%s URL must specify a port in the range 1-65535, got %q", u.Scheme, u.Port())
+		}
+		if u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+			return "", "", fmt.Errorf("%s URL must not contain a path, query, or fragment, use %s://<host>:<port>", u.Scheme, u.Scheme)
+		}
+		return u.Scheme, u.Host, nil
 	case "unix":
 		// For Unix Domain Socket, return the path as host, empty port.
 		// unix:///absolute/path has empty host and path="/absolute/path".
@@ -36,26 +53,6 @@ func ParseURL(urlStr string) (scheme, hostAndPort string, err error) {
 		}
 
 		return u.Scheme, u.Host + u.Path, nil
-	case "sds":
-		// sds://<host>:<port> addresses an external SDS server reachable over the network.
-		// Envoy Gateway builds and owns the cluster that connects to it, the same way it does
-		// for an SDS server reached over a Unix domain socket.
-		if u.User != nil {
-			return "", "", fmt.Errorf("sds URL must not contain user info, use sds://<host>:<port>")
-		}
-		if u.Hostname() == "" {
-			return "", "", fmt.Errorf("sds URL must specify a host, use sds://<host>:<port>")
-		}
-		if u.Port() == "" {
-			return "", "", fmt.Errorf("sds URL must specify a port, use sds://<host>:<port>")
-		}
-		if port, err := strconv.ParseUint(u.Port(), 10, 16); err != nil || port == 0 {
-			return "", "", fmt.Errorf("sds URL must specify a port in the range 1-65535, got %q", u.Port())
-		}
-		if u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
-			return "", "", fmt.Errorf("sds URL must not contain a path, query, or fragment, use sds://<host>:<port>")
-		}
-		return u.Scheme, u.Host, nil
 	default:
 		return "", "", fmt.Errorf("unsupported URL scheme: %s", u.Scheme)
 	}

@@ -52,8 +52,8 @@ func TestSDSClusterNameFromURLUsesStrongHashWithoutReadablePrefix(t *testing.T) 
 }
 
 func TestSDSClusterNameFromURLDistinguishesExternalServerAddresses(t *testing.T) {
-	first := sdsClusterNameFromURL("sds://external-sds.example.com:8234")
-	second := sdsClusterNameFromURL("sds://external-sds.example.com:8235")
+	first := sdsClusterNameFromURL("https://external-sds.example.com:8234")
+	second := sdsClusterNameFromURL("https://external-sds.example.com:8235")
 
 	require.NotEqual(t, first, second)
 	require.Contains(t, first, "external-sds.example.com:8234")
@@ -61,7 +61,7 @@ func TestSDSClusterNameFromURLDistinguishesExternalServerAddresses(t *testing.T)
 
 func TestProcessSDSClustersBuildsClusterForExternalServerAddress(t *testing.T) {
 	tCtx := &types.ResourceVersionTable{}
-	xdsIR := xdsWithHTTPSDSURLs("sds://external-sds.example.com:8234")
+	xdsIR := xdsWithHTTPSDSURLs("https://external-sds.example.com:8234")
 
 	err := processSDSClusters(tCtx, xdsIR)
 
@@ -78,7 +78,7 @@ func TestProcessSDSClustersBuildsClusterForExternalServerAddress(t *testing.T) {
 
 func TestProcessSDSClustersBuildsStaticClusterForExternalServerIPAddress(t *testing.T) {
 	tCtx := &types.ResourceVersionTable{}
-	xdsIR := xdsWithHTTPSDSURLs("sds://10.0.0.1:8234")
+	xdsIR := xdsWithHTTPSDSURLs("https://10.0.0.1:8234")
 
 	err := processSDSClusters(tCtx, xdsIR)
 
@@ -97,7 +97,7 @@ func TestProcessSDSClustersAddsUpstreamTLSSocketForExternalServer(t *testing.T) 
 						Name: "cert",
 						SDS: &ir.SDSConfig{
 							SecretName: "default",
-							Scheme:     "sds",
+							Scheme:     "https",
 							Address:    "external-sds.example.com:8234",
 							TLS: &ir.SDSTLSSettings{
 								CertificatePath:   "/certs/sds/tls.crt",
@@ -120,15 +120,19 @@ func TestProcessSDSClustersAddsUpstreamTLSSocketForExternalServer(t *testing.T) 
 	tlsCtx := &tlsv3.UpstreamTlsContext{}
 	require.NoError(t, c.GetTransportSocket().GetTypedConfig().UnmarshalTo(tlsCtx))
 
-	// The cert/key and CA bundle are each referenced via a PathConfigSource pointing directly at
-	// tlsSettings.CertificatePath/CACertificatePath, rather than delivered dynamically over Envoy
-	// Gateway's ADS channel: Envoy loads the file once at config load time, so there's no live
+	// The cert/key and CA bundle are each referenced via a PathConfigSource pointing at a
+	// generated SDS-wrapper descriptor file under /sds, not at tlsSettings.CertificatePath/
+	// CACertificatePath directly: Envoy Gateway generates that descriptor itself (see
+	// internal/gatewayapi's processExternalSDSDescriptors) and mounts it alongside the proxy's
+	// other SDS resources. Envoy loads the file once at config load time, so there's no live
 	// control-plane dependency for this static config.
+	clusterName := sdsClusterNameFromURL("https://external-sds.example.com:8234")
+
 	certSdsConfig := tlsCtx.GetCommonTlsContext().GetTlsCertificateSdsSecretConfigs()[0]
-	require.Equal(t, "/certs/sds/tls.crt", certSdsConfig.GetSdsConfig().GetPathConfigSource().GetPath())
+	require.Equal(t, "/sds/"+clusterName+"-cert.json", certSdsConfig.GetSdsConfig().GetPathConfigSource().GetPath())
 
 	caSdsConfig := tlsCtx.GetCommonTlsContext().GetCombinedValidationContext().GetValidationContextSdsSecretConfig()
-	require.Equal(t, "/certs/sds-ca/ca.crt", caSdsConfig.GetSdsConfig().GetPathConfigSource().GetPath())
+	require.Equal(t, "/sds/"+clusterName+"-ca.json", caSdsConfig.GetSdsConfig().GetPathConfigSource().GetPath())
 }
 
 func TestProcessSDSClustersSetsSNIAndDefaultSANForExternalServer(t *testing.T) {
@@ -141,7 +145,7 @@ func TestProcessSDSClustersSetsSNIAndDefaultSANForExternalServer(t *testing.T) {
 						Name: "cert",
 						SDS: &ir.SDSConfig{
 							SecretName: "default",
-							Scheme:     "sds",
+							Scheme:     "https",
 							Address:    "external-sds.example.com:8234",
 							TLS: &ir.SDSTLSSettings{
 								CertificatePath:   "/certs/sds/tls.crt",
@@ -178,7 +182,7 @@ func TestProcessSDSClustersSubjectAltNamesOverridesDefaultSANList(t *testing.T) 
 						Name: "cert",
 						SDS: &ir.SDSConfig{
 							SecretName: "default",
-							Scheme:     "sds",
+							Scheme:     "https",
 							Address:    "external-sds.example.com:8234",
 							TLS: &ir.SDSTLSSettings{
 								CertificatePath:   "/certs/sds/tls.crt",
@@ -259,7 +263,7 @@ func TestProcessSDSClustersSNIOverrideTakesPrecedenceOverAddressHostname(t *test
 						Name: "cert",
 						SDS: &ir.SDSConfig{
 							SecretName: "default",
-							Scheme:     "sds",
+							Scheme:     "https",
 							Address:    "external-sds.example.com:8234",
 							TLS: &ir.SDSTLSSettings{
 								CertificatePath:   "/certs/sds/tls.crt",
@@ -297,7 +301,7 @@ func TestProcessSDSClustersSNIOverrideAppliesForIPAddress(t *testing.T) {
 						Name: "cert",
 						SDS: &ir.SDSConfig{
 							SecretName: "default",
-							Scheme:     "sds",
+							Scheme:     "https",
 							Address:    "10.0.0.1:8234",
 							TLS: &ir.SDSTLSSettings{
 								CertificatePath:   "/certs/sds/tls.crt",
@@ -335,7 +339,7 @@ func TestProcessSDSClustersOmitsSNIForIPAddressWithoutOverride(t *testing.T) {
 						Name: "cert",
 						SDS: &ir.SDSConfig{
 							SecretName: "default",
-							Scheme:     "sds",
+							Scheme:     "https",
 							Address:    "10.0.0.1:8234",
 							TLS: &ir.SDSTLSSettings{
 								CertificatePath:   "/certs/sds/tls.crt",
@@ -370,7 +374,7 @@ func TestProcessSDSClustersReturnsErrorForConflictingTLSSettingsOnSameURL(t *tes
 						Name: "default-cert",
 						SDS: &ir.SDSConfig{
 							SecretName: "default",
-							Scheme:     "sds",
+							Scheme:     "https",
 							Address:    "external-sds.example.com:8234",
 							TLS: &ir.SDSTLSSettings{
 								CertificatePath:   "/certs/sds/tls.crt",
@@ -383,7 +387,7 @@ func TestProcessSDSClustersReturnsErrorForConflictingTLSSettingsOnSameURL(t *tes
 						Name: "rootca-cert",
 						SDS: &ir.SDSConfig{
 							SecretName: "ROOTCA",
-							Scheme:     "sds",
+							Scheme:     "https",
 							Address:    "external-sds.example.com:8234",
 							TLS: &ir.SDSTLSSettings{
 								CertificatePath:   "/other/tls.crt",
@@ -399,7 +403,7 @@ func TestProcessSDSClustersReturnsErrorForConflictingTLSSettingsOnSameURL(t *tes
 
 	err := processSDSClusters(tCtx, xdsIR)
 
-	require.EqualError(t, err, `SDS references for "sds://external-sds.example.com:8234" have conflicting tlsSettings`)
+	require.EqualError(t, err, `SDS references for "https://external-sds.example.com:8234" have conflicting tlsSettings`)
 	require.Empty(t, tCtx.XdsResources[resourcev3.ClusterType])
 }
 
@@ -418,7 +422,7 @@ func TestProcessSDSClustersAllowsSameTLSSettingsOnSameURL(t *testing.T) {
 						Name: "default-cert",
 						SDS: &ir.SDSConfig{
 							SecretName: "default",
-							Scheme:     "sds",
+							Scheme:     "https",
 							Address:    "external-sds.example.com:8234",
 							TLS:        tlsSettings,
 						},
@@ -427,7 +431,7 @@ func TestProcessSDSClustersAllowsSameTLSSettingsOnSameURL(t *testing.T) {
 						Name: "rootca-cert",
 						SDS: &ir.SDSConfig{
 							SecretName: "ROOTCA",
-							Scheme:     "sds",
+							Scheme:     "https",
 							Address:    "external-sds.example.com:8234",
 							TLS:        tlsSettings,
 						},
@@ -448,7 +452,7 @@ func TestProcessSDSClustersAllowsSameTLSSettingsOnSameURL(t *testing.T) {
 func sdsRefWithTLS(secretName string, tlsSettings *ir.SDSTLSSettings) *ir.SDSConfig {
 	return &ir.SDSConfig{
 		SecretName: secretName,
-		Scheme:     "sds",
+		Scheme:     "https",
 		Address:    "external-sds.example.com:8234",
 		TLS:        tlsSettings,
 	}
@@ -480,7 +484,7 @@ func TestProcessSDSClustersReturnsErrorForConflictingCACertificateAcrossBackendC
 
 	err := processSDSClusters(tCtx, xdsIR)
 
-	require.EqualError(t, err, `SDS references for "sds://external-sds.example.com:8234" have conflicting tlsSettings`)
+	require.EqualError(t, err, `SDS references for "https://external-sds.example.com:8234" have conflicting tlsSettings`)
 }
 
 func TestProcessSDSClustersReturnsErrorForConflictingCACertificateAcrossExtensionBackends(t *testing.T) {
@@ -498,7 +502,7 @@ func TestProcessSDSClustersReturnsErrorForConflictingCACertificateAcrossExtensio
 
 	err := processSDSClusters(tCtx, xdsIR)
 
-	require.EqualError(t, err, `SDS references for "sds://external-sds.example.com:8234" have conflicting tlsSettings`)
+	require.EqualError(t, err, `SDS references for "https://external-sds.example.com:8234" have conflicting tlsSettings`)
 }
 
 func TestProcessSDSClustersReturnsErrorForConflictingClientCertificateAcrossHTTPRouteDestinations(t *testing.T) {
@@ -521,7 +525,7 @@ func TestProcessSDSClustersReturnsErrorForConflictingClientCertificateAcrossHTTP
 
 	err := processSDSClusters(tCtx, xdsIR)
 
-	require.EqualError(t, err, `SDS references for "sds://external-sds.example.com:8234" have conflicting tlsSettings`)
+	require.EqualError(t, err, `SDS references for "https://external-sds.example.com:8234" have conflicting tlsSettings`)
 }
 
 func TestProcessSDSClustersReturnsErrorForConflictingTLSSettingsOnTCPRouteTerminate(t *testing.T) {
@@ -537,7 +541,7 @@ func TestProcessSDSClustersReturnsErrorForConflictingTLSSettingsOnTCPRouteTermin
 
 	err := processSDSClusters(tCtx, xdsIR)
 
-	require.EqualError(t, err, `SDS references for "sds://external-sds.example.com:8234" have conflicting tlsSettings`)
+	require.EqualError(t, err, `SDS references for "https://external-sds.example.com:8234" have conflicting tlsSettings`)
 }
 
 func TestProcessSDSClustersReturnsErrorForConflictingClientCertificateAcrossTCPRouteDestinations(t *testing.T) {
@@ -560,13 +564,13 @@ func TestProcessSDSClustersReturnsErrorForConflictingClientCertificateAcrossTCPR
 
 	err := processSDSClusters(tCtx, xdsIR)
 
-	require.EqualError(t, err, `SDS references for "sds://external-sds.example.com:8234" have conflicting tlsSettings`)
+	require.EqualError(t, err, `SDS references for "https://external-sds.example.com:8234" have conflicting tlsSettings`)
 }
 
 func TestCreateSDSClusterRejectsInvalidExternalServerPort(t *testing.T) {
 	tCtx := &types.ResourceVersionTable{}
 
-	err := createSDSCluster(tCtx, &ir.SDSConfig{SecretName: "default", Scheme: "sds", Address: "external-sds.example.com:not-a-port"})
+	err := createSDSCluster(tCtx, &ir.SDSConfig{SecretName: "default", Scheme: "https", Address: "external-sds.example.com:not-a-port"})
 
 	require.ErrorContains(t, err, `invalid external SDS server port "not-a-port"`)
 }
@@ -574,7 +578,7 @@ func TestCreateSDSClusterRejectsInvalidExternalServerPort(t *testing.T) {
 func TestCreateSDSClusterRejectsInvalidExternalServerAddress(t *testing.T) {
 	tCtx := &types.ResourceVersionTable{}
 
-	err := createSDSCluster(tCtx, &ir.SDSConfig{SecretName: "default", Scheme: "sds", Address: "no-port-here"})
+	err := createSDSCluster(tCtx, &ir.SDSConfig{SecretName: "default", Scheme: "https", Address: "no-port-here"})
 
 	require.Error(t, err)
 }
@@ -709,8 +713,8 @@ func tlsConfigWithSDSURLs(urls ...string) *ir.TLSConfig {
 	certificates := make([]ir.TLSCertificate, 0, len(urls))
 	for _, url := range urls {
 		scheme, address := "unix", strings.TrimPrefix(url, "unix://")
-		if addr, ok := strings.CutPrefix(url, "sds://"); ok {
-			scheme, address = "sds", addr
+		if addr, ok := strings.CutPrefix(url, "https://"); ok {
+			scheme, address = "https", addr
 		}
 		certificates = append(certificates, ir.TLSCertificate{
 			Name: strings.Trim(url, "/"),

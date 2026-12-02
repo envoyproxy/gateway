@@ -6,15 +6,11 @@
 package translator
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"net"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
-	"unicode/utf8"
 
 	cluster "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
@@ -33,22 +29,9 @@ import (
 
 const defaultConnectionTimeout = 10 * time.Second
 
-func sdsClusterNameFromURL(url string) string {
-	address := strings.TrimPrefix(strings.TrimPrefix(url, "unix://"), "sds://")
-	hash := sha256.Sum256([]byte(address))
-	const maxReadablePrefixLength = 48
+var sdsClusterNameFromURL = ir.SDSClusterNameFromURL
 
-	hashSuffix := hex.EncodeToString(hash[:16])
-	readablePrefix := strings.Trim(strings.ReplaceAll(address, "/", "_"), "_")
-	for len(readablePrefix) > maxReadablePrefixLength {
-		_, size := utf8.DecodeLastRuneInString(readablePrefix)
-		readablePrefix = readablePrefix[:len(readablePrefix)-size]
-	}
-	if readablePrefix != "" {
-		return fmt.Sprintf("sds_%s_%s", readablePrefix, hashSuffix)
-	}
-	return fmt.Sprintf("sds_%s", hashSuffix)
-}
+var sdsTLSSettingsEqual = ir.SDSTLSSettingsEqual
 
 func sdsSecretConfig(secretName, clusterName string) *tlsv3.SdsSecretConfig {
 	return &tlsv3.SdsSecretConfig{
@@ -163,13 +146,17 @@ func buildSDSCluster(sds *ir.SDSConfig) (*cluster.Cluster, error) {
 // For the same reason, the cert/key and CA bundle can't be delivered as SDS secrets over Envoy
 // Gateway's own ADS channel either: that would make this bootstrapping connection depend on a
 // live subscription to Envoy Gateway's control plane for content that's static once written.
-// Instead, each is referenced via a PathConfigSource pointing directly at
-// tlsSettings.CertificatePath/CACertificatePath: Envoy requires that file to exist at config load
-// time, in the shape of an SDS resource (an envoy.extensions.transport_sockets.tls.v3.Secret,
-// wrapped exactly like an SDS DiscoveryResponse: {"resources":[{"@type":".../Secret","name":"...
-// ","tls_certificate":{...}}]}, or "validation_context" for the CA). Envoy Gateway doesn't write
-// this file; whatever provisions tlsSettings.CertificatePath/CACertificatePath is expected to
-// provision it in that shape, and Envoy picks up rotations by watching the path for moves.
+// Instead, each is referenced via a PathConfigSource pointing at a small SDS-wrapper JSON
+// descriptor file (an envoy.extensions.transport_sockets.tls.v3.Secret, wrapped exactly like an
+// SDS DiscoveryResponse: {"resources":[{"@type":".../Secret","name":"...","tls_certificate":
+// {...}}]}, or "validation_context" for the CA) that Envoy Gateway itself generates and mounts
+// into the proxy's SDS ConfigMap at /sds/<clusterName>-cert.json and /sds/<clusterName>-ca.json
+// (see internal/gatewayapi's processExternalSDSDescriptors and
+// internal/infrastructure/common's GetSdsExternalCertConfigMapData/GetSdsExternalCAConfigMapData).
+// Those descriptors in turn reference tlsSettings.CertificatePath/PrivateKeyPath/
+// CACertificatePath, the raw PEM files the operator mounts into the pod. Envoy requires the
+// descriptor file to exist at config load time, and picks up rotations by watching the path for
+// moves.
 //
 // sni is used as the TLS ClientHello SNI, and, when tlsSettings.SubjectAltNames is empty, as the
 // sole name verified against the presented certificate's Subject Alternative Names. Without SAN
@@ -208,7 +195,7 @@ func buildSDSUpstreamTLSSocket(clusterName string, tlsSettings *ir.SDSTLSSetting
 				DefaultValidationContext: defaultValidationContext,
 				ValidationContextSdsSecretConfig: &tlsv3.SdsSecretConfig{
 					Name:      clusterName + "/ca",
-					SdsConfig: pathConfigSource(tlsSettings.CACertificatePath),
+					SdsConfig: pathConfigSource(fmt.Sprintf("/sds/%s-ca.json", clusterName)),
 				},
 			},
 		}
@@ -217,7 +204,7 @@ func buildSDSUpstreamTLSSocket(clusterName string, tlsSettings *ir.SDSTLSSetting
 	if tlsSettings.CertificatePath != "" {
 		tlsCtx.CommonTlsContext.TlsCertificateSdsSecretConfigs = append(tlsCtx.CommonTlsContext.TlsCertificateSdsSecretConfigs, &tlsv3.SdsSecretConfig{
 			Name:      clusterName + "/cert",
-			SdsConfig: pathConfigSource(tlsSettings.CertificatePath),
+			SdsConfig: pathConfigSource(fmt.Sprintf("/sds/%s-cert.json", clusterName)),
 		})
 	}
 
@@ -270,84 +257,9 @@ func createSDSCluster(tCtx *types.ResourceVersionTable, sds *ir.SDSConfig) error
 
 // processSDSClusters scans the IR for SDS references and creates clusters for them
 func processSDSClusters(tCtx *types.ResourceVersionTable, xdsIR *ir.Xds) error {
-	sdsConfigs := make(map[string]*ir.SDSConfig)
-
-	collectSDS := func(sds *ir.SDSConfig) error {
-		if sds == nil || sds.GetURL() == "" {
-			return nil
-		}
-		url := sds.GetURL()
-		if existing, ok := sdsConfigs[url]; ok && !sdsTLSSettingsEqual(existing.TLS, sds.TLS) {
-			return fmt.Errorf("SDS references for %q have conflicting tlsSettings", url)
-		}
-		sdsConfigs[url] = sds
-		return nil
-	}
-
-	collectSDSFromDestinations := func(dest []*ir.DestinationSetting) error {
-		for _, d := range dest {
-			if d.TLS == nil {
-				continue
-			}
-			if caCert := d.TLS.CACertificate; caCert != nil {
-				if err := collectSDS(caCert.SDS); err != nil {
-					return err
-				}
-			}
-			for _, cert := range d.TLS.ClientCertificates {
-				if err := collectSDS(cert.SDS); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
-	}
-
-	for _, bc := range xdsIR.BackendClusters {
-		if err := collectSDSFromDestinations([]*ir.DestinationSetting{bc.Setting}); err != nil {
-			return err
-		}
-	}
-	for _, backend := range xdsIR.ExtensionBackends {
-		if err := collectSDSFromDestinations(backend.Settings); err != nil {
-			return err
-		}
-	}
-
-	for _, httpListener := range xdsIR.HTTP {
-		if httpListener.TLS != nil {
-			for _, cert := range httpListener.TLS.Certificates {
-				if err := collectSDS(cert.SDS); err != nil {
-					return err
-				}
-			}
-		}
-
-		for _, route := range httpListener.Routes {
-			if route.Destination != nil {
-				if err := collectSDSFromDestinations(route.Destination.Settings); err != nil {
-					return err
-				}
-			}
-		}
-	}
-
-	for _, tcpListener := range xdsIR.TCP {
-		for _, route := range tcpListener.Routes {
-			if route.TLS != nil && route.TLS.Terminate != nil {
-				for _, cert := range route.TLS.Terminate.Certificates {
-					if err := collectSDS(cert.SDS); err != nil {
-						return err
-					}
-				}
-			}
-
-			if route.Destination != nil {
-				if err := collectSDSFromDestinations(route.Destination.Settings); err != nil {
-					return err
-				}
-			}
-		}
+	sdsConfigs, err := ir.CollectSDSReferences(xdsIR)
+	if err != nil {
+		return err
 	}
 
 	urls := make([]string, 0, len(sdsConfigs))
@@ -363,20 +275,4 @@ func processSDSClusters(tCtx *types.ResourceVersionTable, xdsIR *ir.Xds) error {
 	}
 
 	return nil
-}
-
-// sdsTLSSettingsEqual reports whether two SDS references agree on the TLS settings used to
-// secure the connection to their (shared) SDS server. Two SDS Secrets can legitimately share a
-// URL with different secretNames (e.g. a client cert and a CA cert served by the same external
-// SDS server), but since they collapse onto a single Envoy cluster, they must agree on how that
-// cluster's connection is secured.
-func sdsTLSSettingsEqual(a, b *ir.SDSTLSSettings) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return a.CertificatePath == b.CertificatePath &&
-		a.PrivateKeyPath == b.PrivateKeyPath &&
-		a.CACertificatePath == b.CACertificatePath &&
-		a.SNI == b.SNI &&
-		slices.Equal(a.SubjectAltNames, b.SubjectAltNames)
 }

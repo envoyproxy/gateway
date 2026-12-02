@@ -1,0 +1,309 @@
+// Copyright Envoy Gateway Authors
+// SPDX-License-Identifier: Apache-2.0
+// The full text of the Apache license is available in the LICENSE file at
+// the root of the repo.
+
+package ir
+
+import (
+	"strings"
+	"testing"
+	"unicode/utf8"
+
+	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+func TestSDSClusterNameFromURLIncludesReadableUnixPathAndHash(t *testing.T) {
+	require.Equal(t, "sds_var_run_secrets_workload-spiffe-uds_socket_2465711674b623c4f815575b37404800", SDSClusterNameFromURL("unix:///var/run/secrets/workload-spiffe-uds/socket"))
+}
+
+func TestSDSClusterNameFromURLDistinguishesUnixSocketPaths(t *testing.T) {
+	first := SDSClusterNameFromURL("/run/a/b/socket")
+	second := SDSClusterNameFromURL("/run/a_b/socket")
+
+	require.Equal(t, "sds_run_a_b_socket_73917e80488448b0df63fc687c91913f", first)
+	require.NotEqual(t, first, second)
+	require.Contains(t, first, "run_a_b_socket")
+	require.Contains(t, second, "run_a_b_socket")
+}
+
+func TestSDSClusterNameFromURLPreservesValidUTF8(t *testing.T) {
+	url := "unix:///" + strings.Repeat("a", 47) + "é/socket"
+
+	name := SDSClusterNameFromURL(url)
+
+	require.True(t, utf8.ValidString(name))
+}
+
+func TestSDSClusterNameFromURLUsesStrongHashWithoutReadablePrefix(t *testing.T) {
+	name := SDSClusterNameFromURL("unix:///")
+
+	require.Len(t, strings.TrimPrefix(name, "sds_"), 32)
+}
+
+func TestSDSClusterNameFromURLDistinguishesExternalServerAddresses(t *testing.T) {
+	first := SDSClusterNameFromURL("https://external-sds.example.com:8234")
+	second := SDSClusterNameFromURL("https://external-sds.example.com:8235")
+
+	require.NotEqual(t, first, second)
+	require.Contains(t, first, "external-sds.example.com:8234")
+}
+
+func TestSDSTLSSettingsEqual(t *testing.T) {
+	settings := &SDSTLSSettings{CertificatePath: "/a", PrivateKeyPath: "/b", CACertificatePath: "/c"}
+	same := &SDSTLSSettings{CertificatePath: "/a", PrivateKeyPath: "/b", CACertificatePath: "/c"}
+	different := &SDSTLSSettings{CertificatePath: "/a", PrivateKeyPath: "/b", CACertificatePath: "/other"}
+
+	require.True(t, SDSTLSSettingsEqual(nil, nil))
+	require.True(t, SDSTLSSettingsEqual(settings, same))
+	require.False(t, SDSTLSSettingsEqual(settings, nil))
+	require.False(t, SDSTLSSettingsEqual(nil, settings))
+	require.False(t, SDSTLSSettingsEqual(settings, different))
+
+	withSANs := &SDSTLSSettings{CertificatePath: "/a", PrivateKeyPath: "/b", CACertificatePath: "/c", SubjectAltNames: []string{"a.example.com", "b.example.com"}}
+	sameSANs := &SDSTLSSettings{CertificatePath: "/a", PrivateKeyPath: "/b", CACertificatePath: "/c", SubjectAltNames: []string{"a.example.com", "b.example.com"}}
+	differentSANs := &SDSTLSSettings{CertificatePath: "/a", PrivateKeyPath: "/b", CACertificatePath: "/c", SubjectAltNames: []string{"a.example.com"}}
+
+	require.True(t, SDSTLSSettingsEqual(withSANs, sameSANs))
+	require.False(t, SDSTLSSettingsEqual(withSANs, differentSANs))
+	require.False(t, SDSTLSSettingsEqual(settings, withSANs))
+}
+
+func sdsSecret(url string, tlsSettings string) *corev1.Secret {
+	data := map[string][]byte{
+		"secretName": []byte("default"),
+		"url":        []byte(url),
+	}
+	if tlsSettings != "" {
+		data["tlsSettings"] = []byte(tlsSettings)
+	}
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "sds-cert"},
+		Data:       data,
+	}
+}
+
+func TestNewSDSConfigHTTPIgnoresTLSSettingsEvenIfSupplied(t *testing.T) {
+	cfg, downgraded, err := NewSDSConfig(sdsSecret("http://external-sds.example.com:8234", `{"certificatePath":"/certs/sds/tls.crt","privateKeyPath":"/certs/sds/tls.key"}`))
+
+	require.NoError(t, err)
+	require.False(t, downgraded)
+	require.Equal(t, "http", cfg.Scheme)
+	require.Nil(t, cfg.TLS)
+}
+
+func TestNewSDSConfigHTTPSWithoutTLSSettingsFallsBackToHTTP(t *testing.T) {
+	cfg, downgraded, err := NewSDSConfig(sdsSecret("https://external-sds.example.com:8234", ""))
+
+	require.NoError(t, err)
+	require.True(t, downgraded)
+	require.Equal(t, "http", cfg.Scheme)
+	require.Nil(t, cfg.TLS)
+}
+
+func TestNewSDSConfigHTTPSWithTLSSettingsStaysSecure(t *testing.T) {
+	cfg, downgraded, err := NewSDSConfig(sdsSecret("https://external-sds.example.com:8234", `{"certificatePath":"/certs/sds/tls.crt","privateKeyPath":"/certs/sds/tls.key"}`))
+
+	require.NoError(t, err)
+	require.False(t, downgraded)
+	require.Equal(t, "https", cfg.Scheme)
+	require.Equal(t, &SDSTLSSettings{CertificatePath: "/certs/sds/tls.crt", PrivateKeyPath: "/certs/sds/tls.key"}, cfg.TLS)
+}
+
+// sdsRefWithTLS builds an *SDSConfig referencing the given secret and TLS settings, all sharing
+// one URL, so tests can construct two references that collide on tlsSettings.
+func sdsRefWithTLS(secretName string, tlsSettings *SDSTLSSettings) *SDSConfig {
+	return &SDSConfig{
+		SecretName: secretName,
+		Scheme:     "https",
+		Address:    "external-sds.example.com:8234",
+		TLS:        tlsSettings,
+	}
+}
+
+var (
+	sdsTLSSettingsA = &SDSTLSSettings{CertificatePath: "/certs/sds/tls.crt", PrivateKeyPath: "/certs/sds/tls.key"}
+	sdsTLSSettingsB = &SDSTLSSettings{CertificatePath: "/other/tls.crt", PrivateKeyPath: "/other/tls.key"}
+)
+
+func TestCollectSDSReferencesReturnsErrorForConflictingCACertificateAcrossBackendClusters(t *testing.T) {
+	xds := &Xds{
+		BackendClusters: []*BackendCluster{
+			{
+				Name: "backend-1",
+				Setting: &DestinationSetting{
+					TLS: &TLSUpstreamConfig{CACertificate: &TLSCACertificate{SDS: sdsRefWithTLS("default", sdsTLSSettingsA)}},
+				},
+			},
+			{
+				Name: "backend-2",
+				Setting: &DestinationSetting{
+					TLS: &TLSUpstreamConfig{CACertificate: &TLSCACertificate{SDS: sdsRefWithTLS("ROOTCA", sdsTLSSettingsB)}},
+				},
+			},
+		},
+	}
+
+	_, err := CollectSDSReferences(xds)
+
+	require.EqualError(t, err, `SDS references for "https://external-sds.example.com:8234" have conflicting tlsSettings`)
+}
+
+func TestCollectSDSReferencesReturnsErrorForConflictingCACertificateAcrossExtensionBackends(t *testing.T) {
+	xds := &Xds{
+		ExtensionBackends: []*ExtensionBackend{
+			{RouteDestination: RouteDestination{Settings: []*DestinationSetting{{
+				TLS: &TLSUpstreamConfig{CACertificate: &TLSCACertificate{SDS: sdsRefWithTLS("default", sdsTLSSettingsA)}},
+			}}}},
+			{RouteDestination: RouteDestination{Settings: []*DestinationSetting{{
+				TLS: &TLSUpstreamConfig{CACertificate: &TLSCACertificate{SDS: sdsRefWithTLS("ROOTCA", sdsTLSSettingsB)}},
+			}}}},
+		},
+	}
+
+	_, err := CollectSDSReferences(xds)
+
+	require.EqualError(t, err, `SDS references for "https://external-sds.example.com:8234" have conflicting tlsSettings`)
+}
+
+func TestCollectSDSReferencesReturnsErrorForConflictingClientCertificateAcrossHTTPRouteDestinations(t *testing.T) {
+	destinationWithClientCert := func(secretName string, tlsSettings *SDSTLSSettings) *RouteDestination {
+		return &RouteDestination{Settings: []*DestinationSetting{{
+			TLS: &TLSUpstreamConfig{TLSConfig: TLSConfig{
+				ClientCertificates: []TLSCertificate{{SDS: sdsRefWithTLS(secretName, tlsSettings)}},
+			}},
+		}}}
+	}
+	xds := &Xds{
+		HTTP: []*HTTPListener{{
+			Routes: []*HTTPRoute{
+				{Destination: destinationWithClientCert("default", sdsTLSSettingsA)},
+				{Destination: destinationWithClientCert("ROOTCA", sdsTLSSettingsB)},
+			},
+		}},
+	}
+
+	_, err := CollectSDSReferences(xds)
+
+	require.EqualError(t, err, `SDS references for "https://external-sds.example.com:8234" have conflicting tlsSettings`)
+}
+
+func TestCollectSDSReferencesReturnsErrorForConflictingTLSSettingsOnTCPRouteTerminate(t *testing.T) {
+	xds := &Xds{
+		TCP: []*TCPListener{{
+			Routes: []*TCPRoute{
+				{TLS: &TLS{Terminate: &TLSConfig{Certificates: []TLSCertificate{{SDS: sdsRefWithTLS("default", sdsTLSSettingsA)}}}}},
+				{TLS: &TLS{Terminate: &TLSConfig{Certificates: []TLSCertificate{{SDS: sdsRefWithTLS("ROOTCA", sdsTLSSettingsB)}}}}},
+			},
+		}},
+	}
+
+	_, err := CollectSDSReferences(xds)
+
+	require.EqualError(t, err, `SDS references for "https://external-sds.example.com:8234" have conflicting tlsSettings`)
+}
+
+func TestCollectSDSReferencesReturnsErrorForConflictingClientCertificateAcrossTCPRouteDestinations(t *testing.T) {
+	destinationWithClientCert := func(secretName string, tlsSettings *SDSTLSSettings) *RouteDestination {
+		return &RouteDestination{Settings: []*DestinationSetting{{
+			TLS: &TLSUpstreamConfig{TLSConfig: TLSConfig{
+				ClientCertificates: []TLSCertificate{{SDS: sdsRefWithTLS(secretName, tlsSettings)}},
+			}},
+		}}}
+	}
+	xds := &Xds{
+		TCP: []*TCPListener{{
+			Routes: []*TCPRoute{
+				{Destination: destinationWithClientCert("default", sdsTLSSettingsA)},
+				{Destination: destinationWithClientCert("ROOTCA", sdsTLSSettingsB)},
+			},
+		}},
+	}
+
+	_, err := CollectSDSReferences(xds)
+
+	require.EqualError(t, err, `SDS references for "https://external-sds.example.com:8234" have conflicting tlsSettings`)
+}
+
+func TestCollectSDSReferencesAllowsSameTLSSettingsOnSameURL(t *testing.T) {
+	tlsSettings := &SDSTLSSettings{
+		CertificatePath:   "/certs/sds/tls.crt",
+		PrivateKeyPath:    "/certs/sds/tls.key",
+		CACertificatePath: "/certs/sds-ca/ca.crt",
+	}
+	xds := &Xds{
+		HTTP: []*HTTPListener{{
+			TLS: &TLSConfig{
+				Certificates: []TLSCertificate{
+					{
+						Name: "default-cert",
+						SDS: &SDSConfig{
+							SecretName: "default",
+							Scheme:     "https",
+							Address:    "external-sds.example.com:8234",
+							TLS:        tlsSettings,
+						},
+					},
+					{
+						Name: "rootca-cert",
+						SDS: &SDSConfig{
+							SecretName: "ROOTCA",
+							Scheme:     "https",
+							Address:    "external-sds.example.com:8234",
+							TLS:        tlsSettings,
+						},
+					},
+				},
+			},
+		}},
+	}
+
+	configs, err := CollectSDSReferences(xds)
+
+	require.NoError(t, err)
+	require.Len(t, configs, 1)
+}
+
+func TestCollectSDSReferencesDeduplicatesSameURLAcrossHTTPAndTCP(t *testing.T) {
+	sdsURL := "unix:///var/run/secrets/workload-spiffe-uds/socket"
+	xds := xdsWithHTTPSDSURLs(sdsURL)
+	xds.TCP = []*TCPListener{{
+		Routes: []*TCPRoute{{
+			TLS: &TLS{Terminate: tlsConfigWithSDSURLs(sdsURL)},
+		}},
+	}}
+
+	configs, err := CollectSDSReferences(xds)
+
+	require.NoError(t, err)
+	require.Len(t, configs, 1)
+}
+
+func xdsWithHTTPSDSURLs(urls ...string) *Xds {
+	return &Xds{
+		HTTP: []*HTTPListener{{
+			TLS: tlsConfigWithSDSURLs(urls...),
+		}},
+	}
+}
+
+func tlsConfigWithSDSURLs(urls ...string) *TLSConfig {
+	certificates := make([]TLSCertificate, 0, len(urls))
+	for _, url := range urls {
+		scheme, address := "unix", strings.TrimPrefix(url, "unix://")
+		if addr, ok := strings.CutPrefix(url, "https://"); ok {
+			scheme, address = "https", addr
+		}
+		certificates = append(certificates, TLSCertificate{
+			Name: strings.Trim(url, "/"),
+			SDS: &SDSConfig{
+				SecretName: "default",
+				Scheme:     scheme,
+				Address:    address,
+			},
+		})
+	}
+	return &TLSConfig{Certificates: certificates}
+}

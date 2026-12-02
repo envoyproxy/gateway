@@ -102,13 +102,13 @@
             name: sds_external-sds.example.com:8234_2809fb47702df86195537c339dc9e7bc/ca
             sdsConfig:
               pathConfigSource:
-                path: /certs/sds-ca/ca.crt
+                path: /sds/sds_external-sds.example.com:8234_2809fb47702df86195537c339dc9e7bc-ca.json
               resourceApiVersion: V3
         tlsCertificateSdsSecretConfigs:
         - name: sds_external-sds.example.com:8234_2809fb47702df86195537c339dc9e7bc/cert
           sdsConfig:
             pathConfigSource:
-              path: /certs/sds/tls.crt
+              path: /sds/sds_external-sds.example.com:8234_2809fb47702df86195537c339dc9e7bc-cert.json
             resourceApiVersion: V3
       sni: external-sds.example.com
   type: STRICT_DNS

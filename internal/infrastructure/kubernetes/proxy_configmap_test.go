@@ -201,6 +201,61 @@ func TestCreateOrUpdateProxyConfigMap(t *testing.T) {
 				},
 			},
 		},
+		{
+			name: "create configmap with external sds descriptors",
+			ns:   "test",
+			in: &ir.Infra{
+				Proxy: &ir.ProxyInfra{
+					Name: "test",
+					Metadata: &ir.InfraMetadata{
+						Labels: map[string]string{
+							gatewayapi.OwningGatewayNamespaceLabel: "default",
+							gatewayapi.OwningGatewayNameLabel:      "test",
+						},
+						OwnerReference: &ir.ResourceMetadata{
+							Kind: resource.KindGatewayClass,
+							Name: testGatewayClass,
+						},
+					},
+					ExternalSDSDescriptors: []ir.SDSDescriptor{
+						{Filename: "sds_external-cluster-ca.json", Content: `{"resources":[{"@type":"type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.Secret","name":"sds_external-cluster/ca","validation_context":{"trusted_ca":{"filename":"/certs/sds-ca/ca.crt"}}}]}`},
+						{Filename: "sds_external-cluster-cert.json", Content: `{"resources":[{"@type":"type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.Secret","name":"sds_external-cluster/cert","tls_certificate":{"certificate_chain":{"filename":"/certs/sds/tls.crt"},"private_key":{"filename":"/certs/sds/tls.key"}}}]}`},
+					},
+				},
+			},
+			expect: &corev1.ConfigMap{
+				TypeMeta: metav1.TypeMeta{
+					Kind:       "ConfigMap",
+					APIVersion: "v1",
+				},
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: "test",
+					Name:      "envoy-test-9f86d081",
+					Labels: map[string]string{
+						"app.kubernetes.io/name":               "envoy",
+						"app.kubernetes.io/component":          "proxy",
+						"app.kubernetes.io/managed-by":         "envoy-gateway",
+						gatewayapi.OwningGatewayNamespaceLabel: "default",
+						gatewayapi.OwningGatewayNameLabel:      "test",
+						gatewayapi.GatewayNameLabel:            "test",
+					},
+					OwnerReferences: []metav1.OwnerReference{
+						{
+							APIVersion: "gateway.networking.k8s.io/v1",
+							Kind:       "GatewayClass",
+							Name:       "envoy-gateway-class",
+							UID:        "foo.bar",
+						},
+					},
+				},
+				Data: map[string]string{
+					common.SdsCAFilename:             common.GetSdsCAConfigMapData(proxy.XdsTLSCaFilepath),
+					common.SdsCertFilename:           common.GetSdsCertConfigMapData(proxy.XdsTLSCertFilepath, proxy.XdsTLSKeyFilepath),
+					"sds_external-cluster-ca.json":   `{"resources":[{"@type":"type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.Secret","name":"sds_external-cluster/ca","validation_context":{"trusted_ca":{"filename":"/certs/sds-ca/ca.crt"}}}]}`,
+					"sds_external-cluster-cert.json": `{"resources":[{"@type":"type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.Secret","name":"sds_external-cluster/cert","tls_certificate":{"certificate_chain":{"filename":"/certs/sds/tls.crt"},"private_key":{"filename":"/certs/sds/tls.key"}}}]}`,
+				},
+			},
+		},
 	}
 
 	for _, tc := range testCases {

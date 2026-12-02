@@ -38,7 +38,7 @@ http:
                 caCertificate:
                   sds:
                     secretName: ROOTCA
-                    scheme: sds
+                    scheme: https
                     address: external-sds.example.com:8234
                     tls:
                       certificatePath: /certs/sds/tls.crt
@@ -47,7 +47,7 @@ http:
                 clientCertificates:
                   - sds:
                       secretName: default
-                      scheme: sds
+                      scheme: https
                       address: external-sds.example.com:8234
                       tls:
                         certificatePath: /certs/sds/tls.crt

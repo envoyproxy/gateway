@@ -409,7 +409,7 @@ func (r *ResourceRender) expectedVolumes(pod *egv1a1.KubernetesPodSpec) []corev1
 				LocalObjectReference: corev1.LocalObjectReference{
 					Name: r.Name(),
 				},
-				Items:       sdsConfigMapItems(r.GatewayNamespaceMode),
+				Items:       sdsConfigMapItems(r.GatewayNamespaceMode, r.infra.ExternalSDSDescriptors),
 				DefaultMode: new(int32(420)),
 				Optional:    new(false),
 			},
@@ -429,9 +429,10 @@ func (r *ResourceRender) expectedVolumes(pod *egv1a1.KubernetesPodSpec) []corev1
 	return resource.ExpectedVolumes(pod, volumes)
 }
 
-func sdsConfigMapItems(gatewayNamespaceMode bool) []corev1.KeyToPath {
+func sdsConfigMapItems(gatewayNamespaceMode bool, externalDescriptors []ir.SDSDescriptor) []corev1.KeyToPath {
+	var items []corev1.KeyToPath
 	if gatewayNamespaceMode {
-		return []corev1.KeyToPath{
+		items = []corev1.KeyToPath{
 			{
 				Key:  common.SdsCAFilename,
 				Path: common.SdsCAFilename,
@@ -441,18 +442,24 @@ func sdsConfigMapItems(gatewayNamespaceMode bool) []corev1.KeyToPath {
 				Path: common.SdsServiceAccountTokenFilename,
 			},
 		}
+	} else {
+		items = []corev1.KeyToPath{
+			{
+				Key:  common.SdsCAFilename,
+				Path: common.SdsCAFilename,
+			},
+			{
+				Key:  common.SdsCertFilename,
+				Path: common.SdsCertFilename,
+			},
+		}
 	}
 
-	return []corev1.KeyToPath{
-		{
-			Key:  common.SdsCAFilename,
-			Path: common.SdsCAFilename,
-		},
-		{
-			Key:  common.SdsCertFilename,
-			Path: common.SdsCertFilename,
-		},
+	for _, d := range externalDescriptors {
+		items = append(items, corev1.KeyToPath{Key: d.Filename, Path: d.Filename})
 	}
+
+	return items
 }
 
 // expectedContainerEnv returns expected proxy container envs.

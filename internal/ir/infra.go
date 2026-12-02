@@ -58,6 +58,10 @@ type ProxyInfra struct {
 	// ResolvedMetricSinks contains pre-resolved OpenTelemetry metric sink destinations.
 	// This is populated during gateway-api translation when BackendRefs point to Backend resources.
 	ResolvedMetricSinks []ResolvedMetricSink `json:"resolvedMetricSinks,omitempty" yaml:"resolvedMetricSinks,omitempty"`
+	// ExternalSDSDescriptors contains the SDS-wrapper JSON descriptor files Envoy Gateway
+	// generates for every distinct external SDS server (http(s)://host:port) referenced with
+	// tlsSettings. This is populated during gateway-api translation.
+	ExternalSDSDescriptors []SDSDescriptor `json:"externalSDSDescriptors,omitempty" yaml:"externalSDSDescriptors,omitempty"`
 }
 
 // ResolvedMetricSink defines a resolved OpenTelemetry metrics sink.
