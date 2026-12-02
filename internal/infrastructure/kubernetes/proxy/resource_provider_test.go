@@ -2995,10 +2995,10 @@ func TestShutdownManagerNativeSidecar(t *testing.T) {
 						DrainTimeout:     new(gwapiv1.Duration("30s")),
 						MinDrainDuration: new(gwapiv1.Duration("15s")),
 					}
-					kubeProvider := infra.GetProxyInfra().GetProxyConfig().GetEnvoyProxyProvider().GetEnvoyProxyKubeProvider()
+					kubeProvider := apihelpers.GetEnvoyProxyKubeProvider(apihelpers.GetEnvoyProxyProvider(infra.GetProxyInfra().GetProxyConfig()))
 					if kind == "DaemonSet" {
 						kubeProvider.EnvoyDeployment = nil
-						kubeProvider.EnvoyDaemonSet = egv1a1.DefaultKubernetesDaemonSet(egv1a1.DefaultEnvoyProxyImage)
+						kubeProvider.EnvoyDaemonSet = apihelpers.DefaultKubernetesDaemonSet(egv1a1.DefaultEnvoyProxyImage)
 					} else {
 						kubeProvider.EnvoyDeployment.InitContainers = userInit
 					}
