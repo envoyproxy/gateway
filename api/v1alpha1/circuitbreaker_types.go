@@ -10,6 +10,7 @@ import gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 // CircuitBreaker defines the Circuit Breaker configuration.
 type CircuitBreaker struct {
 	// The maximum number of connections that Envoy will establish to the referenced backend defined within a xRoute rule.
+	// For a UDPRoute, this limits the number of concurrent UDP sessions. The other circuit breaker thresholds are ignored.
 	//
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=4294967295
