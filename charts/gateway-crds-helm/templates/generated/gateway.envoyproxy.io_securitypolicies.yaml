@@ -6438,9 +6438,12 @@ spec:
                           The nonce and code verifier cookies are always scoped to the path of the
                           redirectURL and are not affected by this field.
 
-                          Note: the path must cover all routes protected by this SecurityPolicy and
-                          the logoutPath. Otherwise, the browser does not send the session cookies on
-                          those requests and the user is redirected to the OIDC Provider again.
+                          Note: the path must cover all routes protected by this SecurityPolicy.
+                          Otherwise, the browser does not send the session cookies on those requests
+                          and the user is redirected to the OIDC Provider again.
+
+                          The logoutPath, which defaults to "/logout", must be within the path, so
+                          that the browser sends the session cookies on logout.
 
                           The path must be "/" if any session cookie name in cookieNames starts with
                           the "__Host-" prefix.
@@ -8461,6 +8464,12 @@ spec:
                     || (has(self.cookieNames.refreshToken) && self.cookieNames.refreshToken.lowerAscii().startsWith(''__host-''))
                     || (has(self.cookieNames.oauthHmac) && self.cookieNames.oauthHmac.lowerAscii().startsWith(''__host-''))
                     || (has(self.cookieNames.oauthExpires) && self.cookieNames.oauthExpires.lowerAscii().startsWith(''__host-'')))'
+                - message: logoutPath, which defaults to /logout, must be within cookieConfig.path
+                  rule: '!has(self.cookieConfig) || !has(self.cookieConfig.path) ||
+                    self.cookieConfig.path == ''/'' || (has(self.logoutPath) ? self.logoutPath
+                    : ''/logout'') == self.cookieConfig.path || (has(self.logoutPath)
+                    ? self.logoutPath : ''/logout'').startsWith(self.cookieConfig.path.endsWith(''/'')
+                    ? self.cookieConfig.path : self.cookieConfig.path + ''/'')'
               targetRef:
                 description: |-
                   TargetRef is the name of the resource this policy is being attached to.

@@ -4898,7 +4898,7 @@ _Appears in:_
 | Field | Type | Required | Default | Description |
 | ---   | ---  | ---      | ---     | ---         |
 | `sameSite` | _string_ |  false  |  |  |
-| `path` | _string_ |  false  |  | Path sets the Path attribute of the session cookies: the access token,<br />ID token, refresh token, OAuth HMAC and OAuth expires cookies.<br />The nonce and code verifier cookies are always scoped to the path of the<br />redirectURL and are not affected by this field.<br />Note: the path must cover all routes protected by this SecurityPolicy and<br />the logoutPath. Otherwise, the browser does not send the session cookies on<br />those requests and the user is redirected to the OIDC Provider again.<br />The path must be "/" if any session cookie name in cookieNames starts with<br />the "__Host-" prefix.<br />If not specified, defaults to "/". |
+| `path` | _string_ |  false  |  | Path sets the Path attribute of the session cookies: the access token,<br />ID token, refresh token, OAuth HMAC and OAuth expires cookies.<br />The nonce and code verifier cookies are always scoped to the path of the<br />redirectURL and are not affected by this field.<br />Note: the path must cover all routes protected by this SecurityPolicy.<br />Otherwise, the browser does not send the session cookies on those requests<br />and the user is redirected to the OIDC Provider again.<br />The logoutPath, which defaults to "/logout", must be within the path, so<br />that the browser sends the session cookies on logout.<br />The path must be "/" if any session cookie name in cookieNames starts with<br />the "__Host-" prefix.<br />If not specified, defaults to "/". |
 
 
 #### OIDCCookieNames

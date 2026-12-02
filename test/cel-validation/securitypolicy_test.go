@@ -3899,6 +3899,7 @@ func TestSecurityPolicyOIDCCookiePath(t *testing.T) {
 		desc        string
 		cookieNames *egv1a1.OIDCCookieNames
 		path        *string
+		logoutPath  *string
 		wantErrors  []string
 	}{
 		{
@@ -3906,12 +3907,14 @@ func TestSecurityPolicyOIDCCookiePath(t *testing.T) {
 			path: new("/"),
 		},
 		{
-			desc: "path prefix",
-			path: new("/myapp"),
+			desc:       "path prefix",
+			path:       new("/myapp"),
+			logoutPath: new("/myapp/logout"),
 		},
 		{
-			desc: "path prefix with a trailing slash",
-			path: new("/myapp/"),
+			desc:       "path prefix with a trailing slash",
+			path:       new("/myapp/"),
+			logoutPath: new("/myapp/logout"),
 		},
 		{
 			desc: "empty path",
@@ -3958,47 +3961,92 @@ func TestSecurityPolicyOIDCCookiePath(t *testing.T) {
 			desc:        "__Host- nonce cookie with a path prefix",
 			cookieNames: &egv1a1.OIDCCookieNames{OAuthNonce: new("__Host-oauth-nonce")},
 			path:        new("/myapp"),
+			logoutPath:  new("/myapp/logout"),
 		},
 		{
 			desc:        "__Secure- session cookie with a path prefix",
 			cookieNames: &egv1a1.OIDCCookieNames{AccessToken: new("__Secure-access-token")},
 			path:        new("/myapp"),
+			logoutPath:  new("/myapp/logout"),
 		},
 		{
 			desc:        "__Host- access token cookie with a path prefix",
 			cookieNames: &egv1a1.OIDCCookieNames{AccessToken: new("__Host-access-token")},
 			path:        new("/myapp"),
+			logoutPath:  new("/myapp/logout"),
 			wantErrors:  []string{"cookieConfig.path must be / when a session cookie name starts with the __Host- prefix"},
 		},
 		{
 			desc:        "__Host- ID token cookie with a path prefix",
 			cookieNames: &egv1a1.OIDCCookieNames{IDToken: new("__Host-id-token")},
 			path:        new("/myapp"),
+			logoutPath:  new("/myapp/logout"),
 			wantErrors:  []string{"cookieConfig.path must be / when a session cookie name starts with the __Host- prefix"},
 		},
 		{
 			desc:        "__Host- refresh token cookie with a path prefix",
 			cookieNames: &egv1a1.OIDCCookieNames{RefreshToken: new("__Host-refresh-token")},
 			path:        new("/myapp"),
+			logoutPath:  new("/myapp/logout"),
 			wantErrors:  []string{"cookieConfig.path must be / when a session cookie name starts with the __Host- prefix"},
 		},
 		{
 			desc:        "__Host- HMAC cookie with a path prefix",
 			cookieNames: &egv1a1.OIDCCookieNames{OAuthHMAC: new("__Host-oauth-hmac")},
 			path:        new("/myapp"),
+			logoutPath:  new("/myapp/logout"),
 			wantErrors:  []string{"cookieConfig.path must be / when a session cookie name starts with the __Host- prefix"},
 		},
 		{
 			desc:        "__Host- expires cookie with a path prefix",
 			cookieNames: &egv1a1.OIDCCookieNames{OAuthExpires: new("__Host-oauth-expires")},
 			path:        new("/myapp"),
+			logoutPath:  new("/myapp/logout"),
 			wantErrors:  []string{"cookieConfig.path must be / when a session cookie name starts with the __Host- prefix"},
 		},
 		{
 			desc:        "lowercase __host- session cookie with a path prefix",
 			cookieNames: &egv1a1.OIDCCookieNames{AccessToken: new("__host-access-token")},
 			path:        new("/myapp"),
+			logoutPath:  new("/myapp/logout"),
 			wantErrors:  []string{"cookieConfig.path must be / when a session cookie name starts with the __Host- prefix"},
+		},
+		{
+			desc:       "logoutPath with the root path",
+			path:       new("/"),
+			logoutPath: new("/other/logout"),
+		},
+		{
+			desc:       "logoutPath equal to the path",
+			path:       new("/myapp"),
+			logoutPath: new("/myapp"),
+		},
+		{
+			desc: "default logoutPath within the path",
+			path: new("/logout"),
+		},
+		{
+			desc:       "default logoutPath outside of the path",
+			path:       new("/myapp"),
+			wantErrors: []string{"logoutPath, which defaults to /logout, must be within cookieConfig.path"},
+		},
+		{
+			desc:       "logoutPath outside of the path",
+			path:       new("/myapp"),
+			logoutPath: new("/other/logout"),
+			wantErrors: []string{"logoutPath, which defaults to /logout, must be within cookieConfig.path"},
+		},
+		{
+			desc:       "logoutPath sharing a prefix but not a segment with the path",
+			path:       new("/myapp"),
+			logoutPath: new("/myappx/logout"),
+			wantErrors: []string{"logoutPath, which defaults to /logout, must be within cookieConfig.path"},
+		},
+		{
+			desc:       "logoutPath equal to the path without its trailing slash",
+			path:       new("/myapp/"),
+			logoutPath: new("/myapp"),
+			wantErrors: []string{"logoutPath, which defaults to /logout, must be within cookieConfig.path"},
 		},
 	}
 
@@ -4007,6 +4055,7 @@ func TestSecurityPolicyOIDCCookiePath(t *testing.T) {
 			sp := baseSP.DeepCopy()
 			sp.Name = fmt.Sprintf("sp-oidc-cookie-path-%v", time.Now().UnixNano())
 			sp.Spec.OIDC.CookieNames = tc.cookieNames
+			sp.Spec.OIDC.LogoutPath = tc.logoutPath
 			if tc.path != nil {
 				sp.Spec.OIDC.CookieConfig = &egv1a1.OIDCCookieConfig{Path: tc.path}
 			}
