@@ -439,6 +439,6 @@ type OIDCCookieConfig struct {
 	// If not specified, defaults to "/".
 	//
 	// +optional
-	// +kubebuilder:validation:Pattern=`^/[^\x00-\x1f\x7f ",;<>\\]*$`
+	// +kubebuilder:validation:Pattern=`^/[^\x00-\x1f\x7f ",;<>\\?#]*$`
 	Path *string `json:"path,omitempty"`
 }

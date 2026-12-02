@@ -3949,6 +3949,22 @@ func TestSecurityPolicyOIDCCookiePath(t *testing.T) {
 			},
 		},
 		{
+			desc: "path with a query",
+			path: new("/myapp?tenant=1"),
+			wantErrors: []string{
+				"spec.oidc.cookieConfig.path",
+				"should match",
+			},
+		},
+		{
+			desc: "path with a fragment",
+			path: new("/myapp#section"),
+			wantErrors: []string{
+				"spec.oidc.cookieConfig.path",
+				"should match",
+			},
+		},
+		{
 			desc:        "__Host- session cookie with the root path",
 			cookieNames: &egv1a1.OIDCCookieNames{AccessToken: new("__Host-access-token")},
 			path:        new("/"),

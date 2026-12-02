@@ -39842,7 +39842,7 @@ spec:
                           so that the cookies issued under the previous path are no longer used.
 
                           If not specified, defaults to "/".
-                        pattern: ^/[^\x00-\x1f\x7f ",;<>\\]*$
+                        pattern: ^/[^\x00-\x1f\x7f ",;<>\\?#]*$
                         type: string
                       sameSite:
                         enum:
