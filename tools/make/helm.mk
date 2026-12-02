@@ -62,7 +62,11 @@ helm-generate.%:
   		GatewayImage=${IMAGE}:${TAG} GatewayImagePullPolicy=${IMAGE_PULL_POLICY} \
   		envsubst < charts/${CHART_NAME}/values.tmpl.yaml > ./charts/${CHART_NAME}/values.yaml; \
   	fi
-	$(GO_TOOL) helm dependency update charts/${CHART_NAME}
+	@for i in 1 2 3; do \
+		$(GO_TOOL) helm dependency update charts/${CHART_NAME} && break; \
+		if [ $$i -eq 3 ]; then exit 1; fi; \
+		echo "helm dependency update failed, retrying in 5s"; sleep 5; \
+	done
 	$(GO_TOOL) helm lint charts/${CHART_NAME} || exit 1
 
 	# The jb does not support self-assigned jsonnetfile, so entering working dir before executing jb.
