@@ -3965,6 +3965,73 @@ func TestSecurityPolicyOIDCCookiePath(t *testing.T) {
 			},
 		},
 		{
+			desc: "path with a non-ASCII character",
+			path: new("/café"),
+			wantErrors: []string{
+				"spec.oidc.cookieConfig.path",
+				"should match",
+			},
+		},
+		{
+			desc: "path with a brace",
+			path: new("/{id}"),
+			wantErrors: []string{
+				"spec.oidc.cookieConfig.path",
+				"should match",
+			},
+		},
+		{
+			desc:       "path with a percent-encoded character",
+			path:       new("/caf%C3%A9"),
+			logoutPath: new("/caf%C3%A9/logout"),
+		},
+		{
+			desc:       "path with unreserved and sub-delim characters",
+			path:       new("/my-app_1.0/~x!$&'()*+=:@"),
+			logoutPath: new("/my-app_1.0/~x!$&'()*+=:@/logout"),
+		},
+		{
+			desc:       "path with dots inside a segment",
+			path:       new("/myapp/.well-known/..x"),
+			logoutPath: new("/myapp/.well-known/..x/logout"),
+		},
+		{
+			desc:       "path with a dot-dot segment",
+			path:       new("/myapp/../admin"),
+			logoutPath: new("/myapp/../admin/logout"),
+			wantErrors: []string{
+				"spec.oidc.cookieConfig.path",
+				"path must not contain . or .. segments",
+			},
+		},
+		{
+			desc:       "path ending with a dot segment",
+			path:       new("/myapp/."),
+			logoutPath: new("/myapp/./logout"),
+			wantErrors: []string{
+				"spec.oidc.cookieConfig.path",
+				"path must not contain . or .. segments",
+			},
+		},
+		{
+			desc:       "path with an encoded dot-dot segment",
+			path:       new("/myapp/%2e%2E/admin"),
+			logoutPath: new("/myapp/%2e%2E/admin/logout"),
+			wantErrors: []string{
+				"spec.oidc.cookieConfig.path",
+				"path must not contain . or .. segments",
+			},
+		},
+		{
+			desc:       "path with a mixed encoded dot segment",
+			path:       new("/myapp/.%2e"),
+			logoutPath: new("/myapp/.%2e/logout"),
+			wantErrors: []string{
+				"spec.oidc.cookieConfig.path",
+				"path must not contain . or .. segments",
+			},
+		},
+		{
 			desc:        "__Host- session cookie with the root path",
 			cookieNames: &egv1a1.OIDCCookieNames{AccessToken: new("__Host-access-token")},
 			path:        new("/"),

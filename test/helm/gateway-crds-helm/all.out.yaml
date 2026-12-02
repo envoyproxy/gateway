@@ -63904,8 +63904,11 @@ spec:
                           so that the cookies issued under the previous path are no longer used.
 
                           If not specified, defaults to "/".
-                        pattern: ^/[^\x00-\x1f\x7f ",;<>\\?#]*$
+                        pattern: ^/(?:[-A-Za-z0-9/._~!$&'()*+=:@]|%[0-9a-fA-F]{2})*$
                         type: string
+                        x-kubernetes-validations:
+                        - message: path must not contain . or .. segments
+                          rule: '!self.lowerAscii().matches(''(^|/)([.]|%2e){1,2}(/|$)'')'
                       sameSite:
                         enum:
                         - Lax

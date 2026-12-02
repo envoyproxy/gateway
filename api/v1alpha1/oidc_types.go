@@ -439,6 +439,7 @@ type OIDCCookieConfig struct {
 	// If not specified, defaults to "/".
 	//
 	// +optional
-	// +kubebuilder:validation:Pattern=`^/[^\x00-\x1f\x7f ",;<>\\?#]*$`
+	// +kubebuilder:validation:Pattern=`^/(?:[-A-Za-z0-9/._~!$&'()*+=:@]|%[0-9a-fA-F]{2})*$`
+	// +kubebuilder:validation:XValidation:rule="!self.lowerAscii().matches('(^|/)([.]|%2e){1,2}(/|$)')",message="path must not contain . or .. segments"
 	Path *string `json:"path,omitempty"`
 }
