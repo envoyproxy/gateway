@@ -48,7 +48,7 @@ endif
 SHELLCHECK_TXZ = https://github.com/koalaman/shellcheck/releases/download/v$(SHELLCHECK_VERSION)/shellcheck-v$(SHELLCHECK_VERSION).$(GOOS).$(SHELLCHECK_ARCH).tar.xz
 tools/bin/$(notdir $(SHELLCHECK_TXZ)):
 	mkdir -p $(@D)
-	curl -sfL $(SHELLCHECK_TXZ) -o $@
+	curl -sSfL $(CURL_RETRY) $(SHELLCHECK_TXZ) -o $@
 %/bin/shellcheck: %/bin/$(notdir $(SHELLCHECK_TXZ))
 	mkdir -p $(@D)
 	tar -C $(@D) -Jxmf $< --strip-components=1 shellcheck-v$(SHELLCHECK_VERSION)/shellcheck
