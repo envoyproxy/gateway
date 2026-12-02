@@ -257,17 +257,18 @@ func validateHostname(hostname, typeName string, runningOnHost bool) *status.Rou
 
 func validateIP(epIP *egv1a1.IPEndpoint, runningOnHost bool) status.Error {
 	ip, err := netip.ParseAddr(epIP.Address)
-	if err != nil {
+	switch {
+	case err != nil:
 		return status.NewRouteStatusError(
 			fmt.Errorf("IP address %s is invalid", epIP.Address),
 			status.RouteReasonInvalidAddress,
 		)
-	} else if ip.IsLoopback() && !runningOnHost {
+	case ip.IsLoopback() && !runningOnHost:
 		return status.NewRouteStatusError(
 			fmt.Errorf("IP address %s in the loopback range is only supported when using the Host infrastructure", epIP.Address),
 			status.RouteReasonInvalidAddress,
 		)
-	} else if ip.Unmap().IsUnspecified() && !runningOnHost {
+	case ip.Unmap().IsUnspecified() && !runningOnHost:
 		// Connecting to 0.0.0.0 or :: reaches the local host, so it is treated like loopback.
 		return status.NewRouteStatusError(
 			fmt.Errorf("IP address %s is unspecified and connects to the loopback interface, which is only supported when using the Host infrastructure", epIP.Address),
