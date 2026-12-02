@@ -443,6 +443,7 @@ func TestBuildCompression(t *testing.T) {
 		compression []*egv1a1.Compression
 		compressor  []*egv1a1.Compression
 		expected    []*ir.Compression
+		expectErr   bool
 	}{
 		{
 			name:        "nil compression",
@@ -641,11 +642,44 @@ func TestBuildCompression(t *testing.T) {
 				},
 			},
 		},
+		{
+			name: "minContentLength at the uint32 boundary is kept",
+			compressor: []*egv1a1.Compression{
+				{
+					Type:             egv1a1.GzipCompressorType,
+					Gzip:             &egv1a1.GzipCompressor{},
+					MinContentLength: new(resource.MustParse("4294967295")),
+				},
+			},
+			expected: []*ir.Compression{
+				{
+					Type:             egv1a1.GzipCompressorType,
+					ChooseFirst:      true,
+					MinContentLength: new(uint32(math.MaxUint32)),
+				},
+			},
+		},
+		{
+			name: "minContentLength above uint32 is rejected instead of truncated",
+			compressor: []*egv1a1.Compression{
+				{
+					Type:             egv1a1.GzipCompressorType,
+					Gzip:             &egv1a1.GzipCompressor{},
+					MinContentLength: new(resource.MustParse("4Gi")),
+				},
+			},
+			expectErr: true,
+		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := buildCompression(tc.compression, tc.compressor)
+			got, err := buildCompression(tc.compression, tc.compressor)
+			if tc.expectErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
 			require.Equal(t, tc.expected, got)
 		})
 	}
@@ -659,7 +693,8 @@ func TestBuildCompression(t *testing.T) {
 				},
 			},
 		}
-		got := buildCompression(nil, compressor)
+		got, err := buildCompression(nil, compressor)
+		require.NoError(t, err)
 		require.Len(t, got, 1)
 		require.NotSame(t, compressor[0].Zstd, got[0].Zstd)
 		require.NotSame(t, compressor[0].Zstd.CompressionLevel, got[0].Zstd.CompressionLevel)
@@ -3184,7 +3219,7 @@ func TestApplyGatewayPolicyToMergedClusterExhaustive(t *testing.T) {
 			"ProxyProtocol":     false,
 			"HealthCheck":       false,
 			"AdmissionControl":  false,
-			"CircuitBreaker":    false,
+			"CircuitBreaker":    true,
 			"Timeout":           false,
 			"TCPKeepalive":      false,
 			"BackendConnection": false,
@@ -3235,7 +3270,13 @@ func TestApplyGatewayPolicyToMergedClusterExhaustive(t *testing.T) {
 			}
 			t.Run(string(protocol)+"/"+name, func(t *testing.T) {
 				bc := mergedClusterForProtocol(protocol)
-				applyGatewayPolicyToMergedCluster(bc, structWithFieldSet[ir.ClusterTrafficFeatures](name), nil)
+				features := structWithFieldSet[ir.ClusterTrafficFeatures](name)
+				// An empty CircuitBreaker is nilled by UDPOnly(), so populate MaxConnections when
+				// testing that field - matching what a Gateway-targeted policy actually sets.
+				if name == "CircuitBreaker" {
+					features.CircuitBreaker.MaxConnections = new(uint32(1024))
+				}
+				applyGatewayPolicyToMergedCluster(bc, features, nil)
 				require.NotNil(t, bc.Traffic)
 				kept := !reflect.ValueOf(bc.Traffic).Elem().FieldByName(name).IsNil()
 				require.Equal(t, want, kept,
