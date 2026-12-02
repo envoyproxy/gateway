@@ -71,7 +71,7 @@ func TestSDSTLSSettingsEqual(t *testing.T) {
 	require.False(t, SDSTLSSettingsEqual(settings, withSANs))
 }
 
-func sdsSecret(url string, tlsSettings string) *corev1.Secret {
+func sdsSecret(url, tlsSettings string) *corev1.Secret {
 	data := map[string][]byte{
 		"secretName": []byte("default"),
 		"url":        []byte(url),

@@ -430,29 +430,29 @@ func (r *ResourceRender) expectedVolumes(pod *egv1a1.KubernetesPodSpec) []corev1
 }
 
 func sdsConfigMapItems(gatewayNamespaceMode bool, externalDescriptors []ir.SDSDescriptor) []corev1.KeyToPath {
-	var items []corev1.KeyToPath
+	items := make([]corev1.KeyToPath, 0, 2+len(externalDescriptors))
 	if gatewayNamespaceMode {
-		items = []corev1.KeyToPath{
-			{
+		items = append(items,
+			corev1.KeyToPath{
 				Key:  common.SdsCAFilename,
 				Path: common.SdsCAFilename,
 			},
-			{
+			corev1.KeyToPath{
 				Key:  common.SdsServiceAccountTokenFilename,
 				Path: common.SdsServiceAccountTokenFilename,
 			},
-		}
+		)
 	} else {
-		items = []corev1.KeyToPath{
-			{
+		items = append(items,
+			corev1.KeyToPath{
 				Key:  common.SdsCAFilename,
 				Path: common.SdsCAFilename,
 			},
-			{
+			corev1.KeyToPath{
 				Key:  common.SdsCertFilename,
 				Path: common.SdsCertFilename,
 			},
-		}
+		)
 	}
 
 	for _, d := range externalDescriptors {
