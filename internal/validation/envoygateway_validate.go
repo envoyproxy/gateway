@@ -8,6 +8,7 @@ package validation
 import (
 	"fmt"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -173,6 +174,9 @@ func validateEnvoyGatewayCustomInfrastructureProvider(infra *egv1a1.EnvoyGateway
 	case egv1a1.InfrastructureProviderTypeHost:
 		if infra.Host == nil {
 			return fmt.Errorf("field 'host' should be specified when infrastructure type is 'Host'")
+		}
+		if p := infra.Host.SystemCACertificatesPath; p != nil && !filepath.IsAbs(*p) {
+			return fmt.Errorf("field 'systemCACertificatesPath' must be an absolute path, got %q", *p)
 		}
 	case egv1a1.InfrastructureProviderTypeRemote:
 		if infra.Remote == nil {
