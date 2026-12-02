@@ -56,7 +56,7 @@
                   apiType: GRPC
                   grpcServices:
                   - envoyGrpc:
-                      clusterName: sds_external-sds.example.com:8234_2809fb47702df86195537c339dc9e7bc
+                      clusterName: sds_external-sds.example.com:8234_6f19c09e5906eed60cc434c475897a1f
           tlsCertificateSdsSecretConfigs:
           - name: default
             sdsConfig:
@@ -64,7 +64,7 @@
                 apiType: GRPC
                 grpcServices:
                 - envoyGrpc:
-                    clusterName: sds_external-sds.example.com:8234_2809fb47702df86195537c339dc9e7bc
+                    clusterName: sds_external-sds.example.com:8234_6f19c09e5906eed60cc434c475897a1f
         sni: example.com
   type: EDS
   typedExtensionProtocolOptions:
@@ -78,7 +78,7 @@
 - connectTimeout: 10s
   http2ProtocolOptions: {}
   loadAssignment:
-    clusterName: sds_external-sds.example.com:8234_2809fb47702df86195537c339dc9e7bc
+    clusterName: sds_external-sds.example.com:8234_6f19c09e5906eed60cc434c475897a1f
     endpoints:
     - lbEndpoints:
       - endpoint:
@@ -86,7 +86,7 @@
             socketAddress:
               address: external-sds.example.com
               portValue: 8234
-  name: sds_external-sds.example.com:8234_2809fb47702df86195537c339dc9e7bc
+  name: sds_external-sds.example.com:8234_6f19c09e5906eed60cc434c475897a1f
   transportSocket:
     name: envoy.transport_sockets.tls
     typedConfig:
@@ -99,16 +99,16 @@
                 exact: external-sds.example.com
               sanType: DNS
           validationContextSdsSecretConfig:
-            name: sds_external-sds.example.com:8234_2809fb47702df86195537c339dc9e7bc/ca
+            name: sds_external-sds.example.com:8234_6f19c09e5906eed60cc434c475897a1f/ca
             sdsConfig:
               pathConfigSource:
-                path: /sds/sds_external-sds.example.com:8234_2809fb47702df86195537c339dc9e7bc-ca.json
+                path: /sds/sds_external-sds.example.com:8234_6f19c09e5906eed60cc434c475897a1f-ca.json
               resourceApiVersion: V3
         tlsCertificateSdsSecretConfigs:
-        - name: sds_external-sds.example.com:8234_2809fb47702df86195537c339dc9e7bc/cert
+        - name: sds_external-sds.example.com:8234_6f19c09e5906eed60cc434c475897a1f/cert
           sdsConfig:
             pathConfigSource:
-              path: /sds/sds_external-sds.example.com:8234_2809fb47702df86195537c339dc9e7bc-cert.json
+              path: /sds/sds_external-sds.example.com:8234_6f19c09e5906eed60cc434c475897a1f-cert.json
             resourceApiVersion: V3
       sni: external-sds.example.com
   type: STRICT_DNS

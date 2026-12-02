@@ -31,7 +31,16 @@ type SDSDescriptor struct {
 // server collapse onto a single cluster.
 func SDSClusterNameFromURL(url string) string {
 	address := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(url, "unix://"), "http://"), "https://")
-	hash := sha256.Sum256([]byte(address))
+
+	// An http and an https reference to the same host:port are different Envoy clusters (one
+	// plaintext, one secured with TLS), so the scheme must stay part of the hashed identity for
+	// network-reachable SDS servers to avoid colliding. A Unix domain socket address has no such
+	// ambiguity, so its hash input stays just the socket path.
+	hashInput := address
+	if scheme, _, found := strings.Cut(url, "://"); found && scheme != "unix" {
+		hashInput = url
+	}
+	hash := sha256.Sum256([]byte(hashInput))
 	const maxReadablePrefixLength = 48
 
 	hashSuffix := hex.EncodeToString(hash[:16])
@@ -124,6 +133,13 @@ func CollectSDSReferences(xds *Xds) (map[string]*SDSConfig, error) {
 			if route.Destination != nil {
 				if err := collectSDSFromDestinations(route.Destination.Settings); err != nil {
 					return nil, err
+				}
+			}
+			for _, mirror := range route.Mirrors {
+				if mirror.Destination != nil {
+					if err := collectSDSFromDestinations(mirror.Destination.Settings); err != nil {
+						return nil, err
+					}
 				}
 			}
 		}

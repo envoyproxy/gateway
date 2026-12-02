@@ -51,6 +51,13 @@ func TestSDSClusterNameFromURLDistinguishesExternalServerAddresses(t *testing.T)
 	require.Contains(t, first, "external-sds.example.com:8234")
 }
 
+func TestSDSClusterNameFromURLDistinguishesHTTPFromHTTPS(t *testing.T) {
+	http := SDSClusterNameFromURL("http://external-sds.example.com:8234")
+	https := SDSClusterNameFromURL("https://external-sds.example.com:8234")
+
+	require.NotEqual(t, http, https, "http and https references to the same host:port must not collapse onto the same cluster, since one is plaintext and the other is TLS-secured")
+}
+
 func TestSDSTLSSettingsEqual(t *testing.T) {
 	settings := &SDSTLSSettings{CertificatePath: "/a", PrivateKeyPath: "/b", CACertificatePath: "/c"}
 	same := &SDSTLSSettings{CertificatePath: "/a", PrivateKeyPath: "/b", CACertificatePath: "/c"}
@@ -181,6 +188,30 @@ func TestCollectSDSReferencesReturnsErrorForConflictingClientCertificateAcrossHT
 			Routes: []*HTTPRoute{
 				{Destination: destinationWithClientCert("default", sdsTLSSettingsA)},
 				{Destination: destinationWithClientCert("ROOTCA", sdsTLSSettingsB)},
+			},
+		}},
+	}
+
+	_, err := CollectSDSReferences(xds)
+
+	require.EqualError(t, err, `SDS references for "https://external-sds.example.com:8234" have conflicting tlsSettings`)
+}
+
+func TestCollectSDSReferencesReturnsErrorForConflictingClientCertificateAcrossMirrorDestinations(t *testing.T) {
+	destinationWithClientCert := func(secretName string, tlsSettings *SDSTLSSettings) *RouteDestination {
+		return &RouteDestination{Settings: []*DestinationSetting{{
+			TLS: &TLSUpstreamConfig{TLSConfig: TLSConfig{
+				ClientCertificates: []TLSCertificate{{SDS: sdsRefWithTLS(secretName, tlsSettings)}},
+			}},
+		}}}
+	}
+	xds := &Xds{
+		HTTP: []*HTTPListener{{
+			Routes: []*HTTPRoute{
+				{Mirrors: []*MirrorPolicy{
+					{Destination: destinationWithClientCert("default", sdsTLSSettingsA)},
+					{Destination: destinationWithClientCert("ROOTCA", sdsTLSSettingsB)},
+				}},
 			},
 		}},
 	}
