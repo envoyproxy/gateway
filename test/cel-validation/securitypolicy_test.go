@@ -3965,6 +3965,22 @@ func TestSecurityPolicyOIDCCookiePath(t *testing.T) {
 			},
 		},
 		{
+			desc:       "path of 1024 characters",
+			path:       new("/" + strings.Repeat("a", 1023)),
+			logoutPath: new("/" + strings.Repeat("a", 1023)),
+		},
+		{
+			desc:       "path longer than 1024 characters",
+			path:       new("/" + strings.Repeat("a", 1024)),
+			logoutPath: new("/" + strings.Repeat("a", 1024)),
+			// The exact wording after "Too long" varies across apiserver versions,
+			// so only assert on the stable prefix.
+			wantErrors: []string{
+				"spec.oidc.cookieConfig.path",
+				"Too long",
+			},
+		},
+		{
 			desc: "path with a non-ASCII character",
 			path: new("/café"),
 			wantErrors: []string{
