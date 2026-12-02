@@ -149,7 +149,9 @@ and upgrade the CRDs with every release instead, render them as templates of the
 
 Both render from the chart's `crds` dependency, so they need `crds.enabled=true`, its default. A release installed with
 `--set crds.enabled=false`, as in the sections above, sets it back to `true` when it turns a set on; the chart refuses
-a managed set with `crds.enabled=false`.
+a managed set with `crds.enabled=false`. `crds.enabled=true` also renders the Gateway API safe upgrade policy
+resources, so add `--set crds.gatewayAPI.safeUpgradePolicy.enabled=false` where the Gateway API CRDs are managed
+outside this chart.
 
 Helm still applies the `crds/` directory on install, so install the release with `--skip-crds`, or with
 `--take-ownership` (Helm 3.17 or later) to adopt CRDs that are already in the cluster, for example from an earlier
@@ -185,13 +187,16 @@ Note: make sure to upgrade the CRDs first, then upgrade Envoy Gateway. Otherwise
 
 A release that [manages its CRDs with Helm](#managing-crds-with-helm) upgrades them with `helm upgrade` instead, and
 in the right order: Helm applies the CRDs before the Envoy Gateway Deployment in the same upgrade. To switch an existing
-release to managed CRDs, let the upgrade adopt the CRDs that `crds/` installed:
+release to managed CRDs, let the upgrade adopt the CRDs that `crds/` installed. `helm upgrade` otherwise resets the
+release to the chart's default values, so keep the values the release was installed with, here with
+`--reset-then-reuse-values`, or by passing the same values files and `--set` flags again:
 
 ```shell
 helm upgrade eg oci://docker.io/envoyproxy/gateway-helm \
   --version {{< helm-version >}} \
   -n envoy-gateway-system \
   --take-ownership \
+  --reset-then-reuse-values \
   --set crds.envoyGateway.managed=true \
   --set crds.gatewayAPI.managed=true
 ```

@@ -92,7 +92,9 @@ spec:
 helm-controller v1.1.0 (Flux v2.4) or later takes ownership of existing resources, so the release adopts the CRDs that
 `crds/` created without further settings. In the provider-managed Gateway API case above, with `spec.install.crds` set
 to `Skip`, set only `crds.envoyGateway.managed`: the Envoy Gateway CRDs are then installed as templates of the release,
-so they no longer need to be installed separately, and the provider's Gateway API CRDs are left alone.
+so they no longer need to be installed separately, and the provider's Gateway API CRDs are left alone. The chart
+still renders the Gateway API safe upgrade policy resources, which can reject the provider's updates of its own CRDs,
+so set `crds.gatewayAPI.safeUpgradePolicy.enabled` to `false` as well.
 
 Wait for Envoy Gateway to become available:
 

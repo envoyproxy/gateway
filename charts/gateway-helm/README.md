@@ -96,6 +96,11 @@ helm install eg oci://docker.io/envoyproxy/gateway-helm --version v0.0.0-latest 
 To switch an existing release to managed CRDs, run `helm upgrade --take-ownership` with the same values, so the
 upgrade adopts the CRDs that `crds/` installed.
 
+Both sets render from the chart's `crds` dependency, so they need `crds.enabled=true`, its default; the chart refuses
+a managed set with `crds.enabled=false`. `crds.enabled=true` also renders the Gateway API safe upgrade policy
+resources, so set `crds.gatewayAPI.safeUpgradePolicy.enabled=false` where the Gateway API CRDs are managed outside
+this chart.
+
 Managed CRDs carry `helm.sh/resource-policy: keep`, so Helm leaves them in place on `helm uninstall` and when they
 leave the release, for example when a managed set is turned off again. To have them deleted instead, together with
 every resource of those kinds, first apply `crds.keep=false` with a `helm upgrade` while the set is still managed, then
