@@ -246,6 +246,10 @@ func oauth2Config(securityFeatures *ir.SecurityFeatures) (*oauth2v3.OAuth2PerRou
 		oauth2.Config.CodeVerifierTokenExpiresIn = durationpb.New(oidc.CodeVerifierTTL.Duration)
 	}
 
+	if oidc.TokenCookieChunking {
+		oauth2.Config.TokenCookieChunking = &oauth2v3.TokenCookieChunking{}
+	}
+
 	if oidc.ForwardIDTokenHeader != nil {
 		oauth2.Config.ForwardIdToken = &oauth2v3.OAuth2TokenForwarding{
 			Header: *oidc.ForwardIDTokenHeader,
@@ -498,7 +502,7 @@ func createOAuthServerClusters(tCtx *types.ResourceVersionTable,
 				oidc.Provider.Destination, oidc.Provider.Traffic, tCtx); err != nil {
 				errs = errors.Join(errs, err)
 			}
-			if err := processClientCertificates(tCtx, oidc.Provider.Destination.Settings); err != nil {
+			if err := processClientCertificates(tCtx, oidc.Provider.Destination.Settings, nil); err != nil {
 				errs = errors.Join(errs, err)
 			}
 		} else {

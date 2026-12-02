@@ -47,6 +47,7 @@ const (
 	serviceImportEndpointSliceIndex  = "serviceImportEndpointSliceIndex"
 	secretSecurityPolicyIndex        = "secretSecurityPolicyIndex"
 	backendSecurityPolicyIndex       = "backendSecurityPolicyIndex"
+	serviceBackendIndex              = "serviceBackendIndex"
 	configMapSecurityPolicyIndex     = "configMapSecurityPolicyIndex"
 	configMapCtpIndex                = "configMapCtpIndex"
 	secretCtpIndex                   = "secretCtpIndex"
@@ -247,7 +248,7 @@ func httpRouteFilterHTTPRouteIndexFunc(rawObj client.Object) []string {
 	httpRouteFilterRefs := make(map[string]struct{})
 	for _, rule := range httproute.Spec.Rules {
 		for _, filter := range rule.Filters {
-			if filter.ExtensionRef != nil && string(filter.ExtensionRef.Kind) == resource.KindHTTPRouteFilter {
+			if gatewayapi.IsHTTPRouteFilterRef(filter.ExtensionRef) {
 				httpRouteFilterRefs[types.NamespacedName{
 					Namespace: httproute.Namespace,
 					Name:      string(filter.ExtensionRef.Name),
@@ -256,7 +257,7 @@ func httpRouteFilterHTTPRouteIndexFunc(rawObj client.Object) []string {
 		}
 		for _, backendRef := range rule.BackendRefs {
 			for _, filter := range backendRef.Filters {
-				if filter.ExtensionRef != nil && string(filter.ExtensionRef.Kind) == resource.KindHTTPRouteFilter {
+				if gatewayapi.IsHTTPRouteFilterRef(filter.ExtensionRef) {
 					httpRouteFilterRefs[types.NamespacedName{
 						Namespace: httproute.Namespace,
 						Name:      string(filter.ExtensionRef.Name),
@@ -279,7 +280,7 @@ func httpRouteFilterGRPCRouteIndexFunc(rawObj client.Object) []string {
 	// backendRef-level filters are intentionally not indexed.
 	for _, rule := range grpcroute.Spec.Rules {
 		for _, filter := range rule.Filters {
-			if filter.ExtensionRef != nil && string(filter.ExtensionRef.Kind) == resource.KindHTTPRouteFilter {
+			if gatewayapi.IsHTTPRouteFilterRef(filter.ExtensionRef) {
 				httpRouteFilterRefs[types.NamespacedName{
 					Namespace: grpcroute.Namespace,
 					Name:      string(filter.ExtensionRef.Name),
@@ -353,14 +354,12 @@ func accessLogRefs(ep *egv1a1.EnvoyProxy) []string {
 			}
 
 			for _, ref := range backendRefs {
-				if ref.Kind == nil || string(*ref.Kind) == resource.KindService {
-					refs = append(refs,
-						types.NamespacedName{
-							Namespace: gatewayapi.NamespaceDerefOr(ref.Namespace, ep.Namespace),
-							Name:      string(ref.Name),
-						}.String(),
-					)
-				}
+				refs = append(refs,
+					types.NamespacedName{
+						Namespace: gatewayapi.NamespaceDerefOr(ref.Namespace, ep.Namespace),
+						Name:      string(ref.Name),
+					}.String(),
+				)
 			}
 		}
 	}
@@ -378,14 +377,12 @@ func metricRefs(ep *egv1a1.EnvoyProxy) []string {
 	for _, sink := range ep.Spec.Telemetry.Metrics.Sinks {
 		if sink.OpenTelemetry != nil {
 			for _, backend := range sink.OpenTelemetry.BackendRefs {
-				if backend.Kind == nil || string(*backend.Kind) == resource.KindService {
-					refs = append(refs,
-						types.NamespacedName{
-							Namespace: gatewayapi.NamespaceDerefOr(backend.Namespace, ep.Namespace),
-							Name:      string(backend.Name),
-						}.String(),
-					)
-				}
+				refs = append(refs,
+					types.NamespacedName{
+						Namespace: gatewayapi.NamespaceDerefOr(backend.Namespace, ep.Namespace),
+						Name:      string(backend.Name),
+					}.String(),
+				)
 			}
 		}
 	}
@@ -401,14 +398,12 @@ func traceRefs(ep *egv1a1.EnvoyProxy) []string {
 	}
 
 	for _, ref := range ep.Spec.Telemetry.Tracing.Provider.BackendRefs {
-		if ref.Kind == nil || string(*ref.Kind) == resource.KindService {
-			refs = append(refs,
-				types.NamespacedName{
-					Namespace: gatewayapi.NamespaceDerefOr(ref.Namespace, ep.Namespace),
-					Name:      string(ref.Name),
-				}.String(),
-			)
-		}
+		refs = append(refs,
+			types.NamespacedName{
+				Namespace: gatewayapi.NamespaceDerefOr(ref.Namespace, ep.Namespace),
+				Name:      string(ref.Name),
+			}.String(),
+		)
 	}
 
 	return refs
@@ -882,16 +877,16 @@ func backendSecurityPolicyIndexFunc(rawObj client.Object) []string {
 			if http.BackendRef != nil {
 				backendRefs = append(backendRefs, *http.BackendRef)
 			}
-			if len(http.BackendRefs) > 0 {
-				backendRefs = append(backendRefs, http.BackendRefs[0].BackendObjectReference)
+			for _, backendRef := range http.BackendRefs {
+				backendRefs = append(backendRefs, backendRef.BackendObjectReference)
 			}
 		} else if securityPolicy.Spec.ExtAuth.GRPC != nil {
 			grpc := securityPolicy.Spec.ExtAuth.GRPC
 			if grpc.BackendRef != nil {
 				backendRefs = append(backendRefs, *grpc.BackendRef)
 			}
-			if len(grpc.BackendRefs) > 0 {
-				backendRefs = append(backendRefs, grpc.BackendRefs[0].BackendObjectReference)
+			for _, backendRef := range grpc.BackendRefs {
+				backendRefs = append(backendRefs, backendRef.BackendObjectReference)
 			}
 		}
 	}
@@ -902,6 +897,11 @@ func backendSecurityPolicyIndexFunc(rawObj client.Object) []string {
 					backendRefs = append(backendRefs, backendRef.BackendObjectReference)
 				}
 			}
+		}
+	}
+	if securityPolicy.Spec.OIDC != nil {
+		for _, backendRef := range securityPolicy.Spec.OIDC.Provider.BackendRefs {
+			backendRefs = append(backendRefs, backendRef.BackendObjectReference)
 		}
 	}
 
@@ -1072,7 +1072,25 @@ func addBackendIndexers(ctx context.Context, mgr manager.Manager) error {
 		return err
 	}
 
+	if err := mgr.GetFieldIndexer().IndexField(ctx, &egv1a1.Backend{}, serviceBackendIndex, serviceBackendIndexFunc); err != nil {
+		return err
+	}
+
 	return nil
+}
+
+// serviceBackendIndexFunc indexes KubernetesService Backends by the Service they point at.
+func serviceBackendIndexFunc(rawObj client.Object) []string {
+	backend := rawObj.(*egv1a1.Backend)
+	if backend.Spec.Type == nil || *backend.Spec.Type != egv1a1.BackendTypeKubernetesService || backend.Spec.KubernetesService == nil {
+		return nil
+	}
+	return []string{
+		types.NamespacedName{
+			Namespace: backend.Namespace,
+			Name:      string(backend.Spec.KubernetesService.Name),
+		}.String(),
+	}
 }
 
 func configMapBackendIndexFunc(rawObj client.Object) []string {
@@ -1243,6 +1261,17 @@ func configMapRouteFilterIndexFunc(rawObj client.Object) []string {
 			)
 		}
 	}
+	if t := filter.Spec.GRPCJSONTranscoder; t != nil {
+		ref := t.ProtoDescriptor.ValueRef
+		if string(ref.Group) == "" && string(ref.Kind) == resource.KindConfigMap {
+			configMapReferences = append(configMapReferences,
+				types.NamespacedName{
+					Namespace: filter.Namespace,
+					Name:      string(ref.Name),
+				}.String(),
+			)
+		}
+	}
 	return configMapReferences
 }
 
@@ -1375,6 +1404,13 @@ func backendEnvoyExtensionPolicyIndexFunc(rawObj client.Object) []string {
 					Name:      string(backendRef.Name),
 				}.String())
 		}
+	}
+
+	for _, backend := range envoyExtensionPolicy.Spec.Backends {
+		ret = append(ret, types.NamespacedName{
+			Namespace: gatewayapi.NamespaceDerefOr(backend.BackendRef.Namespace, envoyExtensionPolicy.Namespace),
+			Name:      string(backend.BackendRef.Name),
+		}.String())
 	}
 
 	return ret
