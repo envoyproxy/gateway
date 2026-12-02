@@ -79,6 +79,9 @@ helm template eg-crds oci://docker.io/envoyproxy/gateway-crds-helm \
 helm upgrade eg oci://docker.io/envoyproxy/gateway-helm --version {{< yaml-version >}} -n envoy-gateway-system
 ```
 
+The `helm upgrade` command above needs an existing Helm release named `eg`. Check with `helm list -n envoy-gateway-system`.
+If Envoy Gateway was installed with `install.yaml` (the `kubectl apply` method above), there is no Helm release, and the command fails with `UPGRADE FAILED: "eg" has no deployed releases`. Use the Helm command only when the release exists.
+
 {{< boilerplate open-ports >}}
 
 {{% alert title="Next Steps" color="warning" %}}
