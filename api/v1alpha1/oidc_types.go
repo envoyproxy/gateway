@@ -431,6 +431,11 @@ type OIDCCookieConfig struct {
 	// The path must be "/" if any session cookie name in cookieNames starts with
 	// the "__Host-" prefix.
 	//
+	// Changing the path of an existing SecurityPolicy leaves the cookies issued
+	// under the previous path in the browser until they expire, and logout does
+	// not clear them. Set a new cookieNames.suffix together with the new path,
+	// so that the cookies issued under the previous path are no longer used.
+	//
 	// If not specified, defaults to "/".
 	//
 	// +optional
