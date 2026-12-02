@@ -469,6 +469,11 @@ func (in *BackendCluster) DeepCopyInto(out *BackendCluster) {
 		*out = new(ResourceMetadata)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.StatName != nil {
+		in, out := &in.StatName, &out.StatName
+		*out = new(string)
+		**out = **in
+	}
 	if in.Traffic != nil {
 		in, out := &in.Traffic, &out.Traffic
 		*out = new(ClusterTrafficFeatures)
@@ -6096,6 +6101,17 @@ func (in *Xds) DeepCopyInto(out *Xds) {
 			if (*in)[i] != nil {
 				in, out := &(*in)[i], &(*out)[i]
 				*out = new(CACertificateEntry)
+				(*in).DeepCopyInto(*out)
+			}
+		}
+	}
+	if in.ClientCertificates != nil {
+		in, out := &in.ClientCertificates, &out.ClientCertificates
+		*out = make([]*TLSCertificate, len(*in))
+		for i := range *in {
+			if (*in)[i] != nil {
+				in, out := &(*in)[i], &(*out)[i]
+				*out = new(TLSCertificate)
 				(*in).DeepCopyInto(*out)
 			}
 		}

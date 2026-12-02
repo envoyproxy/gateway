@@ -11631,7 +11631,7 @@ spec:
                             items:
                               format: cidr
                               type: string
-                            maxItems: 64
+                            maxItems: 512
                             type: array
                           name:
                             description: |-
@@ -15622,6 +15622,9 @@ spec:
                           `%ROUTE_RULE_NUMBER%`: name of the Gateway API xRoute section
                           `%BACKEND_REFS%`: names of all backends referenced in `<NAMESPACE>/<NAME>|<NAMESPACE>/<NAME>|...` format
                           Only xDS Clusters created for HTTPRoute and GRPCRoute are currently supported.
+                          A cluster shared by several routes through MergeBackends has no single route, so this
+                          pattern isn't applied to it. Its stats are named `<NAMESPACE>/<NAME>` after the backend
+                          instead, the value the `%BACKEND_REFS%` operator expands to for a rule with one backendRef.
                           Default: `%ROUTE_KIND%/%ROUTE_NAMESPACE%/%ROUTE_NAME%/rule/%ROUTE_RULE_NUMBER%`
                           Example: `httproute/my-ns/my-route/rule/0`
                         maxLength: 1024
@@ -19647,6 +19650,15 @@ spec:
                                   when creating a new trace instance. If set to false, a 64bit trace
                                   id will be used.
                                 type: boolean
+                              traceContextMode:
+                                description: |-
+                                  TraceContextMode determines which trace context headers are used to extract
+                                  the trace context from downstream requests and to inject it into upstream requests.
+                                  Defaults to UseB3.
+                                enum:
+                                - UseB3
+                                - UseB3WithW3CPropagation
+                                type: string
                             type: object
                         required:
                         - type
