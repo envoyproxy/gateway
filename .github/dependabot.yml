@@ -11,6 +11,18 @@ updates:
       - /site
     schedule:
       interval: weekly
+  # Example images share the same base images, so bump them together in one PR.
+  - package-ecosystem: docker
+    directories:
+      - "examples/*"
+      # examples/* does not recurse, so list nested Dockerfile directories explicitly.
+      - "examples/extension-server/tools/docker/extension-server"
+    schedule:
+      interval: weekly
+    groups:
+      examples:
+        patterns:
+          - "*"
   - package-ecosystem: github-actions
     directories:
       - /
