@@ -68,6 +68,22 @@ updates:
       k8s.io:
         patterns:
           - "k8s.io/*"
+  # Build/lint tooling has many (mostly indirect) dependencies; bump them all together in one PR.
+  - package-ecosystem: gomod
+    directories:
+      - /tools
+    schedule:
+      interval: weekly
+    allow:
+      # Include indirect dependencies so vulnerable transitive modules get bumped as well.
+      - dependency-type: all
+    ignore:
+      # Ignore cel-go, since it should be updated alongside k8s.io/apiserver
+      - dependency-name: "github.com/google/cel-go"
+    groups:
+      tools:
+        patterns:
+          - "*"
   - package-ecosystem: npm
     directories:
       - /site
