@@ -7,6 +7,7 @@ package kubernetes
 
 import (
 	"context"
+	"errors"
 	"os"
 	"testing"
 
@@ -17,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	fakeclient "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/envoygateway"
@@ -236,4 +238,47 @@ func TestRateLimitServiceAccountCustomName(t *testing.T) {
 	require.NoError(t, kube.deleteServiceAccount(ctx, r))
 	err = cli.Get(ctx, types.NamespacedName{Namespace: ns, Name: "custom-ratelimit"}, &corev1.ServiceAccount{})
 	require.True(t, kerrors.IsNotFound(err), "custom service account should be deleted, got %v", err)
+}
+
+func TestRateLimitServiceAccountKeptWhenApplyFails(t *testing.T) {
+	const ns = "envoy-gateway-system"
+	oldSA := &corev1.ServiceAccount{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: ns,
+			Name:      ratelimit.InfraName,
+			Labels: map[string]string{
+				"app.kubernetes.io/name":       "envoy-ratelimit",
+				"app.kubernetes.io/component":  "ratelimit",
+				"app.kubernetes.io/managed-by": "envoy-gateway",
+			},
+		},
+	}
+	// The API server rejects the new service account, for example on a bad annotation key.
+	cli := fakeclient.NewClientBuilder().
+		WithScheme(envoygateway.GetScheme()).
+		WithObjects(oldSA).
+		WithInterceptorFuncs(interceptor.Funcs{Patch: func(context.Context, client.WithWatch, client.Object, client.Patch, ...client.PatchOption) error {
+			return errors.New("invalid annotation key")
+		}}).
+		Build()
+
+	cfg, err := config.New(os.Stdout, os.Stderr)
+	require.NoError(t, err)
+	cfg.ControllerNamespace = ns
+	errorNotifier := message.RunnerErrorNotifier{RunnerName: t.Name(), RunnerErrors: &message.RunnerErrors{}}
+	kube := NewInfra(cli, cfg, errorNotifier)
+	kube.EnvoyGateway.Provider = &egv1a1.EnvoyGatewayProvider{
+		Type: egv1a1.ProviderTypeKubernetes,
+		Kubernetes: &egv1a1.EnvoyGatewayKubernetesProvider{
+			EnvoyGatewayKubernetesInfrastructureConfiguration: egv1a1.EnvoyGatewayKubernetesInfrastructureConfiguration{
+				RateLimitServiceAccount: &egv1a1.KubernetesServiceAccountSpec{Name: new("custom-ratelimit")},
+			},
+		},
+	}
+	ctx := context.Background()
+	r := ratelimit.NewResourceRender(ns, kube.EnvoyGateway, nil)
+
+	require.Error(t, kube.createOrUpdateServiceAccount(ctx, r))
+	require.NoError(t, cli.Get(ctx, types.NamespacedName{Namespace: ns, Name: ratelimit.InfraName}, &corev1.ServiceAccount{}),
+		"the old service account must survive a failed apply")
 }

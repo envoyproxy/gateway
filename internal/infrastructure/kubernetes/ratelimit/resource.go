@@ -526,7 +526,7 @@ func ValidateServiceAccountName(ctx context.Context, cli client.Client, gateway 
 ) error {
 	prov := apihelpers.GetEnvoyGatewayKubeProvider(apihelpers.GetEnvoyGatewayProvider(gateway))
 	name := serviceAccountName(prov.RateLimitServiceAccount)
-	// Checked up front: a failed apply still prunes the old service account.
+	// Fail fast on a name the API server would reject.
 	if errs := k8svalidation.IsDNS1123Subdomain(name); len(errs) > 0 {
 		return fmt.Errorf("invalid rateLimitServiceAccount name %q: %s", name, strings.Join(errs, ", "))
 	}

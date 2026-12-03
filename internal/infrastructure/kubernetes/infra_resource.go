@@ -57,7 +57,9 @@ func (i *Infra) createOrUpdateServiceAccount(ctx context.Context, r ResourceRend
 			resourceApplyTotal.WithFailure(metrics.ReasonError, labels...).Increment()
 		}
 
-		if sa != nil {
+		// Prune only after a successful apply, so a failed apply never leaves
+		// the workload without the service account it still references.
+		if err == nil && sa != nil {
 			deleteErr := i.Client.DeleteAllExcept(ctx, &corev1.ServiceAccountList{}, client.ObjectKey{
 				Namespace: sa.Namespace,
 				Name:      sa.Name,
