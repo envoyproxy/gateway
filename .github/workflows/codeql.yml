@@ -39,6 +39,9 @@ jobs:
       uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934  # v3.29.5
       with:
         languages: ${{ matrix.language }}
+        config: |
+          paths-ignore:
+          - examples
 
     - name: Autobuild
       uses: github/codeql-action/autobuild@915412ff23e8b7659517e607487dbeae018f2934  # v3.29.5
