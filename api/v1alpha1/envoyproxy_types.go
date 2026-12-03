@@ -744,6 +744,8 @@ type KubernetesServiceAccountSpec struct {
 	// cloud IAM identity such as GKE Workload Identity or EKS IRSA.
 	// On the Envoy proxy Service Account these are merged with the Gateway
 	// infrastructure annotations, and win when a key is set in both.
+	// Changing them does not restart running pods. Integrations that read them
+	// at pod creation, such as EKS IRSA, need the pods restarted to pick them up.
 	//
 	// +optional
 	Annotations map[string]string `json:"annotations,omitempty"`
