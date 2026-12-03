@@ -1,5 +1,5 @@
 {{- /* The managed CRD templates live in the crds dependency, which crds.enabled gates. */ -}}
-{{- if and (not .Values.crds.enabled) (or .Values.crds.envoyGateway.managed .Values.crds.gatewayAPI.managed) }}
+{{- if and (not .Values.crds.enabled) (or (dig "envoyGateway" "managed" false .Values.crds) (dig "gatewayAPI" "managed" false .Values.crds)) }}
 {{- fail "crds.envoyGateway.managed and crds.gatewayAPI.managed render from the crds dependency, so they need crds.enabled=true" }}
 {{- end -}}
 apiVersion: v1

@@ -84,7 +84,8 @@ helm install eg oci://docker.io/envoyproxy/gateway-helm --version v0.0.0-latest 
 ```
 
 To switch an existing release to managed CRDs, run `helm upgrade --take-ownership` with the same values, so the
-upgrade adopts the CRDs that `crds/` installed.
+upgrade adopts the CRDs that `crds/` installed. A release installed with Helm 4 is applied server-side and also needs
+`--force-conflicts` when another tool, such as `kubectl apply --server-side`, applied the CRDs last.
 
 Both sets render from the chart's `crds` dependency, so they need `crds.enabled=true`, its default; the chart refuses
 a managed set with `crds.enabled=false`. `crds.enabled=true` also renders the Gateway API safe upgrade policy
@@ -94,8 +95,10 @@ this chart.
 Managed CRDs carry `helm.sh/resource-policy: keep`, so Helm leaves them in place on `helm uninstall` and when they
 leave the release, for example when a managed set is turned off again. To have them deleted instead, together with
 every resource of those kinds, first apply `crds.keep=false` with a `helm upgrade` while the set is still managed, then
-uninstall or turn the set off: Helm reads the annotation from the release's previous manifest, so setting both in one
-step keeps the CRDs. The rendered CRDs are part of the release record, which
+uninstall or turn the set off: an upgrade that turns the set off no longer renders its CRDs, so a `crds.keep=false` in
+that same upgrade never reaches them and they are kept. Helm 3 also leaves the annotation on CRDs that already carried
+it when the release adopted them; remove it there with `kubectl annotate crd <name> helm.sh/resource-policy-` before
+turning the set off. The rendered CRDs are part of the release record, which
 Helm stores in a Secret of at most 1 MiB: managing the Envoy Gateway CRDs alone uses about half of that limit, managing
 both sets about three quarters, and both sets grow with each release.
 

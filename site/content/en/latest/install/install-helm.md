@@ -171,8 +171,10 @@ helm install eg oci://docker.io/envoyproxy/gateway-helm \
 Managed CRDs carry `helm.sh/resource-policy: keep`, so Helm leaves them in place on `helm uninstall` and when they
 leave the release, for example when a managed set is turned off again. To have them deleted instead, together with
 every resource of those kinds, first apply `crds.keep=false` with a `helm upgrade` while the set is still managed, then
-uninstall or turn the set off: Helm reads the annotation from the release's previous manifest, so setting both in one
-step keeps the CRDs. The rendered CRDs are part of the release record, which
+uninstall or turn the set off: an upgrade that turns the set off no longer renders its CRDs, so a `crds.keep=false` in
+that same upgrade never reaches them and they are kept. Helm 3 also leaves the annotation on CRDs that already carried
+it when the release adopted them; remove it there with `kubectl annotate crd <name> helm.sh/resource-policy-` before
+turning the set off. The rendered CRDs are part of the release record, which
 Helm stores in a Secret of at most 1 MiB. Managing the Envoy Gateway CRDs alone uses about half of that limit,
 managing both sets about three quarters, and both sets grow with each release. Tools that render the chart with
 `helm template --include-crds`, such as Argo CD, emit the CRDs twice unless they skip `crds/` (`skipCrds` in Argo CD).
@@ -200,6 +202,10 @@ helm upgrade eg oci://docker.io/envoyproxy/gateway-helm \
   --set crds.envoyGateway.managed=true \
   --set crds.gatewayAPI.managed=true
 ```
+
+A release installed with Helm 4 is applied server-side, and the upgrade then stops on a field conflict for every CRD
+that another tool applied last, for example `kubectl apply --server-side`, with content that differs from the chart's.
+Add `--force-conflicts` to the command in that case.
 
 {{% alert title="Gateway API v1.6 CRD upgrade required before Envoy Gateway upgrade" color="warning" %}}
 This release reconciles `TCPRoute` and `UDPRoute` via the `gateway.networking.k8s.io/v1` API group (promoted in Gateway API v1.6).
