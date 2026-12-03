@@ -3542,6 +3542,48 @@ func TestShutdownManagerNativeSidecarPatchDirectives(t *testing.T) {
 		}
 	})
 
+	t.Run("podSpec replace directive leaves patch untouched", func(t *testing.T) {
+		rawPatch := []byte(`{
+			"spec":{
+				"template":{
+					"spec":{
+						"$patch":"replace",
+						"containers":[
+							{
+								"name":"envoy",
+								"image":"envoyproxy/envoy:test"
+							},
+							{
+								"name":"shutdown-manager",
+								"image":"envoyproxy/gateway:test"
+							}
+						]
+					}
+				}
+			}
+		}`)
+
+		patch := &egv1a1.KubernetesPatchSpec{
+			Type:  new(egv1a1.StrategicMerge),
+			Value: apiextensionsv1.JSON{Raw: append([]byte(nil), rawPatch...)},
+		}
+		pod := renderPod(t, "Deployment", patch)
+		// Original patch JSON must not be mutated.
+		require.Equal(t, string(rawPatch), string(patch.Value.Raw))
+		assertNoDuplicateContainerNames(t, &pod)
+
+		// The replacement drops the rendered native sidecar init container,
+		// so the patch must stay untouched: shutdown-manager remains a
+		// regular container instead of being redirected to initContainers.
+		require.Len(t, pod.Containers, 2)
+		require.Equal(t, envoyContainerName, pod.Containers[0].Name)
+		require.Equal(t, "envoyproxy/envoy:test", pod.Containers[0].Image)
+		require.Equal(t, shutdownManagerContainerName, pod.Containers[1].Name)
+		require.Equal(t, "envoyproxy/gateway:test", pod.Containers[1].Image)
+
+		require.Empty(t, pod.InitContainers)
+	})
+
 	t.Run("JSONMerge legacy containers list moves shutdown-manager to initContainers", func(t *testing.T) {
 		rawPatch := []byte(`{
 			"spec":{

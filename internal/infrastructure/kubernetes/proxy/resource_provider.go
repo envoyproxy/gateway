@@ -836,6 +836,9 @@ var containerListMergeKeys = map[string]string{
 // that replace spec.template.spec.containers wholesale, the shutdown-manager
 // entry is removed from the replacement list and merged (RFC 7386) over the
 // rendered native sidecar init container with restartPolicy forced to Always.
+// StrategicMerge patches carrying a $patch: replace directive on an ancestor
+// of the containers list are left untouched, since the replacement already
+// drops the generated sidecar.
 func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPatchSpec, pod *corev1.PodSpec) (*egv1a1.KubernetesPatchSpec, error) {
 	if patch == nil || r.EnvoyProxyPatchDisabled || !supportsNativeSidecar(r.KubernetesVersion) {
 		return patch, nil
@@ -880,6 +883,18 @@ func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPa
 	if !ok {
 		return patch, nil
 	}
+
+	// A $patch: replace directive on an ancestor of the containers list
+	// (doc, spec, template, or podSpec) makes the strategic merge replace
+	// that whole object, which discards the rendered native sidecar init
+	// container. Leave such patches untouched so the containers entry stays
+	// where the user put it.
+	if mergeType == egv1a1.StrategicMerge &&
+		(hasReplaceDirective(doc) || hasReplaceDirective(spec) ||
+			hasReplaceDirective(template) || hasReplaceDirective(podSpec)) {
+		return patch, nil
+	}
+
 	containers, ok := podSpec["containers"].([]any)
 	if !ok {
 		return patch, nil
@@ -987,6 +1002,12 @@ func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPa
 		Type:  patch.Type,
 		Value: apiextensionsv1.JSON{Raw: rewritten},
 	}, nil
+}
+
+// hasReplaceDirective reports whether the raw patch map carries a strategic
+// merge "$patch": "replace" directive.
+func hasReplaceDirective(m map[string]any) bool {
+	return m["$patch"] == "replace"
 }
 
 // redirectShutdownManagerJSONMerge rewrites a JSONMerge podSpec patch in place,
