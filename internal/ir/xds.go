@@ -2703,6 +2703,11 @@ type DestinationEndpoint struct {
 	Draining bool `json:"draining,omitempty" yaml:"draining,omitempty"`
 	// Zone refers to the topology zone the Endpoint resides in
 	Zone *string `json:"zone,omitempty" yaml:"zone,omitempty"`
+	// PodName is the name of the Pod backing the endpoint, taken from the
+	// EndpointSlice target reference. Empty when the endpoint is not Pod-backed.
+	PodName string `json:"podName,omitempty" yaml:"podName,omitempty"`
+	// PodNamespace is the namespace of the Pod backing the endpoint.
+	PodNamespace string `json:"podNamespace,omitempty" yaml:"podNamespace,omitempty"`
 }
 
 // Validate the fields within the DestinationEndpoint structure

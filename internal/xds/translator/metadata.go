@@ -7,6 +7,7 @@ package translator
 
 import (
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/envoyproxy/gateway/internal/ir"
@@ -21,6 +22,7 @@ const (
 	envoyGatewayXdsMetadataKeySectionName = "sectionName"
 	envoyGatewayMetadataKeyResources      = "resources"
 	envoyGatewayMetadataKeyPolicies       = "policies"
+	envoyGatewayMetadataKeyPod            = "pod"
 )
 
 func buildXdsMetadata(metadata *ir.ResourceMetadata) *corev3.Metadata {
@@ -59,6 +61,40 @@ func buildXdsMetadata(metadata *ir.ResourceMetadata) *corev3.Metadata {
 		}
 	}
 
+	return md
+}
+
+// buildXdsEndpointMetadata returns the metadata of a single LbEndpoint. For a
+// Pod-backed endpoint it adds the Pod name and namespace under the envoy-gateway
+// filter metadata namespace, so the selected replica can be referenced, e.g. as
+// %METADATA(UPSTREAM_HOST:envoy-gateway:pod:name)% in access logs. The base
+// metadata is shared by the endpoints of a destination and is never modified.
+func buildXdsEndpointMetadata(base *corev3.Metadata, ep *ir.DestinationEndpoint) *corev3.Metadata {
+	if ep == nil || ep.PodName == "" || ep.PodNamespace == "" {
+		return base
+	}
+
+	md := &corev3.Metadata{}
+	if base != nil {
+		md = proto.Clone(base).(*corev3.Metadata)
+	}
+	if md.FilterMetadata == nil {
+		md.FilterMetadata = map[string]*structpb.Struct{}
+	}
+	egMetadata := md.FilterMetadata[envoyGatewayXdsMetadataNamespace]
+	if egMetadata == nil {
+		egMetadata = &structpb.Struct{}
+		md.FilterMetadata[envoyGatewayXdsMetadataNamespace] = egMetadata
+	}
+	if egMetadata.Fields == nil {
+		egMetadata.Fields = map[string]*structpb.Value{}
+	}
+	egMetadata.Fields[envoyGatewayMetadataKeyPod] = structpb.NewStructValue(&structpb.Struct{
+		Fields: map[string]*structpb.Value{
+			envoyGatewayXdsMetadataKeyName:      structpb.NewStringValue(ep.PodName),
+			envoyGatewayXdsMetadataKeyNamespace: structpb.NewStringValue(ep.PodNamespace),
+		},
+	})
 	return md
 }
 
