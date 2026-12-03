@@ -1825,3 +1825,80 @@ func TestValidateRedisURL(t *testing.T) {
 		require.ErrorContains(t, ValidateRedisURL(u), "unknown ratelimit redis url format", u)
 	}
 }
+
+func TestValidateRedisURLForType(t *testing.T) {
+	single := egv1a1.RateLimitRedisTypeSingle
+	cluster := egv1a1.RateLimitRedisTypeCluster
+	sentinel := egv1a1.RateLimitRedisTypeSentinel
+	unknown := egv1a1.RateLimitRedisType("Replicated")
+
+	cases := []struct {
+		name      string
+		url       string
+		redisType *egv1a1.RateLimitRedisType
+		errMsg    string
+	}{
+		{name: "no type keeps loose check", url: "mymaster,sentinel.redis.svc:26379"},
+		{name: "no type empty url", url: "", errMsg: "ratelimit redis url is empty"},
+		{name: "single hostname", url: "redis.redis.svc:6379", redisType: &single},
+		{name: "single ipv4", url: "10.0.0.1:6379", redisType: &single},
+		{name: "single ipv6", url: "[fd00::1]:6379", redisType: &single},
+		{name: "single missing port", url: "redis.redis.svc", redisType: &single, errMsg: "expected host:port"},
+		{name: "single port out of range", url: "10.0.0.1:70000", redisType: &single, errMsg: "port must be between"},
+		{name: "single non-numeric port", url: "10.0.0.1:redis", redisType: &single, errMsg: "port must be between"},
+		{name: "single empty host", url: ":6379", redisType: &single, errMsg: "host is empty"},
+		{name: "single with two hosts", url: "10.0.0.1:6379,10.0.0.2:6379", redisType: &single, errMsg: "must be a single host:port"},
+		{name: "single empty url", url: "", redisType: &single, errMsg: "ratelimit redis url is empty"},
+		{name: "cluster one node", url: "10.0.0.1:6379", redisType: &cluster},
+		{name: "cluster several nodes", url: "10.0.0.1:6379, 10.0.0.2:6379", redisType: &cluster},
+		{name: "cluster entry missing port", url: "10.0.0.1:6379,10.0.0.2", redisType: &cluster, errMsg: "expected host:port"},
+		{name: "cluster trailing comma", url: "10.0.0.1:6379,", redisType: &cluster, errMsg: "expected host:port"},
+		{name: "sentinel", url: "mymaster,10.0.0.1:26379,10.0.0.2:26379", redisType: &sentinel},
+		{name: "sentinel master name only", url: "mymaster", redisType: &sentinel, errMsg: "followed by at least one sentinel"},
+		{name: "sentinel missing master name", url: "10.0.0.1:26379,10.0.0.2:26379", redisType: &sentinel, errMsg: "must start with the master name"},
+		{name: "sentinel empty master name", url: ",10.0.0.1:26379", redisType: &sentinel, errMsg: "must start with the master name"},
+		{name: "sentinel address missing port", url: "mymaster,10.0.0.1", redisType: &sentinel, errMsg: "expected host:port"},
+		{name: "unknown type", url: "10.0.0.1:6379", redisType: &unknown, errMsg: "unsupported ratelimit redis type"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateRedisURLForType(tc.url, tc.redisType)
+			if tc.errMsg == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tc.errMsg)
+			}
+		})
+	}
+}
+
+func TestValidateEnvoyGatewayRateLimitRedisType(t *testing.T) {
+	rateLimit := func(redis *egv1a1.RateLimitRedisSettings) *egv1a1.RateLimit {
+		return &egv1a1.RateLimit{
+			Backend: egv1a1.RateLimitDatabaseBackend{Type: egv1a1.RedisBackendType, Redis: redis},
+		}
+	}
+	urlRef := &egv1a1.RedisURLSource{
+		SecretKeyRef: &corev1.SecretKeySelector{
+			LocalObjectReference: corev1.LocalObjectReference{Name: "redis-conn"},
+			Key:                  "REDIS_ENDPOINT",
+		},
+	}
+
+	require.NoError(t, validateEnvoyGatewayRateLimit(rateLimit(&egv1a1.RateLimitRedisSettings{
+		URL:  new("mymaster,10.0.0.1:26379"),
+		Type: new(egv1a1.RateLimitRedisTypeSentinel),
+	})))
+	require.ErrorContains(t, validateEnvoyGatewayRateLimit(rateLimit(&egv1a1.RateLimitRedisSettings{
+		URL:  new("redis.redis.svc"),
+		Type: new(egv1a1.RateLimitRedisTypeCluster),
+	})), "expected host:port")
+	require.NoError(t, validateEnvoyGatewayRateLimit(rateLimit(&egv1a1.RateLimitRedisSettings{
+		URLRef: urlRef,
+		Type:   new(egv1a1.RateLimitRedisTypeCluster),
+	})))
+	require.ErrorContains(t, validateEnvoyGatewayRateLimit(rateLimit(&egv1a1.RateLimitRedisSettings{
+		URLRef: urlRef,
+		Type:   new(egv1a1.RateLimitRedisType("Replicated")),
+	})), "unsupported ratelimit redis type")
+}

@@ -575,6 +575,37 @@ func TestDeployment(t *testing.T) {
 			deploy: apihelpers.GetEnvoyGatewayKubeProvider(apihelpers.GetEnvoyGatewayProvider(cfg.EnvoyGateway)).RateLimitDeployment,
 		},
 		{
+			caseName: "redis-type-cluster",
+			rateLimit: &egv1a1.RateLimit{
+				Backend: egv1a1.RateLimitDatabaseBackend{
+					Type: egv1a1.RedisBackendType,
+					Redis: &egv1a1.RateLimitRedisSettings{
+						URL:  new("10.0.0.1:6379,10.0.0.2:6379"),
+						Type: new(egv1a1.RateLimitRedisTypeCluster),
+					},
+				},
+			},
+			deploy: apihelpers.GetEnvoyGatewayKubeProvider(apihelpers.GetEnvoyGatewayProvider(cfg.EnvoyGateway)).RateLimitDeployment,
+		},
+		{
+			// A REDIS_TYPE in the container env wins over the type field.
+			caseName: "redis-type-env-override",
+			rateLimit: &egv1a1.RateLimit{
+				Backend: egv1a1.RateLimitDatabaseBackend{
+					Type: egv1a1.RedisBackendType,
+					Redis: &egv1a1.RateLimitRedisSettings{
+						URL:  new("10.0.0.1:6379"),
+						Type: new(egv1a1.RateLimitRedisTypeCluster),
+					},
+				},
+			},
+			deploy: func() *egv1a1.KubernetesDeploymentSpec {
+				d := apihelpers.GetEnvoyGatewayKubeProvider(apihelpers.GetEnvoyGatewayProvider(cfg.EnvoyGateway)).RateLimitDeployment.DeepCopy()
+				d.Container.Env = []corev1.EnvVar{{Name: RedisTypeEnvVar, Value: "single"}}
+				return d
+			}(),
+		},
+		{
 			caseName: "tolerations",
 			rateLimit: &egv1a1.RateLimit{
 				Backend: egv1a1.RateLimitDatabaseBackend{
@@ -1106,6 +1137,28 @@ func TestValidateRedisSettings(t *testing.T) {
 			},
 		}), ns)
 		require.ErrorContains(t, err, "failed to get Secret")
+	})
+
+	t.Run("urlRef secret value checked against type", func(t *testing.T) {
+		secret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: "redis-conn", Namespace: ns},
+			Data:       map[string][]byte{"REDIS_ENDPOINT": []byte("10.0.0.1:26379")},
+		}
+		c := fakeclient.NewClientBuilder().WithScheme(envoygateway.GetScheme()).WithObjects(secret).Build()
+		settings := func(t egv1a1.RateLimitRedisType) *egv1a1.RateLimitRedisSettings {
+			return &egv1a1.RateLimitRedisSettings{
+				Type: &t,
+				URLRef: &egv1a1.RedisURLSource{
+					SecretKeyRef: &corev1.SecretKeySelector{
+						LocalObjectReference: corev1.LocalObjectReference{Name: "redis-conn"},
+						Key:                  "REDIS_ENDPOINT",
+					},
+				},
+			}
+		}
+		require.NoError(t, Validate(context.Background(), c, redisGW(settings(egv1a1.RateLimitRedisTypeSingle)), ns))
+		err := Validate(context.Background(), c, redisGW(settings(egv1a1.RateLimitRedisTypeSentinel)), ns)
+		require.ErrorContains(t, err, "invalid Redis URL in Secret")
 	})
 
 	t.Run("tls certificateRef", func(t *testing.T) {
