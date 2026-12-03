@@ -1776,6 +1776,14 @@ func TestValidateEnvoyGatewayRateLimitURLRef(t *testing.T) {
 			expectErr: true,
 		},
 		{
+			name: "url with unknown type",
+			rateLimit: redisBackend(&egv1a1.RateLimitRedisSettings{
+				URL:  new("redis.redis.svc:6379"),
+				Type: new(egv1a1.RateLimitRedisType("Replicated")),
+			}),
+			expectErr: true,
+		},
+		{
 			name: "urlRef optional false",
 			rateLimit: redisBackend(&egv1a1.RateLimitRedisSettings{
 				URLRef: &egv1a1.RedisURLSource{
@@ -1791,7 +1799,7 @@ func TestValidateEnvoyGatewayRateLimitURLRef(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := validateRateLimitWithoutEnv(tc.rateLimit)
+			err := validateEnvoyGatewayRateLimit(tc.rateLimit)
 			if tc.expectErr {
 				require.Error(t, err)
 			} else {
@@ -1823,214 +1831,5 @@ func TestValidateRedisURL(t *testing.T) {
 		"10.0.0.1:65536", "10.0.0.1:0", "10.0.0.1:abc", "[::1]:99999",
 	} {
 		require.ErrorContains(t, ValidateRedisURL(u), "unknown ratelimit redis url format", u)
-	}
-}
-
-func TestValidateRedisURLForType(t *testing.T) {
-	single := egv1a1.RateLimitRedisTypeSingle
-	cluster := egv1a1.RateLimitRedisTypeCluster
-	sentinel := egv1a1.RateLimitRedisTypeSentinel
-	unknown := egv1a1.RateLimitRedisType("Replicated")
-
-	cases := []struct {
-		name      string
-		url       string
-		redisType *egv1a1.RateLimitRedisType
-		errMsg    string
-	}{
-		{name: "no type keeps loose check", url: "mymaster,sentinel.redis.svc:26379"},
-		{name: "no type empty url", url: "", errMsg: "ratelimit redis url is empty"},
-		{name: "single hostname", url: "redis.redis.svc:6379", redisType: &single},
-		{name: "single ipv4", url: "10.0.0.1:6379", redisType: &single},
-		{name: "single ipv6", url: "[fd00::1]:6379", redisType: &single},
-		{name: "single missing port", url: "redis.redis.svc", redisType: &single, errMsg: "expected host:port"},
-		{name: "single port out of range", url: "10.0.0.1:70000", redisType: &single, errMsg: "port must be between"},
-		{name: "single non-numeric port", url: "10.0.0.1:redis", redisType: &single, errMsg: "port must be between"},
-		{name: "single empty host", url: ":6379", redisType: &single, errMsg: "host is empty"},
-		{name: "single with two hosts", url: "10.0.0.1:6379,10.0.0.2:6379", redisType: &single, errMsg: "must be a single host:port"},
-		{name: "single empty url", url: "", redisType: &single, errMsg: "ratelimit redis url is empty"},
-		{name: "cluster one node", url: "10.0.0.1:6379", redisType: &cluster},
-		{name: "cluster several nodes", url: "10.0.0.1:6379,10.0.0.2:6379", redisType: &cluster},
-		{name: "space after comma", url: "10.0.0.1:6379, 10.0.0.2:6379", redisType: &cluster, errMsg: "must not contain whitespace"},
-		{name: "trailing newline", url: "10.0.0.1:6379\n", redisType: &single, errMsg: "must not contain whitespace"},
-		{name: "sentinel space after master name", url: "mymaster, 10.0.0.1:26379", redisType: &sentinel, errMsg: "must not contain whitespace"},
-		{name: "cluster entry missing port", url: "10.0.0.1:6379,10.0.0.2", redisType: &cluster, errMsg: "expected host:port"},
-		{name: "cluster trailing comma", url: "10.0.0.1:6379,", redisType: &cluster, errMsg: "expected host:port"},
-		{name: "sentinel", url: "mymaster,10.0.0.1:26379,10.0.0.2:26379", redisType: &sentinel},
-		{name: "sentinel master name only", url: "mymaster", redisType: &sentinel, errMsg: "followed by at least one sentinel"},
-		{name: "sentinel missing master name", url: "10.0.0.1:26379,10.0.0.2:26379", redisType: &sentinel, errMsg: "must start with the master name"},
-		{name: "sentinel empty master name", url: ",10.0.0.1:26379", redisType: &sentinel, errMsg: "must start with the master name"},
-		{name: "sentinel address missing port", url: "mymaster,10.0.0.1", redisType: &sentinel, errMsg: "expected host:port"},
-		{name: "single redis URI with credentials", url: "redis://default:secret@redis.redis.svc:6379/0", redisType: &single}, // nolint:gosec // test fixture, not a real password
-		{name: "cluster redis URIs", url: "redis://:secret@10.0.0.1:6379,redis://:secret@10.0.0.2:6379", redisType: &cluster},
-		{name: "sentinel redis URI", url: "mymaster,redis://:secret@10.0.0.1:26379", redisType: &sentinel},
-		{name: "redis URI missing port", url: "redis://:secret@redis.redis.svc", redisType: &single, errMsg: "expected host:port"},
-		{name: "redis URI parse error", url: "redis://:secret@redis.redis.svc:6379/%zz", redisType: &single, errMsg: "invalid redis:// URI"},
-		{name: "unknown type", url: "10.0.0.1:6379", redisType: &unknown, errMsg: "unsupported ratelimit redis type"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			err := ValidateRedisURLForType(tc.url, tc.redisType)
-			if tc.errMsg == "" {
-				require.NoError(t, err)
-			} else {
-				require.ErrorContains(t, err, tc.errMsg)
-			}
-		})
-	}
-}
-
-func TestValidateEnvoyGatewayRateLimitRedisType(t *testing.T) {
-	rateLimit := func(redis *egv1a1.RateLimitRedisSettings) *egv1a1.RateLimit {
-		return &egv1a1.RateLimit{
-			Backend: egv1a1.RateLimitDatabaseBackend{Type: egv1a1.RedisBackendType, Redis: redis},
-		}
-	}
-	urlRef := &egv1a1.RedisURLSource{
-		SecretKeyRef: &corev1.SecretKeySelector{
-			LocalObjectReference: corev1.LocalObjectReference{Name: "redis-conn"},
-			Key:                  "REDIS_ENDPOINT",
-		},
-	}
-
-	require.NoError(t, validateRateLimitWithoutEnv(rateLimit(&egv1a1.RateLimitRedisSettings{
-		URL:  new("mymaster,10.0.0.1:26379"),
-		Type: new(egv1a1.RateLimitRedisTypeSentinel),
-	})))
-	require.ErrorContains(t, validateRateLimitWithoutEnv(rateLimit(&egv1a1.RateLimitRedisSettings{
-		URL:  new("redis.redis.svc"),
-		Type: new(egv1a1.RateLimitRedisTypeCluster),
-	})), "expected host:port")
-	require.NoError(t, validateRateLimitWithoutEnv(rateLimit(&egv1a1.RateLimitRedisSettings{
-		URLRef: urlRef,
-		Type:   new(egv1a1.RateLimitRedisTypeCluster),
-	})))
-	require.ErrorContains(t, validateRateLimitWithoutEnv(rateLimit(&egv1a1.RateLimitRedisSettings{
-		URLRef: urlRef,
-		Type:   new(egv1a1.RateLimitRedisType("Replicated")),
-	})), "unsupported ratelimit redis type")
-}
-
-func TestValidateRedisURLForTypeHidesPassword(t *testing.T) {
-	single := egv1a1.RateLimitRedisTypeSingle
-	for _, u := range []string{
-		"redis://:secret@redis.redis.svc",
-		"redis://:secret@redis.redis.svc:6379/%zz",
-		"redis://:secret@redis.redis.svc:99999",
-		"REDIS://:secret@redis.redis.svc:6379",
-		"user:secret@redis.redis.svc:6379",
-		"redis://user:secret@redis.redis.svc:6379,redis://user:secret@redis.redis.svc",
-	} {
-		err := ValidateRedisURLForType(u, &single)
-		require.Error(t, err)
-		require.NotContains(t, err.Error(), "secret")
-	}
-	cluster := egv1a1.RateLimitRedisTypeCluster
-	sentinel := egv1a1.RateLimitRedisTypeSentinel
-	for u, rt := range map[string]*egv1a1.RateLimitRedisType{
-		"10.0.0.1:6379,user:secret@10.0.0.2:6379":       &cluster,
-		"10.0.0.1:6379,REDIS://:secret@10.0.0.2:6379":   &cluster,
-		"redis://:secret@10.0.0.1:26379,10.0.0.2:26379": &sentinel,
-		"mymaster,redis://:secret@10.0.0.1":             &sentinel,
-	} {
-		err := ValidateRedisURLForType(u, rt)
-		require.Error(t, err)
-		require.NotContains(t, err.Error(), "secret")
-	}
-}
-
-// validateRateLimitWithoutEnv validates rate limit settings the way ValidateEnvoyGateway
-// does for a config with no rate limit container env.
-func validateRateLimitWithoutEnv(rl *egv1a1.RateLimit) error {
-	eg := &egv1a1.EnvoyGateway{EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{RateLimit: rl}}
-	redisType, err := EffectiveRedisType(eg)
-	if err != nil {
-		return err
-	}
-	return validateEnvoyGatewayRateLimit(rl, redisType)
-}
-
-func TestValidateEnvoyGatewayRateLimitRedisTypeEnvOverride(t *testing.T) {
-	rateLimit := func(url string, redisType *egv1a1.RateLimitRedisType) *egv1a1.RateLimit {
-		return &egv1a1.RateLimit{
-			Backend: egv1a1.RateLimitDatabaseBackend{
-				Type:  egv1a1.RedisBackendType,
-				Redis: &egv1a1.RateLimitRedisSettings{URL: new(url), Type: redisType},
-			},
-		}
-	}
-	envValue := func(v string) []corev1.EnvVar { return []corev1.EnvVar{{Name: "REDIS_TYPE", Value: v}} }
-	sentinelURL := "mymaster,sentinel.redis.svc:26379"
-
-	cases := []struct {
-		name      string
-		rateLimit *egv1a1.RateLimit
-		env       []corev1.EnvVar
-		errMsg    string
-	}{
-		{
-			name:      "env override is the type checked",
-			rateLimit: rateLimit(sentinelURL, new(egv1a1.RateLimitRedisTypeCluster)),
-			env:       envValue("sentinel"),
-		},
-		{
-			name:      "env override can reject a URL the type field allows",
-			rateLimit: rateLimit("10.0.0.1:6379,10.0.0.2:6379", new(egv1a1.RateLimitRedisTypeCluster)),
-			env:       envValue("SINGLE"),
-			errMsg:    "must be a single host:port",
-		},
-		{
-			name:      "without the override the type field is checked",
-			rateLimit: rateLimit(sentinelURL, new(egv1a1.RateLimitRedisTypeCluster)),
-			errMsg:    "expected host:port",
-		},
-		{
-			name:      "unknown env value is rejected",
-			rateLimit: rateLimit(sentinelURL, new(egv1a1.RateLimitRedisTypeCluster)),
-			env:       envValue("clustered"),
-			errMsg:    "unsupported REDIS_TYPE \"clustered\"",
-		},
-		{
-			name:      "env value from a reference falls back to the loose check",
-			rateLimit: rateLimit(sentinelURL, new(egv1a1.RateLimitRedisTypeCluster)),
-			env: []corev1.EnvVar{{Name: "REDIS_TYPE", ValueFrom: &corev1.EnvVarSource{
-				ConfigMapKeyRef: &corev1.ConfigMapKeySelector{
-					LocalObjectReference: corev1.LocalObjectReference{Name: "redis"},
-					Key:                  "type",
-				},
-			}}},
-		},
-		{
-			// Existing configs that only set the env var keep the loose check.
-			name:      "env override without the type field keeps the loose check",
-			rateLimit: rateLimit("redis.redis.svc", nil),
-			env:       envValue("cluster"),
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			eg := &egv1a1.EnvoyGateway{EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{
-				RateLimit: tc.rateLimit,
-				Provider: &egv1a1.EnvoyGatewayProvider{
-					Type: egv1a1.ProviderTypeKubernetes,
-					Kubernetes: &egv1a1.EnvoyGatewayKubernetesProvider{
-						EnvoyGatewayKubernetesInfrastructureConfiguration: egv1a1.EnvoyGatewayKubernetesInfrastructureConfiguration{
-							RateLimitDeployment: &egv1a1.KubernetesDeploymentSpec{
-								Container: &egv1a1.KubernetesContainerSpec{Env: tc.env},
-							},
-						},
-					},
-				},
-			}}
-			redisType, err := EffectiveRedisType(eg)
-			if err == nil {
-				err = validateEnvoyGatewayRateLimit(eg.RateLimit, redisType)
-			}
-			if tc.errMsg == "" {
-				require.NoError(t, err)
-			} else {
-				require.ErrorContains(t, err, tc.errMsg)
-			}
-		})
 	}
 }
