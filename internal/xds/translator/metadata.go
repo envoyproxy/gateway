@@ -70,7 +70,7 @@ func buildXdsMetadata(metadata *ir.ResourceMetadata) *corev3.Metadata {
 // %METADATA(UPSTREAM_HOST:envoy-gateway:pod:name)% in access logs. The base
 // metadata is shared by the endpoints of a destination and is never modified.
 func buildXdsEndpointMetadata(base *corev3.Metadata, ep *ir.DestinationEndpoint) *corev3.Metadata {
-	if ep == nil || ep.PodName == "" || ep.PodNamespace == "" {
+	if ep == nil || ep.Pod == nil || ep.Pod.Name == "" || ep.Pod.Namespace == "" {
 		return base
 	}
 
@@ -91,8 +91,8 @@ func buildXdsEndpointMetadata(base *corev3.Metadata, ep *ir.DestinationEndpoint)
 	}
 	egMetadata.Fields[envoyGatewayMetadataKeyPod] = structpb.NewStructValue(&structpb.Struct{
 		Fields: map[string]*structpb.Value{
-			envoyGatewayXdsMetadataKeyName:      structpb.NewStringValue(ep.PodName),
-			envoyGatewayXdsMetadataKeyNamespace: structpb.NewStringValue(ep.PodNamespace),
+			envoyGatewayXdsMetadataKeyName:      structpb.NewStringValue(ep.Pod.Name),
+			envoyGatewayXdsMetadataKeyNamespace: structpb.NewStringValue(ep.Pod.Namespace),
 		},
 	})
 	return md

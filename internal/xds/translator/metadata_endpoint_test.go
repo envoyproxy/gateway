@@ -26,8 +26,8 @@ func TestBuildXdsEndpointMetadata(t *testing.T) {
 	}
 	ds := &ir.DestinationSetting{
 		Endpoints: []*ir.DestinationEndpoint{
-			{Host: "10.0.0.1", Port: 8080, Zone: new("zone-a"), PodName: "backend-a", PodNamespace: "default"},
-			{Host: "10.0.0.2", Port: 8080, Zone: new("zone-b"), PodName: "backend-b", PodNamespace: "default"},
+			{Host: "10.0.0.1", Port: 8080, Zone: new("zone-a"), Pod: &ir.PodMetadata{Name: "backend-a", Namespace: "default"}},
+			{Host: "10.0.0.2", Port: 8080, Zone: new("zone-b"), Pod: &ir.PodMetadata{Name: "backend-b", Namespace: "default"}},
 			{Host: "10.0.0.3", Port: 8080, Zone: new("zone-a")},
 		},
 	}

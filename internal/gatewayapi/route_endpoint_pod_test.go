@@ -83,11 +83,12 @@ func TestGetIREndpointsFromEndpointSlicePodIdentity(t *testing.T) {
 			endpoints := getIREndpointsFromEndpointSlice(endpointSlice, "http", corev1.ProtocolTCP)
 			require.Len(t, endpoints, 2)
 			for _, ep := range endpoints {
-				require.Equal(t, tc.wantPod, ep.PodName)
 				if tc.wantPod == "" {
-					require.Empty(t, ep.PodNamespace)
+					require.Nil(t, ep.Pod)
 				} else {
-					require.Equal(t, "default", ep.PodNamespace)
+					require.NotNil(t, ep.Pod)
+					require.Equal(t, tc.wantPod, ep.Pod.Name)
+					require.Equal(t, "default", ep.Pod.Namespace)
 				}
 			}
 		})
