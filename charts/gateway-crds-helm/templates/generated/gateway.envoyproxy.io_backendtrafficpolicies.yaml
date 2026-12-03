@@ -4,7 +4,7 @@ apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
   annotations:
-    controller-gen.kubebuilder.io/version: v0.23.0
+    controller-gen.kubebuilder.io/version: v0.20.1
   name: backendtrafficpolicies.gateway.envoyproxy.io
 spec:
   group: gateway.envoyproxy.io
@@ -1034,10 +1034,14 @@ spec:
                                 description: Text payload in plain text.
                                 type: string
                               type:
+                                allOf:
+                                - enum:
+                                  - Text
+                                  - Binary
+                                - enum:
+                                  - Text
+                                  - Binary
                                 description: Type defines the type of the payload.
-                                enum:
-                                - Text
-                                - Binary
                                 type: string
                             required:
                             - type
@@ -1115,10 +1119,14 @@ spec:
                                 description: Text payload in plain text.
                                 type: string
                               type:
+                                allOf:
+                                - enum:
+                                  - Text
+                                  - Binary
+                                - enum:
+                                  - Text
+                                  - Binary
                                 description: Type defines the type of the payload.
-                                enum:
-                                - Text
-                                - Binary
                                 type: string
                             required:
                             - type
@@ -1199,10 +1207,14 @@ spec:
                                 description: Text payload in plain text.
                                 type: string
                               type:
+                                allOf:
+                                - enum:
+                                  - Text
+                                  - Binary
+                                - enum:
+                                  - Text
+                                  - Binary
                                 description: Type defines the type of the payload.
-                                enum:
-                                - Text
-                                - Binary
                                 type: string
                             required:
                             - type
@@ -1226,10 +1238,14 @@ spec:
                                 description: Text payload in plain text.
                                 type: string
                               type:
+                                allOf:
+                                - enum:
+                                  - Text
+                                  - Binary
+                                - enum:
+                                  - Text
+                                  - Binary
                                 description: Type defines the type of the payload.
-                                enum:
-                                - Text
-                                - Binary
                                 type: string
                             required:
                             - type
@@ -1253,11 +1269,16 @@ spec:
                         - message: timeout must be greater than 0
                           rule: duration(self) > duration('0s')
                       type:
+                        allOf:
+                        - enum:
+                          - HTTP
+                          - TCP
+                          - GRPC
+                        - enum:
+                          - HTTP
+                          - TCP
+                          - GRPC
                         description: Type defines the type of health checker.
-                        enum:
-                        - HTTP
-                        - TCP
-                        - GRPC
                         type: string
                       unhealthyThreshold:
                         default: 3
@@ -3028,13 +3049,17 @@ spec:
                                 - message: end must be greater than start
                                   rule: self.end > self.start
                               type:
+                                allOf:
+                                - enum:
+                                  - Value
+                                  - Range
+                                - enum:
+                                  - Value
+                                  - Range
                                 default: Value
                                 description: |-
                                   Type is the type of value.
                                   Valid values are Value and Range, default is Value.
-                                enum:
-                                - Value
-                                - Range
                                 type: string
                               value:
                                 description: Value contains the value of the status
@@ -3184,13 +3209,17 @@ spec:
                                 string.
                               type: string
                             type:
+                              allOf:
+                              - enum:
+                                - Inline
+                                - ValueRef
+                              - enum:
+                                - Inline
+                                - ValueRef
                               default: Inline
                               description: |-
                                 Type is the type of method to use to read the body value.
                                 Valid values are Inline and ValueRef, default is Inline.
-                              enum:
-                              - Inline
-                              - ValueRef
                               type: string
                             valueRef:
                               description: |-

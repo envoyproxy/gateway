@@ -23,39 +23,11 @@ import (
 )
 
 // EnvoyProxyInformer provides access to a shared informer and lister for
-// EnvoyProxies. Prefer using the type-safe variant (see [TypedEnvoyProxyInformer]).
+// EnvoyProxies.
 type EnvoyProxyInformer interface {
 	Informer() cache.SharedIndexInformer
 	Lister() apiv1alpha1.EnvoyProxyLister
 }
-
-// TypedEnvoyProxyInformer provides access to a shared informer and lister for
-// EnvoyProxies, including the type-safe TypedInformer variant.
-// It is a superset of EnvoyProxyInformer.
-type TypedEnvoyProxyInformer interface {
-	Informer() cache.SharedIndexInformer
-	TypedInformer() EnvoyProxyIndexInformer
-	Lister() apiv1alpha1.EnvoyProxyLister
-}
-
-// EnvoyProxyIndexInformer is a wrapper around the underlying [cache.SharedIndexInformer]
-// with type-safe variants of several methods.
-type EnvoyProxyIndexInformer cache.TypedSharedIndexInformer[*gatewayapiv1alpha1.EnvoyProxy]
-
-// EnvoyProxyHandlerFuncs is a specialization of [cache.TypedResourceEventHandlerFuncs] for EnvoyProxy.
-type EnvoyProxyHandlerFuncs = cache.TypedResourceEventHandlerFuncs[*gatewayapiv1alpha1.EnvoyProxy]
-
-// EnvoyProxyDetailedHandlerFuncs is a specialization of [cache.TypedResourceEventHandlerDetailedFuncs] for EnvoyProxy.
-type EnvoyProxyDetailedHandlerFuncs = cache.TypedResourceEventHandlerDetailedFuncs[*gatewayapiv1alpha1.EnvoyProxy]
-
-// EnvoyProxyFilteringHandler is a specialization of [cache.TypedFilteringResourceEventHandler] for EnvoyProxy.
-type EnvoyProxyFilteringHandler = cache.TypedFilteringResourceEventHandler[*gatewayapiv1alpha1.EnvoyProxy]
-
-// EnvoyProxyIndexers is a specialization of [cache.TypedIndexers] for EnvoyProxy.
-type EnvoyProxyIndexers = cache.TypedIndexers[*gatewayapiv1alpha1.EnvoyProxy]
-
-// DeletedEnvoyProxy is a specialization of [cache.DeletedObject] for EnvoyProxy.
-type DeletedEnvoyProxy = cache.DeletedObject[*gatewayapiv1alpha1.EnvoyProxy]
 
 type envoyProxyInformer struct {
 	factory          internalinterfaces.SharedInformerFactory
@@ -66,49 +38,25 @@ type envoyProxyInformer struct {
 // NewEnvoyProxyInformer constructs a new informer for EnvoyProxy type.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
-// If you really need an independent one, prefer using the type-safe variant (see [NewTypedEnvoyProxyInformer]).
 func NewEnvoyProxyInformer(client versioned.Interface, namespace string, resyncPeriod time.Duration, indexers cache.Indexers) cache.SharedIndexInformer {
 	return NewEnvoyProxyInformerWithOptions(client, namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers})
-}
-
-// NewTypedEnvoyProxyInformer constructs a new informer for EnvoyProxy type.
-// Always prefer using an informer factory to get a shared informer instead of getting an independent
-// one. This reduces memory footprint and number of connections to the server.
-func NewTypedEnvoyProxyInformer(client versioned.Interface, namespace string, resyncPeriod time.Duration, indexers EnvoyProxyIndexers) EnvoyProxyIndexInformer {
-	return NewTypedEnvoyProxyInformerWithOptions(client, namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.TypedIndexersToIndexers(indexers)})
 }
 
 // NewFilteredEnvoyProxyInformer constructs a new informer for EnvoyProxy type.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
-// If you really need an independent one, prefer using the type-safe variant (see [NewTypedFilteredEnvoyProxyInformer]).
 func NewFilteredEnvoyProxyInformer(client versioned.Interface, namespace string, resyncPeriod time.Duration, indexers cache.Indexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) cache.SharedIndexInformer {
-	return NewTypedEnvoyProxyInformerWithOptions(client, namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers, TweakListOptions: tweakListOptions})
-}
-
-// NewTypedFilteredEnvoyProxyInformer constructs a new informer for EnvoyProxy type.
-// Always prefer using an informer factory to get a shared informer instead of getting an independent
-// one. This reduces memory footprint and number of connections to the server.
-func NewTypedFilteredEnvoyProxyInformer(client versioned.Interface, namespace string, resyncPeriod time.Duration, indexers EnvoyProxyIndexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) EnvoyProxyIndexInformer {
-	return NewTypedEnvoyProxyInformerWithOptions(client, namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.TypedIndexersToIndexers(indexers), TweakListOptions: tweakListOptions})
+	return NewEnvoyProxyInformerWithOptions(client, namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers, TweakListOptions: tweakListOptions})
 }
 
 // NewEnvoyProxyInformerWithOptions constructs a new informer for EnvoyProxy type with additional options.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
-// If you really need an independent one, prefer using the type-safe variant (see [NewTypedEnvoyProxyInformerWithOptions]).
 func NewEnvoyProxyInformerWithOptions(client versioned.Interface, namespace string, options internalinterfaces.InformerOptions) cache.SharedIndexInformer {
-	return NewTypedEnvoyProxyInformerWithOptions(client, namespace, options)
-}
-
-// NewTypedEnvoyProxyInformerWithOptions constructs a new informer for EnvoyProxy type with additional options.
-// Always prefer using an informer factory to get a shared informer instead of getting an independent
-// one. This reduces memory footprint and number of connections to the server.
-func NewTypedEnvoyProxyInformerWithOptions(client versioned.Interface, namespace string, options internalinterfaces.InformerOptions) EnvoyProxyIndexInformer {
 	gvr := schema.GroupVersionResource{Group: "gateway.envoyproxy.io", Version: "v1alpha1", Resource: "envoyproxys"}
 	identifier := options.InformerName.WithResource(gvr)
 	tweakListOptions := options.TweakListOptions
-	return cache.NewTypedSharedIndexInformer[*gatewayapiv1alpha1.EnvoyProxy](cache.NewSharedIndexInformerWithOptions(
+	return cache.NewSharedIndexInformerWithOptions(
 		cache.ToListWatcherWithWatchListSemantics(&cache.ListWatch{
 			ListFunc: func(opts v1.ListOptions) (runtime.Object, error) {
 				if tweakListOptions != nil {
@@ -141,57 +89,17 @@ func NewTypedEnvoyProxyInformerWithOptions(client versioned.Interface, namespace
 			Indexers:     options.Indexers,
 			Identifier:   identifier,
 		},
-	))
+	)
 }
 
 func (f *envoyProxyInformer) defaultInformer(client versioned.Interface, resyncPeriod time.Duration) cache.SharedIndexInformer {
-	return NewTypedEnvoyProxyInformerWithOptions(client, f.namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, InformerName: f.factory.InformerName(), TweakListOptions: f.tweakListOptions})
+	return NewEnvoyProxyInformerWithOptions(client, f.namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, InformerName: f.factory.InformerName(), TweakListOptions: f.tweakListOptions})
 }
 
 func (f *envoyProxyInformer) Informer() cache.SharedIndexInformer {
-	return f.TypedInformer()
-}
-
-func (f *envoyProxyInformer) TypedInformer() EnvoyProxyIndexInformer {
-	return cache.NewTypedSharedIndexInformer[*gatewayapiv1alpha1.EnvoyProxy](f.factory.InformerFor(&gatewayapiv1alpha1.EnvoyProxy{}, f.defaultInformer))
+	return f.factory.InformerFor(&gatewayapiv1alpha1.EnvoyProxy{}, f.defaultInformer)
 }
 
 func (f *envoyProxyInformer) Lister() apiv1alpha1.EnvoyProxyLister {
 	return apiv1alpha1.NewEnvoyProxyLister(f.Informer().GetIndexer())
-}
-
-// ToTypedEnvoyProxyInformer converts an untyped informer into a TypedEnvoyProxyInformer.
-//
-// WARNING: this conversion is only safe if the informer handles objects of type
-// *EnvoyProxy. If that is not the case, calling type-safe methods of the returned
-// TypedEnvoyProxyInformer leads to runtime panics. A safer alternative is to pass
-// around a TypedEnvoyProxyInformer instances that was obtained from a
-// SharedInformerFactory.
-func ToTypedEnvoyProxyInformer(informer EnvoyProxyInformer) TypedEnvoyProxyInformer {
-	if informer, ok := informer.(TypedEnvoyProxyInformer); ok {
-		return informer
-	}
-	return &envoyProxyTypedInformerAdapter{informer}
-}
-
-type envoyProxyTypedInformerAdapter struct {
-	EnvoyProxyInformer
-}
-
-func (a *envoyProxyTypedInformerAdapter) TypedInformer() EnvoyProxyIndexInformer {
-	return cache.NewTypedSharedIndexInformer[*gatewayapiv1alpha1.EnvoyProxy](a.Informer())
-}
-
-// ToEnvoyProxyIndexInformer converts an untyped informer into a EnvoyProxyIndexInformer.
-//
-// WARNING: this conversion is only safe if the informer handles objects of type
-// *EnvoyProxy. If that is not the case, calling type-safe methods of the returned
-// EnvoyProxyIndexInformer leads to runtime panics. A safer alternative is to pass
-// around a EnvoyProxyIndexInformer instances that was obtained from a
-// SharedInformerFactory.
-func ToEnvoyProxyIndexInformer(informer cache.SharedIndexInformer) EnvoyProxyIndexInformer {
-	if informer, ok := informer.(EnvoyProxyIndexInformer); ok {
-		return informer
-	}
-	return cache.NewTypedSharedIndexInformer[*gatewayapiv1alpha1.EnvoyProxy](informer)
 }

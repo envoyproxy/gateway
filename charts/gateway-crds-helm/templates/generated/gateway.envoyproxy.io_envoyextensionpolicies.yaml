@@ -4,7 +4,7 @@ apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
   annotations:
-    controller-gen.kubebuilder.io/version: v0.23.0
+    controller-gen.kubebuilder.io/version: v0.20.1
   name: envoyextensionpolicies.gateway.envoyproxy.io
 spec:
   group: gateway.envoyproxy.io
@@ -475,11 +475,15 @@ spec:
                                           description: Text payload in plain text.
                                           type: string
                                         type:
+                                          allOf:
+                                          - enum:
+                                            - Text
+                                            - Binary
+                                          - enum:
+                                            - Text
+                                            - Binary
                                           description: Type defines the type of the
                                             payload.
-                                          enum:
-                                          - Text
-                                          - Binary
                                           type: string
                                       required:
                                       - type
@@ -559,11 +563,15 @@ spec:
                                           description: Text payload in plain text.
                                           type: string
                                         type:
+                                          allOf:
+                                          - enum:
+                                            - Text
+                                            - Binary
+                                          - enum:
+                                            - Text
+                                            - Binary
                                           description: Type defines the type of the
                                             payload.
-                                          enum:
-                                          - Text
-                                          - Binary
                                           type: string
                                       required:
                                       - type
@@ -647,11 +655,15 @@ spec:
                                           description: Text payload in plain text.
                                           type: string
                                         type:
+                                          allOf:
+                                          - enum:
+                                            - Text
+                                            - Binary
+                                          - enum:
+                                            - Text
+                                            - Binary
                                           description: Type defines the type of the
                                             payload.
-                                          enum:
-                                          - Text
-                                          - Binary
                                           type: string
                                       required:
                                       - type
@@ -676,11 +688,15 @@ spec:
                                           description: Text payload in plain text.
                                           type: string
                                         type:
+                                          allOf:
+                                          - enum:
+                                            - Text
+                                            - Binary
+                                          - enum:
+                                            - Text
+                                            - Binary
                                           description: Type defines the type of the
                                             payload.
-                                          enum:
-                                          - Text
-                                          - Binary
                                           type: string
                                       required:
                                       - type
@@ -705,11 +721,16 @@ spec:
                                   - message: timeout must be greater than 0
                                     rule: duration(self) > duration('0s')
                                 type:
+                                  allOf:
+                                  - enum:
+                                    - HTTP
+                                    - TCP
+                                    - GRPC
+                                  - enum:
+                                    - HTTP
+                                    - TCP
+                                    - GRPC
                                   description: Type defines the type of health checker.
-                                  enum:
-                                  - HTTP
-                                  - TCP
-                                  - GRPC
                                   type: string
                                 unhealthyThreshold:
                                   default: 3
@@ -2073,11 +2094,15 @@ spec:
                                           description: Text payload in plain text.
                                           type: string
                                         type:
+                                          allOf:
+                                          - enum:
+                                            - Text
+                                            - Binary
+                                          - enum:
+                                            - Text
+                                            - Binary
                                           description: Type defines the type of the
                                             payload.
-                                          enum:
-                                          - Text
-                                          - Binary
                                           type: string
                                       required:
                                       - type
@@ -2157,11 +2182,15 @@ spec:
                                           description: Text payload in plain text.
                                           type: string
                                         type:
+                                          allOf:
+                                          - enum:
+                                            - Text
+                                            - Binary
+                                          - enum:
+                                            - Text
+                                            - Binary
                                           description: Type defines the type of the
                                             payload.
-                                          enum:
-                                          - Text
-                                          - Binary
                                           type: string
                                       required:
                                       - type
@@ -2245,11 +2274,15 @@ spec:
                                           description: Text payload in plain text.
                                           type: string
                                         type:
+                                          allOf:
+                                          - enum:
+                                            - Text
+                                            - Binary
+                                          - enum:
+                                            - Text
+                                            - Binary
                                           description: Type defines the type of the
                                             payload.
-                                          enum:
-                                          - Text
-                                          - Binary
                                           type: string
                                       required:
                                       - type
@@ -2274,11 +2307,15 @@ spec:
                                           description: Text payload in plain text.
                                           type: string
                                         type:
+                                          allOf:
+                                          - enum:
+                                            - Text
+                                            - Binary
+                                          - enum:
+                                            - Text
+                                            - Binary
                                           description: Type defines the type of the
                                             payload.
-                                          enum:
-                                          - Text
-                                          - Binary
                                           type: string
                                       required:
                                       - type
@@ -2303,11 +2340,16 @@ spec:
                                   - message: timeout must be greater than 0
                                     rule: duration(self) > duration('0s')
                                 type:
+                                  allOf:
+                                  - enum:
+                                    - HTTP
+                                    - TCP
+                                    - GRPC
+                                  - enum:
+                                    - HTTP
+                                    - TCP
+                                    - GRPC
                                   description: Type defines the type of health checker.
-                                  enum:
-                                  - HTTP
-                                  - TCP
-                                  - GRPC
                                   type: string
                                 unhealthyThreshold:
                                   default: 3
@@ -3911,12 +3953,16 @@ spec:
                           - Always
                           type: string
                         type:
+                          allOf:
+                          - enum:
+                            - HTTP
+                            - Image
+                          - enum:
+                            - HTTP
+                            - Image
                           description: |-
                             Type is the type of the source of the Wasm code.
                             Valid WasmCodeSourceType values are "HTTP" or "Image".
-                          enum:
-                          - HTTP
-                          - Image
                           type: string
                       required:
                       - type

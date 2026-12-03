@@ -23,39 +23,11 @@ import (
 )
 
 // EnvoyExtensionPolicyInformer provides access to a shared informer and lister for
-// EnvoyExtensionPolicies. Prefer using the type-safe variant (see [TypedEnvoyExtensionPolicyInformer]).
+// EnvoyExtensionPolicies.
 type EnvoyExtensionPolicyInformer interface {
 	Informer() cache.SharedIndexInformer
 	Lister() apiv1alpha1.EnvoyExtensionPolicyLister
 }
-
-// TypedEnvoyExtensionPolicyInformer provides access to a shared informer and lister for
-// EnvoyExtensionPolicies, including the type-safe TypedInformer variant.
-// It is a superset of EnvoyExtensionPolicyInformer.
-type TypedEnvoyExtensionPolicyInformer interface {
-	Informer() cache.SharedIndexInformer
-	TypedInformer() EnvoyExtensionPolicyIndexInformer
-	Lister() apiv1alpha1.EnvoyExtensionPolicyLister
-}
-
-// EnvoyExtensionPolicyIndexInformer is a wrapper around the underlying [cache.SharedIndexInformer]
-// with type-safe variants of several methods.
-type EnvoyExtensionPolicyIndexInformer cache.TypedSharedIndexInformer[*gatewayapiv1alpha1.EnvoyExtensionPolicy]
-
-// EnvoyExtensionPolicyHandlerFuncs is a specialization of [cache.TypedResourceEventHandlerFuncs] for EnvoyExtensionPolicy.
-type EnvoyExtensionPolicyHandlerFuncs = cache.TypedResourceEventHandlerFuncs[*gatewayapiv1alpha1.EnvoyExtensionPolicy]
-
-// EnvoyExtensionPolicyDetailedHandlerFuncs is a specialization of [cache.TypedResourceEventHandlerDetailedFuncs] for EnvoyExtensionPolicy.
-type EnvoyExtensionPolicyDetailedHandlerFuncs = cache.TypedResourceEventHandlerDetailedFuncs[*gatewayapiv1alpha1.EnvoyExtensionPolicy]
-
-// EnvoyExtensionPolicyFilteringHandler is a specialization of [cache.TypedFilteringResourceEventHandler] for EnvoyExtensionPolicy.
-type EnvoyExtensionPolicyFilteringHandler = cache.TypedFilteringResourceEventHandler[*gatewayapiv1alpha1.EnvoyExtensionPolicy]
-
-// EnvoyExtensionPolicyIndexers is a specialization of [cache.TypedIndexers] for EnvoyExtensionPolicy.
-type EnvoyExtensionPolicyIndexers = cache.TypedIndexers[*gatewayapiv1alpha1.EnvoyExtensionPolicy]
-
-// DeletedEnvoyExtensionPolicy is a specialization of [cache.DeletedObject] for EnvoyExtensionPolicy.
-type DeletedEnvoyExtensionPolicy = cache.DeletedObject[*gatewayapiv1alpha1.EnvoyExtensionPolicy]
 
 type envoyExtensionPolicyInformer struct {
 	factory          internalinterfaces.SharedInformerFactory
@@ -66,49 +38,25 @@ type envoyExtensionPolicyInformer struct {
 // NewEnvoyExtensionPolicyInformer constructs a new informer for EnvoyExtensionPolicy type.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
-// If you really need an independent one, prefer using the type-safe variant (see [NewTypedEnvoyExtensionPolicyInformer]).
 func NewEnvoyExtensionPolicyInformer(client versioned.Interface, namespace string, resyncPeriod time.Duration, indexers cache.Indexers) cache.SharedIndexInformer {
 	return NewEnvoyExtensionPolicyInformerWithOptions(client, namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers})
-}
-
-// NewTypedEnvoyExtensionPolicyInformer constructs a new informer for EnvoyExtensionPolicy type.
-// Always prefer using an informer factory to get a shared informer instead of getting an independent
-// one. This reduces memory footprint and number of connections to the server.
-func NewTypedEnvoyExtensionPolicyInformer(client versioned.Interface, namespace string, resyncPeriod time.Duration, indexers EnvoyExtensionPolicyIndexers) EnvoyExtensionPolicyIndexInformer {
-	return NewTypedEnvoyExtensionPolicyInformerWithOptions(client, namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.TypedIndexersToIndexers(indexers)})
 }
 
 // NewFilteredEnvoyExtensionPolicyInformer constructs a new informer for EnvoyExtensionPolicy type.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
-// If you really need an independent one, prefer using the type-safe variant (see [NewTypedFilteredEnvoyExtensionPolicyInformer]).
 func NewFilteredEnvoyExtensionPolicyInformer(client versioned.Interface, namespace string, resyncPeriod time.Duration, indexers cache.Indexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) cache.SharedIndexInformer {
-	return NewTypedEnvoyExtensionPolicyInformerWithOptions(client, namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers, TweakListOptions: tweakListOptions})
-}
-
-// NewTypedFilteredEnvoyExtensionPolicyInformer constructs a new informer for EnvoyExtensionPolicy type.
-// Always prefer using an informer factory to get a shared informer instead of getting an independent
-// one. This reduces memory footprint and number of connections to the server.
-func NewTypedFilteredEnvoyExtensionPolicyInformer(client versioned.Interface, namespace string, resyncPeriod time.Duration, indexers EnvoyExtensionPolicyIndexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) EnvoyExtensionPolicyIndexInformer {
-	return NewTypedEnvoyExtensionPolicyInformerWithOptions(client, namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.TypedIndexersToIndexers(indexers), TweakListOptions: tweakListOptions})
+	return NewEnvoyExtensionPolicyInformerWithOptions(client, namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers, TweakListOptions: tweakListOptions})
 }
 
 // NewEnvoyExtensionPolicyInformerWithOptions constructs a new informer for EnvoyExtensionPolicy type with additional options.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
-// If you really need an independent one, prefer using the type-safe variant (see [NewTypedEnvoyExtensionPolicyInformerWithOptions]).
 func NewEnvoyExtensionPolicyInformerWithOptions(client versioned.Interface, namespace string, options internalinterfaces.InformerOptions) cache.SharedIndexInformer {
-	return NewTypedEnvoyExtensionPolicyInformerWithOptions(client, namespace, options)
-}
-
-// NewTypedEnvoyExtensionPolicyInformerWithOptions constructs a new informer for EnvoyExtensionPolicy type with additional options.
-// Always prefer using an informer factory to get a shared informer instead of getting an independent
-// one. This reduces memory footprint and number of connections to the server.
-func NewTypedEnvoyExtensionPolicyInformerWithOptions(client versioned.Interface, namespace string, options internalinterfaces.InformerOptions) EnvoyExtensionPolicyIndexInformer {
 	gvr := schema.GroupVersionResource{Group: "gateway.envoyproxy.io", Version: "v1alpha1", Resource: "envoyextensionpolicys"}
 	identifier := options.InformerName.WithResource(gvr)
 	tweakListOptions := options.TweakListOptions
-	return cache.NewTypedSharedIndexInformer[*gatewayapiv1alpha1.EnvoyExtensionPolicy](cache.NewSharedIndexInformerWithOptions(
+	return cache.NewSharedIndexInformerWithOptions(
 		cache.ToListWatcherWithWatchListSemantics(&cache.ListWatch{
 			ListFunc: func(opts v1.ListOptions) (runtime.Object, error) {
 				if tweakListOptions != nil {
@@ -141,57 +89,17 @@ func NewTypedEnvoyExtensionPolicyInformerWithOptions(client versioned.Interface,
 			Indexers:     options.Indexers,
 			Identifier:   identifier,
 		},
-	))
+	)
 }
 
 func (f *envoyExtensionPolicyInformer) defaultInformer(client versioned.Interface, resyncPeriod time.Duration) cache.SharedIndexInformer {
-	return NewTypedEnvoyExtensionPolicyInformerWithOptions(client, f.namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, InformerName: f.factory.InformerName(), TweakListOptions: f.tweakListOptions})
+	return NewEnvoyExtensionPolicyInformerWithOptions(client, f.namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, InformerName: f.factory.InformerName(), TweakListOptions: f.tweakListOptions})
 }
 
 func (f *envoyExtensionPolicyInformer) Informer() cache.SharedIndexInformer {
-	return f.TypedInformer()
-}
-
-func (f *envoyExtensionPolicyInformer) TypedInformer() EnvoyExtensionPolicyIndexInformer {
-	return cache.NewTypedSharedIndexInformer[*gatewayapiv1alpha1.EnvoyExtensionPolicy](f.factory.InformerFor(&gatewayapiv1alpha1.EnvoyExtensionPolicy{}, f.defaultInformer))
+	return f.factory.InformerFor(&gatewayapiv1alpha1.EnvoyExtensionPolicy{}, f.defaultInformer)
 }
 
 func (f *envoyExtensionPolicyInformer) Lister() apiv1alpha1.EnvoyExtensionPolicyLister {
 	return apiv1alpha1.NewEnvoyExtensionPolicyLister(f.Informer().GetIndexer())
-}
-
-// ToTypedEnvoyExtensionPolicyInformer converts an untyped informer into a TypedEnvoyExtensionPolicyInformer.
-//
-// WARNING: this conversion is only safe if the informer handles objects of type
-// *EnvoyExtensionPolicy. If that is not the case, calling type-safe methods of the returned
-// TypedEnvoyExtensionPolicyInformer leads to runtime panics. A safer alternative is to pass
-// around a TypedEnvoyExtensionPolicyInformer instances that was obtained from a
-// SharedInformerFactory.
-func ToTypedEnvoyExtensionPolicyInformer(informer EnvoyExtensionPolicyInformer) TypedEnvoyExtensionPolicyInformer {
-	if informer, ok := informer.(TypedEnvoyExtensionPolicyInformer); ok {
-		return informer
-	}
-	return &envoyExtensionPolicyTypedInformerAdapter{informer}
-}
-
-type envoyExtensionPolicyTypedInformerAdapter struct {
-	EnvoyExtensionPolicyInformer
-}
-
-func (a *envoyExtensionPolicyTypedInformerAdapter) TypedInformer() EnvoyExtensionPolicyIndexInformer {
-	return cache.NewTypedSharedIndexInformer[*gatewayapiv1alpha1.EnvoyExtensionPolicy](a.Informer())
-}
-
-// ToEnvoyExtensionPolicyIndexInformer converts an untyped informer into a EnvoyExtensionPolicyIndexInformer.
-//
-// WARNING: this conversion is only safe if the informer handles objects of type
-// *EnvoyExtensionPolicy. If that is not the case, calling type-safe methods of the returned
-// EnvoyExtensionPolicyIndexInformer leads to runtime panics. A safer alternative is to pass
-// around a EnvoyExtensionPolicyIndexInformer instances that was obtained from a
-// SharedInformerFactory.
-func ToEnvoyExtensionPolicyIndexInformer(informer cache.SharedIndexInformer) EnvoyExtensionPolicyIndexInformer {
-	if informer, ok := informer.(EnvoyExtensionPolicyIndexInformer); ok {
-		return informer
-	}
-	return cache.NewTypedSharedIndexInformer[*gatewayapiv1alpha1.EnvoyExtensionPolicy](informer)
 }
