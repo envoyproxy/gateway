@@ -6,6 +6,7 @@
 package validation
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -14,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -58,7 +60,7 @@ func ValidateEnvoyGateway(eg *egv1a1.EnvoyGateway) error {
 		return err
 	}
 
-	if err := validateEnvoyGatewayRateLimit(eg.RateLimit); err != nil {
+	if err := validateEnvoyGatewayRateLimit(eg.RateLimit, rateLimitContainerEnv(eg)); err != nil {
 		return err
 	}
 
@@ -222,7 +224,7 @@ func validateEnvoyGatewayLogging(logging *egv1a1.EnvoyGatewayLogging) error {
 	return nil
 }
 
-func validateEnvoyGatewayRateLimit(rateLimit *egv1a1.RateLimit) error {
+func validateEnvoyGatewayRateLimit(rateLimit *egv1a1.RateLimit, containerEnv []corev1.EnvVar) error {
 	if rateLimit == nil {
 		return nil
 	}
@@ -263,7 +265,58 @@ func validateEnvoyGatewayRateLimit(rateLimit *egv1a1.RateLimit) error {
 		return nil
 	}
 
-	return ValidateRedisURLForType(*redis.URL, redis.Type)
+	return ValidateRedisURLForType(*redis.URL, effectiveRedisType(redis, containerEnv))
+}
+
+// EffectiveRedisType returns the Redis type the rate limit service will run with,
+// used to pick how strictly to check the Redis URL. See effectiveRedisType.
+func EffectiveRedisType(eg *egv1a1.EnvoyGateway) *egv1a1.RateLimitRedisType {
+	if eg == nil || eg.RateLimit == nil {
+		return nil
+	}
+	return effectiveRedisType(eg.RateLimit.Backend.Redis, rateLimitContainerEnv(eg))
+}
+
+// effectiveRedisType returns the type field, unless the container env sets REDIS_TYPE,
+// which wins in the deployment. It returns nil (the loose URL check) when no type is set,
+// or when the env value comes from a reference or isn't one ratelimit knows.
+func effectiveRedisType(redis *egv1a1.RateLimitRedisSettings, containerEnv []corev1.EnvVar) *egv1a1.RateLimitRedisType {
+	if redis == nil || redis.Type == nil {
+		return nil
+	}
+	var override *corev1.EnvVar
+	for i := range containerEnv {
+		if containerEnv[i].Name == "REDIS_TYPE" {
+			override = &containerEnv[i]
+		}
+	}
+	if override == nil {
+		return redis.Type
+	}
+	if override.ValueFrom != nil {
+		return nil
+	}
+	for _, t := range []egv1a1.RateLimitRedisType{
+		egv1a1.RateLimitRedisTypeSingle, egv1a1.RateLimitRedisTypeCluster, egv1a1.RateLimitRedisTypeSentinel,
+	} {
+		if strings.EqualFold(override.Value, string(t)) {
+			return &t
+		}
+	}
+	return nil
+}
+
+// rateLimitContainerEnv returns the env set on the rate limit container, without
+// filling in provider defaults on the config.
+func rateLimitContainerEnv(eg *egv1a1.EnvoyGateway) []corev1.EnvVar {
+	if eg.Provider == nil || eg.Provider.Kubernetes == nil {
+		return nil
+	}
+	d := eg.Provider.Kubernetes.RateLimitDeployment
+	if d == nil || d.Container == nil {
+		return nil
+	}
+	return d.Container.Env
 }
 
 // ValidateRedisURLForType validates a ratelimit Redis URL against the format the
@@ -276,10 +329,12 @@ func ValidateRedisURLForType(redisURL string, redisType *egv1a1.RateLimitRedisTy
 	if redisURL == "" {
 		return fmt.Errorf("ratelimit redis url is empty")
 	}
-	entries := strings.Split(redisURL, ",")
-	for i := range entries {
-		entries[i] = strings.TrimSpace(entries[i])
+	// ratelimit passes each entry to the Redis client as-is, so a stray space or a
+	// trailing newline (common in a Secret made from a file) would break the connection.
+	if strings.IndexFunc(redisURL, unicode.IsSpace) >= 0 {
+		return fmt.Errorf("ratelimit redis url must not contain whitespace")
 	}
+	entries := strings.Split(redisURL, ",")
 
 	switch *redisType {
 	case egv1a1.RateLimitRedisTypeSingle:
@@ -313,7 +368,26 @@ func ValidateRedisURLForType(redisURL string, redisType *egv1a1.RateLimitRedisTy
 	}
 }
 
+// redactURLError drops the URL that url.Parse puts in its error, which may hold a password.
+func redactURLError(err error) error {
+	var uerr *url.Error
+	if errors.As(err, &uerr) {
+		return uerr.Err
+	}
+	return err
+}
+
+// validateRedisHostPort checks one address in a Redis URL list. Like the Redis
+// client ratelimit uses, it also takes a redis://[user:pass@]host:port[/db] URI and
+// checks only its host:port. Errors name only that part so a password isn't echoed.
 func validateRedisHostPort(addr string) error {
+	if strings.HasPrefix(addr, "redis://") {
+		u, err := url.Parse(addr)
+		if err != nil {
+			return fmt.Errorf("invalid ratelimit redis URI: %w", redactURLError(err))
+		}
+		addr = u.Host
+	}
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return fmt.Errorf("invalid ratelimit redis address %q, expected host:port: %w", addr, err)
