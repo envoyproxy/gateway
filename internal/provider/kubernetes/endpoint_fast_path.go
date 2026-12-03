@@ -22,13 +22,14 @@ import (
 	mcsapiv1a1 "sigs.k8s.io/mcs-api/pkg/apis/v1alpha1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/apihelpers"
 	"github.com/envoyproxy/gateway/internal/endpoint"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
 	"github.com/envoyproxy/gateway/internal/ir"
 )
 
 func (r *gatewayAPIReconciler) endpointFastPathEnabled() bool {
-	return r.envoyGateway != nil && r.envoyGateway.RuntimeFlags.IsEnabled(egv1a1.EndpointFastPath)
+	return r.envoyGateway != nil && apihelpers.IsRuntimeFlagEnabled(r.envoyGateway.RuntimeFlags, egv1a1.EndpointFastPath)
 }
 
 func (r *gatewayAPIReconciler) watchEndpointUpdates(mgr manager.Manager, name string) error {

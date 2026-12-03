@@ -8,6 +8,7 @@ package endpoint
 import (
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
+	"k8s.io/utils/ptr"
 
 	"github.com/envoyproxy/gateway/internal/ir"
 )
@@ -36,11 +37,10 @@ func FromSlice(slice *discoveryv1.EndpointSlice, name string, protocol corev1.Pr
 			if portName(port) != name || portProtocol(port) != protocol || port.Port == nil {
 				continue
 			}
+			// Drain the endpoint if it is not ready or is terminating; unknown Ready (nil) means ready, see https://pkg.go.dev/k8s.io/api/discovery/v1#EndpointConditions
+			// Serving is not read: with publishNotReadyAddresses a not-ready pod is ready and must get traffic.
 			conditions := endpoint.Conditions
-			draining := conditions.Ready != nil && !*conditions.Ready
-			if conditions.Serving != nil && conditions.Terminating != nil {
-				draining = *conditions.Terminating || !*conditions.Serving
-			}
+			draining := !ptr.Deref(conditions.Ready, true) || ptr.Deref(conditions.Terminating, false)
 			for _, address := range endpoint.Addresses {
 				endpoints = append(endpoints, ir.NewDestEndpoint(nil, address, uint32(*port.Port), draining, endpoint.Zone))
 			}
