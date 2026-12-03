@@ -60,7 +60,7 @@ func ValidateEnvoyGateway(eg *egv1a1.EnvoyGateway) error {
 		return err
 	}
 
-	if err := validateEnvoyGatewayRateLimit(eg.RateLimit, rateLimitContainerEnv(eg)); err != nil {
+	if err := validateEnvoyGatewayRateLimit(eg.RateLimit, EffectiveRedisType(eg)); err != nil {
 		return err
 	}
 
@@ -224,7 +224,7 @@ func validateEnvoyGatewayLogging(logging *egv1a1.EnvoyGatewayLogging) error {
 	return nil
 }
 
-func validateEnvoyGatewayRateLimit(rateLimit *egv1a1.RateLimit, containerEnv []corev1.EnvVar) error {
+func validateEnvoyGatewayRateLimit(rateLimit *egv1a1.RateLimit, redisType *egv1a1.RateLimitRedisType) error {
 	if rateLimit == nil {
 		return nil
 	}
@@ -265,33 +265,27 @@ func validateEnvoyGatewayRateLimit(rateLimit *egv1a1.RateLimit, containerEnv []c
 		return nil
 	}
 
-	return ValidateRedisURLForType(*redis.URL, effectiveRedisType(redis, containerEnv))
+	return ValidateRedisURLForType(*redis.URL, redisType)
 }
 
-// EffectiveRedisType returns the Redis type the rate limit service will run with,
-// used to pick how strictly to check the Redis URL. See effectiveRedisType.
+// EffectiveRedisType returns the Redis type the rate limit service will run with, which
+// picks how strictly the Redis URL is checked. That's the type field, unless the
+// container env sets REDIS_TYPE, which wins in the deployment. It returns nil (the loose
+// URL check) when no type is set, or when the env value comes from a reference or isn't
+// one ratelimit knows.
 func EffectiveRedisType(eg *egv1a1.EnvoyGateway) *egv1a1.RateLimitRedisType {
-	if eg == nil || eg.RateLimit == nil {
-		return nil
-	}
-	return effectiveRedisType(eg.RateLimit.Backend.Redis, rateLimitContainerEnv(eg))
-}
-
-// effectiveRedisType returns the type field, unless the container env sets REDIS_TYPE,
-// which wins in the deployment. It returns nil (the loose URL check) when no type is set,
-// or when the env value comes from a reference or isn't one ratelimit knows.
-func effectiveRedisType(redis *egv1a1.RateLimitRedisSettings, containerEnv []corev1.EnvVar) *egv1a1.RateLimitRedisType {
-	if redis == nil || redis.Type == nil {
+	if eg == nil || eg.RateLimit == nil || eg.RateLimit.Backend.Redis == nil || eg.RateLimit.Backend.Redis.Type == nil {
 		return nil
 	}
 	var override *corev1.EnvVar
-	for i := range containerEnv {
-		if containerEnv[i].Name == "REDIS_TYPE" {
-			override = &containerEnv[i]
+	env := rateLimitContainerEnv(eg)
+	for i := range env {
+		if env[i].Name == "REDIS_TYPE" {
+			override = &env[i]
 		}
 	}
 	if override == nil {
-		return redis.Type
+		return eg.RateLimit.Backend.Redis.Type
 	}
 	if override.ValueFrom != nil {
 		return nil
