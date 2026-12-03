@@ -8,6 +8,7 @@ package ir
 import (
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/stretchr/testify/require"
@@ -120,88 +121,105 @@ func TestNewSDSConfigHTTPSWithTLSSettingsStaysSecure(t *testing.T) {
 }
 
 // sdsRefWithTLS builds an *SDSConfig referencing the given secret and TLS settings, all sharing
-// one URL, so tests can construct two references that collide on tlsSettings.
-func sdsRefWithTLS(secretName string, tlsSettings *SDSTLSSettings) *SDSConfig {
+// one URL, so tests can construct two references that collide on tlsSettings. createdAt backs
+// the oldest-Secret-wins precedence CollectSDSReferences applies to such conflicts.
+func sdsRefWithTLS(secretName string, tlsSettings *SDSTLSSettings, createdAt time.Time) *SDSConfig {
 	return &SDSConfig{
-		SecretName: secretName,
-		Scheme:     "https",
-		Address:    "external-sds.example.com:8234",
-		TLS:        tlsSettings,
+		SecretName:   secretName,
+		Scheme:       "https",
+		Address:      "external-sds.example.com:8234",
+		TLS:          tlsSettings,
+		createdAt:    metav1.NewTime(createdAt),
+		refNamespace: "default",
+		refName:      secretName,
 	}
 }
 
 var (
 	sdsTLSSettingsA = &SDSTLSSettings{CertificatePath: "/certs/sds/tls.crt", PrivateKeyPath: "/certs/sds/tls.key"}
 	sdsTLSSettingsB = &SDSTLSSettings{CertificatePath: "/other/tls.crt", PrivateKeyPath: "/other/tls.key"}
+
+	// sdsCreatedFirst predates sdsCreatedSecond, so a reference stamped with it should win any
+	// conflict against one stamped with sdsCreatedSecond, regardless of traversal order.
+	sdsCreatedFirst  = time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	sdsCreatedSecond = time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
 )
 
-func TestCollectSDSReferencesReturnsErrorForConflictingCACertificateAcrossBackendClusters(t *testing.T) {
+const sdsExternalURL = "https://external-sds.example.com:8234"
+
+func TestCollectSDSReferencesPrefersOlderSecretForConflictingCACertificateAcrossBackendClusters(t *testing.T) {
 	xds := &Xds{
 		BackendClusters: []*BackendCluster{
 			{
 				Name: "backend-1",
 				Setting: &DestinationSetting{
-					TLS: &TLSUpstreamConfig{CACertificate: &TLSCACertificate{SDS: sdsRefWithTLS("default", sdsTLSSettingsA)}},
+					TLS: &TLSUpstreamConfig{CACertificate: &TLSCACertificate{SDS: sdsRefWithTLS("default", sdsTLSSettingsA, sdsCreatedSecond)}},
 				},
 			},
 			{
 				Name: "backend-2",
 				Setting: &DestinationSetting{
-					TLS: &TLSUpstreamConfig{CACertificate: &TLSCACertificate{SDS: sdsRefWithTLS("ROOTCA", sdsTLSSettingsB)}},
+					TLS: &TLSUpstreamConfig{CACertificate: &TLSCACertificate{SDS: sdsRefWithTLS("ROOTCA", sdsTLSSettingsB, sdsCreatedFirst)}},
 				},
 			},
 		},
 	}
 
-	_, err := CollectSDSReferences(xds)
+	configs, err := CollectSDSReferences(xds)
 
-	require.EqualError(t, err, `SDS references for "https://external-sds.example.com:8234" have conflicting tlsSettings`)
+	require.NoError(t, err)
+	require.Len(t, configs, 1)
+	require.Equal(t, sdsTLSSettingsB, configs[sdsExternalURL].TLS, "the older Secret (ROOTCA) must win over the newer one (default) despite being encountered second")
 }
 
-func TestCollectSDSReferencesReturnsErrorForConflictingCACertificateAcrossExtensionBackends(t *testing.T) {
+func TestCollectSDSReferencesPrefersOlderSecretForConflictingCACertificateAcrossExtensionBackends(t *testing.T) {
 	xds := &Xds{
 		ExtensionBackends: []*ExtensionBackend{
 			{RouteDestination: RouteDestination{Settings: []*DestinationSetting{{
-				TLS: &TLSUpstreamConfig{CACertificate: &TLSCACertificate{SDS: sdsRefWithTLS("default", sdsTLSSettingsA)}},
+				TLS: &TLSUpstreamConfig{CACertificate: &TLSCACertificate{SDS: sdsRefWithTLS("default", sdsTLSSettingsA, sdsCreatedSecond)}},
 			}}}},
 			{RouteDestination: RouteDestination{Settings: []*DestinationSetting{{
-				TLS: &TLSUpstreamConfig{CACertificate: &TLSCACertificate{SDS: sdsRefWithTLS("ROOTCA", sdsTLSSettingsB)}},
+				TLS: &TLSUpstreamConfig{CACertificate: &TLSCACertificate{SDS: sdsRefWithTLS("ROOTCA", sdsTLSSettingsB, sdsCreatedFirst)}},
 			}}}},
 		},
 	}
 
-	_, err := CollectSDSReferences(xds)
+	configs, err := CollectSDSReferences(xds)
 
-	require.EqualError(t, err, `SDS references for "https://external-sds.example.com:8234" have conflicting tlsSettings`)
+	require.NoError(t, err)
+	require.Len(t, configs, 1)
+	require.Equal(t, sdsTLSSettingsB, configs[sdsExternalURL].TLS, "the older Secret (ROOTCA) must win over the newer one (default) despite being encountered second")
 }
 
-func TestCollectSDSReferencesReturnsErrorForConflictingClientCertificateAcrossHTTPRouteDestinations(t *testing.T) {
-	destinationWithClientCert := func(secretName string, tlsSettings *SDSTLSSettings) *RouteDestination {
+func TestCollectSDSReferencesPrefersOlderSecretForConflictingClientCertificateAcrossHTTPRouteDestinations(t *testing.T) {
+	destinationWithClientCert := func(secretName string, tlsSettings *SDSTLSSettings, createdAt time.Time) *RouteDestination {
 		return &RouteDestination{Settings: []*DestinationSetting{{
 			TLS: &TLSUpstreamConfig{TLSConfig: TLSConfig{
-				ClientCertificates: []TLSCertificate{{SDS: sdsRefWithTLS(secretName, tlsSettings)}},
+				ClientCertificates: []TLSCertificate{{SDS: sdsRefWithTLS(secretName, tlsSettings, createdAt)}},
 			}},
 		}}}
 	}
 	xds := &Xds{
 		HTTP: []*HTTPListener{{
 			Routes: []*HTTPRoute{
-				{Destination: destinationWithClientCert("default", sdsTLSSettingsA)},
-				{Destination: destinationWithClientCert("ROOTCA", sdsTLSSettingsB)},
+				{Destination: destinationWithClientCert("default", sdsTLSSettingsA, sdsCreatedSecond)},
+				{Destination: destinationWithClientCert("ROOTCA", sdsTLSSettingsB, sdsCreatedFirst)},
 			},
 		}},
 	}
 
-	_, err := CollectSDSReferences(xds)
+	configs, err := CollectSDSReferences(xds)
 
-	require.EqualError(t, err, `SDS references for "https://external-sds.example.com:8234" have conflicting tlsSettings`)
+	require.NoError(t, err)
+	require.Len(t, configs, 1)
+	require.Equal(t, sdsTLSSettingsB, configs[sdsExternalURL].TLS, "the older Secret (ROOTCA) must win over the newer one (default) despite being encountered second")
 }
 
-func TestCollectSDSReferencesReturnsErrorForConflictingClientCertificateAcrossMirrorDestinations(t *testing.T) {
-	destinationWithClientCert := func(secretName string, tlsSettings *SDSTLSSettings) *RouteDestination {
+func TestCollectSDSReferencesPrefersOlderSecretForConflictingClientCertificateAcrossMirrorDestinations(t *testing.T) {
+	destinationWithClientCert := func(secretName string, tlsSettings *SDSTLSSettings, createdAt time.Time) *RouteDestination {
 		return &RouteDestination{Settings: []*DestinationSetting{{
 			TLS: &TLSUpstreamConfig{TLSConfig: TLSConfig{
-				ClientCertificates: []TLSCertificate{{SDS: sdsRefWithTLS(secretName, tlsSettings)}},
+				ClientCertificates: []TLSCertificate{{SDS: sdsRefWithTLS(secretName, tlsSettings, createdAt)}},
 			}},
 		}}}
 	}
@@ -209,53 +227,77 @@ func TestCollectSDSReferencesReturnsErrorForConflictingClientCertificateAcrossMi
 		HTTP: []*HTTPListener{{
 			Routes: []*HTTPRoute{
 				{Mirrors: []*MirrorPolicy{
-					{Destination: destinationWithClientCert("default", sdsTLSSettingsA)},
-					{Destination: destinationWithClientCert("ROOTCA", sdsTLSSettingsB)},
+					{Destination: destinationWithClientCert("default", sdsTLSSettingsA, sdsCreatedSecond)},
+					{Destination: destinationWithClientCert("ROOTCA", sdsTLSSettingsB, sdsCreatedFirst)},
 				}},
 			},
 		}},
 	}
 
-	_, err := CollectSDSReferences(xds)
+	configs, err := CollectSDSReferences(xds)
 
-	require.EqualError(t, err, `SDS references for "https://external-sds.example.com:8234" have conflicting tlsSettings`)
+	require.NoError(t, err)
+	require.Len(t, configs, 1)
+	require.Equal(t, sdsTLSSettingsB, configs[sdsExternalURL].TLS, "the older Secret (ROOTCA) must win over the newer one (default) despite being encountered second")
 }
 
-func TestCollectSDSReferencesReturnsErrorForConflictingTLSSettingsOnTCPRouteTerminate(t *testing.T) {
+func TestCollectSDSReferencesPrefersOlderSecretForConflictingTLSSettingsOnTCPRouteTerminate(t *testing.T) {
 	xds := &Xds{
 		TCP: []*TCPListener{{
 			Routes: []*TCPRoute{
-				{TLS: &TLS{Terminate: &TLSConfig{Certificates: []TLSCertificate{{SDS: sdsRefWithTLS("default", sdsTLSSettingsA)}}}}},
-				{TLS: &TLS{Terminate: &TLSConfig{Certificates: []TLSCertificate{{SDS: sdsRefWithTLS("ROOTCA", sdsTLSSettingsB)}}}}},
+				{TLS: &TLS{Terminate: &TLSConfig{Certificates: []TLSCertificate{{SDS: sdsRefWithTLS("default", sdsTLSSettingsA, sdsCreatedSecond)}}}}},
+				{TLS: &TLS{Terminate: &TLSConfig{Certificates: []TLSCertificate{{SDS: sdsRefWithTLS("ROOTCA", sdsTLSSettingsB, sdsCreatedFirst)}}}}},
 			},
 		}},
 	}
 
-	_, err := CollectSDSReferences(xds)
+	configs, err := CollectSDSReferences(xds)
 
-	require.EqualError(t, err, `SDS references for "https://external-sds.example.com:8234" have conflicting tlsSettings`)
+	require.NoError(t, err)
+	require.Len(t, configs, 1)
+	require.Equal(t, sdsTLSSettingsB, configs[sdsExternalURL].TLS, "the older Secret (ROOTCA) must win over the newer one (default) despite being encountered second")
 }
 
-func TestCollectSDSReferencesReturnsErrorForConflictingClientCertificateAcrossTCPRouteDestinations(t *testing.T) {
-	destinationWithClientCert := func(secretName string, tlsSettings *SDSTLSSettings) *RouteDestination {
+func TestCollectSDSReferencesPrefersOlderSecretForConflictingClientCertificateAcrossTCPRouteDestinations(t *testing.T) {
+	destinationWithClientCert := func(secretName string, tlsSettings *SDSTLSSettings, createdAt time.Time) *RouteDestination {
 		return &RouteDestination{Settings: []*DestinationSetting{{
 			TLS: &TLSUpstreamConfig{TLSConfig: TLSConfig{
-				ClientCertificates: []TLSCertificate{{SDS: sdsRefWithTLS(secretName, tlsSettings)}},
+				ClientCertificates: []TLSCertificate{{SDS: sdsRefWithTLS(secretName, tlsSettings, createdAt)}},
 			}},
 		}}}
 	}
 	xds := &Xds{
 		TCP: []*TCPListener{{
 			Routes: []*TCPRoute{
-				{Destination: destinationWithClientCert("default", sdsTLSSettingsA)},
-				{Destination: destinationWithClientCert("ROOTCA", sdsTLSSettingsB)},
+				{Destination: destinationWithClientCert("default", sdsTLSSettingsA, sdsCreatedSecond)},
+				{Destination: destinationWithClientCert("ROOTCA", sdsTLSSettingsB, sdsCreatedFirst)},
 			},
 		}},
 	}
 
-	_, err := CollectSDSReferences(xds)
+	configs, err := CollectSDSReferences(xds)
 
-	require.EqualError(t, err, `SDS references for "https://external-sds.example.com:8234" have conflicting tlsSettings`)
+	require.NoError(t, err)
+	require.Len(t, configs, 1)
+	require.Equal(t, sdsTLSSettingsB, configs[sdsExternalURL].TLS, "the older Secret (ROOTCA) must win over the newer one (default) despite being encountered second")
+}
+
+func TestCollectSDSReferencesBreaksConflictingTLSSettingsTieByNamespaceThenName(t *testing.T) {
+	older := sdsRefWithTLS("a-secret", sdsTLSSettingsA, sdsCreatedFirst)
+	older.refNamespace = "a-namespace"
+	newer := sdsRefWithTLS("z-secret", sdsTLSSettingsB, sdsCreatedFirst)
+	newer.refNamespace = "z-namespace"
+	xds := &Xds{
+		HTTP: []*HTTPListener{{
+			TLS: &TLSConfig{Certificates: []TLSCertificate{{SDS: newer}, {SDS: older}}},
+		}},
+	}
+
+	configs, err := CollectSDSReferences(xds)
+
+	require.NoError(t, err)
+	require.Len(t, configs, 1)
+	require.Equal(t, sdsTLSSettingsA, configs[sdsExternalURL].TLS, "with equal creation times, the lexicographically-first namespace must win")
 }
 
 func TestCollectSDSReferencesAllowsSameTLSSettingsOnSameURL(t *testing.T) {

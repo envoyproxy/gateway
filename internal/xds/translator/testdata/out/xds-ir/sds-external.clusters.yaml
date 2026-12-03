@@ -101,14 +101,12 @@
           validationContextSdsSecretConfig:
             name: sds_external-sds.example.com:8234_6f19c09e5906eed60cc434c475897a1f/ca
             sdsConfig:
-              pathConfigSource:
-                path: /sds/sds_external-sds.example.com:8234_6f19c09e5906eed60cc434c475897a1f-ca.json
+              ads: {}
               resourceApiVersion: V3
         tlsCertificateSdsSecretConfigs:
         - name: sds_external-sds.example.com:8234_6f19c09e5906eed60cc434c475897a1f/cert
           sdsConfig:
-            pathConfigSource:
-              path: /sds/sds_external-sds.example.com:8234_6f19c09e5906eed60cc434c475897a1f-cert.json
+            ads: {}
             resourceApiVersion: V3
       sni: external-sds.example.com
   type: STRICT_DNS

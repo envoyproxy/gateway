@@ -404,9 +404,7 @@ An `https` URL without a `tlsSettings` field falls back to a plaintext connectio
 
 These are paths to raw certificate/key files mounted into the Envoy Proxy pod, not the certificate bytes themselves: mount them the same way the socket directory is mounted for a Unix domain socket SDS server (an EnvoyProxy pod patch), or any other certificate file. This material can't be sourced from SDS itself, since that would make establishing the SDS connection depend on the SDS connection.
 
-Envoy requires this material in the shape of a locally mounted SDS resource file (read via `PathConfigSource`), not as raw PEM. Envoy Gateway generates that descriptor file itself from the raw paths above and mounts it alongside the proxy's other SDS resources, under the same `/sds` ConfigMap volume Envoy already has for its own xDS bootstrap certificate — no separate action is needed to provision the descriptor file itself, only the raw `certificatePath`/`privateKeyPath`/`caCertificatePath` files. Envoy picks up rotations of those raw files by watching the descriptor's file path for moves.
-
-This descriptor generation is implemented for the Kubernetes infra provider only. The host and remote infra providers don't generate it in this release.
+Envoy Gateway delivers this material to Envoy as secrets over Envoy's existing xDS connection back to Envoy Gateway, referencing the raw `certificatePath`/`privateKeyPath`/`caCertificatePath` files directly — no separate generated descriptor file or extra volume mount is needed. Envoy reads and watches those raw files itself, so it picks up rotations the same way it does for any other file-sourced certificate.
 
 Envoy also verifies the SDS server's certificate hostname: it sends the address's hostname as the TLS ClientHello SNI and checks it against the certificate's DNS SAN. If `url` uses an IP address instead of a hostname, or the certificate's SAN doesn't match the address, add `sni` to `tlsSettings` to set the hostname explicitly:
 
@@ -421,6 +419,8 @@ Envoy also verifies the SDS server's certificate hostname: it sends the address'
 ```
 
 A CA certificate and a client certificate can share the same external SDS server: create separate Secrets with the same `http(s)://` URL but different `secretName` values, one referenced from `caCertificateRefs` and the other from `clientCertificateRef`. `processSDSClusters` deduplicates by URL, so Envoy Gateway resolves both references against the single cluster.
+
+Secrets sharing a URL like this must agree on `tlsSettings`, since both references secure the same underlying connection. If they don't, Envoy Gateway doesn't fail translation: it keeps the `tlsSettings` of whichever Secret was created first (ties broken by namespace, then name) and ignores the rest, the same oldest-wins precedence Envoy Gateway already applies when other Gateway API resources conflict.
 
 [TCPRoute]: https://gateway-api.sigs.k8s.io/reference/api-spec/main/spec/#tcproute
 [TLSRoute]: https://gateway-api.sigs.k8s.io/reference/api-spec/main/spec/#tlsroute

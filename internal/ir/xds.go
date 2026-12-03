@@ -626,6 +626,14 @@ type SDSConfig struct {
 	// external SDS server reachable over the network. Nil when the SDS server is reached over
 	// a Unix domain socket in the same pod, or does not require TLS.
 	TLS *SDSTLSSettings `json:"tls,omitempty" yaml:"tls,omitempty"`
+
+	// createdAt, refNamespace and refName record the provenance of the Secret this config was
+	// parsed from. They're unexported (and so excluded from JSON/YAML and don't affect equality
+	// in tests built from literals) and exist solely to resolve conflicting tlsSettings when two
+	// SDS references collapse onto the same URL: see CollectSDSReferences.
+	createdAt    metav1.Time
+	refNamespace string
+	refName      string
 }
 
 // SDSTLSSettings holds filesystem paths to the certificate material Envoy uses to connect to
@@ -634,6 +642,9 @@ type SDSConfig struct {
 // directory is mounted for a Unix domain socket SDS server). The material can't be sourced from
 // SDS itself, since that would make establishing the SDS connection depend on the SDS connection.
 // +k8s:deepcopy-gen=true
+// TODO: support the Secret itself carrying the certificate/key material inline (as Secret data
+// bytes) as an alternative to these filesystem paths, delivered to Envoy as inline bytes rather
+// than a mounted file.
 type SDSTLSSettings struct {
 	// CertificatePath is the path to the client certificate Envoy presents to the SDS server.
 	CertificatePath string `json:"certificatePath,omitempty" yaml:"certificatePath,omitempty"`
@@ -662,6 +673,36 @@ func (s *SDSConfig) GetURL() string {
 	return fmt.Sprintf("%s://%s", s.Scheme, s.Address)
 }
 
+// Equal reports whether s and other represent the same SDS configuration. It ignores the
+// unexported provenance fields (createdAt, refNamespace, refName), which exist only to break
+// ties between SDS references that conflict on tlsSettings (see CollectSDSReferences) and aren't
+// part of the configuration's observable shape. go-cmp calls this automatically wherever an
+// *SDSConfig is compared, which also sidesteps its default panic on unexported struct fields.
+func (s *SDSConfig) Equal(other *SDSConfig) bool {
+	if s == nil || other == nil {
+		return s == other
+	}
+	return s.SecretName == other.SecretName &&
+		s.Scheme == other.Scheme &&
+		s.Address == other.Address &&
+		SDSTLSSettingsEqual(s.TLS, other.TLS)
+}
+
+// olderThan reports whether the Secret s was parsed from precedes the one other was parsed from,
+// breaking ties by namespace then name for a deterministic result. This is the same oldest-first
+// precedence Envoy Gateway already applies when multiple Gateway API resources conflict (e.g.
+// BuildBackendTLSPolicyIndex), applied here to resolve two SDS references that collapse onto the
+// same URL/cluster but disagree on tlsSettings.
+func (s *SDSConfig) olderThan(other *SDSConfig) bool {
+	if !s.createdAt.Equal(&other.createdAt) {
+		return s.createdAt.Before(&other.createdAt)
+	}
+	if s.refNamespace != other.refNamespace {
+		return s.refNamespace < other.refNamespace
+	}
+	return s.refName < other.refName
+}
+
 // NewSDSConfig parses an SDS reference Secret into an SDSConfig. downgradedFromHTTPS reports
 // whether an https:// URL was downgraded to http:// because the secret carried no tlsSettings to
 // secure that connection; callers that have access to a logger should log this, since it silently
@@ -681,9 +722,12 @@ func NewSDSConfig(s *corev1.Secret) (cfg *SDSConfig, downgradedFromHTTPS bool, e
 	}
 
 	cfg = &SDSConfig{
-		SecretName: string(sdsSecretName),
-		Scheme:     scheme,
-		Address:    hostAndPort,
+		SecretName:   string(sdsSecretName),
+		Scheme:       scheme,
+		Address:      hostAndPort,
+		createdAt:    s.CreationTimestamp,
+		refNamespace: s.Namespace,
+		refName:      s.Name,
 	}
 
 	tlsSettingsBytes, hasTLSSettings := s.Data["tlsSettings"]

@@ -544,13 +544,6 @@ func (t *Translator) Translate(ctx context.Context, resources *resource.Resource
 	// Update status of Backend TLS Policies after translating all resources
 	t.ProcessBackendTLSPolicyStatus(resources.BackendTLSPolicies)
 
-	// Generate the SDS-wrapper descriptor files Envoy Gateway must mount for any external SDS
-	// server referenced with tlsSettings. Runs after every backend/route/listener/policy pass
-	// above so it sees the complete xdsIR for each Gateway.
-	if err := t.processExternalSDSDescriptors(xdsIR, infraIR); err != nil {
-		errs = errors.Join(errs, err)
-	}
-
 	// Sort xdsIR based on the Gateway API spec
 	sortXdsIRMap(xdsIR)
 

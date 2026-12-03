@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	cluster "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
+	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	endpoint "github.com/envoyproxy/go-control-plane/envoy/config/endpoint/v3"
 	tlsv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
 	matcherv3 "github.com/envoyproxy/go-control-plane/envoy/type/matcher/v3"
@@ -120,19 +121,31 @@ func TestProcessSDSClustersAddsUpstreamTLSSocketForExternalServer(t *testing.T) 
 	tlsCtx := &tlsv3.UpstreamTlsContext{}
 	require.NoError(t, c.GetTransportSocket().GetTypedConfig().UnmarshalTo(tlsCtx))
 
-	// The cert/key and CA bundle are each referenced via a PathConfigSource pointing at a
-	// generated SDS-wrapper descriptor file under /sds, not at tlsSettings.CertificatePath/
-	// CACertificatePath directly: Envoy Gateway generates that descriptor itself (see
-	// internal/gatewayapi's processExternalSDSDescriptors) and mounts it alongside the proxy's
-	// other SDS resources. Envoy loads the file once at config load time, so there's no live
-	// control-plane dependency for this static config.
+	// The cert/key and CA bundle are each referenced by name via an SdsSecretConfig pointing at
+	// Envoy Gateway's own ADS channel, not a PathConfigSource: Envoy fetches the matching
+	// tlsv3.Secret resources (pushed by processSDSClusters below) over that already-established
+	// channel, rather than reading a generated descriptor file from disk.
 	clusterName := sdsClusterNameFromURL("https://external-sds.example.com:8234")
 
 	certSdsConfig := tlsCtx.GetCommonTlsContext().GetTlsCertificateSdsSecretConfigs()[0]
-	require.Equal(t, "/sds/"+clusterName+"-cert.json", certSdsConfig.GetSdsConfig().GetPathConfigSource().GetPath())
+	require.Equal(t, clusterName+"/cert", certSdsConfig.GetName())
+	require.Equal(t, makeConfigSource(), certSdsConfig.GetSdsConfig())
 
 	caSdsConfig := tlsCtx.GetCommonTlsContext().GetCombinedValidationContext().GetValidationContextSdsSecretConfig()
-	require.Equal(t, "/sds/"+clusterName+"-ca.json", caSdsConfig.GetSdsConfig().GetPathConfigSource().GetPath())
+	require.Equal(t, clusterName+"/ca", caSdsConfig.GetName())
+	require.Equal(t, makeConfigSource(), caSdsConfig.GetSdsConfig())
+
+	secrets := tCtx.XdsResources[resourcev3.SecretType]
+	require.Len(t, secrets, 2)
+
+	certSecret := findXdsSecret(tCtx, clusterName+"/cert")
+	require.NotNil(t, certSecret)
+	require.Equal(t, &corev3.DataSource{Specifier: &corev3.DataSource_Filename{Filename: "/certs/sds/tls.crt"}}, certSecret.GetTlsCertificate().GetCertificateChain())
+	require.Equal(t, &corev3.DataSource{Specifier: &corev3.DataSource_Filename{Filename: "/certs/sds/tls.key"}}, certSecret.GetTlsCertificate().GetPrivateKey())
+
+	caSecret := findXdsSecret(tCtx, clusterName+"/ca")
+	require.NotNil(t, caSecret)
+	require.Equal(t, &corev3.DataSource{Specifier: &corev3.DataSource_Filename{Filename: "/certs/sds-ca/ca.crt"}}, caSecret.GetValidationContext().GetTrustedCa())
 }
 
 func TestProcessSDSClustersSetsSNIAndDefaultSANForExternalServer(t *testing.T) {
@@ -364,7 +377,7 @@ func TestProcessSDSClustersOmitsSNIForIPAddressWithoutOverride(t *testing.T) {
 	require.Empty(t, caValidationContext(t, tlsCtx).GetMatchTypedSubjectAltNames())
 }
 
-func TestProcessSDSClustersReturnsErrorForConflictingTLSSettingsOnSameURL(t *testing.T) {
+func TestProcessSDSClustersResolvesConflictingTLSSettingsOnSameURL(t *testing.T) {
 	tCtx := &types.ResourceVersionTable{}
 	xdsIR := &ir.Xds{
 		HTTP: []*ir.HTTPListener{{
@@ -403,8 +416,8 @@ func TestProcessSDSClustersReturnsErrorForConflictingTLSSettingsOnSameURL(t *tes
 
 	err := processSDSClusters(tCtx, xdsIR)
 
-	require.EqualError(t, err, `SDS references for "https://external-sds.example.com:8234" have conflicting tlsSettings`)
-	require.Empty(t, tCtx.XdsResources[resourcev3.ClusterType])
+	require.NoError(t, err)
+	require.Len(t, tCtx.XdsResources[resourcev3.ClusterType], 1, "conflicting tlsSettings collapse onto one cluster via oldest-wins, rather than failing translation")
 }
 
 func TestProcessSDSClustersAllowsSameTLSSettingsOnSameURL(t *testing.T) {
@@ -463,7 +476,7 @@ var (
 	sdsTLSSettingsB = &ir.SDSTLSSettings{CertificatePath: "/other/tls.crt", PrivateKeyPath: "/other/tls.key"}
 )
 
-func TestProcessSDSClustersReturnsErrorForConflictingCACertificateAcrossBackendClusters(t *testing.T) {
+func TestProcessSDSClustersResolvesConflictingCACertificateAcrossBackendClusters(t *testing.T) {
 	tCtx := &types.ResourceVersionTable{}
 	xdsIR := &ir.Xds{
 		BackendClusters: []*ir.BackendCluster{
@@ -484,10 +497,11 @@ func TestProcessSDSClustersReturnsErrorForConflictingCACertificateAcrossBackendC
 
 	err := processSDSClusters(tCtx, xdsIR)
 
-	require.EqualError(t, err, `SDS references for "https://external-sds.example.com:8234" have conflicting tlsSettings`)
+	require.NoError(t, err)
+	require.Len(t, tCtx.XdsResources[resourcev3.ClusterType], 1, "conflicting tlsSettings collapse onto one cluster via oldest-wins, rather than failing translation")
 }
 
-func TestProcessSDSClustersReturnsErrorForConflictingCACertificateAcrossExtensionBackends(t *testing.T) {
+func TestProcessSDSClustersResolvesConflictingCACertificateAcrossExtensionBackends(t *testing.T) {
 	tCtx := &types.ResourceVersionTable{}
 	xdsIR := &ir.Xds{
 		ExtensionBackends: []*ir.ExtensionBackend{
@@ -502,10 +516,11 @@ func TestProcessSDSClustersReturnsErrorForConflictingCACertificateAcrossExtensio
 
 	err := processSDSClusters(tCtx, xdsIR)
 
-	require.EqualError(t, err, `SDS references for "https://external-sds.example.com:8234" have conflicting tlsSettings`)
+	require.NoError(t, err)
+	require.Len(t, tCtx.XdsResources[resourcev3.ClusterType], 1, "conflicting tlsSettings collapse onto one cluster via oldest-wins, rather than failing translation")
 }
 
-func TestProcessSDSClustersReturnsErrorForConflictingClientCertificateAcrossHTTPRouteDestinations(t *testing.T) {
+func TestProcessSDSClustersResolvesConflictingClientCertificateAcrossHTTPRouteDestinations(t *testing.T) {
 	tCtx := &types.ResourceVersionTable{}
 	destinationWithClientCert := func(secretName string, tlsSettings *ir.SDSTLSSettings) *ir.RouteDestination {
 		return &ir.RouteDestination{Settings: []*ir.DestinationSetting{{
@@ -525,10 +540,11 @@ func TestProcessSDSClustersReturnsErrorForConflictingClientCertificateAcrossHTTP
 
 	err := processSDSClusters(tCtx, xdsIR)
 
-	require.EqualError(t, err, `SDS references for "https://external-sds.example.com:8234" have conflicting tlsSettings`)
+	require.NoError(t, err)
+	require.Len(t, tCtx.XdsResources[resourcev3.ClusterType], 1, "conflicting tlsSettings collapse onto one cluster via oldest-wins, rather than failing translation")
 }
 
-func TestProcessSDSClustersReturnsErrorForConflictingTLSSettingsOnTCPRouteTerminate(t *testing.T) {
+func TestProcessSDSClustersResolvesConflictingTLSSettingsOnTCPRouteTerminate(t *testing.T) {
 	tCtx := &types.ResourceVersionTable{}
 	xdsIR := &ir.Xds{
 		TCP: []*ir.TCPListener{{
@@ -541,10 +557,11 @@ func TestProcessSDSClustersReturnsErrorForConflictingTLSSettingsOnTCPRouteTermin
 
 	err := processSDSClusters(tCtx, xdsIR)
 
-	require.EqualError(t, err, `SDS references for "https://external-sds.example.com:8234" have conflicting tlsSettings`)
+	require.NoError(t, err)
+	require.Len(t, tCtx.XdsResources[resourcev3.ClusterType], 1, "conflicting tlsSettings collapse onto one cluster via oldest-wins, rather than failing translation")
 }
 
-func TestProcessSDSClustersReturnsErrorForConflictingClientCertificateAcrossTCPRouteDestinations(t *testing.T) {
+func TestProcessSDSClustersResolvesConflictingClientCertificateAcrossTCPRouteDestinations(t *testing.T) {
 	tCtx := &types.ResourceVersionTable{}
 	destinationWithClientCert := func(secretName string, tlsSettings *ir.SDSTLSSettings) *ir.RouteDestination {
 		return &ir.RouteDestination{Settings: []*ir.DestinationSetting{{
@@ -564,7 +581,8 @@ func TestProcessSDSClustersReturnsErrorForConflictingClientCertificateAcrossTCPR
 
 	err := processSDSClusters(tCtx, xdsIR)
 
-	require.EqualError(t, err, `SDS references for "https://external-sds.example.com:8234" have conflicting tlsSettings`)
+	require.NoError(t, err)
+	require.Len(t, tCtx.XdsResources[resourcev3.ClusterType], 1, "conflicting tlsSettings collapse onto one cluster via oldest-wins, rather than failing translation")
 }
 
 func TestCreateSDSClusterRejectsInvalidExternalServerPort(t *testing.T) {

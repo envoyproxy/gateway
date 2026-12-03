@@ -57,8 +57,10 @@ func sdsSecretConfig(secretName, clusterName string) *tlsv3.SdsSecretConfig {
 
 // buildSDSCluster builds the Envoy cluster Envoy Gateway owns to reach the SDS server
 // described by sds: a Unix domain socket in the same pod, or an external server reachable
-// over the network, optionally secured with an upstream TLS transport socket.
-func buildSDSCluster(sds *ir.SDSConfig) (*cluster.Cluster, error) {
+// over the network, optionally secured with an upstream TLS transport socket. When sds.TLS is
+// set, it also returns the SDS Secret resources that must be pushed over Envoy Gateway's own
+// ADS channel to deliver that transport socket's cert/key/CA material.
+func buildSDSCluster(sds *ir.SDSConfig) (*cluster.Cluster, []*tlsv3.Secret, error) {
 	clusterName := sdsClusterNameFromURL(sds.GetURL())
 
 	discoveryType := cluster.Cluster_STATIC
@@ -76,11 +78,11 @@ func buildSDSCluster(sds *ir.SDSConfig) (*cluster.Cluster, error) {
 	} else {
 		host, portStr, err := net.SplitHostPort(sds.Address)
 		if err != nil {
-			return nil, fmt.Errorf("invalid external SDS server address %q: %w", sds.Address, err)
+			return nil, nil, fmt.Errorf("invalid external SDS server address %q: %w", sds.Address, err)
 		}
 		port, err := strconv.ParseUint(portStr, 10, 32)
 		if err != nil {
-			return nil, fmt.Errorf("invalid external SDS server port %q: %w", portStr, err)
+			return nil, nil, fmt.Errorf("invalid external SDS server port %q: %w", portStr, err)
 		}
 		if net.ParseIP(host) == nil {
 			discoveryType = cluster.Cluster_STRICT_DNS
@@ -123,40 +125,39 @@ func buildSDSCluster(sds *ir.SDSConfig) (*cluster.Cluster, error) {
 		Http2ProtocolOptions: &corev3.Http2ProtocolOptions{},
 	}
 
+	var secrets []*tlsv3.Secret
 	if sds.TLS != nil {
 		sni := addressSNI
 		if sds.TLS.SNI != "" {
 			sni = sds.TLS.SNI
 		}
-		socket, err := buildSDSUpstreamTLSSocket(clusterName, sds.TLS, sni)
+		socket, s, err := buildSDSUpstreamTLSSocket(clusterName, sds.TLS, sni)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		c.TransportSocket = socket
+		secrets = s
 	}
 
-	return c, nil
+	return c, secrets, nil
 }
 
 // buildSDSUpstreamTLSSocket builds the transport socket Envoy uses to secure its own
-// connection to an external SDS server. The certificate material is always referenced by
-// filesystem path, never inlined: Envoy Gateway doesn't read it, and it can't be sourced from
-// SDS itself without making the SDS connection depend on the SDS connection.
+// connection to an external SDS server, referencing the cert/key and CA bundle by filesystem
+// path, never inlined: Envoy Gateway doesn't read that material itself, and it can't be sourced
+// from the SDS server this connection is securing without making the SDS connection depend on
+// the SDS connection.
 //
-// For the same reason, the cert/key and CA bundle can't be delivered as SDS secrets over Envoy
-// Gateway's own ADS channel either: that would make this bootstrapping connection depend on a
-// live subscription to Envoy Gateway's control plane for content that's static once written.
-// Instead, each is referenced via a PathConfigSource pointing at a small SDS-wrapper JSON
-// descriptor file (an envoy.extensions.transport_sockets.tls.v3.Secret, wrapped exactly like an
-// SDS DiscoveryResponse: {"resources":[{"@type":".../Secret","name":"...","tls_certificate":
-// {...}}]}, or "validation_context" for the CA) that Envoy Gateway itself generates and mounts
-// into the proxy's SDS ConfigMap at /sds/<clusterName>-cert.json and /sds/<clusterName>-ca.json
-// (see internal/gatewayapi's processExternalSDSDescriptors and
-// internal/infrastructure/common's GetSdsExternalCertConfigMapData/GetSdsExternalCAConfigMapData).
-// Those descriptors in turn reference tlsSettings.CertificatePath/PrivateKeyPath/
-// CACertificatePath, the raw PEM files the operator mounts into the pod. Envoy requires the
-// descriptor file to exist at config load time, and picks up rotations by watching the path for
-// moves.
+// Those filesystem paths (tlsSettings.CertificatePath/PrivateKeyPath/CACertificatePath, the raw
+// PEM files the operator mounts into the pod) are delivered to Envoy as SDS Secret resources
+// over Envoy Gateway's own ADS channel, the same mechanism used for every other TLS secret this
+// translator builds. This doesn't reintroduce the dependency a bootstrap-level secret would
+// have (e.g. the proxy's xDS bootstrap certificate, which secures the ADS channel itself and so
+// must come from a static file): the SDS cluster being secured here is itself delivered to
+// Envoy over that already-established ADS channel, so by the time Envoy needs this secret, the
+// channel already exists. Envoy watches a file-sourced SDS secret's parent directory for moves
+// to pick up rotations, regardless of whether the secret itself arrived over ADS or a
+// PathConfigSource.
 //
 // sni is used as the TLS ClientHello SNI, and, when tlsSettings.SubjectAltNames is empty, as the
 // sole name verified against the presented certificate's Subject Alternative Names. Without SAN
@@ -164,13 +165,15 @@ func buildSDSCluster(sds *ir.SDSConfig) (*cluster.Cluster, error) {
 // presented it. The caller derives sni from tlsSettings.SNI if set, falling back to the external
 // SDS server's hostname; it's empty for a Unix domain socket SDS server or an IP-addressed one
 // with no SNI override, neither of which has a hostname to verify.
-func buildSDSUpstreamTLSSocket(clusterName string, tlsSettings *ir.SDSTLSSettings, sni string) (*corev3.TransportSocket, error) {
+func buildSDSUpstreamTLSSocket(clusterName string, tlsSettings *ir.SDSTLSSettings, sni string) (*corev3.TransportSocket, []*tlsv3.Secret, error) {
+	var secrets []*tlsv3.Secret
 	tlsCtx := &tlsv3.UpstreamTlsContext{
 		CommonTlsContext: &tlsv3.CommonTlsContext{},
 		Sni:              sni,
 	}
 
 	if tlsSettings.CACertificatePath != "" {
+		caName := clusterName + "/ca"
 		defaultValidationContext := &tlsv3.CertificateValidationContext{}
 
 		subjectAltNames := tlsSettings.SubjectAltNames
@@ -194,23 +197,49 @@ func buildSDSUpstreamTLSSocket(clusterName string, tlsSettings *ir.SDSTLSSetting
 			CombinedValidationContext: &tlsv3.CommonTlsContext_CombinedCertificateValidationContext{
 				DefaultValidationContext: defaultValidationContext,
 				ValidationContextSdsSecretConfig: &tlsv3.SdsSecretConfig{
-					Name:      clusterName + "/ca",
-					SdsConfig: pathConfigSource(fmt.Sprintf("/sds/%s-ca.json", clusterName)),
+					Name:      caName,
+					SdsConfig: makeConfigSource(),
 				},
 			},
 		}
+
+		secrets = append(secrets, &tlsv3.Secret{
+			Name: caName,
+			Type: &tlsv3.Secret_ValidationContext{
+				ValidationContext: &tlsv3.CertificateValidationContext{
+					TrustedCa: &corev3.DataSource{
+						Specifier: &corev3.DataSource_Filename{Filename: tlsSettings.CACertificatePath},
+					},
+				},
+			},
+		})
 	}
 
 	if tlsSettings.CertificatePath != "" {
+		certName := clusterName + "/cert"
 		tlsCtx.CommonTlsContext.TlsCertificateSdsSecretConfigs = append(tlsCtx.CommonTlsContext.TlsCertificateSdsSecretConfigs, &tlsv3.SdsSecretConfig{
-			Name:      clusterName + "/cert",
-			SdsConfig: pathConfigSource(fmt.Sprintf("/sds/%s-cert.json", clusterName)),
+			Name:      certName,
+			SdsConfig: makeConfigSource(),
+		})
+
+		secrets = append(secrets, &tlsv3.Secret{
+			Name: certName,
+			Type: &tlsv3.Secret_TlsCertificate{
+				TlsCertificate: &tlsv3.TlsCertificate{
+					CertificateChain: &corev3.DataSource{
+						Specifier: &corev3.DataSource_Filename{Filename: tlsSettings.CertificatePath},
+					},
+					PrivateKey: &corev3.DataSource{
+						Specifier: &corev3.DataSource_Filename{Filename: tlsSettings.PrivateKeyPath},
+					},
+				},
+			},
 		})
 	}
 
 	tlsCtxAny, err := proto.ToAnyWithValidation(tlsCtx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	return &corev3.TransportSocket{
@@ -218,26 +247,13 @@ func buildSDSUpstreamTLSSocket(clusterName string, tlsSettings *ir.SDSTLSSetting
 		ConfigType: &corev3.TransportSocket_TypedConfig{
 			TypedConfig: tlsCtxAny,
 		},
-	}, nil
+	}, secrets, nil
 }
 
-// pathConfigSource builds a ConfigSource that reads a static SDS resource from a local file,
-// rather than subscribing to it dynamically. Envoy requires the file to exist at config load
-// time; it isn't delivered or written by Envoy Gateway.
-func pathConfigSource(path string) *corev3.ConfigSource {
-	return &corev3.ConfigSource{
-		ResourceApiVersion: resourcev3.DefaultAPIVersion,
-		ConfigSourceSpecifier: &corev3.ConfigSource_PathConfigSource{
-			PathConfigSource: &corev3.PathConfigSource{
-				Path: path,
-			},
-		},
-	}
-}
-
-// createSDSCluster creates an SDS cluster for the given SDS config.
+// createSDSCluster creates an SDS cluster for the given SDS config, along with any SDS Secret
+// resources its upstream TLS transport socket references.
 func createSDSCluster(tCtx *types.ResourceVersionTable, sds *ir.SDSConfig) error {
-	c, err := buildSDSCluster(sds)
+	c, secrets, err := buildSDSCluster(sds)
 	if err != nil {
 		return err
 	}
@@ -246,12 +262,16 @@ func createSDSCluster(tCtx *types.ResourceVersionTable, sds *ir.SDSConfig) error
 		if !protobuf.Equal(existing, c) {
 			return fmt.Errorf("SDS cluster %q conflicts with an existing cluster", c.Name)
 		}
-		return nil
-	}
-
-	if err := tCtx.AddXdsResource(resourcev3.ClusterType, c); err != nil {
+	} else if err := tCtx.AddXdsResource(resourcev3.ClusterType, c); err != nil {
 		return err
 	}
+
+	for _, secret := range secrets {
+		if err := addXdsSecret(tCtx, secret); err != nil {
+			return err
+		}
+	}
+
 	return nil
 }
 

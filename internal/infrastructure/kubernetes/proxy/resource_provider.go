@@ -469,10 +469,6 @@ func (r *ResourceRender) ConfigMap(cert string) (*corev1.ConfigMap, error) {
 		data[XdsTLSCaFileName] = cert
 	}
 
-	for _, d := range r.infra.ExternalSDSDescriptors {
-		data[d.Filename] = d.Content
-	}
-
 	return &corev1.ConfigMap{
 		TypeMeta: metav1.TypeMeta{
 			Kind:       "ConfigMap",

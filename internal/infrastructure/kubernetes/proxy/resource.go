@@ -409,7 +409,7 @@ func (r *ResourceRender) expectedVolumes(pod *egv1a1.KubernetesPodSpec) []corev1
 				LocalObjectReference: corev1.LocalObjectReference{
 					Name: r.Name(),
 				},
-				Items:       sdsConfigMapItems(r.GatewayNamespaceMode, r.infra.ExternalSDSDescriptors),
+				Items:       sdsConfigMapItems(r.GatewayNamespaceMode),
 				DefaultMode: new(int32(420)),
 				Optional:    new(false),
 			},
@@ -429,8 +429,8 @@ func (r *ResourceRender) expectedVolumes(pod *egv1a1.KubernetesPodSpec) []corev1
 	return resource.ExpectedVolumes(pod, volumes)
 }
 
-func sdsConfigMapItems(gatewayNamespaceMode bool, externalDescriptors []ir.SDSDescriptor) []corev1.KeyToPath {
-	items := make([]corev1.KeyToPath, 0, 2+len(externalDescriptors))
+func sdsConfigMapItems(gatewayNamespaceMode bool) []corev1.KeyToPath {
+	items := make([]corev1.KeyToPath, 0, 2)
 	if gatewayNamespaceMode {
 		items = append(items,
 			corev1.KeyToPath{
@@ -453,10 +453,6 @@ func sdsConfigMapItems(gatewayNamespaceMode bool, externalDescriptors []ir.SDSDe
 				Path: common.SdsCertFilename,
 			},
 		)
-	}
-
-	for _, d := range externalDescriptors {
-		items = append(items, corev1.KeyToPath{Key: d.Filename, Path: d.Filename})
 	}
 
 	return items

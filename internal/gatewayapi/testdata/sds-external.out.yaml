@@ -128,11 +128,6 @@ infraIR:
               name: sds-external-cert-default
           logging: {}
         status: {}
-      externalSDSDescriptors:
-      - content: '{"resources":[{"@type":"type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.Secret","name":"sds_external-sds.example.com:8234_6f19c09e5906eed60cc434c475897a1f/ca","validation_context":{"trusted_ca":{"filename":"/certs/sds-ca/ca.crt"}}}]}'
-        filename: sds_external-sds.example.com:8234_6f19c09e5906eed60cc434c475897a1f-ca.json
-      - content: '{"resources":[{"@type":"type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.Secret","name":"sds_external-sds.example.com:8234_6f19c09e5906eed60cc434c475897a1f/cert","tls_certificate":{"certificate_chain":{"filename":"/certs/sds/tls.crt"},"private_key":{"filename":"/certs/sds/tls.key"}}}]}'
-        filename: sds_external-sds.example.com:8234_6f19c09e5906eed60cc434c475897a1f-cert.json
       listeners:
       - name: envoy-gateway/gateway-1/http
         ports:

@@ -14,18 +14,6 @@ import (
 	"unicode/utf8"
 )
 
-// SDSDescriptor is a generated SDS-wrapper JSON file Envoy Gateway mounts into the Envoy Proxy
-// pod so Envoy can locate the cert material used to secure its connection to an external SDS
-// server.
-// +k8s:deepcopy-gen=true
-type SDSDescriptor struct {
-	// Filename is the name this descriptor is stored under in the proxy's SDS ConfigMap, and the
-	// path segment it's mounted at under /sds.
-	Filename string `json:"filename" yaml:"filename"`
-	// Content is the descriptor's JSON content.
-	Content string `json:"content" yaml:"content"`
-}
-
 // SDSClusterNameFromURL derives the Envoy cluster name Envoy Gateway uses for the SDS server at
 // url. The same url always yields the same cluster name, so multiple SDS references sharing a
 // server collapse onto a single cluster.
@@ -73,8 +61,11 @@ func SDSTLSSettingsEqual(a, b *SDSTLSSettings) bool {
 
 // CollectSDSReferences scans xds for every SDS reference used to secure listener or backend
 // TLS, and returns the set of distinct SDS servers referenced, keyed by GetURL(). Two SDS
-// references sharing a URL collapse onto a single Envoy cluster, so it is an error for them to
-// disagree on TLS settings for that connection.
+// references sharing a URL collapse onto a single Envoy cluster, so when they disagree on TLS
+// settings for that connection, the reference backed by the oldest Secret wins (ties broken by
+// namespace then name) rather than failing translation — the same oldest-first precedence Envoy
+// Gateway already applies to other conflicting Gateway API resources (e.g.
+// BuildBackendTLSPolicyIndex).
 func CollectSDSReferences(xds *Xds) (map[string]*SDSConfig, error) {
 	sdsConfigs := make(map[string]*SDSConfig)
 
@@ -83,8 +74,10 @@ func CollectSDSReferences(xds *Xds) (map[string]*SDSConfig, error) {
 			return nil
 		}
 		url := sds.GetURL()
-		if existing, ok := sdsConfigs[url]; ok && !SDSTLSSettingsEqual(existing.TLS, sds.TLS) {
-			return fmt.Errorf("SDS references for %q have conflicting tlsSettings", url)
+		if existing, ok := sdsConfigs[url]; ok {
+			if SDSTLSSettingsEqual(existing.TLS, sds.TLS) || existing.olderThan(sds) {
+				return nil
+			}
 		}
 		sdsConfigs[url] = sds
 		return nil

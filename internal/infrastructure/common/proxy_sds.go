@@ -25,22 +25,3 @@ func GetSdsCertConfigMapData(tlsCert, tlsKey string) string {
 		`"name":"xds_certificate","tls_certificate":{"certificate_chain":{"filename":"%s"},`+
 		`"private_key":{"filename":"%s"}}}]}`, tlsCert, tlsKey)
 }
-
-// GetSdsExternalCAConfigMapData returns the SDS-wrapper JSON descriptor Envoy requires to load
-// a CA bundle used to secure its own connection to an external SDS server. Unlike
-// GetSdsCAConfigMapData, no SAN matcher is embedded here: SAN verification for the external SDS
-// server's certificate is already expressed inline via the UpstreamTlsContext's
-// DefaultValidationContext, which Envoy merges with this SDS-sourced trusted_ca under
-// CombinedCertificateValidationContext.
-func GetSdsExternalCAConfigMapData(name, caCertificatePath string) string {
-	return fmt.Sprintf(`{"resources":[{"@type":"type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.Secret",`+
-		`"name":"%s","validation_context":{"trusted_ca":{"filename":"%s"}}}]}`, name, caCertificatePath)
-}
-
-// GetSdsExternalCertConfigMapData returns the SDS-wrapper JSON descriptor Envoy requires to load
-// the client certificate/key Envoy presents to an external SDS server.
-func GetSdsExternalCertConfigMapData(name, certificatePath, privateKeyPath string) string {
-	return fmt.Sprintf(`{"resources":[{"@type":"type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.Secret",`+
-		`"name":"%s","tls_certificate":{"certificate_chain":{"filename":"%s"},`+
-		`"private_key":{"filename":"%s"}}}]}`, name, certificatePath, privateKeyPath)
-}

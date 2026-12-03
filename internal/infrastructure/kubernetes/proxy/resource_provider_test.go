@@ -109,12 +109,6 @@ func newTestInfra() *ir.Infra {
 	return newTestInfraWithAnnotations(nil)
 }
 
-func newTestInfraWithExternalSDSDescriptors(descriptors []ir.SDSDescriptor) *ir.Infra {
-	i := newTestInfra()
-	i.Proxy.ExternalSDSDescriptors = descriptors
-	return i
-}
-
 func newTestInfraWithNamespacedName(gwNN types.NamespacedName) *ir.Infra {
 	i := newTestInfraWithAnnotations(nil)
 	i.Proxy.Name = gwNN.Name
@@ -1541,19 +1535,6 @@ func TestConfigMap(t *testing.T) {
 			infra: newTestInfraWithAnnotations(map[string]string{
 				"anno1": "value1",
 				"anno2": "value2",
-			}),
-		},
-		{
-			name: "with-external-sds-descriptors",
-			infra: newTestInfraWithExternalSDSDescriptors([]ir.SDSDescriptor{
-				{
-					Filename: "sds_external-cluster-ca.json",
-					Content:  `{"resources":[{"@type":"type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.Secret","name":"sds_external-cluster/ca","validation_context":{"trusted_ca":{"filename":"/certs/sds-ca/ca.crt"}}}]}`,
-				},
-				{
-					Filename: "sds_external-cluster-cert.json",
-					Content:  `{"resources":[{"@type":"type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.Secret","name":"sds_external-cluster/cert","tls_certificate":{"certificate_chain":{"filename":"/certs/sds/tls.crt"},"private_key":{"filename":"/certs/sds/tls.key"}}}]}`,
-				},
 			}),
 		},
 		{
