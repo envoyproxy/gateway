@@ -150,6 +150,10 @@ func (t *Translator) applyBackendTLSSetting(
 		if gtwBackendTLSConfig, owner := gtwCtx.GetBackendTLSConfig(); gtwBackendTLSConfig != nil {
 			if envoyProxyClientTLSConfig, err = t.processClientTLSSettings(
 				gtwBackendTLSConfig, owner); err != nil {
+				if owner.Kind == egv1a1.KindEnvoyProxy {
+					// tagged so telemetry warns the EnvoyProxy that sets backendTLS.
+					err = &fieldError{field: backendTLSClientCertField, err: err}
+				}
 				return nil, err
 			}
 		}

@@ -132,14 +132,11 @@ func TestGetRenderedBootstrapConfig(t *testing.T) {
 					Prometheus: &egv1a1.ProxyPrometheusProvider{
 						Disable: true,
 					},
-					Sinks: []egv1a1.ProxyMetricSink{
-						{
-							Type: egv1a1.MetricSinkTypeOpenTelemetry,
-							OpenTelemetry: &egv1a1.ProxyOpenTelemetrySink{
-								Host: new("otel-collector.monitoring.svc"),
-								Port: 4317,
-							},
-						},
+				},
+				ResolvedMetricSinks: []MetricSink{
+					{
+						Address: "otel-collector.monitoring.svc",
+						Port:    4317,
 					},
 				},
 				SdsConfig: sds,
@@ -152,25 +149,11 @@ func TestGetRenderedBootstrapConfig(t *testing.T) {
 					Prometheus: &egv1a1.ProxyPrometheusProvider{
 						Disable: true,
 					},
-					Sinks: []egv1a1.ProxyMetricSink{
-						{
-							Type: egv1a1.MetricSinkTypeOpenTelemetry,
-							OpenTelemetry: &egv1a1.ProxyOpenTelemetrySink{
-								Host: new("otel-collector.monitoring.svc"),
-								Port: 4317,
-								BackendCluster: egv1a1.BackendCluster{
-									BackendRefs: []egv1a1.BackendRef{
-										{
-											BackendObjectReference: gwapiv1.BackendObjectReference{
-												Name:      "otel-collector",
-												Namespace: new(gwapiv1.Namespace("monitoring")),
-												Port:      new(gwapiv1.PortNumber(4317)),
-											},
-										},
-									},
-								},
-							},
-						},
+				},
+				ResolvedMetricSinks: []MetricSink{
+					{
+						Address: "otel-collector.monitoring.svc",
+						Port:    4317,
 					},
 				},
 				SdsConfig: sds,
@@ -183,16 +166,13 @@ func TestGetRenderedBootstrapConfig(t *testing.T) {
 					Prometheus: &egv1a1.ProxyPrometheusProvider{
 						Disable: true,
 					},
-					Sinks: []egv1a1.ProxyMetricSink{
-						{
-							Type: egv1a1.MetricSinkTypeOpenTelemetry,
-							OpenTelemetry: &egv1a1.ProxyOpenTelemetrySink{
-								Host:                     new("otel-collector.monitoring.svc"),
-								Port:                     4317,
-								ReportCountersAsDeltas:   new(true),
-								ReportHistogramsAsDeltas: new(true),
-							},
-						},
+				},
+				ResolvedMetricSinks: []MetricSink{
+					{
+						Address:                  "otel-collector.monitoring.svc",
+						Port:                     4317,
+						ReportCountersAsDeltas:   true,
+						ReportHistogramsAsDeltas: true,
 					},
 				},
 				SdsConfig: sds,
@@ -205,16 +185,13 @@ func TestGetRenderedBootstrapConfig(t *testing.T) {
 					Prometheus: &egv1a1.ProxyPrometheusProvider{
 						Disable: true,
 					},
-					Sinks: []egv1a1.ProxyMetricSink{
-						{
-							Type: egv1a1.MetricSinkTypeOpenTelemetry,
-							OpenTelemetry: &egv1a1.ProxyOpenTelemetrySink{
-								Host:                     new("otel-collector.monitoring.svc"),
-								Port:                     4317,
-								ReportHistogramsAsDeltas: new(true),
-								Prefix:                   new("envoy"),
-							},
-						},
+				},
+				ResolvedMetricSinks: []MetricSink{
+					{
+						Address:                  "otel-collector.monitoring.svc",
+						Port:                     4317,
+						ReportHistogramsAsDeltas: true,
+						Prefix:                   "envoy",
 					},
 				},
 				SdsConfig: sds,
@@ -227,22 +204,19 @@ func TestGetRenderedBootstrapConfig(t *testing.T) {
 					Prometheus: &egv1a1.ProxyPrometheusProvider{
 						Disable: true,
 					},
-					Sinks: []egv1a1.ProxyMetricSink{
-						{
-							Type: egv1a1.MetricSinkTypeOpenTelemetry,
-							OpenTelemetry: &egv1a1.ProxyOpenTelemetrySink{
-								Host: new("otel-collector.monitoring.svc"),
-								Port: 4317,
-								Headers: []gwapiv1.HTTPHeader{
-									{
-										Name:  "Authorization",
-										Value: "Bearer my-api-key",
-									},
-									{
-										Name:  "X-Tenant-ID",
-										Value: "tenant-123",
-									},
-								},
+				},
+				ResolvedMetricSinks: []MetricSink{
+					{
+						Address: "otel-collector.monitoring.svc",
+						Port:    4317,
+						Headers: []gwapiv1.HTTPHeader{
+							{
+								Name:  "Authorization",
+								Value: "Bearer my-api-key",
+							},
+							{
+								Name:  "X-Tenant-ID",
+								Value: "tenant-123",
 							},
 						},
 					},
@@ -407,32 +381,6 @@ func TestGetRenderedBootstrapConfigErrors(t *testing.T) {
 		expectedError string
 	}{
 		{
-			name: "backendRef without port",
-			opts: &RenderBootstrapConfigOptions{
-				ProxyMetrics: &egv1a1.ProxyMetrics{
-					Sinks: []egv1a1.ProxyMetricSink{
-						{
-							Type: egv1a1.MetricSinkTypeOpenTelemetry,
-							OpenTelemetry: &egv1a1.ProxyOpenTelemetrySink{
-								BackendCluster: egv1a1.BackendCluster{
-									BackendRefs: []egv1a1.BackendRef{
-										{
-											BackendObjectReference: gwapiv1.BackendObjectReference{
-												Name:      "otel-collector",
-												Namespace: new(gwapiv1.Namespace("monitoring")),
-												// Port is nil
-											},
-										},
-									},
-								},
-							},
-						},
-					},
-				},
-			},
-			expectedError: "metrics sink backendRef otel-collector has no port",
-		},
-		{
 			name: "prometheus compression minContentLength overflows uint32",
 			opts: &RenderBootstrapConfigOptions{
 				ProxyMetrics: &egv1a1.ProxyMetrics{
@@ -470,6 +418,39 @@ func TestGetRenderedBootstrapConfigErrors(t *testing.T) {
 			require.EqualError(t, err, tc.expectedError)
 		})
 	}
+}
+
+// TestGetRenderedBootstrapConfigSkipsUnresolvedSinks verifies only resolved sinks are rendered.
+func TestGetRenderedBootstrapConfigSkipsUnresolvedSinks(t *testing.T) {
+	// translation left the sink out of ResolvedMetricSinks, so neither its backendRefs nor its host is rendered.
+	rendered, err := GetRenderedBootstrapConfig(&RenderBootstrapConfigOptions{
+		ProxyMetrics: &egv1a1.ProxyMetrics{
+			Prometheus: &egv1a1.ProxyPrometheusProvider{
+				Disable: true,
+			},
+			Sinks: []egv1a1.ProxyMetricSink{
+				{
+					Type: egv1a1.MetricSinkTypeOpenTelemetry,
+					OpenTelemetry: &egv1a1.ProxyOpenTelemetrySink{
+						Host: new("otel-collector.monitoring.svc"),
+						Port: 4317,
+						BackendCluster: egv1a1.BackendCluster{
+							BackendRefs: []egv1a1.BackendRef{
+								{
+									BackendObjectReference: gwapiv1.BackendObjectReference{
+										Name:      "otel-collector",
+										Namespace: new(gwapiv1.Namespace("monitoring")),
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	})
+	require.NoError(t, err)
+	assert.NotContains(t, rendered, "otel_metric_sink")
 }
 
 func readTestData(caseName string) (string, error) {

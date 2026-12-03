@@ -92,9 +92,11 @@ func InvalidFieldsWarning(invalidFields []validation.InvalidField) *EnvoyProxyWa
 	}
 	return &EnvoyProxyWarning{
 		Reason:  egv1a1.EnvoyProxyReasonInvalidField,
-		Message: fmt.Sprintf("The following invalid fields were ignored: %s", strings.Join(msgs, "; ")),
+		Message: invalidFieldsPrefix + strings.Join(msgs, "; "),
 	}
 }
+
+const invalidFieldsPrefix = "The following invalid fields were ignored: "
 
 // SetEnvoyProxyWarnings sets the Warning condition on the EnvoyProxy ancestor status to the
 // given warnings, ignoring nil ones. A single condition holds them all, since conditions are
@@ -124,11 +126,37 @@ func SetEnvoyProxyWarnings(ep *egv1a1.EnvoyProxy, ancestor *gwapiv1.ParentRefere
 		}
 	}
 
-	for i := range ep.Status.Ancestors {
-		item := &ep.Status.Ancestors[i]
-		if !ancestorRefsEqual(&item.AncestorRef, ancestor) {
-			continue
+	setEnvoyProxyWarningCondition(ep, ancestor, reason, msg)
+}
+
+// AddEnvoyProxyWarning adds w to the Warning condition, keeping what SetEnvoyProxyWarnings set.
+func AddEnvoyProxyWarning(ep *egv1a1.EnvoyProxy, ancestor *gwapiv1.ParentReference, w *EnvoyProxyWarning) {
+	if ep == nil || ancestor == nil || w == nil || w.Message == "" {
+		return
+	}
+
+	reason, msg := w.Reason, w.Message
+	if item := findEnvoyProxyAncestor(ep, ancestor); item != nil {
+		if existing := meta.FindStatusCondition(item.Conditions, string(egv1a1.EnvoyProxyConditionWarning)); existing != nil {
+			// invalid fields come last, so extend that list rather than repeat its heading.
+			if fields, ok := strings.CutPrefix(msg, invalidFieldsPrefix); ok && strings.Contains(existing.Message, invalidFieldsPrefix) {
+				msg = fields
+			}
+			if strings.Contains(existing.Message, msg) {
+				return
+			}
+			reason = mergeWarningReasons(egv1a1.EnvoyProxyConditionReason(existing.Reason), reason)
+			msg = mergeBoundedWarningMessages(existing.Message, msg)
 		}
+	}
+	setEnvoyProxyWarningCondition(ep, ancestor, reason, msg)
+}
+
+// setEnvoyProxyWarningCondition sets the Warning condition of ancestor, or removes it when msg is empty.
+func setEnvoyProxyWarningCondition(ep *egv1a1.EnvoyProxy, ancestor *gwapiv1.ParentReference,
+	reason egv1a1.EnvoyProxyConditionReason, msg string,
+) {
+	if item := findEnvoyProxyAncestor(ep, ancestor); item != nil {
 		if msg == "" {
 			meta.RemoveStatusCondition(&item.Conditions, string(egv1a1.EnvoyProxyConditionWarning))
 			return
@@ -150,11 +178,24 @@ func SetEnvoyProxyWarnings(ep *egv1a1.EnvoyProxy, ancestor *gwapiv1.ParentRefere
 	})
 }
 
-// mergeBoundedWarningMessages merges next into the existing warning message like
-// mergePolicyWarningMessages. If the result would be longer than a condition message can be, the
-// existing message is cut short to make room for next, so the newer warning is not truncated off
-// the end. If next alone is too long, the merged message is returned as is and newCondition
-// truncates it.
+func findEnvoyProxyAncestor(ep *egv1a1.EnvoyProxy, ancestor *gwapiv1.ParentReference) *egv1a1.EnvoyProxyAncestorStatus {
+	for i := range ep.Status.Ancestors {
+		if ancestorRefsEqual(&ep.Status.Ancestors[i].AncestorRef, ancestor) {
+			return &ep.Status.Ancestors[i]
+		}
+	}
+	return nil
+}
+
+// mergeWarningReasons returns the reason for a Warning condition that holds both warnings.
+func mergeWarningReasons(a, b egv1a1.EnvoyProxyConditionReason) egv1a1.EnvoyProxyConditionReason {
+	if a == b {
+		return a
+	}
+	return egv1a1.EnvoyProxyReasonMultipleWarnings
+}
+
+// mergeBoundedWarningMessages joins the messages, truncating existing so next always fits.
 func mergeBoundedWarningMessages(existing, next string) string {
 	const sep = "; "
 	merged := mergePolicyWarningMessages(existing, next)

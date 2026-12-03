@@ -6,6 +6,9 @@
 package gatewayapi
 
 import (
+	"bytes"
+	"io"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -23,6 +27,7 @@ import (
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/status"
 	"github.com/envoyproxy/gateway/internal/ir"
+	"github.com/envoyproxy/gateway/internal/logging"
 )
 
 // expectedListenerStatus defines the expected status for a listener in the test
@@ -1315,6 +1320,648 @@ func TestProcessAccessLog(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tc.expected, actual)
 		})
+	}
+}
+
+// telemetryTestResources returns one collector and one TLS Backend, so any other backendRef is missing.
+func telemetryTestResources() *resource.Resources {
+	return &resource.Resources{
+		Backends: []*egv1a1.Backend{
+			{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: "monitoring",
+					Name:      "otel-tls",
+				},
+				Spec: egv1a1.BackendSpec{
+					Endpoints: []egv1a1.BackendEndpoint{
+						{FQDN: &egv1a1.FQDNEndpoint{Hostname: "otel.example.com", Port: 4317}},
+					},
+					TLS: &egv1a1.BackendTLSSettings{InsecureSkipVerify: new(true)},
+				},
+			},
+		},
+		Services: []*corev1.Service{
+			{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: "monitoring",
+					Name:      "otel-collector",
+				},
+				Spec: corev1.ServiceSpec{
+					ClusterIP: "3.3.3.3",
+					Ports: []corev1.ServicePort{
+						{
+							Name:        "grpc",
+							Port:        4317,
+							TargetPort:  intstr.IntOrString{IntVal: 4317},
+							Protocol:    corev1.ProtocolTCP,
+							AppProtocol: new("grpc"),
+						},
+					},
+				},
+			},
+		},
+		EndpointSlices: []*discoveryv1.EndpointSlice{
+			{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: "monitoring",
+					Name:      "otel-collector",
+					Labels: map[string]string{
+						"kubernetes.io/service-name": "otel-collector",
+					},
+				},
+				Endpoints: []discoveryv1.Endpoint{
+					{
+						Addresses: []string{"10.0.0.1"},
+					},
+				},
+				Ports: []discoveryv1.EndpointPort{
+					{
+						Name:        new("grpc"),
+						Protocol:    new(corev1.ProtocolTCP),
+						Port:        new(int32(4317)),
+						AppProtocol: new("grpc"),
+					},
+				},
+			},
+		},
+	}
+}
+
+func newTelemetryTestTranslator(resources *resource.Resources) *Translator {
+	translator := &Translator{Logger: logging.DefaultLogger(io.Discard, egv1a1.LogLevelError), BackendEnabled: true}
+	translatorContext := &TranslatorContext{}
+	translatorContext.SetBackends(resources.Backends)
+	translatorContext.SetServices(resources.Services)
+	translatorContext.SetEndpointSlicesForBackend(resources.EndpointSlices)
+	translator.TranslatorContext = translatorContext
+	return translator
+}
+
+func otelBackendRef(name string) egv1a1.BackendRef {
+	return egv1a1.BackendRef{
+		BackendObjectReference: gwapiv1.BackendObjectReference{
+			Name:      gwapiv1.ObjectName(name),
+			Port:      new(gwapiv1.PortNumber(4317)),
+			Namespace: new(gwapiv1.Namespace("monitoring")),
+		},
+	}
+}
+
+func TestProcessAccessLogKeepsValidSinks(t *testing.T) {
+	resources := telemetryTestResources()
+	translator := newTelemetryTestTranslator(resources)
+	envoyProxy := &egv1a1.EnvoyProxy{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-proxy", Namespace: "test-namespace"},
+		Spec: egv1a1.EnvoyProxySpec{
+			Telemetry: &egv1a1.ProxyTelemetry{
+				AccessLog: &egv1a1.ProxyAccessLog{
+					Settings: []egv1a1.ProxyAccessLogSetting{
+						{
+							Format: &egv1a1.ProxyAccessLogFormat{
+								Type: new(egv1a1.ProxyAccessLogFormatTypeText),
+								Text: new("[%START_TIME%]"),
+							},
+							Sinks: []egv1a1.ProxyAccessLogSink{
+								{
+									Type: egv1a1.ProxyAccessLogSinkTypeFile,
+									File: &egv1a1.FileEnvoyProxyAccessLog{Path: "/dev/stdout"},
+								},
+								{
+									Type: egv1a1.ProxyAccessLogSinkTypeOpenTelemetry,
+									OpenTelemetry: &egv1a1.OpenTelemetryEnvoyProxyAccessLog{
+										BackendCluster: egv1a1.BackendCluster{
+											BackendRefs: []egv1a1.BackendRef{otelBackendRef("otel-collector")},
+										},
+									},
+								},
+								{
+									Type: egv1a1.ProxyAccessLogSinkTypeOpenTelemetry,
+									OpenTelemetry: &egv1a1.OpenTelemetryEnvoyProxyAccessLog{
+										BackendCluster: egv1a1.BackendCluster{
+											BackendRefs: []egv1a1.BackendRef{otelBackendRef("service-not-found")},
+										},
+									},
+								},
+							},
+						},
+						{
+							// the invalid expression is dropped, the valid one kept.
+							Matches: []string{"response.code >= 400", ")+++"},
+							Format: &egv1a1.ProxyAccessLogFormat{
+								Type: new(egv1a1.ProxyAccessLogFormatTypeText),
+								Text: new("[%START_TIME%]"),
+							},
+							Sinks: []egv1a1.ProxyAccessLogSink{
+								{
+									Type: egv1a1.ProxyAccessLogSinkTypeFile,
+									File: &egv1a1.FileEnvoyProxyAccessLog{Path: "/dev/stderr"},
+								},
+							},
+						},
+						{
+							// without a valid expression the setting would log everything, so it is skipped.
+							Matches: []string{")+++", "((("},
+							Format: &egv1a1.ProxyAccessLogFormat{
+								Type: new(egv1a1.ProxyAccessLogFormatTypeText),
+								Text: new("[%START_TIME%]"),
+							},
+							Sinks: []egv1a1.ProxyAccessLogSink{
+								{
+									Type: egv1a1.ProxyAccessLogSinkTypeFile,
+									File: &egv1a1.FileEnvoyProxyAccessLog{Path: "/dev/all-invalid"},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	accessLog, err := translator.processAccessLog(&GatewayContext{}, envoyProxy, resources)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "telemetry.accessLog.settings[0].sinks[2]")
+	assert.Contains(t, err.Error(), "telemetry.accessLog.settings[1].matches")
+	assert.Contains(t, err.Error(), "telemetry.accessLog.settings[2].matches")
+	require.NotNil(t, accessLog)
+	// only the broken sink is dropped.
+	require.Len(t, accessLog.Text, 2)
+	assert.Equal(t, "/dev/stdout", accessLog.Text[0].Path)
+	assert.Equal(t, "/dev/stderr", accessLog.Text[1].Path)
+	assert.Equal(t, []string{"response.code >= 400"}, accessLog.Text[1].CELMatches)
+	require.Len(t, accessLog.OpenTelemetry, 1)
+	assert.Equal(t, "accesslog_otel_0_1", accessLog.OpenTelemetry[0].Destination.Name)
+}
+
+func TestProcessMetricsKeepsValidSinks(t *testing.T) {
+	resources := telemetryTestResources()
+	translator := newTelemetryTestTranslator(resources)
+	envoyProxy := &egv1a1.EnvoyProxy{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-proxy", Namespace: "test-namespace"},
+		Spec: egv1a1.EnvoyProxySpec{
+			Telemetry: &egv1a1.ProxyTelemetry{
+				Metrics: &egv1a1.ProxyMetrics{
+					Sinks: []egv1a1.ProxyMetricSink{
+						{
+							Type: egv1a1.MetricSinkTypeOpenTelemetry,
+							OpenTelemetry: &egv1a1.ProxyOpenTelemetrySink{
+								BackendCluster: egv1a1.BackendCluster{
+									BackendRefs: []egv1a1.BackendRef{otelBackendRef("otel-collector")},
+								},
+							},
+						},
+						{
+							Type: egv1a1.MetricSinkTypeOpenTelemetry,
+							OpenTelemetry: &egv1a1.ProxyOpenTelemetrySink{
+								BackendCluster: egv1a1.BackendCluster{
+									BackendRefs: []egv1a1.BackendRef{otelBackendRef("service-not-found")},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	metrics, resolvedSinks, err := translator.processMetrics(&GatewayContext{}, envoyProxy, resources)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "telemetry.metrics.sinks[1]")
+	require.NotNil(t, metrics)
+	require.Len(t, resolvedSinks, 1)
+	assert.Equal(t, "metrics_otel_0", resolvedSinks[0].Destination.Name)
+}
+
+func TestProcessProxyObservabilityWarnsTheOwningLayer(t *testing.T) {
+	textFormat := &egv1a1.ProxyAccessLogFormat{
+		Type: new(egv1a1.ProxyAccessLogFormatTypeText),
+		Text: new("[%START_TIME%]"),
+	}
+	missingOtelSink := egv1a1.ProxyAccessLogSink{
+		Type: egv1a1.ProxyAccessLogSinkTypeOpenTelemetry,
+		OpenTelemetry: &egv1a1.OpenTelemetryEnvoyProxyAccessLog{
+			BackendCluster: egv1a1.BackendCluster{
+				BackendRefs: []egv1a1.BackendRef{otelBackendRef("service-not-found")},
+			},
+		},
+	}
+	// a File sink without a file block is dropped before translation.
+	droppedFileSink := egv1a1.ProxyAccessLogSink{Type: egv1a1.ProxyAccessLogSinkTypeFile}
+	missingMetricSink := egv1a1.ProxyMetricSink{
+		Type: egv1a1.MetricSinkTypeOpenTelemetry,
+		OpenTelemetry: &egv1a1.ProxyOpenTelemetrySink{
+			BackendCluster: egv1a1.BackendCluster{
+				BackendRefs: []egv1a1.BackendRef{otelBackendRef("service-not-found")},
+			},
+		},
+	}
+	missingTracing := &egv1a1.ProxyTracing{
+		Provider: egv1a1.TracingProvider{
+			Type: egv1a1.TracingProviderTypeOpenTelemetry,
+			BackendCluster: egv1a1.BackendCluster{
+				BackendRefs: []egv1a1.BackendRef{otelBackendRef("service-not-found")},
+			},
+		},
+	}
+
+	// the TLS Backend picks up the client certificate of backendTLS, which is missing.
+	tlsBackendRefs := egv1a1.BackendCluster{
+		BackendRefs: []egv1a1.BackendRef{{
+			BackendObjectReference: gwapiv1.BackendObjectReference{
+				Group:     new(gwapiv1.Group(egv1a1.GroupName)),
+				Kind:      new(gwapiv1.Kind(egv1a1.KindBackend)),
+				Name:      "otel-tls",
+				Namespace: new(gwapiv1.Namespace("monitoring")),
+			},
+		}},
+	}
+	gatewayBackendTLS := &egv1a1.EnvoyProxySpec{
+		MergeType: new(egv1a1.StrategicMerge),
+		BackendTLS: &egv1a1.BackendTLSConfig{
+			ClientCertificateRef: &gwapiv1.SecretObjectReference{Name: "missing-client-cert"},
+		},
+	}
+	backendTLSWarning := []string{"backendTLS.clientCertificateRef: failed to locate TLS secret for client auth"}
+	tlsTracing := &egv1a1.ProxyTelemetry{
+		Tracing: &egv1a1.ProxyTracing{
+			Provider: egv1a1.TracingProvider{Type: egv1a1.TracingProviderTypeOpenTelemetry, BackendCluster: tlsBackendRefs},
+		},
+	}
+	// the GatewayClass EnvoyProxy is in its own namespace, so its namespace is valid only there.
+	classCertRef := &egv1a1.BackendTLSConfig{
+		ClientCertificateRef: &gwapiv1.SecretObjectReference{Name: "class-cert", Namespace: new(gwapiv1.Namespace("class-namespace"))},
+	}
+	gatewayCertName := func(mergeType egv1a1.MergeType) *egv1a1.EnvoyProxySpec {
+		return &egv1a1.EnvoyProxySpec{
+			MergeType:  new(mergeType),
+			BackendTLS: &egv1a1.BackendTLSConfig{ClientCertificateRef: &gwapiv1.SecretObjectReference{Name: "gateway-cert"}},
+		}
+	}
+	crossNamespaceWarning := []string{"backendTLS.clientCertificateRef: ClientCertificateRef Secret is not located in the same namespace as EnvoyProxy"}
+
+	tests := []struct {
+		name         string
+		defaults     *egv1a1.ProxyTelemetry
+		class        *egv1a1.ProxyTelemetry
+		classTLS     *egv1a1.BackendTLSConfig
+		gateway      *egv1a1.EnvoyProxySpec
+		wantGateway  []string
+		wantClass    []string
+		wantLog      []string
+		notInWarning []string
+	}{
+		{
+			name: "telemetry inherited through a merge type",
+			class: &egv1a1.ProxyTelemetry{
+				AccessLog: &egv1a1.ProxyAccessLog{
+					Settings: []egv1a1.ProxyAccessLogSetting{{Sinks: []egv1a1.ProxyAccessLogSink{missingOtelSink}}},
+				},
+			},
+			gateway:   &egv1a1.EnvoyProxySpec{MergeType: new(egv1a1.StrategicMerge)},
+			wantClass: []string{"telemetry.accessLog.settings[0].sinks[0]"},
+		},
+		{
+			// no layer sets the access log, so the most specific one is warned.
+			name: "telemetry inherited from the EnvoyGateway defaults",
+			defaults: &egv1a1.ProxyTelemetry{
+				AccessLog: &egv1a1.ProxyAccessLog{
+					Settings: []egv1a1.ProxyAccessLogSetting{{Sinks: []egv1a1.ProxyAccessLogSink{missingOtelSink}}},
+				},
+			},
+			class:       &egv1a1.ProxyTelemetry{Metrics: &egv1a1.ProxyMetrics{EnableVirtualHostStats: new(true)}},
+			gateway:     &egv1a1.EnvoyProxySpec{MergeType: new(egv1a1.StrategicMerge)},
+			wantGateway: []string{"telemetry.accessLog.settings[0].sinks[0] (from the EnvoyGateway envoyProxy defaults)"},
+		},
+		{
+			// without an EnvoyProxy there is no object to warn, so the failure is only logged.
+			name: "telemetry from the EnvoyGateway defaults without an EnvoyProxy",
+			defaults: &egv1a1.ProxyTelemetry{
+				AccessLog: &egv1a1.ProxyAccessLog{
+					Settings: []egv1a1.ProxyAccessLogSetting{{Sinks: []egv1a1.ProxyAccessLogSink{missingOtelSink}}},
+				},
+			},
+			wantLog: []string{"telemetry.accessLog.settings[0].sinks[0]"},
+		},
+		{
+			// the Gateway sets tracing, but the failing backendRefs come from the GatewayClass.
+			name:  "tracing backendRefs inherited from the GatewayClass",
+			class: &egv1a1.ProxyTelemetry{Tracing: missingTracing},
+			gateway: &egv1a1.EnvoyProxySpec{
+				MergeType: new(egv1a1.StrategicMerge),
+				Telemetry: &egv1a1.ProxyTelemetry{
+					Tracing: &egv1a1.ProxyTracing{
+						SamplingRate: new(uint32(50)),
+						Provider: egv1a1.TracingProvider{
+							Type: egv1a1.TracingProviderTypeOpenTelemetry,
+							Host: new("otel-collector.monitoring.svc"),
+							Port: 4317,
+						},
+					},
+				},
+			},
+			wantClass: []string{"telemetry.tracing.provider.backendRefs"},
+		},
+		{
+			name:  "tracing backendSettings set on the Gateway",
+			class: &egv1a1.ProxyTelemetry{Tracing: missingTracing},
+			gateway: &egv1a1.EnvoyProxySpec{
+				MergeType: new(egv1a1.StrategicMerge),
+				Telemetry: &egv1a1.ProxyTelemetry{
+					Tracing: &egv1a1.ProxyTracing{
+						Provider: egv1a1.TracingProvider{
+							Type: egv1a1.TracingProviderTypeOpenTelemetry,
+							BackendCluster: egv1a1.BackendCluster{
+								BackendSettings: &egv1a1.BackendSettings{
+									Timeout: &egv1a1.Timeout{
+										TCP: &egv1a1.TCPTimeout{ConnectTimeout: new(gwapiv1.Duration("invalid"))},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			wantGateway: []string{"telemetry.tracing.provider.backendSettings"},
+		},
+		{
+			// backendSettings is merged field by field, and only the GatewayClass field fails.
+			name: "tracing backendSettings field inherited from the GatewayClass",
+			class: &egv1a1.ProxyTelemetry{
+				Tracing: &egv1a1.ProxyTracing{
+					Provider: egv1a1.TracingProvider{
+						Type: egv1a1.TracingProviderTypeOpenTelemetry,
+						BackendCluster: egv1a1.BackendCluster{
+							BackendRefs: []egv1a1.BackendRef{otelBackendRef("otel-collector")},
+							BackendSettings: &egv1a1.BackendSettings{
+								ClusterSettings: egv1a1.ClusterSettings{
+									Timeout: &egv1a1.Timeout{
+										TCP: &egv1a1.TCPTimeout{ConnectTimeout: new(gwapiv1.Duration("invalid"))},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			gateway: &egv1a1.EnvoyProxySpec{
+				MergeType: new(egv1a1.StrategicMerge),
+				Telemetry: &egv1a1.ProxyTelemetry{
+					Tracing: &egv1a1.ProxyTracing{
+						Provider: egv1a1.TracingProvider{
+							Type: egv1a1.TracingProviderTypeOpenTelemetry,
+							BackendCluster: egv1a1.BackendCluster{
+								BackendSettings: &egv1a1.BackendSettings{
+									ClusterSettings: egv1a1.ClusterSettings{
+										Timeout: &egv1a1.Timeout{
+											HTTP: &egv1a1.HTTPTimeout{ConnectionIdleTimeout: new(gwapiv1.Duration("10s"))},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			wantClass: []string{"telemetry.tracing.provider.backendSettings"},
+		},
+		{
+			// the merged backoff fails for a reason neither layer has on its own.
+			name: "tracing backendSettings failing only after the merge",
+			class: &egv1a1.ProxyTelemetry{
+				Tracing: tracingWithBackOff(new(gwapiv1.Duration("0s")), new(gwapiv1.Duration("1s"))),
+			},
+			gateway: &egv1a1.EnvoyProxySpec{
+				MergeType: new(egv1a1.StrategicMerge),
+				Telemetry: &egv1a1.ProxyTelemetry{
+					Tracing: tracingWithBackOff(new(gwapiv1.Duration("2s")), nil),
+				},
+			},
+			wantGateway: []string{"telemetry.tracing.provider.backendSettings: maxInterval cannot be less than baseInterval"},
+			wantClass:   []string{"telemetry.tracing.provider.backendSettings: maxInterval cannot be less than baseInterval"},
+		},
+		{
+			// backendTLS is set on the Gateway, the tracing backendRefs on the GatewayClass.
+			name: "backendTLS of tracing set on the Gateway",
+			class: &egv1a1.ProxyTelemetry{
+				Tracing: &egv1a1.ProxyTracing{
+					Provider: egv1a1.TracingProvider{Type: egv1a1.TracingProviderTypeOpenTelemetry, BackendCluster: tlsBackendRefs},
+				},
+			},
+			gateway:      gatewayBackendTLS,
+			wantGateway:  backendTLSWarning,
+			notInWarning: []string{"telemetry.tracing"},
+		},
+		{
+			name: "backendTLS of an access log sink set on the Gateway",
+			class: &egv1a1.ProxyTelemetry{
+				AccessLog: &egv1a1.ProxyAccessLog{
+					Settings: []egv1a1.ProxyAccessLogSetting{{
+						Sinks: []egv1a1.ProxyAccessLogSink{{
+							Type:          egv1a1.ProxyAccessLogSinkTypeOpenTelemetry,
+							OpenTelemetry: &egv1a1.OpenTelemetryEnvoyProxyAccessLog{BackendCluster: tlsBackendRefs},
+						}},
+					}},
+				},
+			},
+			gateway:      gatewayBackendTLS,
+			wantGateway:  backendTLSWarning,
+			notInWarning: []string{"telemetry.accessLog"},
+		},
+		{
+			name: "backendTLS of a metrics sink set on the Gateway",
+			class: &egv1a1.ProxyTelemetry{
+				Metrics: &egv1a1.ProxyMetrics{
+					Sinks: []egv1a1.ProxyMetricSink{{
+						Type:          egv1a1.MetricSinkTypeOpenTelemetry,
+						OpenTelemetry: &egv1a1.ProxyOpenTelemetrySink{BackendCluster: tlsBackendRefs},
+					}},
+				},
+			},
+			gateway:      gatewayBackendTLS,
+			wantGateway:  backendTLSWarning,
+			notInWarning: []string{"telemetry.metrics"},
+		},
+		{
+			// the merged reference takes the name from the Gateway and the namespace from the GatewayClass.
+			name:        "backendTLS clientCertificateRef merged with StrategicMerge",
+			class:       tlsTracing,
+			classTLS:    classCertRef,
+			gateway:     gatewayCertName(egv1a1.StrategicMerge),
+			wantGateway: crossNamespaceWarning,
+			wantClass:   crossNamespaceWarning,
+		},
+		{
+			name:        "backendTLS clientCertificateRef merged with JSONMerge",
+			class:       tlsTracing,
+			classTLS:    classCertRef,
+			gateway:     gatewayCertName(egv1a1.JSONMerge),
+			wantGateway: crossNamespaceWarning,
+			wantClass:   crossNamespaceWarning,
+		},
+		{
+			// the Gateway sets the whole reference, so the GatewayClass one does not apply.
+			name:     "backendTLS clientCertificateRef overridden by the Gateway",
+			class:    tlsTracing,
+			classTLS: classCertRef,
+			gateway: &egv1a1.EnvoyProxySpec{
+				MergeType: new(egv1a1.StrategicMerge),
+				BackendTLS: &egv1a1.BackendTLSConfig{
+					ClientCertificateRef: &gwapiv1.SecretObjectReference{Name: "gateway-cert", Namespace: new(gwapiv1.Namespace("class-namespace"))},
+				},
+			},
+			wantGateway: crossNamespaceWarning,
+		},
+		{
+			// the Gateway access log settings are all dropped, so the GatewayClass ones apply.
+			name: "access log settings dropped on the Gateway",
+			class: &egv1a1.ProxyTelemetry{
+				AccessLog: &egv1a1.ProxyAccessLog{
+					Settings: []egv1a1.ProxyAccessLogSetting{{Sinks: []egv1a1.ProxyAccessLogSink{missingOtelSink}}},
+				},
+			},
+			gateway: &egv1a1.EnvoyProxySpec{
+				MergeType: new(egv1a1.StrategicMerge),
+				Telemetry: &egv1a1.ProxyTelemetry{
+					AccessLog: &egv1a1.ProxyAccessLog{
+						Settings: []egv1a1.ProxyAccessLogSetting{{Format: textFormat, Sinks: []egv1a1.ProxyAccessLogSink{droppedFileSink}}},
+					},
+				},
+			},
+			wantClass: []string{"telemetry.accessLog.settings[0].sinks[0]"},
+		},
+		{
+			// entries dropped before translation do not shift the reported index.
+			name: "indices of the source EnvoyProxy",
+			gateway: &egv1a1.EnvoyProxySpec{
+				Telemetry: &egv1a1.ProxyTelemetry{
+					AccessLog: &egv1a1.ProxyAccessLog{
+						Settings: []egv1a1.ProxyAccessLogSetting{
+							{
+								Format: &egv1a1.ProxyAccessLogFormat{Type: new(egv1a1.ProxyAccessLogFormatTypeText)},
+								Sinks:  []egv1a1.ProxyAccessLogSink{missingOtelSink},
+							},
+							{Format: textFormat, Sinks: []egv1a1.ProxyAccessLogSink{droppedFileSink, missingOtelSink}},
+						},
+					},
+					Metrics: &egv1a1.ProxyMetrics{
+						Sinks: []egv1a1.ProxyMetricSink{{Type: egv1a1.MetricSinkTypeOpenTelemetry}, missingMetricSink},
+					},
+				},
+			},
+			wantGateway: []string{
+				"telemetry.accessLog.settings[1].sinks[1]",
+				"telemetry.metrics.sinks[1]",
+			},
+			notInWarning: []string{"settings[0]", "sinks[0]"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			resources := telemetryTestResources()
+			resources.GatewayClass = &gwapiv1.GatewayClass{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-class"},
+			}
+			if tc.defaults != nil {
+				resources.EnvoyProxyDefaultSpec = &egv1a1.EnvoyProxySpec{Telemetry: tc.defaults}
+			}
+			var classProxy *egv1a1.EnvoyProxy
+			if tc.class != nil {
+				classProxy = &egv1a1.EnvoyProxy{
+					ObjectMeta: metav1.ObjectMeta{Name: "class-proxy", Namespace: "test-namespace"},
+					Spec:       egv1a1.EnvoyProxySpec{Telemetry: tc.class, BackendTLS: tc.classTLS},
+				}
+				if tc.classTLS != nil {
+					classProxy.Namespace = "class-namespace"
+				}
+				resources.EnvoyProxyForGatewayClass = classProxy
+			}
+			gwCtx := &GatewayContext{
+				Gateway: &gwapiv1.Gateway{
+					ObjectMeta: metav1.ObjectMeta{Name: "test-gateway", Namespace: "test-namespace"},
+				},
+			}
+			var gatewayProxy *egv1a1.EnvoyProxy
+			epMap := map[types.NamespacedName]*egv1a1.EnvoyProxy{}
+			if tc.gateway != nil {
+				gatewayProxy = &egv1a1.EnvoyProxy{
+					ObjectMeta: metav1.ObjectMeta{Name: "gateway-proxy", Namespace: "test-namespace"},
+					Spec:       *tc.gateway,
+				}
+				epMap[types.NamespacedName{Namespace: gatewayProxy.Namespace, Name: gatewayProxy.Name}] = gatewayProxy
+				gwCtx.Spec.Infrastructure = &gwapiv1.GatewayInfrastructure{
+					ParametersRef: &gwapiv1.LocalParametersReference{
+						Group: gwapiv1.Group(egv1a1.GroupVersion.Group),
+						Kind:  egv1a1.KindEnvoyProxy,
+						Name:  gatewayProxy.Name,
+					},
+				}
+			}
+			// build the effective EnvoyProxy the way the translator does.
+			require.NoError(t, gwCtx.attachEnvoyProxy(resources, epMap))
+
+			translator := newTelemetryTestTranslator(resources)
+			var logs bytes.Buffer
+			translator.Logger = logging.DefaultLogger(&logs, egv1a1.LogLevelInfo)
+			translator.processProxyObservability(gwCtx, &ir.Xds{}, &ir.ProxyInfra{Config: gwCtx.envoyProxy}, resources)
+
+			// the log names the same source paths as the warnings.
+			for _, path := range slices.Concat(tc.wantGateway, tc.wantClass, tc.wantLog) {
+				assert.Contains(t, logs.String(), path)
+			}
+			for _, path := range tc.notInWarning {
+				assert.NotContains(t, logs.String(), path)
+			}
+			if gatewayProxy != nil {
+				assertTelemetryWarning(t, gatewayProxy, resource.KindGateway, "test-gateway", tc.wantGateway, tc.notInWarning)
+			}
+			if classProxy != nil {
+				assertTelemetryWarning(t, classProxy, resource.KindGatewayClass, "test-class", tc.wantClass, tc.notInWarning)
+			}
+		})
+	}
+}
+
+// tracingWithBackOff returns an OpenTelemetry tracing config with the given retry backoff.
+func tracingWithBackOff(base, maxInterval *gwapiv1.Duration) *egv1a1.ProxyTracing {
+	return &egv1a1.ProxyTracing{
+		Provider: egv1a1.TracingProvider{
+			Type: egv1a1.TracingProviderTypeOpenTelemetry,
+			BackendCluster: egv1a1.BackendCluster{
+				BackendRefs: []egv1a1.BackendRef{otelBackendRef("otel-collector")},
+				BackendSettings: &egv1a1.BackendSettings{
+					Retry: &egv1a1.Retry{
+						PerRetry: &egv1a1.PerRetryPolicy{
+							BackOff: &egv1a1.BackOffPolicy{BaseInterval: base, MaxInterval: maxInterval},
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
+// assertTelemetryWarning asserts ep warns about want but not notWant, or has no status when want is empty.
+func assertTelemetryWarning(t *testing.T, ep *egv1a1.EnvoyProxy, kind, name string, want, notWant []string) {
+	t.Helper()
+	if len(want) == 0 {
+		assert.Empty(t, ep.Status.Ancestors, "unexpected warning on %s", ep.Name)
+		return
+	}
+	require.Len(t, ep.Status.Ancestors, 1)
+	ancestor := ep.Status.Ancestors[0].AncestorRef
+	require.NotNil(t, ancestor.Kind)
+	assert.Equal(t, kind, string(*ancestor.Kind))
+	assert.Equal(t, gwapiv1.ObjectName(name), ancestor.Name)
+	cond := meta.FindStatusCondition(ep.Status.Ancestors[0].Conditions, string(egv1a1.EnvoyProxyConditionWarning))
+	require.NotNil(t, cond)
+	for _, path := range want {
+		assert.Contains(t, cond.Message, path)
+	}
+	for _, path := range notWant {
+		assert.NotContains(t, cond.Message, path)
 	}
 }
 
