@@ -1802,8 +1802,23 @@ func TestValidateEnvoyGatewayRateLimitURLRef(t *testing.T) {
 }
 
 func TestValidateRedisURL(t *testing.T) {
-	require.NoError(t, ValidateRedisURL("redis.redis.svc:6379"))
-	require.NoError(t, ValidateRedisURL("a.redis.svc:6379,b.redis.svc:6379"))
+	valid := []string{
+		"redis.redis.svc:6379",
+		"a.redis.svc:6379,b.redis.svc:6379",
+		"10.182.0.4:6379",
+		"10.0.0.1:6379,10.0.0.2:6379,10.0.0.3:6379",
+		"[::1]:6379",
+		"[2001:db8::1]:6379,[2001:db8::2]:6379",
+		"redis://10.182.0.4:6379",
+		"mymaster,10.0.0.1:26379,10.0.0.2:26379",
+		"primary_.-,node-0:26379,node-1:26379",
+	}
+	for _, u := range valid {
+		require.NoError(t, ValidateRedisURL(u), u)
+	}
+
 	require.ErrorContains(t, ValidateRedisURL(""), "ratelimit redis url is empty")
-	require.ErrorContains(t, ValidateRedisURL(":foo"), "unknown ratelimit redis url format")
+	for _, u := range []string{":foo", ":6379", "::1:6379", "10.0.0.1:6379,:6379"} {
+		require.ErrorContains(t, ValidateRedisURL(u), "unknown ratelimit redis url format", u)
+	}
 }
