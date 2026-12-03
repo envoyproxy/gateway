@@ -171,6 +171,10 @@ service:
   # loadBalancerIP: 10.236.90.20
   type: "ClusterIP"
 
+serviceAccount:
+  # -- Annotations to add to the envoy-gateway ServiceAccount.
+  annotations: {}
+
 hpa:
   enabled: false
   minReplicas: 1

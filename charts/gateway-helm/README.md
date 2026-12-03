@@ -185,6 +185,7 @@ helm uninstall eg -n envoy-gateway-system
 | service.annotations | object | `{}` |  |
 | service.trafficDistribution | string | `""` |  |
 | service.type | string | `"ClusterIP"` | Service type. Can be set to LoadBalancer with specific IP, e.g.: type: LoadBalancer loadBalancerIP: 10.236.90.20 |
+| serviceAccount.annotations | object | `{}` | Annotations to add to the envoy-gateway ServiceAccount. |
 | topologyInjector.annotations | object | `{}` |  |
 | topologyInjector.enabled | bool | `true` |  |
 
