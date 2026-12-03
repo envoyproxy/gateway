@@ -11,6 +11,16 @@ updates:
       - /site
     schedule:
       interval: weekly
+  # Example images share the same base images, so bump them together in one PR.
+  - package-ecosystem: docker
+    directories:
+      - "examples/*"
+    schedule:
+      interval: weekly
+    groups:
+      examples:
+        patterns:
+          - "*"
   - package-ecosystem: github-actions
     directories:
       - /
