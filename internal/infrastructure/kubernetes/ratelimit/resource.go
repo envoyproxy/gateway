@@ -29,6 +29,8 @@ const (
 	RedisSocketTypeEnvVar = "REDIS_SOCKET_TYPE"
 	// RedisURLEnvVar is the redis url.
 	RedisURLEnvVar = "REDIS_URL"
+	// RedisTypeEnvVar is the redis deployment type: single, cluster or sentinel.
+	RedisTypeEnvVar = "REDIS_TYPE"
 	// RedisTLSEnvVar is the redis tls.
 	RedisTLSEnvVar = "REDIS_TLS"
 	// RedisTLSClientCertEnvVar is the redis tls client cert.
@@ -391,6 +393,13 @@ func expectedRateLimitContainerEnv(rateLimit *egv1a1.RateLimit, rateLimitDeploym
 			},
 			redisURLEnv,
 		}...)
+		// Left unset when no type is configured so ratelimit keeps its single-mode default.
+		if t := rateLimit.Backend.Redis.Type; t != nil {
+			env = append(env, corev1.EnvVar{
+				Name:  RedisTypeEnvVar,
+				Value: strings.ToLower(string(*t)),
+			})
+		}
 	}
 
 	if rateLimit.Backend.Redis != nil && rateLimit.Backend.Redis.TLS != nil {
@@ -499,7 +508,7 @@ func Validate(ctx context.Context, client client.Client, gateway *egv1a1.EnvoyGa
 		default:
 			// Validate the value only when present; a missing key is resolved later by the kubelet.
 			if value, ok := secret.Data[ref.Key]; ok {
-				if verr := validation.ValidateRedisURL(string(value)); verr != nil {
+				if verr := validation.ValidateRedisURLForType(string(value), redis.Type); verr != nil {
 					return fmt.Errorf("invalid Redis URL in Secret %s/%s key %q: %w", namespace, ref.Name, ref.Key, verr)
 				}
 			}
