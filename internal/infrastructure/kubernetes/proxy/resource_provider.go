@@ -973,14 +973,15 @@ func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPa
 				}
 			}
 
-			if existingIdx >= 0 {
+			switch {
+			case existingIdx >= 0:
 				existingEntry := initContainers[existingIdx].(map[string]any)
 				// Explicit initContainers fields take precedence over legacy containers fields.
 				initContainers[existingIdx] = mergeContainerPatchEntry(movedEntry, existingEntry)
-			} else if listReplace {
+			case listReplace:
 				// List-level replace without shutdown-manager removes the native sidecar.
 				return patch, nil
-			} else {
+			default:
 				initContainers = append(initContainers, movedEntry)
 			}
 			podSpec["initContainers"] = initContainers
@@ -1108,8 +1109,10 @@ func decodeJSONValue(v any) (any, error) {
 // jsonMergePatchObject applies an RFC 7386 JSON Merge Patch to target without
 // mutating either input map.
 func jsonMergePatchObject(target, patch map[string]any) map[string]any {
-	merged := make(map[string]any, len(target)+len(patch))
-	maps.Copy(merged, target)
+	merged := maps.Clone(target)
+	if merged == nil {
+		merged = make(map[string]any, len(patch))
+	}
 	for k, patchVal := range patch {
 		if patchVal == nil {
 			delete(merged, k)
