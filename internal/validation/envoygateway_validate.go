@@ -60,7 +60,11 @@ func ValidateEnvoyGateway(eg *egv1a1.EnvoyGateway) error {
 		return err
 	}
 
-	if err := validateEnvoyGatewayRateLimit(eg.RateLimit, EffectiveRedisType(eg)); err != nil {
+	redisType, err := EffectiveRedisType(eg)
+	if err != nil {
+		return err
+	}
+	if err := validateEnvoyGatewayRateLimit(eg.RateLimit, redisType); err != nil {
 		return err
 	}
 
@@ -271,11 +275,11 @@ func validateEnvoyGatewayRateLimit(rateLimit *egv1a1.RateLimit, redisType *egv1a
 // EffectiveRedisType returns the Redis type the rate limit service will run with, which
 // picks how strictly the Redis URL is checked. That's the type field, unless the
 // container env sets REDIS_TYPE, which wins in the deployment. It returns nil (the loose
-// URL check) when no type is set, or when the env value comes from a reference or isn't
-// one ratelimit knows.
-func EffectiveRedisType(eg *egv1a1.EnvoyGateway) *egv1a1.RateLimitRedisType {
+// URL check) when no type is set or the env value comes from a reference. An env value
+// ratelimit doesn't know is an error, since ratelimit would fail to start with it.
+func EffectiveRedisType(eg *egv1a1.EnvoyGateway) (*egv1a1.RateLimitRedisType, error) {
 	if eg == nil || eg.RateLimit == nil || eg.RateLimit.Backend.Redis == nil || eg.RateLimit.Backend.Redis.Type == nil {
-		return nil
+		return nil, nil
 	}
 	var override *corev1.EnvVar
 	env := rateLimitContainerEnv(eg)
@@ -285,19 +289,19 @@ func EffectiveRedisType(eg *egv1a1.EnvoyGateway) *egv1a1.RateLimitRedisType {
 		}
 	}
 	if override == nil {
-		return eg.RateLimit.Backend.Redis.Type
+		return eg.RateLimit.Backend.Redis.Type, nil
 	}
 	if override.ValueFrom != nil {
-		return nil
+		return nil, nil
 	}
 	for _, t := range []egv1a1.RateLimitRedisType{
 		egv1a1.RateLimitRedisTypeSingle, egv1a1.RateLimitRedisTypeCluster, egv1a1.RateLimitRedisTypeSentinel,
 	} {
 		if strings.EqualFold(override.Value, string(t)) {
-			return &t
+			return &t, nil
 		}
 	}
-	return nil
+	return nil, fmt.Errorf("unsupported REDIS_TYPE %q in the rate limit container env, must be single, cluster or sentinel", override.Value)
 }
 
 // rateLimitContainerEnv returns the env set on the rate limit container, without
@@ -336,10 +340,10 @@ func ValidateRedisURLForType(redisURL string, redisType *egv1a1.RateLimitRedisTy
 		if len(entries) != 1 {
 			return fmt.Errorf("ratelimit redis url for type Single must be a single host:port, got %d entries", len(entries))
 		}
-		return validateRedisHostPort(entries[0])
+		return validateRedisEntry(entries, 0)
 	case egv1a1.RateLimitRedisTypeCluster:
-		for _, e := range entries {
-			if err := validateRedisHostPort(e); err != nil {
+		for i := range entries {
+			if err := validateRedisEntry(entries, i); err != nil {
 				return err
 			}
 		}
@@ -348,11 +352,12 @@ func ValidateRedisURLForType(redisURL string, redisType *egv1a1.RateLimitRedisTy
 		if len(entries) < 2 {
 			return fmt.Errorf("ratelimit redis url for type Sentinel must be the master name followed by at least one sentinel host:port")
 		}
+		// The entry isn't quoted: it may be a redis:// URI holding a password.
 		if entries[0] == "" || strings.Contains(entries[0], ":") {
-			return fmt.Errorf("ratelimit redis url for type Sentinel must start with the master name, got %q", entries[0])
+			return fmt.Errorf("ratelimit redis url for type Sentinel must start with the master name, but entry 1 looks like an address or is empty")
 		}
-		for _, e := range entries[1:] {
-			if err := validateRedisHostPort(e); err != nil {
+		for i := 1; i < len(entries); i++ {
+			if err := validateRedisEntry(entries, i); err != nil {
 				return err
 			}
 		}
@@ -371,26 +376,41 @@ func redactURLError(err error) error {
 	return err
 }
 
-// validateRedisHostPort checks one address in a Redis URL list. Like the Redis
-// client ratelimit uses, it also takes a redis://[user:pass@]host:port[/db] URI and
-// checks only its host:port. Errors name only that part so a password isn't echoed.
+// validateRedisEntry checks the address at index i of a Redis URL list. Errors name
+// the entry by position, never by its text, since it may hold a password.
+func validateRedisEntry(entries []string, i int) error {
+	if err := validateRedisHostPort(entries[i]); err != nil {
+		return fmt.Errorf("invalid ratelimit redis url entry %d: %w", i+1, err)
+	}
+	return nil
+}
+
+// validateRedisHostPort checks one address. Like the Redis client ratelimit uses, it
+// also takes a redis://[user:pass@]host:port[/db] URI and checks only its host:port.
+// Its errors never include the address itself.
 func validateRedisHostPort(addr string) error {
 	if strings.HasPrefix(addr, "redis://") {
 		u, err := url.Parse(addr)
 		if err != nil {
-			return fmt.Errorf("invalid ratelimit redis URI: %w", redactURLError(err))
+			return fmt.Errorf("invalid redis:// URI: %w", redactURLError(err))
 		}
 		addr = u.Host
 	}
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
-		return fmt.Errorf("invalid ratelimit redis address %q, expected host:port: %w", addr, err)
+		// net.AddrError's message repeats the address, so keep only the reason.
+		reason := "malformed address"
+		var addrErr *net.AddrError
+		if errors.As(err, &addrErr) {
+			reason = addrErr.Err
+		}
+		return fmt.Errorf("expected host:port: %s", reason)
 	}
 	if host == "" {
-		return fmt.Errorf("invalid ratelimit redis address %q: host is empty", addr)
+		return fmt.Errorf("host is empty")
 	}
 	if p, err := strconv.Atoi(port); err != nil || p < 1 || p > 65535 {
-		return fmt.Errorf("invalid ratelimit redis address %q: port must be between 1 and 65535", addr)
+		return fmt.Errorf("port must be between 1 and 65535")
 	}
 	return nil
 }
