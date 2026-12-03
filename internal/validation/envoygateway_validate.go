@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -264,9 +265,11 @@ func ValidateRedisURL(redisURL string) error {
 	}
 	for _, host := range strings.Split(redisURL, ",") {
 		// url.Parse rejects an IP:port such as 10.0.0.1:6379, since a URL scheme
-		// can't start with a digit, so accept any host:port first.
-		if h, _, err := net.SplitHostPort(host); err == nil && h != "" {
-			continue
+		// can't start with a digit, so accept a host with a valid port first.
+		if h, p, err := net.SplitHostPort(host); err == nil && h != "" {
+			if port, err := strconv.ParseUint(p, 10, 16); err == nil && port > 0 {
+				continue
+			}
 		}
 		if _, err := url.Parse(host); err != nil {
 			return fmt.Errorf("unknown ratelimit redis url format: %w", err)

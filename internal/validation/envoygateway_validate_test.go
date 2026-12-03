@@ -1818,7 +1818,10 @@ func TestValidateRedisURL(t *testing.T) {
 	}
 
 	require.ErrorContains(t, ValidateRedisURL(""), "ratelimit redis url is empty")
-	for _, u := range []string{":foo", ":6379", "::1:6379", "10.0.0.1:6379,:6379"} {
+	for _, u := range []string{
+		":foo", ":6379", "::1:6379", "10.0.0.1:6379,:6379",
+		"10.0.0.1:65536", "10.0.0.1:0", "10.0.0.1:abc", "[::1]:99999",
+	} {
 		require.ErrorContains(t, ValidateRedisURL(u), "unknown ratelimit redis url format", u)
 	}
 }
