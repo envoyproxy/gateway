@@ -875,10 +875,7 @@ type RateLimitRedisSettings struct {
 	// * Sentinel: the master name followed by a comma delimited list of sentinel
 	//   host:port addresses, e.g. "mymaster,sentinel-0.redis.svc:26379,sentinel-1.redis.svc:26379".
 	//
-	// When set, Envoy Gateway sets REDIS_TYPE on the rate limit deployment. When unset,
-	// Envoy Gateway leaves REDIS_TYPE alone, so the rate limit service runs in single mode
-	// unless REDIS_TYPE is set elsewhere. A REDIS_TYPE set in rateLimitDeployment.container.env
-	// takes precedence over this field.
+	// Defaults to Single.
 	//
 	// +optional
 	Type *RateLimitRedisType `json:"type,omitempty"`
