@@ -56,22 +56,6 @@ func (i *Infra) createOrUpdateServiceAccount(ctx context.Context, r ResourceRend
 		} else {
 			resourceApplyTotal.WithFailure(metrics.ReasonError, labels...).Increment()
 		}
-
-		// Prune only after a successful apply, so a failed apply never leaves
-		// the workload without the service account it still references.
-		if err == nil && sa != nil {
-			deleteErr := i.Client.DeleteAllExcept(ctx, &corev1.ServiceAccountList{}, client.ObjectKey{
-				Namespace: sa.Namespace,
-				Name:      sa.Name,
-			}, &client.ListOptions{
-				Namespace:     sa.Namespace,
-				LabelSelector: r.LabelSelector(),
-			})
-
-			if deleteErr != nil {
-				i.logger.Error(deleteErr, "failed to delete all except serviceaccount", "name", sa.Name)
-			}
-		}
 	}()
 
 	if sa, err = r.ServiceAccount(); err != nil {
@@ -80,6 +64,27 @@ func (i *Infra) createOrUpdateServiceAccount(ctx context.Context, r ResourceRend
 	}
 
 	return i.applyIfOwned(ctx, sa)
+}
+
+// pruneServiceAccounts deletes the render's other ServiceAccounts, such as one left
+// behind by a rename. It runs once the workload has been updated, so the workload
+// never points at a ServiceAccount that is already gone.
+func (i *Infra) pruneServiceAccounts(ctx context.Context, r ResourceRender) {
+	sa, err := r.ServiceAccount()
+	if err != nil {
+		i.logger.Error(err, "failed to render serviceaccount for pruning", "name", r.Name())
+		return
+	}
+
+	if err := i.Client.DeleteAllExcept(ctx, &corev1.ServiceAccountList{}, client.ObjectKey{
+		Namespace: sa.Namespace,
+		Name:      sa.Name,
+	}, &client.ListOptions{
+		Namespace:     sa.Namespace,
+		LabelSelector: r.LabelSelector(),
+	}); err != nil {
+		i.logger.Error(err, "failed to delete all except serviceaccount", "name", sa.Name)
+	}
 }
 
 // createOrUpdateConfigMap creates a ConfigMap in the Kube api server based on the provided

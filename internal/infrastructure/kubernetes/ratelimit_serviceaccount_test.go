@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -226,11 +227,15 @@ func TestRateLimitServiceAccountCustomName(t *testing.T) {
 	ctx := context.Background()
 	r := ratelimit.NewResourceRender(ns, kube.EnvoyGateway, nil)
 
-	// Applying under the new name removes the old envoy-ratelimit service account.
+	// Applying under the new name keeps the old envoy-ratelimit service account
+	// until the prune that runs after the workload update.
 	require.NoError(t, kube.createOrUpdateServiceAccount(ctx, r))
 	got := &corev1.ServiceAccount{}
 	require.NoError(t, cli.Get(ctx, types.NamespacedName{Namespace: ns, Name: "custom-ratelimit"}, got))
 	require.Equal(t, "ratelimit@my-project.iam.gserviceaccount.com", got.Annotations["iam.gke.io/gcp-service-account"])
+	require.NoError(t, cli.Get(ctx, types.NamespacedName{Namespace: ns, Name: ratelimit.InfraName}, &corev1.ServiceAccount{}))
+
+	kube.pruneServiceAccounts(ctx, r)
 	err = cli.Get(ctx, types.NamespacedName{Namespace: ns, Name: ratelimit.InfraName}, &corev1.ServiceAccount{})
 	require.True(t, kerrors.IsNotFound(err), "old service account should be deleted, got %v", err)
 
@@ -240,7 +245,7 @@ func TestRateLimitServiceAccountCustomName(t *testing.T) {
 	require.True(t, kerrors.IsNotFound(err), "custom service account should be deleted, got %v", err)
 }
 
-func TestRateLimitServiceAccountKeptWhenApplyFails(t *testing.T) {
+func TestRateLimitServiceAccountKeptWhenDeploymentUpdateFails(t *testing.T) {
 	const ns = "envoy-gateway-system"
 	oldSA := &corev1.ServiceAccount{
 		ObjectMeta: metav1.ObjectMeta{
@@ -253,12 +258,15 @@ func TestRateLimitServiceAccountKeptWhenApplyFails(t *testing.T) {
 			},
 		},
 	}
-	// The API server rejects the new service account, for example on a bad annotation key.
+	// The new service account applies, but the Deployment update that moves to it fails.
 	cli := fakeclient.NewClientBuilder().
 		WithScheme(envoygateway.GetScheme()).
 		WithObjects(oldSA).
-		WithInterceptorFuncs(interceptor.Funcs{Patch: func(context.Context, client.WithWatch, client.Object, client.Patch, ...client.PatchOption) error {
-			return errors.New("invalid annotation key")
+		WithInterceptorFuncs(interceptor.Funcs{Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			if _, ok := obj.(*appsv1.Deployment); ok {
+				return errors.New("admission webhook denied the request")
+			}
+			return interceptorFunc.Patch(ctx, c, obj, patch, opts...)
 		}}).
 		Build()
 
@@ -267,6 +275,12 @@ func TestRateLimitServiceAccountKeptWhenApplyFails(t *testing.T) {
 	cfg.ControllerNamespace = ns
 	errorNotifier := message.RunnerErrorNotifier{RunnerName: t.Name(), RunnerErrors: &message.RunnerErrors{}}
 	kube := NewInfra(cli, cfg, errorNotifier)
+	kube.EnvoyGateway.RateLimit = &egv1a1.RateLimit{
+		Backend: egv1a1.RateLimitDatabaseBackend{
+			Type:  egv1a1.RedisBackendType,
+			Redis: &egv1a1.RateLimitRedisSettings{URL: new("redis.redis.svc:6379")},
+		},
+	}
 	kube.EnvoyGateway.Provider = &egv1a1.EnvoyGatewayProvider{
 		Type: egv1a1.ProviderTypeKubernetes,
 		Kubernetes: &egv1a1.EnvoyGatewayKubernetesProvider{
@@ -278,7 +292,8 @@ func TestRateLimitServiceAccountKeptWhenApplyFails(t *testing.T) {
 	ctx := context.Background()
 	r := ratelimit.NewResourceRender(ns, kube.EnvoyGateway, nil)
 
-	require.Error(t, kube.createOrUpdateServiceAccount(ctx, r))
+	require.ErrorContains(t, kube.createOrUpdate(ctx, r), "failed to create or update deployment")
+	require.NoError(t, cli.Get(ctx, types.NamespacedName{Namespace: ns, Name: "custom-ratelimit"}, &corev1.ServiceAccount{}))
 	require.NoError(t, cli.Get(ctx, types.NamespacedName{Namespace: ns, Name: ratelimit.InfraName}, &corev1.ServiceAccount{}),
-		"the old service account must survive a failed apply")
+		"the old service account must survive until the deployment has moved off it")
 }
