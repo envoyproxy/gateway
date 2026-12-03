@@ -66,73 +66,58 @@ func SDSTLSSettingsEqual(a, b *SDSTLSSettings) bool {
 // namespace then name) rather than failing translation — the same oldest-first precedence Envoy
 // Gateway already applies to other conflicting Gateway API resources (e.g.
 // BuildBackendTLSPolicyIndex).
-func CollectSDSReferences(xds *Xds) (map[string]*SDSConfig, error) {
+func CollectSDSReferences(xds *Xds) map[string]*SDSConfig {
 	sdsConfigs := make(map[string]*SDSConfig)
 
-	collectSDS := func(sds *SDSConfig) error {
+	collectSDS := func(sds *SDSConfig) {
 		if sds == nil || sds.GetURL() == "" {
-			return nil
+			return
 		}
 		url := sds.GetURL()
-		if existing, ok := sdsConfigs[url]; ok {
-			if SDSTLSSettingsEqual(existing.TLS, sds.TLS) || existing.olderThan(sds) {
-				return nil
-			}
+		// Resolve purely by age, even when the settings already agree: provenance must stay
+		// pinned to the true oldest Secret, since a later, genuinely older reference with
+		// different settings is compared against whatever is currently stored here.
+		if existing, ok := sdsConfigs[url]; ok && existing.olderThan(sds) {
+			return
 		}
 		sdsConfigs[url] = sds
-		return nil
 	}
 
-	collectSDSFromDestinations := func(dest []*DestinationSetting) error {
+	collectSDSFromDestinations := func(dest []*DestinationSetting) {
 		for _, d := range dest {
 			if d.TLS == nil {
 				continue
 			}
 			if caCert := d.TLS.CACertificate; caCert != nil {
-				if err := collectSDS(caCert.SDS); err != nil {
-					return err
-				}
+				collectSDS(caCert.SDS)
 			}
 			for _, cert := range d.TLS.ClientCertificates {
-				if err := collectSDS(cert.SDS); err != nil {
-					return err
-				}
+				collectSDS(cert.SDS)
 			}
 		}
-		return nil
 	}
 
 	for _, bc := range xds.BackendClusters {
-		if err := collectSDSFromDestinations([]*DestinationSetting{bc.Setting}); err != nil {
-			return nil, err
-		}
+		collectSDSFromDestinations([]*DestinationSetting{bc.Setting})
 	}
 	for _, backend := range xds.ExtensionBackends {
-		if err := collectSDSFromDestinations(backend.Settings); err != nil {
-			return nil, err
-		}
+		collectSDSFromDestinations(backend.Settings)
 	}
 
 	for _, httpListener := range xds.HTTP {
 		if httpListener.TLS != nil {
 			for _, cert := range httpListener.TLS.Certificates {
-				if err := collectSDS(cert.SDS); err != nil {
-					return nil, err
-				}
+				collectSDS(cert.SDS)
 			}
 		}
 
 		for _, route := range httpListener.Routes {
 			if route.Destination != nil {
-				if err := collectSDSFromDestinations(route.Destination.Settings); err != nil {
-					return nil, err
-				}
+				collectSDSFromDestinations(route.Destination.Settings)
 			}
 			for _, mirror := range route.Mirrors {
 				if mirror.Destination != nil {
-					if err := collectSDSFromDestinations(mirror.Destination.Settings); err != nil {
-						return nil, err
-					}
+					collectSDSFromDestinations(mirror.Destination.Settings)
 				}
 			}
 		}
@@ -142,19 +127,15 @@ func CollectSDSReferences(xds *Xds) (map[string]*SDSConfig, error) {
 		for _, route := range tcpListener.Routes {
 			if route.TLS != nil && route.TLS.Terminate != nil {
 				for _, cert := range route.TLS.Terminate.Certificates {
-					if err := collectSDS(cert.SDS); err != nil {
-						return nil, err
-					}
+					collectSDS(cert.SDS)
 				}
 			}
 
 			if route.Destination != nil {
-				if err := collectSDSFromDestinations(route.Destination.Settings); err != nil {
-					return nil, err
-				}
+				collectSDSFromDestinations(route.Destination.Settings)
 			}
 		}
 	}
 
-	return sdsConfigs, nil
+	return sdsConfigs
 }

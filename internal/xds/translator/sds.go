@@ -277,10 +277,7 @@ func createSDSCluster(tCtx *types.ResourceVersionTable, sds *ir.SDSConfig) error
 
 // processSDSClusters scans the IR for SDS references and creates clusters for them
 func processSDSClusters(tCtx *types.ResourceVersionTable, xdsIR *ir.Xds) error {
-	sdsConfigs, err := ir.CollectSDSReferences(xdsIR)
-	if err != nil {
-		return err
-	}
+	sdsConfigs := ir.CollectSDSReferences(xdsIR)
 
 	urls := make([]string, 0, len(sdsConfigs))
 	for url := range sdsConfigs {
