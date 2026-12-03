@@ -3998,8 +3998,8 @@ func TestSecurityPolicyOIDCCookiePath(t *testing.T) {
 		},
 		{
 			desc:       "path with a percent-encoded character",
-			path:       new("/caf%C3%A9"),
-			logoutPath: new("/caf%C3%A9/logout"),
+			path:       new("/my%20app"),
+			logoutPath: new("/my%20app/logout"),
 		},
 		{
 			desc:       "path with unreserved and sub-delim characters",
