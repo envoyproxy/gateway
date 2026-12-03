@@ -508,11 +508,7 @@ func Validate(ctx context.Context, client client.Client, gateway *egv1a1.EnvoyGa
 		default:
 			// Validate the value only when present; a missing key is resolved later by the kubelet.
 			if value, ok := secret.Data[ref.Key]; ok {
-				redisType, terr := validation.EffectiveRedisType(gateway)
-				if terr != nil {
-					return terr
-				}
-				if verr := validation.ValidateRedisURLForType(string(value), redisType); verr != nil {
+				if verr := validation.ValidateRedisURL(string(value)); verr != nil {
 					return fmt.Errorf("invalid Redis URL in Secret %s/%s key %q: %w", namespace, ref.Name, ref.Key, verr)
 				}
 			}

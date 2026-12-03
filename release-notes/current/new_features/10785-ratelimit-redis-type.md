@@ -1,1 +1,1 @@
-Added a `type` field to the global rate limit Redis backend (`Single`, `Cluster` or `Sentinel`). When set, Envoy Gateway sets `REDIS_TYPE` on the rate limit deployment and checks the Redis URL against the format that type expects.
+Added a `type` field to the global rate limit Redis backend (`Single`, `Cluster` or `Sentinel`). When set, Envoy Gateway sets `REDIS_TYPE` on the rate limit deployment, so Cluster and Sentinel no longer need it added through the container env.
