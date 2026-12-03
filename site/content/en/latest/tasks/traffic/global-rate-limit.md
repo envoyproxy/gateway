@@ -2033,24 +2033,6 @@ data:
 
 {{< boilerplate rollout-envoy-gateway >}}
 
-### (Optional) Annotating the Rate Limit Service Account
-
-Cloud IAM integrations such as GKE Workload Identity or EKS IRSA bind a Kubernetes service account to a cloud
-identity through annotations. Use `rateLimitServiceAccount` in the [EnvoyGateway][] configuration to set them on the
-service account that the rate limit service runs under. When `name` is set, Envoy Gateway creates the service account
-under that name and the rate limit deployment uses it.
-
-```yaml
-provider:
-  type: Kubernetes
-  kubernetes:
-    rateLimitServiceAccount:
-      annotations:
-        iam.gke.io/gcp-service-account: ratelimit@my-project.iam.gserviceaccount.com
-```
-
-Removing an annotation from the configuration also removes it from the service account.
-
 [Global Rate Limiting]: https://www.envoyproxy.io/docs/envoy/latest/intro/arch_overview/other_features/global_rate_limiting
 [Local rate limiting]: https://www.envoyproxy.io/docs/envoy/latest/intro/arch_overview/other_features/local_rate_limiting
 [BackendTrafficPolicy]: ../../../api/extension_types#backendtrafficpolicy
