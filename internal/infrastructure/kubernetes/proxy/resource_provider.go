@@ -605,9 +605,9 @@ func (r *ResourceRender) Deployment() (*appsv1.Deployment, error) {
 		deployment.Name = r.Name()
 	}
 
-	// Redirect legacy StrategicMerge patch entries targeting
-	// containers[name=shutdown-manager] to initContainers before MergeWithPatch
-	// so explicit null/deletion directives apply directly to the native sidecar.
+	// Redirect legacy patch entries targeting containers[name=shutdown-manager]
+	// to initContainers before MergeWithPatch so they apply directly to the
+	// native sidecar instead of creating a duplicate regular container.
 	patch, err := r.redirectShutdownManagerPatch(deploymentConfig.Patch, &deployment.Spec.Template.Spec)
 	if err != nil {
 		return nil, err
@@ -692,9 +692,9 @@ func (r *ResourceRender) DaemonSet() (*appsv1.DaemonSet, error) {
 		daemonSet.Name = r.Name()
 	}
 
-	// Redirect legacy StrategicMerge patch entries targeting
-	// containers[name=shutdown-manager] to initContainers before MergeWithPatch
-	// so explicit null/deletion directives apply directly to the native sidecar.
+	// Redirect legacy patch entries targeting containers[name=shutdown-manager]
+	// to initContainers before MergeWithPatch so they apply directly to the
+	// native sidecar instead of creating a duplicate regular container.
 	patch, err := r.redirectShutdownManagerPatch(daemonSetConfig.Patch, &daemonSet.Spec.Template.Spec)
 	if err != nil {
 		return nil, err
@@ -821,10 +821,10 @@ var containerListMergeKeys = map[string]string{
 	"volumeMounts":  "mountPath",
 }
 
-// redirectShutdownManagerPatch rewrites a raw StrategicMerge patch before
-// MergeWithPatch runs, moving any spec.template.spec.containers entries named
-// shutdown-manager into spec.template.spec.initContainers when Kubernetes 1.33+
-// runs shutdown-manager as a native sidecar init container.
+// redirectShutdownManagerPatch rewrites a raw StrategicMerge or JSONMerge patch
+// before MergeWithPatch runs, moving any spec.template.spec.containers entries
+// named shutdown-manager into spec.template.spec.initContainers when Kubernetes
+// 1.33+ runs shutdown-manager as a native sidecar init container.
 //
 // Patches written for the legacy layout target containers[name=shutdown-manager].
 // On Kubernetes 1.33+ that name only exists as an init container, so applying
@@ -832,18 +832,25 @@ var containerListMergeKeys = map[string]string{
 // server would reject the pod template. Rewriting the raw patch JSON instead of
 // merging after unmarshaling preserves explicit strategic merge deletion
 // directives (such as httpGet: null, $patch: delete, and $retainKeys) that are
-// lost once unmarshaled into a typed corev1.Container. JSONMerge patches are
-// left unchanged because they replace lists wholesale.
+// lost once unmarshaled into a typed corev1.Container. For JSONMerge patches
+// that replace spec.template.spec.containers wholesale, the shutdown-manager
+// entry is removed from the replacement list and merged (RFC 7386) over the
+// rendered native sidecar init container with restartPolicy forced to Always.
 func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPatchSpec, pod *corev1.PodSpec) (*egv1a1.KubernetesPatchSpec, error) {
 	if patch == nil || r.EnvoyProxyPatchDisabled || !supportsNativeSidecar(r.KubernetesVersion) {
 		return patch, nil
 	}
-	if patch.Type != nil && *patch.Type != egv1a1.StrategicMerge {
+	mergeType := egv1a1.StrategicMerge
+	if patch.Type != nil {
+		mergeType = *patch.Type
+	}
+	if mergeType != egv1a1.StrategicMerge && mergeType != egv1a1.JSONMerge {
 		return patch, nil
 	}
-	if !slices.ContainsFunc(pod.InitContainers, func(c corev1.Container) bool {
+	shutdownIdx := slices.IndexFunc(pod.InitContainers, func(c corev1.Container) bool {
 		return c.Name == shutdownManagerContainerName
-	}) {
+	})
+	if shutdownIdx < 0 {
 		return patch, nil
 	}
 	if len(patch.Value.Raw) == 0 {
@@ -893,72 +900,82 @@ func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPa
 		return patch, nil
 	}
 
-	movedEntry := moved[0]
-	for _, extra := range moved[1:] {
-		movedEntry = mergeContainerPatchEntry(movedEntry, extra)
-	}
-
-	initVal, hasInitContainers := podSpec["initContainers"]
-	if !hasInitContainers {
-		podSpec["initContainers"] = []any{movedEntry}
-	} else {
-		initContainers, ok := initVal.([]any)
-		if !ok {
-			// e.g. initContainers: null deletes all init containers (including the
-			// native sidecar), so leave the patch untouched.
+	if mergeType == egv1a1.JSONMerge {
+		modified, err := redirectShutdownManagerJSONMerge(podSpec, pod.InitContainers, shutdownIdx, moved, remaining)
+		if err != nil {
+			return nil, err
+		}
+		if !modified {
 			return patch, nil
 		}
+	} else {
+		movedEntry := moved[0]
+		for _, extra := range moved[1:] {
+			movedEntry = mergeContainerPatchEntry(movedEntry, extra)
+		}
 
-		existingIdx := -1
-		listReplace := false
-		for i, item := range initContainers {
-			entry, ok := item.(map[string]any)
+		initVal, hasInitContainers := podSpec["initContainers"]
+		if !hasInitContainers {
+			podSpec["initContainers"] = []any{movedEntry}
+		} else {
+			initContainers, ok := initVal.([]any)
 			if !ok {
-				continue
+				// e.g. initContainers: null deletes all init containers (including the
+				// native sidecar), so leave the patch untouched.
+				return patch, nil
 			}
-			name, hasName := entry["name"].(string)
-			if hasName && name == shutdownManagerContainerName {
-				if entry["$patch"] == "delete" {
-					// The patch explicitly removes the native sidecar init container;
-					// leave the containers entry untouched.
-					return patch, nil
+
+			existingIdx := -1
+			listReplace := false
+			for i, item := range initContainers {
+				entry, ok := item.(map[string]any)
+				if !ok {
+					continue
 				}
-				if existingIdx < 0 {
-					existingIdx = i
-				}
-				continue
-			}
-			if !hasName {
-				if directive, ok := entry["$patch"].(string); ok {
-					switch directive {
-					case "delete":
-						// List-level delete removes all init containers, including
-						// the native sidecar.
+				name, hasName := entry["name"].(string)
+				if hasName && name == shutdownManagerContainerName {
+					if entry["$patch"] == "delete" {
+						// The patch explicitly removes the native sidecar init container;
+						// leave the containers entry untouched.
 						return patch, nil
-					case "replace":
-						listReplace = true
+					}
+					if existingIdx < 0 {
+						existingIdx = i
+					}
+					continue
+				}
+				if !hasName {
+					if directive, ok := entry["$patch"].(string); ok {
+						switch directive {
+						case "delete":
+							// List-level delete removes all init containers, including
+							// the native sidecar.
+							return patch, nil
+						case "replace":
+							listReplace = true
+						}
 					}
 				}
 			}
+
+			if existingIdx >= 0 {
+				existingEntry := initContainers[existingIdx].(map[string]any)
+				// Explicit initContainers fields take precedence over legacy containers fields.
+				initContainers[existingIdx] = mergeContainerPatchEntry(movedEntry, existingEntry)
+			} else if listReplace {
+				// List-level replace without shutdown-manager removes the native sidecar.
+				return patch, nil
+			} else {
+				initContainers = append(initContainers, movedEntry)
+			}
+			podSpec["initContainers"] = initContainers
 		}
 
-		if existingIdx >= 0 {
-			existingEntry := initContainers[existingIdx].(map[string]any)
-			// Explicit initContainers fields take precedence over legacy containers fields.
-			initContainers[existingIdx] = mergeContainerPatchEntry(movedEntry, existingEntry)
-		} else if listReplace {
-			// List-level replace without shutdown-manager removes the native sidecar.
-			return patch, nil
+		if len(remaining) == 0 {
+			delete(podSpec, "containers")
 		} else {
-			initContainers = append(initContainers, movedEntry)
+			podSpec["containers"] = remaining
 		}
-		podSpec["initContainers"] = initContainers
-	}
-
-	if len(remaining) == 0 {
-		delete(podSpec, "containers")
-	} else {
-		podSpec["containers"] = remaining
 	}
 
 	rewritten, err := json.Marshal(doc)
@@ -970,6 +987,125 @@ func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPa
 		Type:  patch.Type,
 		Value: apiextensionsv1.JSON{Raw: rewritten},
 	}, nil
+}
+
+// redirectShutdownManagerJSONMerge rewrites a JSONMerge podSpec patch in place,
+// removing shutdown-manager entries from the replacement containers list and
+// carrying them into initContainers as a native sidecar. It returns false when
+// the patch should be left unchanged.
+func redirectShutdownManagerJSONMerge(
+	podSpec map[string]any,
+	renderedInitContainers []corev1.Container,
+	shutdownIdx int,
+	moved []map[string]any,
+	remaining []any,
+) (bool, error) {
+	initVal, hasInitContainers := podSpec["initContainers"]
+	if !hasInitContainers {
+		renderedListVal, err := decodeJSONValue(renderedInitContainers)
+		if err != nil {
+			return false, fmt.Errorf("error encoding rendered initContainers: %w", err)
+		}
+		renderedList, ok := renderedListVal.([]any)
+		if !ok || shutdownIdx >= len(renderedList) {
+			return false, fmt.Errorf("unexpected rendered initContainers JSON representation")
+		}
+		renderedShutdown, ok := renderedList[shutdownIdx].(map[string]any)
+		if !ok {
+			return false, fmt.Errorf("unexpected rendered shutdown-manager init container JSON representation")
+		}
+
+		mergedShutdown := renderedShutdown
+		for _, entry := range moved {
+			mergedShutdown = jsonMergePatchObject(mergedShutdown, entry)
+		}
+		mergedShutdown["restartPolicy"] = string(corev1.ContainerRestartPolicyAlways)
+		renderedList[shutdownIdx] = mergedShutdown
+
+		podSpec["initContainers"] = renderedList
+		podSpec["containers"] = remaining
+		return true, nil
+	}
+
+	initContainers, ok := initVal.([]any)
+	if !ok {
+		// e.g. initContainers: null or non-list: leave the patch unchanged.
+		return false, nil
+	}
+
+	hasShutdownInit := slices.ContainsFunc(initContainers, func(item any) bool {
+		entry, ok := item.(map[string]any)
+		if !ok {
+			return false
+		}
+		name, ok := entry["name"].(string)
+		return ok && name == shutdownManagerContainerName
+	})
+
+	if hasShutdownInit {
+		// Keep the user's initContainers entry and drop the containers one.
+		podSpec["containers"] = remaining
+		return true, nil
+	}
+
+	renderedShutdownVal, err := decodeJSONValue(renderedInitContainers[shutdownIdx])
+	if err != nil {
+		return false, fmt.Errorf("error encoding rendered shutdown-manager init container: %w", err)
+	}
+	renderedShutdown, ok := renderedShutdownVal.(map[string]any)
+	if !ok {
+		return false, fmt.Errorf("unexpected rendered shutdown-manager init container JSON representation")
+	}
+
+	mergedShutdown := renderedShutdown
+	for _, entry := range moved {
+		mergedShutdown = jsonMergePatchObject(mergedShutdown, entry)
+	}
+	mergedShutdown["restartPolicy"] = string(corev1.ContainerRestartPolicyAlways)
+
+	podSpec["initContainers"] = append(initContainers, mergedShutdown)
+	podSpec["containers"] = remaining
+	return true, nil
+}
+
+// decodeJSONValue marshals v to JSON and decodes it into generic Go values
+// using json.Number so integer fields preserve exact formatting.
+func decodeJSONValue(v any) (any, error) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	var out any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// jsonMergePatchObject applies an RFC 7386 JSON Merge Patch to target without
+// mutating either input map.
+func jsonMergePatchObject(target, patch map[string]any) map[string]any {
+	merged := make(map[string]any, len(target)+len(patch))
+	maps.Copy(merged, target)
+	for k, patchVal := range patch {
+		if patchVal == nil {
+			delete(merged, k)
+			continue
+		}
+		merged[k] = jsonMergePatchValue(merged[k], patchVal)
+	}
+	return merged
+}
+
+func jsonMergePatchValue(target, patch any) any {
+	patchMap, ok := patch.(map[string]any)
+	if !ok {
+		return patch
+	}
+	targetMap, _ := target.(map[string]any)
+	return jsonMergePatchObject(targetMap, patchMap)
 }
 
 // mergeContainerPatchEntry merges two raw JSON container patch maps while
