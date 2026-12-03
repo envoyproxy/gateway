@@ -3112,3 +3112,130 @@ func assertShutdownManagerLayout(t *testing.T, pod *corev1.PodSpec, native bool,
 	}
 	require.True(t, tmpVolume)
 }
+
+func TestShutdownManagerNativeSidecarPatch(t *testing.T) {
+	cfg, err := config.New(os.Stdout, os.Stderr)
+	require.NoError(t, err)
+	cfg.EnvoyGateway.RuntimeFlags = &egv1a1.RuntimeFlags{Enabled: []egv1a1.RuntimeFlag{egv1a1.EnvoyProxyPatch}}
+
+	// The documented StrategicMerge customization patches the shutdown-manager
+	// through containers[name=shutdown-manager].
+	patch := &egv1a1.KubernetesPatchSpec{
+		Type: new(egv1a1.StrategicMerge),
+		Value: apiextensionsv1.JSON{
+			Raw: []byte(`{
+				"spec":{
+					"template":{
+						"spec":{
+							"containers":[{
+								"name":"shutdown-manager",
+								"resources":{
+									"requests":{"cpu":"100m","memory":"64Mi"},
+									"limits":{"cpu":"200m","memory":"96Mi"}
+								}
+							}]
+						}
+					}
+				}
+			}`),
+		},
+	}
+
+	wantResources := corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("100m"),
+			corev1.ResourceMemory: resource.MustParse("64Mi"),
+		},
+		Limits: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("200m"),
+			corev1.ResourceMemory: resource.MustParse("96Mi"),
+		},
+	}
+
+	cases := []struct {
+		name    string
+		version string
+		native  bool
+	}{
+		{name: "v1.33.0", version: "v1.33.0", native: true},
+		{name: "v1.32.8", version: "v1.32.8", native: false},
+		{name: "unavailable", version: "", native: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, kind := range []string{"Deployment", "DaemonSet"} {
+				t.Run(kind, func(t *testing.T) {
+					infra := newTestInfra()
+					kubeProvider := apihelpers.GetEnvoyProxyKubeProvider(apihelpers.GetEnvoyProxyProvider(infra.GetProxyInfra().GetProxyConfig()))
+					if kind == "DaemonSet" {
+						kubeProvider.EnvoyDeployment = nil
+						kubeProvider.EnvoyDaemonSet = apihelpers.DefaultKubernetesDaemonSet(egv1a1.DefaultEnvoyProxyImage)
+						kubeProvider.EnvoyDaemonSet.Patch = patch
+					} else {
+						kubeProvider.EnvoyDeployment.Patch = patch
+					}
+
+					fake := newFakeKubernetesInfraProvider(cfg)
+					fake.KubernetesVersion = tc.version
+					r, err := NewResourceRender(context.Background(), fake, infra)
+					require.NoError(t, err)
+
+					var pod corev1.PodSpec
+					if kind == "Deployment" {
+						dp, err := r.Deployment()
+						require.NoError(t, err)
+						require.NotNil(t, dp)
+						pod = dp.Spec.Template.Spec
+					} else {
+						ds, err := r.DaemonSet()
+						require.NoError(t, err)
+						require.NotNil(t, ds)
+						pod = ds.Spec.Template.Spec
+					}
+
+					// Exactly one shutdown-manager container may exist; the API
+					// server rejects duplicate names across containers and
+					// initContainers.
+					shutdownCount := 0
+					for _, containers := range [][]corev1.Container{pod.Containers, pod.InitContainers} {
+						for _, c := range containers {
+							if c.Name == shutdownManagerContainerName {
+								shutdownCount++
+							}
+						}
+					}
+					require.Equal(t, 1, shutdownCount)
+
+					var shutdown *corev1.Container
+					if tc.native {
+						// The patched entry lands on the native sidecar init
+						// container and keeps its native sidecar settings.
+						require.Len(t, pod.Containers, 1)
+						require.Equal(t, envoyContainerName, pod.Containers[0].Name)
+						require.Len(t, pod.InitContainers, 1)
+						shutdown = &pod.InitContainers[0]
+						require.Equal(t, shutdownManagerContainerName, shutdown.Name)
+						require.NotNil(t, shutdown.RestartPolicy)
+						require.Equal(t, corev1.ContainerRestartPolicyAlways, *shutdown.RestartPolicy)
+						require.Equal(t, int32(1), shutdown.StartupProbe.PeriodSeconds)
+						require.Equal(t, int32(300), shutdown.StartupProbe.FailureThreshold)
+					} else {
+						// The legacy layout is unchanged: the patched entry stays
+						// a regular container.
+						require.Len(t, pod.Containers, 2)
+						require.Empty(t, pod.InitContainers)
+						shutdown = &pod.Containers[1]
+						require.Equal(t, shutdownManagerContainerName, shutdown.Name)
+						require.Nil(t, shutdown.RestartPolicy)
+					}
+
+					require.Equal(t, wantResources, shutdown.Resources)
+					// Base fields of the shutdown-manager survive the patch merge.
+					require.Equal(t, egv1a1.DefaultShutdownManagerImage, shutdown.Image)
+					require.Equal(t, []string{"envoy-gateway"}, shutdown.Command)
+				})
+			}
+		})
+	}
+}

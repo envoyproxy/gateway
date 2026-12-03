@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"strconv"
 	"time"
 
@@ -605,6 +606,12 @@ func (r *ResourceRender) Deployment() (*appsv1.Deployment, error) {
 		return nil, err
 	}
 
+	// A patch entry targeting containers[name=shutdown-manager] must land on the
+	// native sidecar init container instead of adding a duplicate regular container.
+	if err := r.redirectShutdownManagerPatch(&deployment.Spec.Template.Spec); err != nil {
+		return nil, err
+	}
+
 	if err := r.validateName(deployment.Name); err != nil {
 		return nil, err
 	}
@@ -681,6 +688,12 @@ func (r *ResourceRender) DaemonSet() (*appsv1.DaemonSet, error) {
 
 	// apply merge patch to DaemonSet
 	if daemonSet, err = utils.MergeWithPatch(daemonSet, daemonSetConfig.Patch, r.EnvoyProxyPatchDisabled); err != nil {
+		return nil, err
+	}
+
+	// A patch entry targeting containers[name=shutdown-manager] must land on the
+	// native sidecar init container instead of adding a duplicate regular container.
+	if err := r.redirectShutdownManagerPatch(&daemonSet.Spec.Template.Spec); err != nil {
 		return nil, err
 	}
 
@@ -788,6 +801,47 @@ func mergeInitContainers(user, extra []corev1.Container) []corev1.Container {
 	merged = append(merged, user...)
 	merged = append(merged, extra...)
 	return merged
+}
+
+// redirectShutdownManagerPatch moves a shutdown-manager entry that a user patch
+// added to the regular container list onto the native sidecar init container.
+//
+// Patches written for the legacy layout target containers[name=shutdown-manager].
+// On Kubernetes 1.33+ that name only exists as an init container, so applying
+// such a patch would add a duplicate regular container and the API server would
+// reject the pod template, because container names must be unique across
+// containers and initContainers. Strategic-merging the patched entry onto the
+// init container keeps the native sidecar settings, restartPolicy: Always and
+// the native startup probe, unless the patch explicitly overrides them.
+func (r *ResourceRender) redirectShutdownManagerPatch(pod *corev1.PodSpec) error {
+	if !supportsNativeSidecar(r.KubernetesVersion) {
+		return nil
+	}
+
+	patchIdx := slices.IndexFunc(pod.Containers, func(c corev1.Container) bool {
+		return c.Name == shutdownManagerContainerName
+	})
+	if patchIdx < 0 {
+		return nil
+	}
+
+	initIdx := slices.IndexFunc(pod.InitContainers, func(c corev1.Container) bool {
+		return c.Name == shutdownManagerContainerName
+	})
+	if initIdx < 0 {
+		// The patch already removed the native sidecar, so no duplicate name
+		// conflict is possible; keep the patched regular container as-is.
+		return nil
+	}
+
+	merged, err := utils.Merge(pod.InitContainers[initIdx], pod.Containers[patchIdx], egv1a1.StrategicMerge)
+	if err != nil {
+		return fmt.Errorf("error merging shutdown-manager patch onto the native sidecar: %w", err)
+	}
+	pod.InitContainers[initIdx] = merged
+	pod.Containers = slices.Delete(pod.Containers, patchIdx, patchIdx+1)
+
+	return nil
 }
 
 func expectedTerminationGracePeriodSeconds(cfg *egv1a1.ShutdownConfig) *int64 {
