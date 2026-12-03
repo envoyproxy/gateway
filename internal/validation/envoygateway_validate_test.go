@@ -1865,7 +1865,7 @@ func TestValidateRedisURLForType(t *testing.T) {
 		{name: "cluster redis URIs", url: "redis://:secret@10.0.0.1:6379,redis://:secret@10.0.0.2:6379", redisType: &cluster},
 		{name: "sentinel redis URI", url: "mymaster,redis://:secret@10.0.0.1:26379", redisType: &sentinel},
 		{name: "redis URI missing port", url: "redis://:secret@redis.redis.svc", redisType: &single, errMsg: "expected host:port"},
-		{name: "redis URI parse error", url: "redis://:secret@redis.redis.svc:6379/%zz", redisType: &single, errMsg: "invalid ratelimit redis URI"},
+		{name: "redis URI parse error", url: "redis://:secret@redis.redis.svc:6379/%zz", redisType: &single, errMsg: "invalid redis:// URI"},
 		{name: "unknown type", url: "10.0.0.1:6379", redisType: &unknown, errMsg: "unsupported ratelimit redis type"},
 	}
 	for _, tc := range cases {
@@ -1917,8 +1917,23 @@ func TestValidateRedisURLForTypeHidesPassword(t *testing.T) {
 		"redis://:secret@redis.redis.svc",
 		"redis://:secret@redis.redis.svc:6379/%zz",
 		"redis://:secret@redis.redis.svc:99999",
+		"REDIS://:secret@redis.redis.svc:6379",
+		"user:secret@redis.redis.svc:6379",
+		"redis://user:secret@redis.redis.svc:6379,redis://user:secret@redis.redis.svc",
 	} {
 		err := ValidateRedisURLForType(u, &single)
+		require.Error(t, err)
+		require.NotContains(t, err.Error(), "secret")
+	}
+	cluster := egv1a1.RateLimitRedisTypeCluster
+	sentinel := egv1a1.RateLimitRedisTypeSentinel
+	for u, rt := range map[string]*egv1a1.RateLimitRedisType{
+		"10.0.0.1:6379,user:secret@10.0.0.2:6379":       &cluster,
+		"10.0.0.1:6379,REDIS://:secret@10.0.0.2:6379":   &cluster,
+		"redis://:secret@10.0.0.1:26379,10.0.0.2:26379": &sentinel,
+		"mymaster,redis://:secret@10.0.0.1":             &sentinel,
+	} {
+		err := ValidateRedisURLForType(u, rt)
 		require.Error(t, err)
 		require.NotContains(t, err.Error(), "secret")
 	}
@@ -1928,7 +1943,11 @@ func TestValidateRedisURLForTypeHidesPassword(t *testing.T) {
 // does for a config with no rate limit container env.
 func validateRateLimitWithoutEnv(rl *egv1a1.RateLimit) error {
 	eg := &egv1a1.EnvoyGateway{EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{RateLimit: rl}}
-	return validateEnvoyGatewayRateLimit(rl, EffectiveRedisType(eg))
+	redisType, err := EffectiveRedisType(eg)
+	if err != nil {
+		return err
+	}
+	return validateEnvoyGatewayRateLimit(rl, redisType)
 }
 
 func TestValidateEnvoyGatewayRateLimitRedisTypeEnvOverride(t *testing.T) {
@@ -1966,9 +1985,10 @@ func TestValidateEnvoyGatewayRateLimitRedisTypeEnvOverride(t *testing.T) {
 			errMsg:    "expected host:port",
 		},
 		{
-			name:      "unknown env value falls back to the loose check",
+			name:      "unknown env value is rejected",
 			rateLimit: rateLimit(sentinelURL, new(egv1a1.RateLimitRedisTypeCluster)),
-			env:       envValue("replicated"),
+			env:       envValue("clustered"),
+			errMsg:    "unsupported REDIS_TYPE \"clustered\"",
 		},
 		{
 			name:      "env value from a reference falls back to the loose check",
@@ -2002,7 +2022,10 @@ func TestValidateEnvoyGatewayRateLimitRedisTypeEnvOverride(t *testing.T) {
 					},
 				},
 			}}
-			err := validateEnvoyGatewayRateLimit(eg.RateLimit, EffectiveRedisType(eg))
+			redisType, err := EffectiveRedisType(eg)
+			if err == nil {
+				err = validateEnvoyGatewayRateLimit(eg.RateLimit, redisType)
+			}
 			if tc.errMsg == "" {
 				require.NoError(t, err)
 			} else {
