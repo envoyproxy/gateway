@@ -500,9 +500,10 @@ type EnvoyGatewayKubernetesInfrastructureConfiguration struct {
 	// +optional
 	RateLimitPDB *KubernetesPodDisruptionBudgetSpec `json:"rateLimitPDB,omitempty"`
 
-	// RateLimitServiceAccount defines the desired state of the Envoy ratelimit service account,
-	// for example annotations that grant the rate limit service cloud IAM access to its backend.
-	// When a name is set, the ratelimit deployment runs under that service account.
+	// RateLimitServiceAccount defines the Envoy ratelimit service account, for example annotations
+	// that grant it cloud IAM access to its backend. The name defaults to envoy-ratelimit.
+	// Envoy Gateway creates and owns it, and won't take over a service account that someone
+	// else already created under that name. The ratelimit deployment runs under it.
 	//
 	// +optional
 	RateLimitServiceAccount *KubernetesServiceAccountSpec `json:"rateLimitServiceAccount,omitempty"`

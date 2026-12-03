@@ -48392,12 +48392,10 @@ spec:
                             additionalProperties:
                               type: string
                             description: |-
-                              Annotations to add to the Service Account, for example to bind it to a
-                              cloud IAM identity such as GKE Workload Identity or EKS IRSA.
-                              On the Envoy proxy Service Account these are merged with the Gateway
-                              infrastructure annotations, and win when a key is set in both.
-                              Changing them does not restart running pods. Integrations that read them
-                              at pod creation, such as EKS IRSA, need the pods restarted to pick them up.
+                              Annotations to add to the Service Account, such as a GKE Workload Identity
+                              or EKS IRSA binding. On the Envoy proxy they're merged with the Gateway
+                              infrastructure annotations and win on a clash. Changing them doesn't
+                              restart pods, so integrations like IRSA need a pod restart to pick them up.
                             type: object
                           name:
                             description: |-
