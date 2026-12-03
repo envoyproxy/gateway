@@ -7,9 +7,11 @@ package validation
 
 import (
 	"fmt"
+	"net"
 	"net/netip"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -238,6 +240,14 @@ func validateEnvoyGatewayRateLimit(rateLimit *egv1a1.RateLimit) error {
 		return fmt.Errorf("exactly one of ratelimit redis url or urlRef must be set")
 	}
 
+	if redis.Type != nil {
+		switch *redis.Type {
+		case egv1a1.RateLimitRedisTypeSingle, egv1a1.RateLimitRedisTypeCluster, egv1a1.RateLimitRedisTypeSentinel:
+		default:
+			return fmt.Errorf("unsupported ratelimit redis type %q", *redis.Type)
+		}
+	}
+
 	if hasURLRef {
 		ref := redis.URLRef.SecretKeyRef
 		if ref == nil || ref.Name == "" || ref.Key == "" {
@@ -253,7 +263,68 @@ func validateEnvoyGatewayRateLimit(rateLimit *egv1a1.RateLimit) error {
 		return nil
 	}
 
-	return ValidateRedisURL(*redis.URL)
+	return ValidateRedisURLForType(*redis.URL, redis.Type)
+}
+
+// ValidateRedisURLForType validates a ratelimit Redis URL against the format the
+// given Redis type expects. With no type it falls back to the loose ValidateRedisURL
+// check, since a Sentinel master name can't be told apart from a host without a port.
+func ValidateRedisURLForType(redisURL string, redisType *egv1a1.RateLimitRedisType) error {
+	if redisType == nil {
+		return ValidateRedisURL(redisURL)
+	}
+	if redisURL == "" {
+		return fmt.Errorf("ratelimit redis url is empty")
+	}
+	entries := strings.Split(redisURL, ",")
+	for i := range entries {
+		entries[i] = strings.TrimSpace(entries[i])
+	}
+
+	switch *redisType {
+	case egv1a1.RateLimitRedisTypeSingle:
+		// ratelimit dials the whole URL as one address in single mode.
+		if len(entries) != 1 {
+			return fmt.Errorf("ratelimit redis url for type Single must be a single host:port, got %d entries", len(entries))
+		}
+		return validateRedisHostPort(entries[0])
+	case egv1a1.RateLimitRedisTypeCluster:
+		for _, e := range entries {
+			if err := validateRedisHostPort(e); err != nil {
+				return err
+			}
+		}
+		return nil
+	case egv1a1.RateLimitRedisTypeSentinel:
+		if len(entries) < 2 {
+			return fmt.Errorf("ratelimit redis url for type Sentinel must be the master name followed by at least one sentinel host:port")
+		}
+		if entries[0] == "" || strings.Contains(entries[0], ":") {
+			return fmt.Errorf("ratelimit redis url for type Sentinel must start with the master name, got %q", entries[0])
+		}
+		for _, e := range entries[1:] {
+			if err := validateRedisHostPort(e); err != nil {
+				return err
+			}
+		}
+		return nil
+	default:
+		return fmt.Errorf("unsupported ratelimit redis type %q", *redisType)
+	}
+}
+
+func validateRedisHostPort(addr string) error {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("invalid ratelimit redis address %q, expected host:port: %w", addr, err)
+	}
+	if host == "" {
+		return fmt.Errorf("invalid ratelimit redis address %q: host is empty", addr)
+	}
+	if p, err := strconv.Atoi(port); err != nil || p < 1 || p > 65535 {
+		return fmt.Errorf("invalid ratelimit redis address %q: port must be between 1 and 65535", addr)
+	}
+	return nil
 }
 
 // ValidateRedisURL validates a ratelimit Redis URL string, which may be a single

@@ -6001,9 +6001,26 @@ _Appears in:_
 
 | Field | Type | Required | Default | Description |
 | ---   | ---  | ---      | ---     | ---         |
-| `url` | _string_ |  false  |  | URL of the Redis Database.<br />This can reference a single Redis host or a comma delimited list for Sentinel and Cluster deployments of Redis.<br />Mutually exclusive with URLRef. |
+| `url` | _string_ |  false  |  | URL of the Redis Database.<br />This can reference a single Redis host or a comma delimited list for Sentinel and Cluster deployments of Redis.<br />See Type for the format each deployment expects.<br />Mutually exclusive with URLRef. |
+| `type` | _[RateLimitRedisType](#ratelimitredistype)_ |  false  |  | Type is the kind of Redis deployment the rate limit service connects to.<br />Supported values are:<br />* Single: one Redis host, given as host:port.<br />* Cluster: a Redis Cluster, given as a comma delimited list of host:port seed nodes.<br />* Sentinel: the master name followed by a comma delimited list of sentinel<br />  host:port addresses, e.g. "mymaster,10.0.0.1:26379,10.0.0.2:26379".<br />When set, Envoy Gateway sets REDIS_TYPE on the rate limit deployment and checks the<br />URL against this format. When unset, the rate limit service runs in single mode and<br />the URL is checked only loosely. A REDIS_TYPE set in rateLimitDeployment.container.env<br />takes precedence over this field. |
 | `urlRef` | _[RedisURLSource](#redisurlsource)_ |  false  |  | URLRef sources the Redis URL from a Kubernetes Secret key. Use this for GitOps<br />flows where the Redis endpoint is provisioned by an external controller.<br />The referenced Secret must exist in the namespace of the Envoy Gateway rate limit<br />deployment. Mutually exclusive with URL. |
 | `tls` | _[RedisTLSSettings](#redistlssettings)_ |  false  |  | TLS defines TLS configuration for connecting to redis database. |
+
+
+#### RateLimitRedisType
+
+_Underlying type:_ _string_
+
+RateLimitRedisType is the kind of Redis deployment used by the rate limit service.
+
+_Appears in:_
+- [RateLimitRedisSettings](#ratelimitredissettings)
+
+| Value | Description |
+| ----- | ----------- |
+| `Single` | RateLimitRedisTypeSingle connects to a single Redis host.<br /> | 
+| `Cluster` | RateLimitRedisTypeCluster connects to a Redis Cluster.<br /> | 
+| `Sentinel` | RateLimitRedisTypeSentinel connects to Redis through Sentinel.<br /> | 
 
 
 #### RateLimitRule

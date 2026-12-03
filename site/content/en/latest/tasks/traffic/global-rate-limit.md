@@ -217,6 +217,26 @@ data:
               key: REDIS_ENDPOINT
 ```
 
+If Redis runs as a Redis Cluster or behind Sentinel, set `type` so the rate
+limit service connects in the right mode. Managed services such as Memorystore
+for Valkey, Memorystore for Redis Cluster and ElastiCache in cluster mode need
+`Cluster`. The URL format depends on the type:
+
+- `Single` (the default when `type` is unset): one `host:port`.
+- `Cluster`: a comma-separated list of `host:port` seed nodes.
+- `Sentinel`: the master name, then a comma-separated list of sentinel `host:port` addresses.
+
+```yaml
+    rateLimit:
+      backend:
+        type: Redis
+        redis:
+          url: 10.0.0.1:6379,10.0.0.2:6379
+          type: Cluster
+```
+
+For Sentinel, the URL looks like `mymaster,10.0.0.1:26379,10.0.0.2:26379`.
+
 {{< boilerplate rollout-envoy-gateway >}}
 
 ## Rate Limit Specific User

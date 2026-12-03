@@ -8228,6 +8228,11 @@ func (in *RateLimitRedisSettings) DeepCopyInto(out *RateLimitRedisSettings) {
 		*out = new(string)
 		**out = **in
 	}
+	if in.Type != nil {
+		in, out := &in.Type, &out.Type
+		*out = new(RateLimitRedisType)
+		**out = **in
+	}
 	if in.URLRef != nil {
 		in, out := &in.URLRef, &out.URLRef
 		*out = new(RedisURLSource)

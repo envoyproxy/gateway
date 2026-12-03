@@ -861,10 +861,27 @@ type RedisTLSSettings struct {
 type RateLimitRedisSettings struct {
 	// URL of the Redis Database.
 	// This can reference a single Redis host or a comma delimited list for Sentinel and Cluster deployments of Redis.
+	// See Type for the format each deployment expects.
 	// Mutually exclusive with URLRef.
 	//
 	// +optional
 	URL *string `json:"url,omitempty"`
+
+	// Type is the kind of Redis deployment the rate limit service connects to.
+	// Supported values are:
+	//
+	// * Single: one Redis host, given as host:port.
+	// * Cluster: a Redis Cluster, given as a comma delimited list of host:port seed nodes.
+	// * Sentinel: the master name followed by a comma delimited list of sentinel
+	//   host:port addresses, e.g. "mymaster,10.0.0.1:26379,10.0.0.2:26379".
+	//
+	// When set, Envoy Gateway sets REDIS_TYPE on the rate limit deployment and checks the
+	// URL against this format. When unset, the rate limit service runs in single mode and
+	// the URL is checked only loosely. A REDIS_TYPE set in rateLimitDeployment.container.env
+	// takes precedence over this field.
+	//
+	// +optional
+	Type *RateLimitRedisType `json:"type,omitempty"`
 
 	// URLRef sources the Redis URL from a Kubernetes Secret key. Use this for GitOps
 	// flows where the Redis endpoint is provisioned by an external controller.
@@ -879,6 +896,19 @@ type RateLimitRedisSettings struct {
 	// +optional
 	TLS *RedisTLSSettings `json:"tls,omitempty"`
 }
+
+// RateLimitRedisType is the kind of Redis deployment used by the rate limit service.
+// +kubebuilder:validation:Enum=Single;Cluster;Sentinel
+type RateLimitRedisType string
+
+const (
+	// RateLimitRedisTypeSingle connects to a single Redis host.
+	RateLimitRedisTypeSingle RateLimitRedisType = "Single"
+	// RateLimitRedisTypeCluster connects to a Redis Cluster.
+	RateLimitRedisTypeCluster RateLimitRedisType = "Cluster"
+	// RateLimitRedisTypeSentinel connects to Redis through Sentinel.
+	RateLimitRedisTypeSentinel RateLimitRedisType = "Sentinel"
+)
 
 // RedisURLSource specifies where to source the Redis URL from.
 // +kubebuilder:validation:XValidation:rule="!has(self.secretKeyRef.optional) || !self.secretKeyRef.optional",message="urlRef.secretKeyRef.optional must not be true; the Secret is required"
