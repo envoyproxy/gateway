@@ -273,6 +273,17 @@ func (r *ResourceRender) ServiceAccount() (*corev1.ServiceAccount, error) {
 		return nil, fmt.Errorf("missing owning gateway labels")
 	}
 
+	// Annotations from envoyServiceAccount win over the Gateway infrastructure ones.
+	saAnnotations := r.infra.GetProxyMetadata().Annotations
+	prov := apihelpers.GetEnvoyProxyKubeProvider(apihelpers.GetEnvoyProxyProvider(r.infra.GetProxyConfig()))
+	if prov != nil && prov.EnvoyServiceAccount != nil && len(prov.EnvoyServiceAccount.Annotations) > 0 {
+		saAnnotations = maps.Clone(saAnnotations)
+		if saAnnotations == nil {
+			saAnnotations = map[string]string{}
+		}
+		maps.Copy(saAnnotations, prov.EnvoyServiceAccount.Annotations)
+	}
+
 	return &corev1.ServiceAccount{
 		TypeMeta: metav1.TypeMeta{
 			Kind:       "ServiceAccount",
@@ -283,7 +294,7 @@ func (r *ResourceRender) ServiceAccount() (*corev1.ServiceAccount, error) {
 			Namespace:       r.Namespace(),
 			Name:            r.serviceAccountName(),
 			Labels:          saLabels,
-			Annotations:     r.infra.GetProxyMetadata().Annotations,
+			Annotations:     saAnnotations,
 			OwnerReferences: r.ownerReferences(),
 		},
 	}, nil

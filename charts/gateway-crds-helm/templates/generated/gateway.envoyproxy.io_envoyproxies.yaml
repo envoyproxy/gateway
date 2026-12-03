@@ -11685,6 +11685,15 @@ spec:
                         description: EnvoyServiceAccount defines the desired state
                           of the Envoy service account resource.
                         properties:
+                          annotations:
+                            additionalProperties:
+                              type: string
+                            description: |-
+                              Annotations to add to the Service Account, for example to bind it to a
+                              cloud IAM identity such as GKE Workload Identity or EKS IRSA.
+                              On the Envoy proxy Service Account these are merged with the Gateway
+                              infrastructure annotations, and win when a key is set in both.
+                            type: object
                           name:
                             description: |-
                               Name of the Service Account.

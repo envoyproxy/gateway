@@ -20,6 +20,9 @@ func (i *Infra) CreateOrUpdateRateLimitInfra(ctx context.Context) error {
 	if err := ratelimit.Validate(ctx, i.Client.Client, i.EnvoyGateway, i.ControllerNamespace); err != nil {
 		return err
 	}
+	if err := ratelimit.ValidateServiceAccountName(i.EnvoyGateway, i.ControllerServiceAccountName, i.ControllerFullName); err != nil {
+		return err
+	}
 
 	// Create ratelimit infra requires the uid of owner reference.
 	ownerReferenceUID := make(map[string]types.UID)

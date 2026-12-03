@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/apihelpers"
 	"github.com/envoyproxy/gateway/internal/infrastructure/kubernetes/resource"
 	"github.com/envoyproxy/gateway/internal/kubernetes"
 	"github.com/envoyproxy/gateway/internal/validation"
@@ -511,6 +512,19 @@ func Validate(ctx context.Context, client client.Client, gateway *egv1a1.EnvoyGa
 		return err
 	}
 
+	return nil
+}
+
+// ValidateServiceAccountName rejects a ratelimit service account name that belongs to the
+// Envoy Gateway controller. The ratelimit service runs in the controller namespace, so
+// applying its service account under that name would take over the controller's own.
+func ValidateServiceAccountName(gateway *egv1a1.EnvoyGateway, controllerSAName, controllerFullName string) error {
+	prov := apihelpers.GetEnvoyGatewayKubeProvider(apihelpers.GetEnvoyGatewayProvider(gateway))
+	name := serviceAccountName(prov.RateLimitServiceAccount)
+	if (controllerSAName != "" && name == controllerSAName) ||
+		(controllerFullName != "" && name == controllerFullName+"-certgen") {
+		return fmt.Errorf("rateLimitServiceAccount name %q is reserved for the Envoy Gateway controller", name)
+	}
 	return nil
 }
 

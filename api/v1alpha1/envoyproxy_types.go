@@ -739,6 +739,14 @@ type KubernetesServiceAccountSpec struct {
 	//
 	// +optional
 	Name *string `json:"name,omitempty"`
+
+	// Annotations to add to the Service Account, for example to bind it to a
+	// cloud IAM identity such as GKE Workload Identity or EKS IRSA.
+	// On the Envoy proxy Service Account these are merged with the Gateway
+	// infrastructure annotations, and win when a key is set in both.
+	//
+	// +optional
+	Annotations map[string]string `json:"annotations,omitempty"`
 }
 
 // ProxyLogging defines logging parameters for managed proxies.

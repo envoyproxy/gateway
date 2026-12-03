@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -177,4 +178,62 @@ func TestDeleteRateLimitServiceAccount(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
+}
+
+func TestRateLimitServiceAccountCustomName(t *testing.T) {
+	const ns = "envoy-gateway-system"
+	oldSA := &corev1.ServiceAccount{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: ns,
+			Name:      ratelimit.InfraName,
+			Labels: map[string]string{
+				"app.kubernetes.io/name":       "envoy-ratelimit",
+				"app.kubernetes.io/component":  "ratelimit",
+				"app.kubernetes.io/managed-by": "envoy-gateway",
+			},
+		},
+	}
+	cli := fakeclient.NewClientBuilder().
+		WithScheme(envoygateway.GetScheme()).
+		WithObjects(oldSA).
+		WithInterceptorFuncs(interceptorFunc).
+		Build()
+
+	cfg, err := config.New(os.Stdout, os.Stderr)
+	require.NoError(t, err)
+	cfg.ControllerNamespace = ns
+	errorNotifier := message.RunnerErrorNotifier{RunnerName: t.Name(), RunnerErrors: &message.RunnerErrors{}}
+	kube := NewInfra(cli, cfg, errorNotifier)
+	kube.EnvoyGateway.RateLimit = &egv1a1.RateLimit{
+		Backend: egv1a1.RateLimitDatabaseBackend{
+			Type:  egv1a1.RedisBackendType,
+			Redis: &egv1a1.RateLimitRedisSettings{URL: new("redis.redis.svc:6379")},
+		},
+	}
+	kube.EnvoyGateway.Provider = &egv1a1.EnvoyGatewayProvider{
+		Type: egv1a1.ProviderTypeKubernetes,
+		Kubernetes: &egv1a1.EnvoyGatewayKubernetesProvider{
+			EnvoyGatewayKubernetesInfrastructureConfiguration: egv1a1.EnvoyGatewayKubernetesInfrastructureConfiguration{
+				RateLimitServiceAccount: &egv1a1.KubernetesServiceAccountSpec{
+					Name:        new("custom-ratelimit"),
+					Annotations: map[string]string{"iam.gke.io/gcp-service-account": "ratelimit@my-project.iam.gserviceaccount.com"},
+				},
+			},
+		},
+	}
+	ctx := context.Background()
+	r := ratelimit.NewResourceRender(ns, kube.EnvoyGateway, nil)
+
+	// Applying under the new name removes the old envoy-ratelimit service account.
+	require.NoError(t, kube.createOrUpdateServiceAccount(ctx, r))
+	got := &corev1.ServiceAccount{}
+	require.NoError(t, cli.Get(ctx, types.NamespacedName{Namespace: ns, Name: "custom-ratelimit"}, got))
+	require.Equal(t, "ratelimit@my-project.iam.gserviceaccount.com", got.Annotations["iam.gke.io/gcp-service-account"])
+	err = cli.Get(ctx, types.NamespacedName{Namespace: ns, Name: ratelimit.InfraName}, &corev1.ServiceAccount{})
+	require.True(t, kerrors.IsNotFound(err), "old service account should be deleted, got %v", err)
+
+	// Deleting the infra removes the custom-named service account.
+	require.NoError(t, kube.deleteServiceAccount(ctx, r))
+	err = cli.Get(ctx, types.NamespacedName{Namespace: ns, Name: "custom-ratelimit"}, &corev1.ServiceAccount{})
+	require.True(t, kerrors.IsNotFound(err), "custom service account should be deleted, got %v", err)
 }

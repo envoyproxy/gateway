@@ -97,20 +97,96 @@ func TestServiceAccount(t *testing.T) {
 	cfg, err := config.New(os.Stdout, os.Stderr)
 	require.NoError(t, err)
 
-	cfg.EnvoyGateway.RateLimit = &egv1a1.RateLimit{
-		Backend: egv1a1.RateLimitDatabaseBackend{
-			Type: egv1a1.RedisBackendType,
-			Redis: &egv1a1.RateLimitRedisSettings{
-				URL: new("redis.redis.svc:6379"),
+	cases := []struct {
+		caseName string
+		sa       *egv1a1.KubernetesServiceAccountSpec
+	}{
+		{
+			caseName: "default",
+		},
+		{
+			caseName: "with-annotations",
+			sa: &egv1a1.KubernetesServiceAccountSpec{
+				Annotations: map[string]string{
+					"iam.gke.io/gcp-service-account": "ratelimit@my-project.iam.gserviceaccount.com",
+				},
+			},
+		},
+		{
+			caseName: "custom-name",
+			sa: &egv1a1.KubernetesServiceAccountSpec{
+				Name: new("custom-ratelimit"),
+				Annotations: map[string]string{
+					"eks.amazonaws.com/role-arn": "arn:aws:iam::111122223333:role/ratelimit",
+				},
 			},
 		},
 	}
-	r := NewResourceRender(cfg.ControllerNamespace, cfg.EnvoyGateway, ownerReferenceUID)
+	for _, tc := range cases {
+		t.Run(tc.caseName, func(t *testing.T) {
+			cfg.EnvoyGateway.RateLimit = &egv1a1.RateLimit{
+				Backend: egv1a1.RateLimitDatabaseBackend{
+					Type: egv1a1.RedisBackendType,
+					Redis: &egv1a1.RateLimitRedisSettings{
+						URL: new("redis.redis.svc:6379"),
+					},
+				},
+			}
+			cfg.EnvoyGateway.Provider = &egv1a1.EnvoyGatewayProvider{
+				Type: egv1a1.ProviderTypeKubernetes,
+				Kubernetes: &egv1a1.EnvoyGatewayKubernetesProvider{
+					EnvoyGatewayKubernetesInfrastructureConfiguration: egv1a1.EnvoyGatewayKubernetesInfrastructureConfiguration{
+						RateLimitServiceAccount: tc.sa,
+					},
+				},
+			}
+			r := NewResourceRender(cfg.ControllerNamespace, cfg.EnvoyGateway, ownerReferenceUID)
 
-	sa, err := r.ServiceAccount()
-	require.NoError(t, err)
+			sa, err := r.ServiceAccount()
+			require.NoError(t, err)
+			requireObject[corev1.ServiceAccount](t, sa, fmt.Sprintf("testdata/serviceaccount/%s.yaml", tc.caseName))
 
-	requireObject[corev1.ServiceAccount](t, sa, "testdata/envoy-ratelimit-serviceaccount.yaml")
+			// The deployment must run under the same service account.
+			dp, err := r.Deployment()
+			require.NoError(t, err)
+			require.Equal(t, sa.Name, dp.Spec.Template.Spec.ServiceAccountName)
+		})
+	}
+}
+
+func TestValidateServiceAccountName(t *testing.T) {
+	cases := []struct {
+		name    string
+		saName  *string
+		wantErr bool
+	}{
+		{name: "default", saName: nil},
+		{name: "custom", saName: new("custom-ratelimit")},
+		{name: "controller service account", saName: new("envoy-gateway"), wantErr: true},
+		{name: "certgen service account", saName: new("eg-gateway-helm-certgen"), wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			eg := &egv1a1.EnvoyGateway{
+				EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{
+					Provider: &egv1a1.EnvoyGatewayProvider{
+						Type: egv1a1.ProviderTypeKubernetes,
+						Kubernetes: &egv1a1.EnvoyGatewayKubernetesProvider{
+							EnvoyGatewayKubernetesInfrastructureConfiguration: egv1a1.EnvoyGatewayKubernetesInfrastructureConfiguration{
+								RateLimitServiceAccount: &egv1a1.KubernetesServiceAccountSpec{Name: tc.saName},
+							},
+						},
+					},
+				},
+			}
+			err := ValidateServiceAccountName(eg, "envoy-gateway", "eg-gateway-helm")
+			if tc.wantErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
 }
 
 func TestService(t *testing.T) {
