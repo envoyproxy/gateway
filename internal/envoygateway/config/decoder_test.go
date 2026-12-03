@@ -211,31 +211,6 @@ func TestDecode(t *testing.T) {
 			expect: true,
 		},
 		{
-			in: inPath + "gateway-global-ratelimit-redis-type.yaml",
-			out: &egv1a1.EnvoyGateway{
-				TypeMeta: metav1.TypeMeta{
-					Kind:       egv1a1.KindEnvoyGateway,
-					APIVersion: egv1a1.GroupVersion.String(),
-				},
-				EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{
-					Provider: apihelpers.DefaultEnvoyGatewayProvider(),
-					Gateway:  apihelpers.DefaultGateway(),
-					RateLimit: &egv1a1.RateLimit{
-						Timeout:    new(gwapiv1.Duration("10ms")),
-						FailClosed: true,
-						Backend: egv1a1.RateLimitDatabaseBackend{
-							Type: egv1a1.RedisBackendType,
-							Redis: &egv1a1.RateLimitRedisSettings{
-								URL:  new("10.0.0.1:6379,10.0.0.2:6379"),
-								Type: new(egv1a1.RateLimitRedisTypeCluster),
-							},
-						},
-					},
-				},
-			},
-			expect: true,
-		},
-		{
 			in: inPath + "gateway-logging.yaml",
 			out: &egv1a1.EnvoyGateway{
 				TypeMeta: metav1.TypeMeta{
