@@ -528,3 +528,9 @@ spec:
 
 Request headers are not available for every Envoy-generated response, so a rule that matches on
 `requestHeaders` may never fire for some local replies.
+
+## Next Steps
+
+To explore all the options for response override, see the
+[BackendTrafficPolicy API Reference](../../../api/extension_types#backendtrafficpolicy), which describes
+the `responseOverride` field and its nested match, source and response settings.
