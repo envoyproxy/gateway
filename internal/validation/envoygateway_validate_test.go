@@ -1791,7 +1791,7 @@ func TestValidateEnvoyGatewayRateLimitURLRef(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := validateEnvoyGatewayRateLimit(tc.rateLimit, nil)
+			err := validateRateLimitWithoutEnv(tc.rateLimit)
 			if tc.expectErr {
 				require.Error(t, err)
 			} else {
@@ -1893,22 +1893,22 @@ func TestValidateEnvoyGatewayRateLimitRedisType(t *testing.T) {
 		},
 	}
 
-	require.NoError(t, validateEnvoyGatewayRateLimit(rateLimit(&egv1a1.RateLimitRedisSettings{
+	require.NoError(t, validateRateLimitWithoutEnv(rateLimit(&egv1a1.RateLimitRedisSettings{
 		URL:  new("mymaster,10.0.0.1:26379"),
 		Type: new(egv1a1.RateLimitRedisTypeSentinel),
-	}), nil))
-	require.ErrorContains(t, validateEnvoyGatewayRateLimit(rateLimit(&egv1a1.RateLimitRedisSettings{
+	})))
+	require.ErrorContains(t, validateRateLimitWithoutEnv(rateLimit(&egv1a1.RateLimitRedisSettings{
 		URL:  new("redis.redis.svc"),
 		Type: new(egv1a1.RateLimitRedisTypeCluster),
-	}), nil), "expected host:port")
-	require.NoError(t, validateEnvoyGatewayRateLimit(rateLimit(&egv1a1.RateLimitRedisSettings{
+	})), "expected host:port")
+	require.NoError(t, validateRateLimitWithoutEnv(rateLimit(&egv1a1.RateLimitRedisSettings{
 		URLRef: urlRef,
 		Type:   new(egv1a1.RateLimitRedisTypeCluster),
-	}), nil))
-	require.ErrorContains(t, validateEnvoyGatewayRateLimit(rateLimit(&egv1a1.RateLimitRedisSettings{
+	})))
+	require.ErrorContains(t, validateRateLimitWithoutEnv(rateLimit(&egv1a1.RateLimitRedisSettings{
 		URLRef: urlRef,
 		Type:   new(egv1a1.RateLimitRedisType("Replicated")),
-	}), nil), "unsupported ratelimit redis type")
+	})), "unsupported ratelimit redis type")
 }
 
 func TestValidateRedisURLForTypeHidesPassword(t *testing.T) {
@@ -1922,6 +1922,13 @@ func TestValidateRedisURLForTypeHidesPassword(t *testing.T) {
 		require.Error(t, err)
 		require.NotContains(t, err.Error(), "secret")
 	}
+}
+
+// validateRateLimitWithoutEnv validates rate limit settings the way ValidateEnvoyGateway
+// does for a config with no rate limit container env.
+func validateRateLimitWithoutEnv(rl *egv1a1.RateLimit) error {
+	eg := &egv1a1.EnvoyGateway{EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{RateLimit: rl}}
+	return validateEnvoyGatewayRateLimit(rl, EffectiveRedisType(eg))
 }
 
 func TestValidateEnvoyGatewayRateLimitRedisTypeEnvOverride(t *testing.T) {
@@ -1982,7 +1989,20 @@ func TestValidateEnvoyGatewayRateLimitRedisTypeEnvOverride(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := validateEnvoyGatewayRateLimit(tc.rateLimit, tc.env)
+			eg := &egv1a1.EnvoyGateway{EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{
+				RateLimit: tc.rateLimit,
+				Provider: &egv1a1.EnvoyGatewayProvider{
+					Type: egv1a1.ProviderTypeKubernetes,
+					Kubernetes: &egv1a1.EnvoyGatewayKubernetesProvider{
+						EnvoyGatewayKubernetesInfrastructureConfiguration: egv1a1.EnvoyGatewayKubernetesInfrastructureConfiguration{
+							RateLimitDeployment: &egv1a1.KubernetesDeploymentSpec{
+								Container: &egv1a1.KubernetesContainerSpec{Env: tc.env},
+							},
+						},
+					},
+				},
+			}}
+			err := validateEnvoyGatewayRateLimit(eg.RateLimit, EffectiveRedisType(eg))
 			if tc.errMsg == "" {
 				require.NoError(t, err)
 			} else {
