@@ -3625,13 +3625,131 @@ func TestShutdownManagerNativeSidecarPatchDirectives(t *testing.T) {
 				require.Equal(t, "custom-shutdown:v1", shutdown.Image)
 				require.NotNil(t, shutdown.RestartPolicy)
 				require.Equal(t, corev1.ContainerRestartPolicyAlways, *shutdown.RestartPolicy)
-				// Unmodified rendered fields survive the RFC 7386 merge.
-				require.Equal(t, []string{"envoy-gateway"}, shutdown.Command)
-				require.NotNil(t, shutdown.StartupProbe)
-				require.Equal(t, int32(1), shutdown.StartupProbe.PeriodSeconds)
-				require.Equal(t, int32(300), shutdown.StartupProbe.FailureThreshold)
+				// JSONMerge replaces the containers entry outright: fields
+				// the user did not specify are not inherited from the
+				// rendered container.
+				require.Empty(t, shutdown.Command)
+				require.Nil(t, shutdown.StartupProbe)
 			})
 		}
+	})
+
+	t.Run("JSONMerge moved container keeps user tcpSocket probe", func(t *testing.T) {
+		t.Run("containers only", func(t *testing.T) {
+			rawPatch := []byte(`{
+				"spec":{
+					"template":{
+						"spec":{
+							"containers":[
+								{
+									"name":"envoy",
+									"image":"custom-envoy:v1"
+								},
+								{
+									"name":"shutdown-manager",
+									"image":"custom-shutdown:v1",
+									"readinessProbe":{
+										"tcpSocket":{"port":19002}
+									}
+								}
+							]
+						}
+					}
+				}
+			}`)
+
+			for _, kind := range []string{"Deployment", "DaemonSet"} {
+				t.Run(kind, func(t *testing.T) {
+					patch := &egv1a1.KubernetesPatchSpec{
+						Type:  new(egv1a1.JSONMerge),
+						Value: apiextensionsv1.JSON{Raw: append([]byte(nil), rawPatch...)},
+					}
+					pod := renderPod(t, kind, patch)
+					// Original patch JSON must not be mutated.
+					require.Equal(t, string(rawPatch), string(patch.Value.Raw))
+					assertNoDuplicateContainerNames(t, &pod)
+
+					require.Len(t, pod.Containers, 1)
+					require.Equal(t, envoyContainerName, pod.Containers[0].Name)
+
+					require.Len(t, pod.InitContainers, 1)
+					shutdown := pod.InitContainers[0]
+					require.Equal(t, shutdownManagerContainerName, shutdown.Name)
+					require.Equal(t, "custom-shutdown:v1", shutdown.Image)
+					require.NotNil(t, shutdown.RestartPolicy)
+					require.Equal(t, corev1.ContainerRestartPolicyAlways, *shutdown.RestartPolicy)
+
+					// JSONMerge replaces the containers entry outright, so
+					// the user's tcpSocket probe must not keep the generated
+					// httpGet handler alongside it.
+					require.NotNil(t, shutdown.ReadinessProbe)
+					require.Nil(t, shutdown.ReadinessProbe.HTTPGet)
+					require.NotNil(t, shutdown.ReadinessProbe.TCPSocket)
+					require.Equal(t, intstr.FromInt32(19002), shutdown.ReadinessProbe.TCPSocket.Port)
+				})
+			}
+		})
+
+		t.Run("explicit initContainers", func(t *testing.T) {
+			rawPatch := []byte(`{
+				"spec":{
+					"template":{
+						"spec":{
+							"initContainers":[{
+								"name":"custom-init",
+								"image":"busybox:latest"
+							}],
+							"containers":[
+								{
+									"name":"envoy",
+									"image":"custom-envoy:v1"
+								},
+								{
+									"name":"shutdown-manager",
+									"image":"custom-shutdown:v1",
+									"readinessProbe":{
+										"tcpSocket":{"port":19002}
+									}
+								}
+							]
+						}
+					}
+				}
+			}`)
+
+			for _, kind := range []string{"Deployment", "DaemonSet"} {
+				t.Run(kind, func(t *testing.T) {
+					patch := &egv1a1.KubernetesPatchSpec{
+						Type:  new(egv1a1.JSONMerge),
+						Value: apiextensionsv1.JSON{Raw: append([]byte(nil), rawPatch...)},
+					}
+					pod := renderPod(t, kind, patch)
+					// Original patch JSON must not be mutated.
+					require.Equal(t, string(rawPatch), string(patch.Value.Raw))
+					assertNoDuplicateContainerNames(t, &pod)
+
+					require.Len(t, pod.Containers, 1)
+					require.Equal(t, envoyContainerName, pod.Containers[0].Name)
+
+					require.Len(t, pod.InitContainers, 2)
+					require.Equal(t, "custom-init", pod.InitContainers[0].Name)
+
+					shutdown := pod.InitContainers[1]
+					require.Equal(t, shutdownManagerContainerName, shutdown.Name)
+					require.Equal(t, "custom-shutdown:v1", shutdown.Image)
+					require.NotNil(t, shutdown.RestartPolicy)
+					require.Equal(t, corev1.ContainerRestartPolicyAlways, *shutdown.RestartPolicy)
+
+					// JSONMerge replaces the containers entry outright, so
+					// the user's tcpSocket probe must not keep the generated
+					// httpGet handler alongside it.
+					require.NotNil(t, shutdown.ReadinessProbe)
+					require.Nil(t, shutdown.ReadinessProbe.HTTPGet)
+					require.NotNil(t, shutdown.ReadinessProbe.TCPSocket)
+					require.Equal(t, intstr.FromInt32(19002), shutdown.ReadinessProbe.TCPSocket.Port)
+				})
+			}
+		})
 	})
 
 	t.Run("JSONMerge patch without containers is unchanged", func(t *testing.T) {
@@ -3716,7 +3834,10 @@ func TestShutdownManagerNativeSidecarPatchDirectives(t *testing.T) {
 			require.Equal(t, "custom-shutdown:v1", shutdown.Image)
 			require.NotNil(t, shutdown.RestartPolicy)
 			require.Equal(t, corev1.ContainerRestartPolicyAlways, *shutdown.RestartPolicy)
-			require.Equal(t, []string{"envoy-gateway"}, shutdown.Command)
+			// JSONMerge replaces the containers entry outright: fields the
+			// user did not specify are not inherited from the rendered
+			// container.
+			require.Empty(t, shutdown.Command)
 		})
 
 		// Deployment and DaemonSet with a user-configured init container in
@@ -3767,7 +3888,10 @@ func TestShutdownManagerNativeSidecarPatchDirectives(t *testing.T) {
 				require.Equal(t, "custom-shutdown:v1", shutdown.Image)
 				require.NotNil(t, shutdown.RestartPolicy)
 				require.Equal(t, corev1.ContainerRestartPolicyAlways, *shutdown.RestartPolicy)
-				require.Equal(t, []string{"envoy-gateway"}, shutdown.Command)
+				// JSONMerge replaces the containers entry outright: fields
+				// the user did not specify are not inherited from the
+				// rendered container.
+				require.Empty(t, shutdown.Command)
 			})
 		}
 	})

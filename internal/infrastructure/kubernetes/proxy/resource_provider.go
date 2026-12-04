@@ -834,8 +834,9 @@ var containerListMergeKeys = map[string]string{
 // directives (such as httpGet: null, $patch: delete, and $retainKeys) that are
 // lost once unmarshaled into a typed corev1.Container. For JSONMerge patches
 // that replace spec.template.spec.containers wholesale, the shutdown-manager
-// entry is removed from the replacement list and merged (RFC 7386) over the
-// rendered native sidecar init container with restartPolicy forced to Always.
+// entry is removed from the replacement list and carried into initContainers
+// as the user defined it: JSONMerge replaces the entry outright, so only the
+// fields a native sidecar requires (restartPolicy Always) are added.
 // StrategicMerge patches carrying a $patch: replace directive on an ancestor
 // of the containers list are left untouched, since the replacement already
 // drops the generated sidecar.
@@ -1032,17 +1033,8 @@ func redirectShutdownManagerJSONMerge(
 		if !ok || shutdownIdx >= len(renderedList) {
 			return false, fmt.Errorf("unexpected rendered initContainers JSON representation")
 		}
-		renderedShutdown, ok := renderedList[shutdownIdx].(map[string]any)
-		if !ok {
-			return false, fmt.Errorf("unexpected rendered shutdown-manager init container JSON representation")
-		}
 
-		mergedShutdown := renderedShutdown
-		for _, entry := range moved {
-			mergedShutdown = jsonMergePatchObject(mergedShutdown, entry)
-		}
-		mergedShutdown["restartPolicy"] = string(corev1.ContainerRestartPolicyAlways)
-		renderedList[shutdownIdx] = mergedShutdown
+		renderedList[shutdownIdx] = nativeSidecarContainer(moved)
 
 		podSpec["initContainers"] = renderedList
 		podSpec["containers"] = remaining
@@ -1070,24 +1062,23 @@ func redirectShutdownManagerJSONMerge(
 		return true, nil
 	}
 
-	renderedShutdownVal, err := decodeJSONValue(renderedInitContainers[shutdownIdx])
-	if err != nil {
-		return false, fmt.Errorf("error encoding rendered shutdown-manager init container: %w", err)
-	}
-	renderedShutdown, ok := renderedShutdownVal.(map[string]any)
-	if !ok {
-		return false, fmt.Errorf("unexpected rendered shutdown-manager init container JSON representation")
-	}
-
-	mergedShutdown := renderedShutdown
-	for _, entry := range moved {
-		mergedShutdown = jsonMergePatchObject(mergedShutdown, entry)
-	}
-	mergedShutdown["restartPolicy"] = string(corev1.ContainerRestartPolicyAlways)
-
-	podSpec["initContainers"] = append(initContainers, mergedShutdown)
+	podSpec["initContainers"] = append(initContainers, nativeSidecarContainer(moved))
 	podSpec["containers"] = remaining
 	return true, nil
+}
+
+// nativeSidecarContainer builds the native sidecar init container entry from
+// the shutdown-manager entries of a JSONMerge replacement containers list. The
+// list replaces its entries outright, so the user's container is kept as given
+// instead of being merged over the rendered defaults; only the fields a native
+// sidecar requires (restartPolicy Always) are added on top.
+func nativeSidecarContainer(moved []map[string]any) map[string]any {
+	merged := make(map[string]any)
+	for _, entry := range moved {
+		merged = jsonMergePatchObject(merged, entry)
+	}
+	merged["restartPolicy"] = string(corev1.ContainerRestartPolicyAlways)
+	return merged
 }
 
 // decodeJSONValue marshals v to JSON and decodes it into generic Go values
