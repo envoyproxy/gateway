@@ -1,0 +1,74 @@
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: dedicated-ratelimit
+  namespace: gateway-conformance-infra
+spec:
+  rateLimit:
+    backend:
+      type: Redis
+      redis:
+        url: redis.redis-system.svc.cluster.local:6379
+    # See the comment on rateLimit.timeout in test/config/envoy-gateway-config/base.yaml.
+    timeout: 1s
+  shutdown:
+    drainTimeout: 5s
+    minDrainDuration: 1s
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: dedicated-ratelimit
+  namespace: gateway-conformance-infra
+spec:
+  gatewayClassName: "{GATEWAY_CLASS_NAME}"
+  infrastructure:
+    parametersRef:
+      group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      name: dedicated-ratelimit
+  listeners:
+    - name: http
+      port: 80
+      protocol: HTTP
+      allowedRoutes:
+        namespaces:
+          from: Same
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: dedicated-ratelimit
+  namespace: gateway-conformance-infra
+spec:
+  parentRefs:
+    - name: dedicated-ratelimit
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /dedicated-ratelimit
+      backendRefs:
+        - name: infra-backend-v1
+          port: 8080
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: dedicated-ratelimit
+  namespace: gateway-conformance-infra
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: dedicated-ratelimit
+  rateLimit:
+    global:
+      rules:
+        - clientSelectors:
+            - headers:
+                - name: x-user-id
+                  value: dedicated
+          limit:
+            requests: 3
+            unit: Hour

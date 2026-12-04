@@ -9,6 +9,9 @@ import (
 	"context"
 	"sync"
 
+	"k8s.io/apimachinery/pkg/types"
+
+	"github.com/envoyproxy/gateway/internal/globalratelimit/scope"
 	"github.com/envoyproxy/gateway/internal/ir"
 )
 
@@ -83,6 +86,24 @@ func (i *Infra) DeleteRateLimitInfra(ctx context.Context) error {
 		return err
 	}
 	return ic.DeleteRateLimitInfra(ctx)
+}
+
+// CreateOrUpdateDedicatedRateLimitInfra is a no-op: remote infrastructure can't provision
+// dedicated rate limit services, and the translator rejects Gateways that request one.
+func (i *Infra) CreateOrUpdateDedicatedRateLimitInfra(_ context.Context, _ *ir.RateLimitInfra) error {
+	return nil
+}
+
+// DeleteDedicatedRateLimitInfra is a no-op since remote infrastructure never provisions
+// dedicated rate limit services.
+func (i *Infra) DeleteDedicatedRateLimitInfra(_ context.Context, _ types.NamespacedName, _ string) error {
+	return nil
+}
+
+// ListDedicatedRateLimitInfra returns nothing since remote infrastructure never provisions
+// dedicated rate limit services.
+func (i *Infra) ListDedicatedRateLimitInfra(_ context.Context) ([]scope.Instance, error) {
+	return nil, nil
 }
 
 // client returns the cached InfraClient, building it via the factory on the

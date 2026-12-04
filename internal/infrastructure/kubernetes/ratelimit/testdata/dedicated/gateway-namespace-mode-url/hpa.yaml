@@ -1,0 +1,34 @@
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  labels:
+    app.kubernetes.io/component: ratelimit
+    app.kubernetes.io/managed-by: envoy-gateway
+    app.kubernetes.io/name: envoy-ratelimit-gw-de5e2a35c2e17c53
+    gateway.envoyproxy.io/owning-gateway-name: gw
+    gateway.envoyproxy.io/owning-gateway-namespace: team-a
+    gateway.envoyproxy.io/ratelimit-scope: gateway
+  name: envoy-ratelimit-gw-de5e2a35c2e17c53
+  namespace: team-a
+  ownerReferences:
+  - apiVersion: gateway.networking.k8s.io/v1
+    kind: Gateway
+    name: gw
+    uid: gateway-uid
+spec:
+  maxReplicas: 5
+  metrics:
+  - resource:
+      name: cpu
+      target:
+        averageUtilization: 80
+        type: Utilization
+    type: Resource
+  minReplicas: 2
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: envoy-ratelimit-gw-de5e2a35c2e17c53
+status:
+  currentMetrics: null
+  desiredReplicas: 0

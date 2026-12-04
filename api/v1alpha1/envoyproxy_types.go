@@ -265,6 +265,22 @@ type EnvoyProxySpec struct {
 	// +optional
 	GeoIP *EnvoyProxyGeoIP `json:"geoIP,omitempty"`
 
+	// RateLimit configures a dedicated rate limit service (RLS) for the Gateway that
+	// references this EnvoyProxy through spec.infrastructure.parametersRef. Envoy Gateway
+	// deploys one RLS per such Gateway, and the Gateway's proxies use it for global rate
+	// limiting instead of the shared rate limit service configured in EnvoyGateway.rateLimit.
+	//
+	// It takes effect only when extensionApis.enableDedicatedRateLimit is enabled in the
+	// EnvoyGateway configuration, and only on an EnvoyProxy referenced by a Gateway. It is
+	// ignored, with a warning, on an EnvoyProxy referenced by a GatewayClass, and it is never
+	// inherited from the GatewayClass through mergeType. Merged Gateways (mergeGateways)
+	// always use the shared rate limit service.
+	//
+	// Secrets referenced by the Redis settings must be in the namespace of this EnvoyProxy.
+	//
+	// +optional
+	RateLimit *EnvoyProxyRateLimit `json:"rateLimit,omitempty"`
+
 	// MergeType controls how this EnvoyProxy merges with less specific configurations
 	// in the hierarchy (EnvoyGateway defaults < GatewayClass < Gateway).
 	// If unset, this EnvoyProxy completely replaces less specific settings.
@@ -305,6 +321,34 @@ type ProxyXDSEndpointMetadata struct {
 // PodMetadataConfig configures the metadata included from the backing Pod.
 // An empty configuration includes the Pod name and namespace.
 type PodMetadataConfig struct{}
+
+// EnvoyProxyRateLimit configures the dedicated rate limit service (RLS) of a Gateway:
+// the rate limit settings shared with EnvoyGateway.rateLimit, plus the workload settings
+// of the dedicated RLS.
+type EnvoyProxyRateLimit struct {
+	RateLimit `json:",inline"`
+
+	// Deployment defines the desired state of the dedicated rate limit service Deployment.
+	// Omitted settings use built-in defaults; the container image, image pull secrets and
+	// image pull policy default to those of the shared rate limit deployment.
+	// The name field is not supported and is ignored.
+	//
+	// +optional
+	Deployment *KubernetesDeploymentSpec `json:"deployment,omitempty"`
+
+	// HPA defines the Horizontal Pod Autoscaler settings for the dedicated rate limit
+	// service Deployment. If the HPA is set, the Replicas field from Deployment will be
+	// ignored. The name field is not supported and is ignored.
+	//
+	// +optional
+	HPA *KubernetesHorizontalPodAutoscalerSpec `json:"hpa,omitempty"`
+
+	// PDB allows to control the pod disruption budget of the dedicated rate limit service.
+	// The name field is not supported and is ignored.
+	//
+	// +optional
+	PDB *KubernetesPodDisruptionBudgetSpec `json:"pdb,omitempty"`
+}
 
 // MergeBackendsConfig configures backend cluster deduplication (MergeBackends). Its mere
 // presence on EnvoyProxySpec enables it; a backendRef is only merged into a shared cluster when
@@ -910,6 +954,12 @@ const (
 	// EnvoyProxyReasonInvalidField indicates that one or more fields configured on this
 	// EnvoyProxy are invalid and were ignored, while the rest of the EnvoyProxy is applied.
 	EnvoyProxyReasonInvalidField EnvoyProxyConditionReason = "InvalidField"
+
+	// EnvoyProxyReasonDedicatedRateLimitIgnored indicates that dedicated rate limit settings
+	// (rateLimit, including rateLimit.deployment, rateLimit.hpa and rateLimit.pdb) configured
+	// on this EnvoyProxy were ignored, for example because dedicated rate limit services are disabled, or because
+	// the EnvoyProxy is referenced by a GatewayClass.
+	EnvoyProxyReasonDedicatedRateLimitIgnored EnvoyProxyConditionReason = "DedicatedRateLimitIgnored"
 
 	// EnvoyProxyReasonMultipleWarnings is used with the "Warning" condition when the EnvoyProxy
 	// has warnings with different reasons; the condition message lists all of them.

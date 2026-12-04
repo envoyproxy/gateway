@@ -18,6 +18,9 @@ metadata:
 rules:
 {{ include "eg.rbac.infra.basic" . }}
 {{ include "eg.rbac.infra.tokenreview" . }}
+{{- if include "eg.dedicatedRateLimit.rbac.enabled" $ }}
+{{ include "eg.rbac.dedicatedratelimit.secrets.write" $ }}
+{{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -50,6 +53,10 @@ rules:
 {{ include "eg.rbac.controllernamespace.secrets.read" $ }}
 {{ include "eg.rbac.controllernamespace.endpointslices.read" $ }}
   {{- end }}
+{{- end }}
+{{- if include "eg.dedicatedRateLimit.rbac.enabled" . }}
+{{- include "eg.rbac.dedicatedratelimit.secrets.write" . | nindent 0 }}
+{{- include "eg.rbac.dedicatedratelimit.referencegrants.read" . | nindent 0 }}
 {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1

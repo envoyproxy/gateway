@@ -12,11 +12,15 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
+
+	"github.com/envoyproxy/gateway/internal/globalratelimit/scope"
 )
 
 func TestEqualXds(t *testing.T) {
@@ -417,4 +421,20 @@ func TestControllerResourcesDeepCopy(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGetServiceByLabelsSkipsDedicatedRateLimit(t *testing.T) {
+	owner := map[string]string{
+		scope.LabelOwningGatewayNamespace: "team-a",
+		scope.LabelOwningGatewayName:      "gateway",
+	}
+	rls := scope.Gateway(types.NamespacedName{Namespace: "team-a", Name: "gateway"})
+	proxy := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "envoy-gateway-system", Name: "envoy-team-a-gateway", Labels: owner}}
+	r := &Resources{Services: []*corev1.Service{
+		{ObjectMeta: metav1.ObjectMeta{Namespace: "envoy-gateway-system", Name: rls.ResourceName(), Labels: rls.Labels()}},
+	}}
+	require.Nil(t, r.GetServiceByLabels(owner, "envoy-gateway-system"))
+
+	r.Services = append(r.Services, proxy)
+	require.Equal(t, proxy, r.GetServiceByLabels(owner, "envoy-gateway-system"))
 }

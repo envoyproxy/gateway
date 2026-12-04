@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
@@ -43,6 +44,69 @@ func TestEnvoyProxyProvider(t *testing.T) {
 			desc:       "nil provider",
 			mutate:     func(_ *egv1a1.EnvoyProxy) {},
 			wantErrors: []string{},
+		},
+		{
+			desc: "dedicated rateLimit without failClosed",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					RateLimit: &egv1a1.EnvoyProxyRateLimit{
+						RateLimit: egv1a1.RateLimit{
+							Backend: egv1a1.RateLimitDatabaseBackend{
+								Type: egv1a1.RedisBackendType,
+								Redis: &egv1a1.RateLimitRedisSettings{
+									URL: new("redis.redis.svc:6379"),
+								},
+							},
+						},
+						Deployment: &egv1a1.KubernetesDeploymentSpec{
+							Replicas: new(int32(2)),
+						},
+						PDB: &egv1a1.KubernetesPodDisruptionBudgetSpec{
+							MinAvailable: &intstr.IntOrString{Type: intstr.Int, IntVal: 1},
+						},
+					},
+				}
+			},
+			wantErrors: []string{},
+		},
+		{
+			desc: "dedicated rateLimit with both url and urlRef",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					RateLimit: &egv1a1.EnvoyProxyRateLimit{
+						RateLimit: egv1a1.RateLimit{
+							Backend: egv1a1.RateLimitDatabaseBackend{
+								Type: egv1a1.RedisBackendType,
+								Redis: &egv1a1.RateLimitRedisSettings{
+									URL: new("redis.redis.svc:6379"),
+									URLRef: &egv1a1.RedisURLSource{
+										SecretKeyRef: &corev1.SecretKeySelector{
+											LocalObjectReference: corev1.LocalObjectReference{Name: "redis"},
+											Key:                  "url",
+										},
+									},
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"exactly one of url or urlRef must be set"},
+		},
+		{
+			desc: "dedicated rateLimit with unsupported backend type",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					RateLimit: &egv1a1.EnvoyProxyRateLimit{
+						RateLimit: egv1a1.RateLimit{
+							Backend: egv1a1.RateLimitDatabaseBackend{
+								Type: "Memcached",
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"Unsupported value: \"Memcached\": supported values: \"Redis\""},
 		},
 		{
 			desc: "unsupported provider",

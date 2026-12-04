@@ -880,13 +880,19 @@ const rateLimitDebugAttemptTimeout = 3 * time.Second
 // per pod and requires every one of them to have loaded a domain before treating it as ready,
 // since checking just one arbitrary replica is exactly the race that helper exists to close.
 func dumpRateLimitConfigForPod(t *testing.T, suite *suite.ConformanceTestSuite, podName string) (string, error) {
+	return dumpRateLimitConfigForPodInNamespace(t, suite, "envoy-gateway-system", podName)
+}
+
+// dumpRateLimitConfigForPodInNamespace is like dumpRateLimitConfigForPod for a rate limit pod in
+// any namespace, such as the pod of a dedicated rate limit service.
+func dumpRateLimitConfigForPodInNamespace(t *testing.T, suite *suite.ConformanceTestSuite, namespace, podName string) (string, error) {
 	cli, err := kubernetes.NewForRestConfig(suite.RestConfig)
 	if err != nil {
 		return "", err
 	}
 
 	fwd, err := kubernetes.NewLocalPortForwarder(cli, types.NamespacedName{
-		Namespace: "envoy-gateway-system",
+		Namespace: namespace,
 		Name:      podName,
 	}, 0, rateLimitDebugPort)
 	if err != nil {
@@ -990,6 +996,39 @@ func WaitForRateLimitDomainsToBeLoaded(t *testing.T, suite *suite.ConformanceTes
 		}
 		return true
 	}, suite.TimeoutConfig.MaxTimeToConsistency, time.Second, "envoy-ratelimit service never loaded config for domains %v on every replica", domains)
+}
+
+// WaitForDedicatedRateLimitDomainsToBeLoaded is like WaitForRateLimitDomainsToBeLoaded for the
+// dedicated rate limit service of the Gateway gwNN, wherever it runs.
+func WaitForDedicatedRateLimitDomainsToBeLoaded(t *testing.T, suite *suite.ConformanceTestSuite, gwNN types.NamespacedName, domains ...string) {
+	t.Helper()
+
+	cli, err := kubernetes.NewForRestConfig(suite.RestConfig)
+	require.NoErrorf(t, err, "failed to build client for dedicated ratelimit pod discovery")
+	selector := fmt.Sprintf("gateway.envoyproxy.io/ratelimit-scope=gateway,gateway.envoyproxy.io/owning-gateway-namespace=%s,gateway.envoyproxy.io/owning-gateway-name=%s",
+		gwNN.Namespace, gwNN.Name)
+
+	require.Eventually(t, func() bool {
+		pods, err := cli.PodsForSelector("", selector)
+		if err != nil || len(pods.Items) == 0 {
+			tlog.Logf(t, "failed to list dedicated ratelimit pods of Gateway %s, retrying: %v", gwNN, err)
+			return false
+		}
+		for i := range pods.Items {
+			pod := &pods.Items[i]
+			cfg, err := dumpRateLimitConfigForPodInNamespace(t, suite, pod.Namespace, pod.Name)
+			if err != nil {
+				tlog.Logf(t, "failed to fetch dedicated ratelimit config from pod %s/%s, retrying: %v", pod.Namespace, pod.Name, err)
+				return false
+			}
+			for _, domain := range domains {
+				if !strings.Contains(cfg, domain) {
+					return false
+				}
+			}
+		}
+		return true
+	}, suite.TimeoutConfig.MaxTimeToConsistency, time.Second, "dedicated ratelimit service of Gateway %s never loaded config for domains %v on every replica", gwNN, domains)
 }
 
 // RateLimitListenerDomain returns the rate limit domain name EG assigns to a non-shared

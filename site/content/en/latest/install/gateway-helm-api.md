@@ -34,6 +34,8 @@ The Helm chart for Envoy Gateway
 | config.envoyGateway | object | `{"extensionApis":{},"gateway":{"controllerName":"gateway.envoyproxy.io/gatewayclass-controller"},"logging":{"level":{"default":"info"}},"provider":{"type":"Kubernetes"}}` | EnvoyGateway configuration. Visit https://gateway.envoyproxy.io/docs/api/extension_types/#envoygateway to view all options. |
 | crds.enabled | bool | `true` | Install Envoy Gateway CRDs, Gateway API CRDs, and Gateway API safe upgrade policy resources. Set to false when these resources are managed separately. |
 | createNamespace | bool | `false` |  |
+| dedicatedRateLimit | object | `{"rbac":{"enabled":false}}` | RBAC for dedicated rate limit services (`EnvoyProxy.spec.rateLimit`). |
+| dedicatedRateLimit.rbac.enabled | bool | `false` | Grants the controller write access to Secrets where dedicated rate limit services run (the controller namespace in the default deploy mode, and Gateway namespaces in `GatewayNamespace` deploy mode) and read access to `ReferenceGrant` resources in the controller namespace. This is independent of `config.envoyGateway.extensionApis.enableDedicatedRateLimit`, which can be changed at runtime without a Helm upgrade: enable this value before, or together with, that setting. Leave it false to keep the controller's least-privilege RBAC when dedicated rate limit services are not used. |
 | deployment.annotations | object | `{}` |  |
 | deployment.envoyGateway.extraEnv | list | `[]` | Additional environment variables for the envoy-gateway container. |
 | deployment.envoyGateway.image.repository | string | `""` |  |

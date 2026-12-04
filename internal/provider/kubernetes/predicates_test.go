@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	certificatesv1 "k8s.io/api/certificates/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -28,6 +29,7 @@ import (
 	"github.com/envoyproxy/gateway/internal/envoygateway"
 	"github.com/envoyproxy/gateway/internal/gatewayapi"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
+	"github.com/envoyproxy/gateway/internal/globalratelimit/scope"
 	"github.com/envoyproxy/gateway/internal/infrastructure/kubernetes/proxy"
 	"github.com/envoyproxy/gateway/internal/logging"
 	"github.com/envoyproxy/gateway/internal/message"
@@ -410,6 +412,55 @@ func TestEnvoyServiceForGatewayIncludesControllerNamespace(t *testing.T) {
 	require.NotNil(t, got)
 	require.Equal(t, svc.Name, got.Name)
 	require.Equal(t, controllerNamespace, got.Namespace)
+}
+
+// TestProxyLookupsSkipDedicatedRateLimit checks that the proxy lookups used for Gateway status
+// ignore the resources of the Gateway's dedicated rate limit service, which carry the same
+// owning-gateway labels.
+func TestProxyLookupsSkipDedicatedRateLimit(t *testing.T) {
+	ctx := context.Background()
+	const ns = "envoy-gateway-system"
+	gtw := test.GetGateway(types.NamespacedName{Namespace: "team-a", Name: "gateway"}, "gc-name", 80)
+	proxyLabels := gatewayapi.OwnerLabels(gtw, false)
+	rls := scope.Gateway(types.NamespacedName{Namespace: gtw.Namespace, Name: gtw.Name})
+	// The dedicated RLS name sorts before the proxy name, so the first match would be the RLS.
+	proxyName := "envoy-team-a-gateway-12345678"
+	require.Less(t, rls.ResourceName(), proxyName)
+
+	objects := make([]client.Object, 0, 4)
+	objects = append(objects,
+		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: rls.ResourceName(), Labels: rls.Labels()}},
+		&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: rls.ResourceName(), Labels: rls.Labels()}},
+	)
+	r := &gatewayAPIReconciler{
+		namespace:       ns,
+		classController: gwapiv1.GatewayController(egv1a1.GatewayControllerName),
+		mergeGateways:   sets.New[string](),
+		client:          fakeclient.NewClientBuilder().WithScheme(envoygateway.GetScheme()).WithObjects(objects...).Build(),
+	}
+
+	// Only the dedicated RLS exists: no proxy resources are found.
+	obj, err := r.envoyObjectForGateway(ctx, gtw)
+	require.NoError(t, err)
+	require.Nil(t, obj)
+	svc, err := r.envoyServiceForGateway(ctx, gtw)
+	require.NoError(t, err)
+	require.Nil(t, svc)
+
+	objects = append(objects,
+		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: proxyName, Labels: proxyLabels}},
+		&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: proxyName, Labels: proxyLabels}},
+	)
+	r.client = fakeclient.NewClientBuilder().WithScheme(envoygateway.GetScheme()).WithObjects(objects...).Build()
+
+	obj, err = r.envoyObjectForGateway(ctx, gtw)
+	require.NoError(t, err)
+	require.NotNil(t, obj)
+	require.Equal(t, proxyName, obj.GetName())
+	svc, err = r.envoyServiceForGateway(ctx, gtw)
+	require.NoError(t, err)
+	require.NotNil(t, svc)
+	require.Equal(t, proxyName, svc.Name)
 }
 
 // TestValidateConfigMapForReconcile tests the validateConfigMapForReconcile
