@@ -38,6 +38,11 @@ type EnvoyProxy struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.luaValidation) || !has(self.lua)",message="only one of luaValidation or lua may be set"
 // +kubebuilder:validation:XValidation:message="mergeGateways and mergeBackends cannot both be enabled",rule="!(has(self.mergeGateways) && self.mergeGateways && has(self.mergeBackends))"
 type EnvoyProxySpec struct {
+	// XDS configures the xDS resources generated for this proxy.
+	//
+	// +optional
+	XDS *ProxyXDS `json:"xds,omitempty"`
+
 	// Provider defines the desired resource provider and provider-specific configuration.
 	// If unspecified, the "Kubernetes" resource provider is used with default configuration
 	// parameters.
@@ -268,6 +273,33 @@ type EnvoyProxySpec struct {
 	// +optional
 	MergeType *MergeType `json:"mergeType,omitempty"`
 }
+
+// ProxyXDS configures xDS resources generated for an EnvoyProxy.
+type ProxyXDS struct {
+	// Metadata configures the metadata included in xDS resources.
+	// +optional
+	Metadata *ProxyXDSMetadata `json:"metadata,omitempty"`
+}
+
+// ProxyXDSMetadata configures metadata included in xDS resources.
+type ProxyXDSMetadata struct {
+	// Endpoint configures metadata included on individual load balancing endpoints.
+	// +optional
+	Endpoint *ProxyXDSEndpointMetadata `json:"endpoint,omitempty"`
+}
+
+// ProxyXDSEndpointMetadata configures xDS metadata for upstream endpoints.
+type ProxyXDSEndpointMetadata struct {
+	// Pod configures Pod metadata for Pod-backed upstream endpoints.
+	// Enabling this increases the size of xDS endpoint resources.
+	// When omitted, Pod metadata is disabled.
+	// +optional
+	Pod *PodMetadataConfig `json:"pod,omitempty"`
+}
+
+// PodMetadataConfig configures the metadata included from the backing Pod.
+// An empty configuration includes the Pod name and namespace.
+type PodMetadataConfig struct{}
 
 // MergeBackendsConfig configures backend cluster deduplication (MergeBackends). Its mere
 // presence on EnvoyProxySpec enables it; a backendRef is only merged into a shared cluster when
