@@ -4603,6 +4603,64 @@ func TestShutdownManagerNativeSidecarPatchDirectives(t *testing.T) {
 		}
 	})
 
+	t.Run("strategic merge removing native sidecar keeps legacy shutdown-manager defaults", func(t *testing.T) {
+		for _, tc := range []struct {
+			name           string
+			initContainers string
+			userInit       []corev1.Container
+		}{
+			{name: "initContainers null", initContainers: `null`},
+			{name: "initContainers list-level replace", initContainers: `[{"$patch":"replace"}]`},
+			{
+				name:           "initContainers list-level replace with other init container",
+				initContainers: `[{"$patch":"replace"},{"name":"custom-init","image":"busybox:latest"}]`,
+			},
+			{
+				name:           "initContainers null with user init container",
+				initContainers: `null`,
+				userInit:       []corev1.Container{{Name: "install-filter-foo", Image: "alpine:3.11.3"}},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rawPatch := `{"spec":{"template":{"spec":{
+					"initContainers":` + tc.initContainers + `,
+					"containers":[{
+						"name":"shutdown-manager",
+						"resources":{"requests":{"cpu":"50m"}}
+					}]
+				}}}}`
+				for _, kind := range []string{"Deployment", "DaemonSet"} {
+					t.Run(kind, func(t *testing.T) {
+						if kind == "DaemonSet" && len(tc.userInit) > 0 {
+							t.Skip("user init containers are configured on the Deployment spec only")
+						}
+						patch := &egv1a1.KubernetesPatchSpec{
+							Type:  new(egv1a1.StrategicMerge),
+							Value: apiextensionsv1.JSON{Raw: []byte(rawPatch)},
+						}
+						pod := renderPodWithInit(t, kind, patch, tc.userInit)
+						assertNoDuplicateContainerNames(t, &pod)
+						require.Equal(t, rawPatch, string(patch.Value.Raw))
+
+						require.False(t, slices.ContainsFunc(pod.InitContainers, func(c corev1.Container) bool {
+							return c.Name == shutdownManagerContainerName
+						}))
+						require.Len(t, pod.Containers, 2)
+						require.Equal(t, envoyContainerName, pod.Containers[0].Name)
+						shutdown := pod.Containers[1]
+						require.Equal(t, shutdownManagerContainerName, shutdown.Name)
+						require.Equal(t, egv1a1.DefaultShutdownManagerImage, shutdown.Image)
+						require.Nil(t, shutdown.RestartPolicy)
+						require.NotNil(t, shutdown.Lifecycle)
+						require.NotNil(t, shutdown.Lifecycle.PreStop)
+						require.NotNil(t, shutdown.ReadinessProbe)
+						require.Equal(t, resource.MustParse("50m"), shutdown.Resources.Requests[corev1.ResourceCPU])
+					})
+				}
+			})
+		}
+	})
+
 	t.Run("JSONMerge leaves patch unchanged when initContainers is null", func(t *testing.T) {
 		patch := &egv1a1.KubernetesPatchSpec{
 			Type: new(egv1a1.JSONMerge),

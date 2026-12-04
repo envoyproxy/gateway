@@ -954,7 +954,11 @@ func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPa
 			initContainers, ok := initVal.([]any)
 			if !ok {
 				// e.g. initContainers: null deletes all init containers (including the
-				// native sidecar), so leave the patch untouched.
+				// native sidecar), so leave the patch untouched and keep the generated
+				// defaults in the regular containers list the legacy entry merges into.
+				if !containersListReplace {
+					restoreLegacyShutdownManagerContainer(pod, shutdownIdx)
+				}
 				return patch, nil
 			}
 
@@ -998,6 +1002,9 @@ func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPa
 				initContainers[existingIdx] = protectNativeSidecarRestartPolicy(mergeContainerPatchEntry(movedEntry, existingEntry))
 			case listReplace:
 				// List-level replace without shutdown-manager removes the native sidecar.
+				if !containersListReplace {
+					restoreLegacyShutdownManagerContainer(pod, shutdownIdx)
+				}
 				return patch, nil
 			default:
 				orderList, _ := podSpec[setElementOrderInitContainersKey].([]any)
@@ -1035,6 +1042,24 @@ func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPa
 		Type:  patch.Type,
 		Value: apiextensionsv1.JSON{Raw: rewritten},
 	}, nil
+}
+
+// restoreLegacyShutdownManagerContainer adds the rendered shutdown-manager, as a
+// regular container, to pod.Containers. It is used when a strategic merge patch
+// removes the native sidecar init container (initContainers: null, or a
+// list-level $patch: replace) while also customizing
+// containers[name=shutdown-manager]. The unchanged patch then merges the legacy
+// entry into the generated defaults, as it did before shutdown-manager moved to
+// initContainers, instead of creating a partial container with no image.
+func restoreLegacyShutdownManagerContainer(pod *corev1.PodSpec, shutdownIdx int) {
+	if slices.ContainsFunc(pod.Containers, func(c corev1.Container) bool {
+		return c.Name == shutdownManagerContainerName
+	}) {
+		return
+	}
+	legacy := *pod.InitContainers[shutdownIdx].DeepCopy()
+	legacy.RestartPolicy = nil
+	pod.Containers = append(slices.Clone(pod.Containers), legacy)
 }
 
 // hasReplaceDirective reports whether the raw patch map carries a strategic
