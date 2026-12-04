@@ -832,14 +832,16 @@ var containerListMergeKeys = map[string]string{
 // server would reject the pod template. Rewriting the raw patch JSON instead of
 // merging after unmarshaling preserves explicit strategic merge deletion
 // directives (such as httpGet: null, $patch: delete, and $retainKeys) that are
-// lost once unmarshaled into a typed corev1.Container. For JSONMerge patches
-// that replace spec.template.spec.containers wholesale, the shutdown-manager
-// entry is removed from the replacement list and carried into initContainers
-// as the user defined it: JSONMerge replaces the entry outright, so only the
-// fields a native sidecar requires (restartPolicy Always) are added.
-// StrategicMerge patches carrying a $patch: replace directive on an ancestor
-// of the containers list are left untouched, since the replacement already
-// drops the generated sidecar.
+// lost once unmarshaled into a typed corev1.Container. For patches that replace
+// spec.template.spec.containers wholesale (JSONMerge patches, or StrategicMerge
+// patches carrying a list-level {"$patch": "replace"} entry in containers), the
+// shutdown-manager entry is removed from the replacement list and carried into
+// initContainers with replacement semantics so no generated defaults are
+// inherited; only the fields a native sidecar requires (restartPolicy Always)
+// are added, and the list-level replace directive stays on the remaining
+// regular containers list. StrategicMerge patches carrying a $patch: replace
+// directive on an ancestor of the containers list are left untouched, since the
+// replacement already drops the generated sidecar.
 func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPatchSpec, pod *corev1.PodSpec) (*egv1a1.KubernetesPatchSpec, error) {
 	if patch == nil || r.EnvoyProxyPatchDisabled || !supportsNativeSidecar(r.KubernetesVersion) {
 		return patch, nil
@@ -903,11 +905,16 @@ func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPa
 
 	var moved []map[string]any
 	remaining := make([]any, 0, len(containers))
+	containersListReplace := false
 	for _, item := range containers {
 		if entry, ok := item.(map[string]any); ok {
-			if name, ok := entry["name"].(string); ok && name == shutdownManagerContainerName {
+			name, hasName := entry["name"].(string)
+			if hasName && name == shutdownManagerContainerName {
 				moved = append(moved, entry)
 				continue
+			}
+			if !hasName && hasReplaceDirective(entry) {
+				containersListReplace = true
 			}
 		}
 		remaining = append(remaining, item)
@@ -925,9 +932,14 @@ func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPa
 			return patch, nil
 		}
 	} else {
-		movedEntry := moved[0]
-		for _, extra := range moved[1:] {
-			movedEntry = mergeContainerPatchEntry(movedEntry, extra)
+		var movedEntry map[string]any
+		if containersListReplace {
+			movedEntry = nativeSidecarContainer(moved)
+		} else {
+			movedEntry = moved[0]
+			for _, extra := range moved[1:] {
+				movedEntry = mergeContainerPatchEntry(movedEntry, extra)
+			}
 		}
 
 		initVal, hasInitContainers := podSpec["initContainers"]
@@ -986,6 +998,15 @@ func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPa
 				initContainers = append(initContainers, movedEntry)
 			}
 			podSpec["initContainers"] = initContainers
+		}
+
+		if containersListReplace {
+			// Clear the rendered shutdown-manager init container to a stub with only
+			// its merge key so StrategicMergePatch applies the moved entry without
+			// inheriting generated defaults (such as the httpGet readinessProbe),
+			// while keeping its position after any regular init containers.
+			pod.InitContainers = slices.Clone(pod.InitContainers)
+			pod.InitContainers[shutdownIdx] = corev1.Container{Name: shutdownManagerContainerName}
 		}
 
 		if len(remaining) == 0 {
@@ -1068,8 +1089,9 @@ func redirectShutdownManagerJSONMerge(
 }
 
 // nativeSidecarContainer builds the native sidecar init container entry from
-// the shutdown-manager entries of a JSONMerge replacement containers list. The
-// list replaces its entries outright, so the user's container is kept as given
+// the shutdown-manager entries of a replacement containers list (JSONMerge or
+// StrategicMerge with a list-level $patch: replace directive). The list
+// replaces its entries outright, so the user's container is kept as given
 // instead of being merged over the rendered defaults; only the fields a native
 // sidecar requires (restartPolicy Always) are added on top.
 func nativeSidecarContainer(moved []map[string]any) map[string]any {
