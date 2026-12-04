@@ -2237,6 +2237,7 @@ func (t *Translator) translateBackendTrafficPolicyForListeners(
 			setIfNil(&r.CircuitBreaker, tf.CircuitBreaker)
 			setIfNil(&r.TCPKeepalive, tf.TCPKeepalive)
 			setIfNil(&r.Timeout, tf.Timeout)
+			setIfNil(&r.BackendConnection, tf.BackendConnection)
 			setIfNil(&r.DNS, tf.DNS)
 			setIfNil(&r.StatName, buildRouteStatName(routeStatName, r.Metadata))
 			appendTrafficPolicyMetadata(r.Metadata, policy)
@@ -2463,8 +2464,9 @@ func applyGatewayPolicyToMergedCluster(bc *ir.BackendCluster, cf *ir.ClusterTraf
 			TCPKeepalive:   cf.TCPKeepalive.DeepCopy(),
 			// Drop the route-scoped timeout members, exactly as TCPRouteTranslator does when it
 			// builds the same cluster from an ir.TCPRoute.
-			Timeout: cf.Timeout.ClusterOnly().AsTimeout(),
-			DNS:     cf.DNS.DeepCopy(),
+			Timeout:           cf.Timeout.ClusterOnly().AsTimeout(),
+			BackendConnection: cf.BackendConnection.DeepCopy(),
+			DNS:               cf.DNS.DeepCopy(),
 		}
 	default:
 		bc.Traffic = cf.DeepCopy()
