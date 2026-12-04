@@ -938,6 +938,7 @@ CIDR defines a CIDR Address range.
 A CIDR can be an IPv4 address range such as "192.168.1.0/24" or an IPv6 address range such as "2001:0db8:11a3:09d7::/64".
 
 _Appears in:_
+- [IPTag](#iptag)
 - [Principal](#principal)
 - [XForwardedForSettings](#xforwardedforsettings)
 
@@ -1173,6 +1174,7 @@ _Appears in:_
 | `grpc` | _[GRPCSettings](#grpcsettings)_ |  false  |  | GRPC provides gRPC configuration on the listener. |
 | `healthCheck` | _[HealthCheckSettings](#healthchecksettings)_ |  false  |  | HealthCheck provides configuration for determining whether the HTTP/HTTPS listener is healthy. |
 | `scheme` | _[SchemeHeaderTransform](#schemeheadertransform)_ |  false  |  | Scheme configures how the :scheme pseudo-header is set for requests forwarded to backends.<br />- Preserve (default): Preserves the :scheme from the original client request.<br />  Use this when backends need to know the original client scheme for URL generation or redirects.<br />- MatchBackend: Sets the :scheme to match the backend transport protocol.<br />  If the backend uses TLS, the scheme is "https", otherwise "http".<br />  Use this when backends require the scheme to match the actual transport protocol,<br />  such as strictly HTTPS services that validate the :scheme header. |
+| `ipTagging` | _[IPTagging](#iptagging)_ |  false  |  | IPTagging configures Envoy's IP Tagging HTTP filter to match incoming requests<br />against CIDR ranges and tag them with a header for downstream processing. |
 
 
 #### ClientValidationContext
@@ -3952,6 +3954,85 @@ _Appears in:_
 | `IPv6` | IPv6 defines the IPv6 family.<br /> | 
 | `DualStack` | DualStack defines the dual-stack family.<br />When set to DualStack, Envoy proxy will listen on both IPv4 and IPv6 addresses<br />for incoming client traffic, enabling support for both IP protocol versions.<br /> | 
 | `PreferDualStack` | PreferDualStack defines the dual-stack family, degrading to the single family<br />the cluster provides instead of failing when the cluster is not dual-stack.<br /> | 
+
+
+#### IPTag
+
+
+
+IPTag associates a tag name with a list of CIDR ranges.
+
+_Appears in:_
+- [IPTagging](#iptagging)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `name` | _string_ |  true  |  | Name is the tag value written to the IP tag header when a request matches.<br />NUL, CR, and LF characters are not allowed as they are invalid in HTTP header values. |
+| `cidrs` | _[CIDR](#cidr) array_ |  true  |  | CIDRs is the list of IPv4 or IPv6 CIDR ranges that will be tagged with Name. |
+
+
+#### IPTagging
+
+
+
+IPTagging configures Envoy's IP Tagging HTTP filter.
+Refer to https://www.envoyproxy.io/docs/envoy/latest/configuration/http/http_filters/ip_tagging_filter
+for more details.
+
+_Appears in:_
+- [ClientTrafficPolicySpec](#clienttrafficpolicyspec)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `requestType` | _[IPTaggingRequestType](#iptaggingrequesttype)_ |  false  | Both | RequestType specifies the type of requests the filter should apply to.<br />Valid values are "Both", "Internal", and "External".<br />Defaults to "Both". |
+| `header` | _[IPTaggingHeader](#iptaggingheader)_ |  false  |  | Header specifies the HTTP header to which matched IP tags are written,<br />and how any pre-existing header of that name is handled.<br />If unset, tags are appended to the "x-envoy-ip-tags" header and sanitized by default. |
+| `ipTags` | _[IPTag](#iptag) array_ |  true  |  | IPTags defines the list of tag names and their associated IPv4/IPv6 CIDR ranges. |
+
+
+#### IPTaggingHeader
+
+
+
+IPTaggingHeader configures the header used by the IP Tagging filter.
+
+_Appears in:_
+- [IPTagging](#iptagging)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `name` | _string_ |  false  |  | Name is the HTTP header name to write IP tags to.<br />If unset, Envoy defaults to "x-envoy-ip-tags".<br />Pseudo-headers (names starting with ":") and the "Host" header are not allowed. |
+| `action` | _[IPTaggingHeaderAction](#iptaggingheaderaction)_ |  false  | Sanitize | Action controls whether the header is sanitized or appended to.<br />Valid values are "Sanitize" and "Append".<br />Defaults to "Sanitize". |
+
+
+#### IPTaggingHeaderAction
+
+_Underlying type:_ _string_
+
+IPTaggingHeaderAction defines how IP tags are applied to the target header.
+
+_Appears in:_
+- [IPTaggingHeader](#iptaggingheader)
+
+| Value | Description |
+| ----- | ----------- |
+| `Sanitize` | IPTaggingHeaderActionSanitize removes any client-supplied header before writing matched tags.<br /> | 
+| `Append` | IPTaggingHeaderActionAppend appends matched tags to the existing header if present, or adds it.<br /> | 
+
+
+#### IPTaggingRequestType
+
+_Underlying type:_ _string_
+
+IPTaggingRequestType specifies which requests the IP Tagging filter applies to.
+
+_Appears in:_
+- [IPTagging](#iptagging)
+
+| Value | Description |
+| ----- | ----------- |
+| `Both` | IPTaggingRequestTypeBoth applies the IP Tagging filter to both internal and external requests.<br /> | 
+| `Internal` | IPTaggingRequestTypeInternal applies the IP Tagging filter only to internal requests.<br /> | 
+| `External` | IPTaggingRequestTypeExternal applies the IP Tagging filter only to external requests.<br /> | 
 
 
 #### ImagePullPolicy

@@ -1295,6 +1295,90 @@ spec:
                     - message: advertisedPort must be between 1 and 65535
                       rule: self >= 1 && self <= 65535
                 type: object
+              ipTagging:
+                description: |-
+                  IPTagging configures Envoy's IP Tagging HTTP filter to match incoming requests
+                  against CIDR ranges and tag them with a header for downstream processing.
+                properties:
+                  header:
+                    description: |-
+                      Header specifies the HTTP header to which matched IP tags are written,
+                      and how any pre-existing header of that name is handled.
+                      If unset, tags are appended to the "x-envoy-ip-tags" header and sanitized by default.
+                    properties:
+                      action:
+                        default: Sanitize
+                        description: |-
+                          Action controls whether the header is sanitized or appended to.
+                          Valid values are "Sanitize" and "Append".
+                          Defaults to "Sanitize".
+                        enum:
+                        - Sanitize
+                        - Append
+                        type: string
+                      name:
+                        description: |-
+                          Name is the HTTP header name to write IP tags to.
+                          If unset, Envoy defaults to "x-envoy-ip-tags".
+                          Pseudo-headers (names starting with ":") and the "Host" header are not allowed.
+                        maxLength: 256
+                        minLength: 1
+                        pattern: ^[A-Za-z0-9!#$%&'*+\-.^_\x60|~]+$
+                        type: string
+                        x-kubernetes-validations:
+                        - message: header cannot be the Host header
+                          rule: self.lowerAscii() != 'host'
+                    type: object
+                  ipTags:
+                    description: IPTags defines the list of tag names and their associated
+                      IPv4/IPv6 CIDR ranges.
+                    items:
+                      description: IPTag associates a tag name with a list of CIDR
+                        ranges.
+                      properties:
+                        cidrs:
+                          description: CIDRs is the list of IPv4 or IPv6 CIDR ranges
+                            that will be tagged with Name.
+                          items:
+                            description: |-
+                              CIDR defines a CIDR Address range.
+                              A CIDR can be an IPv4 address range such as "192.168.1.0/24" or an IPv6 address range such as "2001:0db8:11a3:09d7::/64".
+                            maxLength: 64
+                            pattern: ((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\/([0-9]+))|((([0-9a-fA-F]{1,4}:){7,7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,7}:|([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){1,2}|([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){1,3}|([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){1,4}|([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:((:[0-9a-fA-F]{1,4}){1,6})|:((:[0-9a-fA-F]{1,4}){1,7}|:)|fe80:(:[0-9a-fA-F]{0,4}){0,4}%[0-9a-zA-Z]{1,}|::(ffff(:0{1,4}){0,1}:){0,1}((25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])\.){3,3}(25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])|([0-9a-fA-F]{1,4}:){1,4}:((25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])\.){3,3}(25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9]))\/([0-9]+))
+                            type: string
+                          minItems: 1
+                          type: array
+                        name:
+                          description: |-
+                            Name is the tag value written to the IP tag header when a request matches.
+                            NUL, CR, and LF characters are not allowed as they are invalid in HTTP header values.
+                          maxLength: 256
+                          minLength: 1
+                          pattern: ^[^\r\n\x00]*$
+                          type: string
+                      required:
+                      - cidrs
+                      - name
+                      type: object
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                  requestType:
+                    default: Both
+                    description: |-
+                      RequestType specifies the type of requests the filter should apply to.
+                      Valid values are "Both", "Internal", and "External".
+                      Defaults to "Both".
+                    enum:
+                    - Both
+                    - Internal
+                    - External
+                    type: string
+                required:
+                - ipTags
+                type: object
               path:
                 description: Path enables managing how the incoming path set by clients
                   can be normalized.
