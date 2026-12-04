@@ -1,0 +1,1 @@
+Fixed `useClientProtocol` in BackendTrafficPolicy breaking HTTP/1.1 gRPC-Web clients: it is now ignored for gRPC backends, which keep using HTTP/2, and the policy reports an `UnsupportedField` warning.
