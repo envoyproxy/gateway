@@ -983,7 +983,11 @@ func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPa
 				if hasName && name == shutdownManagerContainerName {
 					if entry["$patch"] == "delete" {
 						// The patch explicitly removes the native sidecar init container;
-						// leave the containers entry untouched.
+						// leave the patch untouched and keep the generated defaults in
+						// the regular containers list the legacy entry merges into.
+						if !containersListReplace {
+							restoreLegacyShutdownManagerContainer(pod, shutdownIdx)
+						}
 						return patch, nil
 					}
 					if existingIdx < 0 {
@@ -1057,7 +1061,8 @@ func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPa
 // restoreLegacyShutdownManagerContainer adds the rendered shutdown-manager, as a
 // regular container, to pod.Containers. It is used when a strategic merge patch
 // removes the native sidecar init container (initContainers: null, a
-// list-level $patch: replace, or a PodSpec $retainKeys without initContainers) while also customizing
+// list-level $patch: replace, a named $patch: delete, or a PodSpec
+// $retainKeys without initContainers) while also customizing
 // containers[name=shutdown-manager]. The unchanged patch then merges the legacy
 // entry into the generated defaults, as it did before shutdown-manager moved to
 // initContainers, instead of creating a partial container with no image.

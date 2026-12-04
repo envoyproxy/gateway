@@ -4621,6 +4621,7 @@ func TestShutdownManagerNativeSidecarPatchDirectives(t *testing.T) {
 				userInit:  []corev1.Container{{Name: "install-filter-foo", Image: "alpine:3.11.3"}},
 			},
 			{name: "retainKeys without initContainers", podSpecKV: `"$retainKeys":["containers","volumes"]`},
+			{name: "initContainers named delete", podSpecKV: `"initContainers":[{"name":"shutdown-manager","$patch":"delete"}]`},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				rawPatch := `{"spec":{"template":{"spec":{
