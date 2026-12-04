@@ -3671,6 +3671,56 @@ func TestShutdownManagerNativeSidecarPatchDirectives(t *testing.T) {
 		require.Empty(t, pod.InitContainers)
 	})
 
+	t.Run("containers replacement without shutdown-manager drops native sidecar", func(t *testing.T) {
+		cases := []struct {
+			name      string
+			mergeType egv1a1.MergeType
+			raw       string
+			wantInit  bool
+		}{
+			{
+				name:      "JSONMerge",
+				mergeType: egv1a1.JSONMerge,
+				raw:       `{"spec":{"template":{"spec":{"containers":[{"name":"envoy","image":"custom-envoy:v1"}],"volumes":null}}}}`,
+			},
+			{
+				name:      "StrategicMerge list-level replace",
+				mergeType: egv1a1.StrategicMerge,
+				raw:       `{"spec":{"template":{"spec":{"containers":[{"$patch":"replace"},{"name":"envoy","image":"custom-envoy:v1"}]}}}}`,
+			},
+			{
+				name:      "JSONMerge keeps sidecar named in initContainers",
+				mergeType: egv1a1.JSONMerge,
+				raw:       `{"spec":{"template":{"spec":{"containers":[{"name":"envoy","image":"custom-envoy:v1"}],"initContainers":[{"name":"shutdown-manager","image":"custom-shutdown:v1","restartPolicy":"Always"}]}}}}`,
+				wantInit:  true,
+			},
+			{
+				name:      "StrategicMerge merge without replace keeps sidecar",
+				mergeType: egv1a1.StrategicMerge,
+				raw:       `{"spec":{"template":{"spec":{"containers":[{"name":"envoy","image":"custom-envoy:v1"}]}}}}`,
+				wantInit:  true,
+			},
+		}
+		for _, tc := range cases {
+			for _, kind := range []string{"Deployment", "DaemonSet"} {
+				t.Run(tc.name+"/"+kind, func(t *testing.T) {
+					patch := &egv1a1.KubernetesPatchSpec{
+						Type:  new(tc.mergeType),
+						Value: apiextensionsv1.JSON{Raw: []byte(tc.raw)},
+					}
+					pod := renderPod(t, kind, patch)
+					assertNoDuplicateContainerNames(t, &pod)
+					require.Len(t, pod.Containers, 1)
+					require.Equal(t, envoyContainerName, pod.Containers[0].Name)
+					hasSidecar := slices.ContainsFunc(pod.InitContainers, func(c corev1.Container) bool {
+						return c.Name == shutdownManagerContainerName
+					})
+					require.Equal(t, tc.wantInit, hasSidecar)
+				})
+			}
+		}
+	})
+
 	t.Run("JSONMerge legacy containers list moves shutdown-manager to initContainers", func(t *testing.T) {
 		rawPatch := []byte(`{
 			"spec":{

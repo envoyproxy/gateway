@@ -948,6 +948,15 @@ func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPa
 		remaining = append(remaining, item)
 	}
 	if len(moved) == 0 {
+		// A wholesale containers replacement (any JSONMerge containers list, or a
+		// StrategicMerge list-level $patch: replace) that omits shutdown-manager
+		// removed it before it moved to initContainers. Drop the generated native
+		// sidecar too, unless the patch keeps it by naming it in initContainers.
+		if mergeType == egv1a1.JSONMerge || containersListReplace {
+			if !hasNamedEntry(podSpec["initContainers"], shutdownManagerContainerName) {
+				pod.InitContainers = slices.Delete(slices.Clone(pod.InitContainers), shutdownIdx, shutdownIdx+1)
+			}
+		}
 		return patch, nil
 	}
 
