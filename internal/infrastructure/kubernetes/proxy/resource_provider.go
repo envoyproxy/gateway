@@ -903,6 +903,18 @@ func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPa
 		return patch, nil
 	}
 
+	// A JSONMerge patch that sets initContainers (to null or to a list without
+	// shutdown-manager) replaces the rendered init containers and drops the
+	// native sidecar, e.g. a patch that only adds a setup init container. Keep
+	// the generated shutdown-manager as a regular container, as it was before it
+	// moved to initContainers; a containers list in the same patch still
+	// replaces it.
+	if mergeType == egv1a1.JSONMerge {
+		if initVal, has := podSpec["initContainers"]; has && !hasNamedEntry(initVal, shutdownManagerContainerName) {
+			restoreLegacyShutdownManagerContainer(pod, shutdownIdx)
+		}
+	}
+
 	containers, ok := podSpec["containers"].([]any)
 	if !ok {
 		return patch, nil
@@ -1063,7 +1075,8 @@ func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPa
 // removes the native sidecar init container (initContainers: null, a
 // list-level $patch: replace, a named $patch: delete, or a PodSpec
 // $retainKeys without initContainers) while also customizing
-// containers[name=shutdown-manager]. The unchanged patch then merges the legacy
+// containers[name=shutdown-manager], or when a JSONMerge patch replaces
+// initContainers with a list that has no shutdown-manager. The unchanged patch then merges the legacy
 // entry into the generated defaults, as it did before shutdown-manager moved to
 // initContainers, instead of creating a partial container with no image.
 func restoreLegacyShutdownManagerContainer(pod *corev1.PodSpec, shutdownIdx int) {
@@ -1075,6 +1088,15 @@ func restoreLegacyShutdownManagerContainer(pod *corev1.PodSpec, shutdownIdx int)
 	legacy := *pod.InitContainers[shutdownIdx].DeepCopy()
 	legacy.RestartPolicy = nil
 	pod.Containers = append(slices.Clone(pod.Containers), legacy)
+}
+
+// hasNamedEntry reports whether list is a raw patch list holding an entry
+// with the given name.
+func hasNamedEntry(list any, name string) bool {
+	items, ok := list.([]any)
+	return ok && slices.ContainsFunc(items, func(item any) bool {
+		return isNamedElementOrderEntry(item, name)
+	})
 }
 
 // hasReplaceDirective reports whether the raw patch map carries a strategic
@@ -1194,16 +1216,7 @@ func redirectShutdownManagerJSONMerge(
 		return false, nil
 	}
 
-	hasShutdownInit := slices.ContainsFunc(initContainers, func(item any) bool {
-		entry, ok := item.(map[string]any)
-		if !ok {
-			return false
-		}
-		name, ok := entry["name"].(string)
-		return ok && name == shutdownManagerContainerName
-	})
-
-	if hasShutdownInit {
+	if hasNamedEntry(initContainers, shutdownManagerContainerName) {
 		// Keep the user's initContainers entry and drop the containers one.
 		podSpec["containers"] = remaining
 		return true, nil
