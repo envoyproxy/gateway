@@ -62,8 +62,10 @@ spec:
           value: /certs/tls.crt
         - name: GRPC_SERVER_TLS_KEY
           value: /certs/tls.key
-        - name: GRPC_SERVER_TLS_CA_CERT
+        - name: GRPC_CLIENT_TLS_CACERT
           value: /certs/ca.crt
+        - name: GRPC_CLIENT_TLS_SAN
+          value: '*.envoy-gateway-system'
         - name: CONFIG_GRPC_XDS_SERVER_USE_TLS
           value: "true"
         - name: CONFIG_GRPC_XDS_CLIENT_TLS_CERT
@@ -172,7 +174,7 @@ spec:
           secretName: ratelimit-cert
       - configMap:
           defaultMode: 420
-          name: redis-ca
+          name: envoy-ratelimit-redis-ca
         name: redis-ca-certs
       - name: certs
         secret:

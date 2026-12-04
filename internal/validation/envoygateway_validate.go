@@ -246,10 +246,11 @@ func validateEnvoyGatewayRateLimit(rateLimit *egv1a1.RateLimit) error {
 		}
 	}
 
-	if redis.TLS != nil && redis.TLS.CACertificateRef != nil {
-		ref := redis.TLS.CACertificateRef
-		if ref.Group != "" || (ref.Kind != "ConfigMap" && ref.Kind != "Secret") {
-			return fmt.Errorf("ratelimit redis tls caCertificateRef must be a ConfigMap or Secret in the core API group")
+	if redis.TLS != nil {
+		for _, ref := range redis.TLS.CACertificateRefs {
+			if ref.Group != "" || (ref.Kind != "ConfigMap" && ref.Kind != "Secret") {
+				return fmt.Errorf("ratelimit redis tls caCertificateRefs must be ConfigMaps or Secrets in the core API group")
+			}
 		}
 	}
 
