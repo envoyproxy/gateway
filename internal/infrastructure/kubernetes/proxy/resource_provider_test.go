@@ -7,8 +7,10 @@ package proxy
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"testing"
 
@@ -28,6 +30,7 @@ import (
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/apihelpers"
+	"github.com/envoyproxy/gateway/internal/cmd/envoy"
 	"github.com/envoyproxy/gateway/internal/envoygateway/config"
 	"github.com/envoyproxy/gateway/internal/gatewayapi"
 	gwapiresource "github.com/envoyproxy/gateway/internal/gatewayapi/resource"
@@ -51,9 +54,10 @@ type fakeKubernetesInfraProvider struct {
 	ControllerServiceAccountName string
 	DNSDomain                    string
 	EnvoyGateway                 *egv1a1.EnvoyGateway
+	KubernetesVersion            string
 }
 
-func newFakeKubernetesInfraProvider(cfg *config.Server) KubernetesInfraProvider {
+func newFakeKubernetesInfraProvider(cfg *config.Server) *fakeKubernetesInfraProvider {
 	return &fakeKubernetesInfraProvider{
 		ControllerNamespace:          cfg.ControllerNamespace,
 		ControllerName:               cfg.ControllerName,
@@ -104,6 +108,10 @@ func (f *fakeKubernetesInfraProvider) GetResourceNamespace(infra *ir.Infra) stri
 		return infra.Proxy.Namespace
 	}
 	return f.ControllerNamespace
+}
+
+func (f *fakeKubernetesInfraProvider) GetKubernetesVersion(context.Context) string {
+	return f.KubernetesVersion
 }
 
 func newTestInfra() *ir.Infra {
@@ -2950,5 +2958,1895 @@ func TestServiceSelectorGatewayName(t *testing.T) {
 
 		require.Contains(t, svc.Spec.Selector, gatewayapi.GatewayNameLabel,
 			"gateway namespace mode keeps gateway-name in the Service selector")
+	})
+}
+
+func TestShutdownManagerNativeSidecar(t *testing.T) {
+	cfg, err := config.New(os.Stdout, os.Stderr)
+	require.NoError(t, err)
+
+	const shutdownImage = "privaterepo/envoyproxy/gateway-dev:v1.2.3"
+	cfg.EnvoyGateway.Provider.Kubernetes.ShutdownManager = &egv1a1.ShutdownManager{
+		Image: new(shutdownImage),
+	}
+
+	userInit := []corev1.Container{{
+		Name:  "install-filter-foo",
+		Image: "alpine:3.11.3",
+	}}
+
+	cases := []struct {
+		name    string
+		version string
+		native  bool
+	}{
+		{name: "v1.33.0", version: "v1.33.0", native: true},
+		{name: "v1.35.9+k3s1", version: "v1.35.9+k3s1", native: true},
+		{name: "v1.33.0-rc.1+k3s1", version: "v1.33.0-rc.1+k3s1", native: true},
+		{name: "v1.32.8", version: "v1.32.8", native: false},
+		{name: "v1.32.x", version: "v1.32.x", native: false},
+		{name: "unavailable", version: "", native: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, kind := range []string{"Deployment", "DaemonSet"} {
+				t.Run(kind, func(t *testing.T) {
+					infra := newTestInfra()
+					infra.Proxy.GetProxyConfig().Spec.Shutdown = &egv1a1.ShutdownConfig{
+						DrainTimeout:     new(gwapiv1.Duration("30s")),
+						MinDrainDuration: new(gwapiv1.Duration("15s")),
+					}
+					kubeProvider := apihelpers.GetEnvoyProxyKubeProvider(apihelpers.GetEnvoyProxyProvider(infra.GetProxyInfra().GetProxyConfig()))
+					if kind == "DaemonSet" {
+						kubeProvider.EnvoyDeployment = nil
+						kubeProvider.EnvoyDaemonSet = apihelpers.DefaultKubernetesDaemonSet(egv1a1.DefaultEnvoyProxyImage)
+					} else {
+						kubeProvider.EnvoyDeployment.InitContainers = userInit
+					}
+
+					fake := newFakeKubernetesInfraProvider(cfg)
+					fake.KubernetesVersion = tc.version
+					r, err := NewResourceRender(context.Background(), fake, infra)
+					require.NoError(t, err)
+
+					var pod corev1.PodSpec
+					if kind == "Deployment" {
+						dp, err := r.Deployment()
+						require.NoError(t, err)
+						require.NotNil(t, dp)
+						pod = dp.Spec.Template.Spec
+					} else {
+						ds, err := r.DaemonSet()
+						require.NoError(t, err)
+						require.NotNil(t, ds)
+						pod = ds.Spec.Template.Spec
+					}
+
+					var wantInit []corev1.Container
+					if kind == "Deployment" {
+						wantInit = userInit
+					}
+					assertShutdownManagerLayout(t, &pod, tc.native, wantInit, shutdownImage)
+				})
+			}
+		})
+	}
+}
+
+func assertShutdownManagerLayout(t *testing.T, pod *corev1.PodSpec, native bool, userInit []corev1.Container, image string) {
+	t.Helper()
+
+	var envoyContainer *corev1.Container
+	var shutdownInContainers *corev1.Container
+	for i := range pod.Containers {
+		c := &pod.Containers[i]
+		switch c.Name {
+		case envoyContainerName:
+			envoyContainer = c
+		case shutdownManagerContainerName:
+			shutdownInContainers = c
+		}
+	}
+	require.NotNil(t, envoyContainer)
+	require.NotNil(t, envoyContainer.Lifecycle)
+	require.NotNil(t, envoyContainer.Lifecycle.PreStop)
+	require.NotNil(t, envoyContainer.Lifecycle.PreStop.HTTPGet)
+	require.Equal(t, envoy.ShutdownManagerReadyPath, envoyContainer.Lifecycle.PreStop.HTTPGet.Path)
+	require.Equal(t, intstr.FromInt32(envoy.ShutdownManagerPort), envoyContainer.Lifecycle.PreStop.HTTPGet.Port)
+
+	var shutdown *corev1.Container
+	if native {
+		require.Nil(t, shutdownInContainers)
+		require.Len(t, pod.InitContainers, len(userInit)+1)
+		for i := range userInit {
+			require.Equal(t, userInit[i].Name, pod.InitContainers[i].Name)
+			require.Equal(t, userInit[i].Image, pod.InitContainers[i].Image)
+		}
+		shutdown = &pod.InitContainers[len(pod.InitContainers)-1]
+		require.Equal(t, shutdownManagerContainerName, shutdown.Name)
+		require.NotNil(t, shutdown.RestartPolicy)
+		require.Equal(t, corev1.ContainerRestartPolicyAlways, *shutdown.RestartPolicy)
+		require.Equal(t, int32(1), shutdown.StartupProbe.PeriodSeconds)
+		require.Equal(t, int32(300), shutdown.StartupProbe.FailureThreshold)
+	} else {
+		require.NotNil(t, shutdownInContainers)
+		require.Nil(t, shutdownInContainers.RestartPolicy)
+		require.Equal(t, int32(10), shutdownInContainers.StartupProbe.PeriodSeconds)
+		require.Equal(t, int32(30), shutdownInContainers.StartupProbe.FailureThreshold)
+		require.Equal(t, userInit, pod.InitContainers)
+		shutdown = shutdownInContainers
+	}
+
+	require.Equal(t, image, shutdown.Image)
+	require.Equal(t, []string{"envoy-gateway"}, shutdown.Command)
+	require.Equal(t, []string{"envoy", "shutdown-manager", "--ready-timeout=40s"}, shutdown.Args)
+	require.Equal(t, []corev1.VolumeMount{{
+		Name:      shutdownManagerTmpVolumeName,
+		MountPath: "/tmp",
+	}}, shutdown.VolumeMounts)
+	for _, probe := range []*corev1.Probe{shutdown.StartupProbe, shutdown.ReadinessProbe, shutdown.LivenessProbe} {
+		require.NotNil(t, probe)
+		require.NotNil(t, probe.HTTPGet)
+		require.Equal(t, envoy.ShutdownManagerHealthCheckPath, probe.HTTPGet.Path)
+		require.Equal(t, intstr.IntOrString{Type: intstr.Int, IntVal: envoy.ShutdownManagerPort}, probe.HTTPGet.Port)
+	}
+	require.NotNil(t, shutdown.Lifecycle)
+	require.NotNil(t, shutdown.Lifecycle.PreStop)
+	require.NotNil(t, shutdown.Lifecycle.PreStop.Exec)
+	require.Equal(t, []string{
+		"envoy-gateway", "envoy", "shutdown",
+		"--drain-timeout=30s",
+		"--min-drain-duration=15s",
+	}, shutdown.Lifecycle.PreStop.Exec.Command)
+	require.NotNil(t, shutdown.SecurityContext)
+	require.Equal(t, new(int64(65532)), shutdown.SecurityContext.RunAsUser)
+	require.Equal(t, new(int64(65532)), shutdown.SecurityContext.RunAsGroup)
+	require.Nil(t, shutdown.SecurityContext.ReadOnlyRootFilesystem)
+
+	var tmpVolume bool
+	for i := range pod.Volumes {
+		vol := &pod.Volumes[i]
+		if vol.Name == shutdownManagerTmpVolumeName {
+			tmpVolume = true
+			require.NotNil(t, vol.EmptyDir)
+		}
+	}
+	require.True(t, tmpVolume)
+}
+
+func TestShutdownManagerNativeSidecarPatch(t *testing.T) {
+	cfg, err := config.New(os.Stdout, os.Stderr)
+	require.NoError(t, err)
+	cfg.EnvoyGateway.RuntimeFlags = &egv1a1.RuntimeFlags{Enabled: []egv1a1.RuntimeFlag{egv1a1.EnvoyProxyPatch}}
+
+	// The documented StrategicMerge customization patches the shutdown-manager
+	// through containers[name=shutdown-manager].
+	patch := &egv1a1.KubernetesPatchSpec{
+		Type: new(egv1a1.StrategicMerge),
+		Value: apiextensionsv1.JSON{
+			Raw: []byte(`{
+				"spec":{
+					"template":{
+						"spec":{
+							"containers":[{
+								"name":"shutdown-manager",
+								"resources":{
+									"requests":{"cpu":"100m","memory":"64Mi"},
+									"limits":{"cpu":"200m","memory":"96Mi"}
+								}
+							}]
+						}
+					}
+				}
+			}`),
+		},
+	}
+
+	wantResources := corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("100m"),
+			corev1.ResourceMemory: resource.MustParse("64Mi"),
+		},
+		Limits: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("200m"),
+			corev1.ResourceMemory: resource.MustParse("96Mi"),
+		},
+	}
+
+	cases := []struct {
+		name    string
+		version string
+		native  bool
+	}{
+		{name: "v1.33.0", version: "v1.33.0", native: true},
+		{name: "v1.32.8", version: "v1.32.8", native: false},
+		{name: "unavailable", version: "", native: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, kind := range []string{"Deployment", "DaemonSet"} {
+				t.Run(kind, func(t *testing.T) {
+					infra := newTestInfra()
+					kubeProvider := apihelpers.GetEnvoyProxyKubeProvider(apihelpers.GetEnvoyProxyProvider(infra.GetProxyInfra().GetProxyConfig()))
+					if kind == "DaemonSet" {
+						kubeProvider.EnvoyDeployment = nil
+						kubeProvider.EnvoyDaemonSet = apihelpers.DefaultKubernetesDaemonSet(egv1a1.DefaultEnvoyProxyImage)
+						kubeProvider.EnvoyDaemonSet.Patch = patch
+					} else {
+						kubeProvider.EnvoyDeployment.Patch = patch
+					}
+
+					fake := newFakeKubernetesInfraProvider(cfg)
+					fake.KubernetesVersion = tc.version
+					r, err := NewResourceRender(context.Background(), fake, infra)
+					require.NoError(t, err)
+
+					var pod corev1.PodSpec
+					if kind == "Deployment" {
+						dp, err := r.Deployment()
+						require.NoError(t, err)
+						require.NotNil(t, dp)
+						pod = dp.Spec.Template.Spec
+					} else {
+						ds, err := r.DaemonSet()
+						require.NoError(t, err)
+						require.NotNil(t, ds)
+						pod = ds.Spec.Template.Spec
+					}
+
+					// Exactly one shutdown-manager container may exist; the API
+					// server rejects duplicate names across containers and
+					// initContainers.
+					shutdownCount := 0
+					for _, containers := range [][]corev1.Container{pod.Containers, pod.InitContainers} {
+						for _, c := range containers {
+							if c.Name == shutdownManagerContainerName {
+								shutdownCount++
+							}
+						}
+					}
+					require.Equal(t, 1, shutdownCount)
+
+					var shutdown *corev1.Container
+					if tc.native {
+						// The patched entry lands on the native sidecar init
+						// container and keeps its native sidecar settings.
+						require.Len(t, pod.Containers, 1)
+						require.Equal(t, envoyContainerName, pod.Containers[0].Name)
+						require.Len(t, pod.InitContainers, 1)
+						shutdown = &pod.InitContainers[0]
+						require.Equal(t, shutdownManagerContainerName, shutdown.Name)
+						require.NotNil(t, shutdown.RestartPolicy)
+						require.Equal(t, corev1.ContainerRestartPolicyAlways, *shutdown.RestartPolicy)
+						require.Equal(t, int32(1), shutdown.StartupProbe.PeriodSeconds)
+						require.Equal(t, int32(300), shutdown.StartupProbe.FailureThreshold)
+					} else {
+						// The legacy layout is unchanged: the patched entry stays
+						// a regular container.
+						require.Len(t, pod.Containers, 2)
+						require.Empty(t, pod.InitContainers)
+						shutdown = &pod.Containers[1]
+						require.Equal(t, shutdownManagerContainerName, shutdown.Name)
+						require.Nil(t, shutdown.RestartPolicy)
+					}
+
+					require.Equal(t, wantResources, shutdown.Resources)
+					// Base fields of the shutdown-manager survive the patch merge.
+					require.Equal(t, egv1a1.DefaultShutdownManagerImage, shutdown.Image)
+					require.Equal(t, []string{"envoy-gateway"}, shutdown.Command)
+				})
+			}
+		})
+	}
+}
+
+func TestShutdownManagerNativeSidecarPatchDirectives(t *testing.T) {
+	cfg, err := config.New(os.Stdout, os.Stderr)
+	require.NoError(t, err)
+	cfg.EnvoyGateway.RuntimeFlags = &egv1a1.RuntimeFlags{Enabled: []egv1a1.RuntimeFlag{egv1a1.EnvoyProxyPatch}}
+
+	renderPodWithInit := func(t *testing.T, kind string, patch *egv1a1.KubernetesPatchSpec, userInit []corev1.Container) corev1.PodSpec {
+		t.Helper()
+		infra := newTestInfra()
+		kubeProvider := apihelpers.GetEnvoyProxyKubeProvider(apihelpers.GetEnvoyProxyProvider(infra.GetProxyInfra().GetProxyConfig()))
+		if kind == "DaemonSet" {
+			kubeProvider.EnvoyDeployment = nil
+			kubeProvider.EnvoyDaemonSet = apihelpers.DefaultKubernetesDaemonSet(egv1a1.DefaultEnvoyProxyImage)
+			kubeProvider.EnvoyDaemonSet.Patch = patch
+		} else {
+			kubeProvider.EnvoyDeployment.InitContainers = userInit
+			kubeProvider.EnvoyDeployment.Patch = patch
+		}
+
+		fake := newFakeKubernetesInfraProvider(cfg)
+		fake.KubernetesVersion = "v1.33.0"
+		r, err := NewResourceRender(context.Background(), fake, infra)
+		require.NoError(t, err)
+
+		if kind == "Deployment" {
+			dp, err := r.Deployment()
+			require.NoError(t, err)
+			require.NotNil(t, dp)
+			return dp.Spec.Template.Spec
+		}
+		ds, err := r.DaemonSet()
+		require.NoError(t, err)
+		require.NotNil(t, ds)
+		return ds.Spec.Template.Spec
+	}
+
+	renderPod := func(t *testing.T, kind string, patch *egv1a1.KubernetesPatchSpec) corev1.PodSpec {
+		t.Helper()
+		return renderPodWithInit(t, kind, patch, nil)
+	}
+
+	assertNoDuplicateContainerNames := func(t *testing.T, pod *corev1.PodSpec) {
+		t.Helper()
+		seen := make(map[string]struct{}, len(pod.Containers)+len(pod.InitContainers))
+		for _, containers := range [][]corev1.Container{pod.Containers, pod.InitContainers} {
+			for _, c := range containers {
+				_, dup := seen[c.Name]
+				require.False(t, dup, "duplicate container name %q across containers and initContainers", c.Name)
+				seen[c.Name] = struct{}{}
+			}
+		}
+	}
+
+	t.Run("probe httpGet null replaced by tcpSocket", func(t *testing.T) {
+		rawPatch := []byte(`{
+			"spec":{
+				"template":{
+					"spec":{
+						"containers":[{
+							"name":"shutdown-manager",
+							"readinessProbe":{
+								"httpGet":null,
+								"tcpSocket":{"port":19002}
+							},
+							"livenessProbe":{
+								"httpGet":null,
+								"tcpSocket":{"port":19002}
+							}
+						}]
+					}
+				}
+			}
+		}`)
+
+		for _, patchTypeCase := range []struct {
+			name      string
+			patchType *egv1a1.MergeType
+		}{
+			{name: "explicit StrategicMerge", patchType: new(egv1a1.StrategicMerge)},
+			{name: "default nil Type", patchType: nil},
+		} {
+			t.Run(patchTypeCase.name, func(t *testing.T) {
+				for _, kind := range []string{"Deployment", "DaemonSet"} {
+					t.Run(kind, func(t *testing.T) {
+						patch := &egv1a1.KubernetesPatchSpec{
+							Type:  patchTypeCase.patchType,
+							Value: apiextensionsv1.JSON{Raw: append([]byte(nil), rawPatch...)},
+						}
+						pod := renderPod(t, kind, patch)
+						// Original patch JSON must not be mutated.
+						require.Equal(t, string(rawPatch), string(patch.Value.Raw))
+
+						require.Len(t, pod.Containers, 1)
+						require.Equal(t, envoyContainerName, pod.Containers[0].Name)
+						require.Len(t, pod.InitContainers, 1)
+
+						shutdown := pod.InitContainers[0]
+						require.Equal(t, shutdownManagerContainerName, shutdown.Name)
+						require.NotNil(t, shutdown.RestartPolicy)
+						require.Equal(t, corev1.ContainerRestartPolicyAlways, *shutdown.RestartPolicy)
+
+						for _, probe := range []*corev1.Probe{shutdown.ReadinessProbe, shutdown.LivenessProbe} {
+							require.NotNil(t, probe)
+							require.Nil(t, probe.HTTPGet)
+							require.NotNil(t, probe.TCPSocket)
+							require.Equal(t, intstr.FromInt32(19002), probe.TCPSocket.Port)
+							// Unmodified probe fields remain intact.
+							require.Equal(t, int32(10), probe.PeriodSeconds)
+							require.Equal(t, int32(3), probe.FailureThreshold)
+						}
+
+						// StartupProbe keeps its native sidecar defaults.
+						require.NotNil(t, shutdown.StartupProbe)
+						require.NotNil(t, shutdown.StartupProbe.HTTPGet)
+						require.Equal(t, int32(1), shutdown.StartupProbe.PeriodSeconds)
+						require.Equal(t, int32(300), shutdown.StartupProbe.FailureThreshold)
+					})
+				}
+			})
+		}
+	})
+
+	t.Run("retainKeys directive on probe", func(t *testing.T) {
+		patch := &egv1a1.KubernetesPatchSpec{
+			Type: new(egv1a1.StrategicMerge),
+			Value: apiextensionsv1.JSON{
+				Raw: []byte(`{
+					"spec":{
+						"template":{
+							"spec":{
+								"containers":[{
+									"name":"shutdown-manager",
+									"readinessProbe":{
+										"$retainKeys":["tcpSocket"],
+										"tcpSocket":{"port":19002}
+									}
+								}]
+							}
+						}
+					}
+				}`),
+			},
+		}
+
+		for _, kind := range []string{"Deployment", "DaemonSet"} {
+			t.Run(kind, func(t *testing.T) {
+				pod := renderPod(t, kind, patch)
+				require.Len(t, pod.Containers, 1)
+				require.Len(t, pod.InitContainers, 1)
+
+				probe := pod.InitContainers[0].ReadinessProbe
+				require.NotNil(t, probe)
+				require.Nil(t, probe.HTTPGet)
+				require.NotNil(t, probe.TCPSocket)
+				require.Equal(t, intstr.FromInt32(19002), probe.TCPSocket.Port)
+				require.Zero(t, probe.PeriodSeconds)
+			})
+		}
+	})
+
+	t.Run("ordinary strategic merge keeps native sidecar restartPolicy", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			rawPatch string
+			userInit []corev1.Container
+		}{
+			{
+				name: "restartPolicy null",
+				rawPatch: `{"spec":{"template":{"spec":{"containers":[{
+					"name":"shutdown-manager",
+					"image":"custom-shutdown:v1",
+					"restartPolicy":null
+				}]}}}}`,
+			},
+			{
+				name: "restartPolicy null with user init container",
+				rawPatch: `{"spec":{"template":{"spec":{"containers":[{
+					"name":"shutdown-manager",
+					"image":"custom-shutdown:v1",
+					"restartPolicy":null
+				}]}}}}`,
+				userInit: []corev1.Container{{Name: "install-filter-foo", Image: "alpine:3.11.3"}},
+			},
+			{
+				name: "restartPolicy null with initContainers entry in patch",
+				rawPatch: `{"spec":{"template":{"spec":{
+					"initContainers":[{"name":"shutdown-manager","restartPolicy":null}],
+					"containers":[{
+						"name":"shutdown-manager",
+						"image":"custom-shutdown:v1",
+						"restartPolicy":null
+					}]
+				}}}}`,
+			},
+			{
+				name: "restartPolicy null with other initContainers entry in patch",
+				rawPatch: `{"spec":{"template":{"spec":{
+					"initContainers":[{"name":"custom-init","image":"busybox:latest"}],
+					"containers":[{
+						"name":"shutdown-manager",
+						"image":"custom-shutdown:v1",
+						"restartPolicy":null
+					}]
+				}}}}`,
+			},
+			{
+				name: "container-level retainKeys omitting restartPolicy",
+				rawPatch: `{"spec":{"template":{"spec":{"containers":[{
+					"name":"shutdown-manager",
+					"$retainKeys":["name","image"],
+					"image":"custom-shutdown:v1"
+				}]}}}}`,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				for _, kind := range []string{"Deployment", "DaemonSet"} {
+					t.Run(kind, func(t *testing.T) {
+						if kind == "DaemonSet" && len(tc.userInit) > 0 {
+							t.Skip("user init containers are configured on the Deployment spec only")
+						}
+						patch := &egv1a1.KubernetesPatchSpec{
+							Type:  new(egv1a1.StrategicMerge),
+							Value: apiextensionsv1.JSON{Raw: []byte(tc.rawPatch)},
+						}
+						pod := renderPodWithInit(t, kind, patch, tc.userInit)
+						assertNoDuplicateContainerNames(t, &pod)
+						require.Equal(t, tc.rawPatch, string(patch.Value.Raw))
+
+						require.Len(t, pod.Containers, 1)
+						require.Equal(t, envoyContainerName, pod.Containers[0].Name)
+
+						idx := slices.IndexFunc(pod.InitContainers, func(c corev1.Container) bool {
+							return c.Name == shutdownManagerContainerName
+						})
+						require.GreaterOrEqual(t, idx, 0)
+						shutdown := pod.InitContainers[idx]
+						require.Equal(t, "custom-shutdown:v1", shutdown.Image)
+						require.NotNil(t, shutdown.RestartPolicy)
+						require.Equal(t, corev1.ContainerRestartPolicyAlways, *shutdown.RestartPolicy)
+					})
+				}
+			})
+		}
+	})
+
+	t.Run("patch delete directive removes shutdown-manager init container", func(t *testing.T) {
+		patch := &egv1a1.KubernetesPatchSpec{
+			Type: new(egv1a1.StrategicMerge),
+			Value: apiextensionsv1.JSON{
+				Raw: []byte(`{
+					"spec":{
+						"template":{
+							"spec":{
+								"containers":[{
+									"name":"shutdown-manager",
+									"$patch":"delete"
+								}]
+							}
+						}
+					}
+				}`),
+			},
+		}
+
+		for _, kind := range []string{"Deployment", "DaemonSet"} {
+			t.Run(kind, func(t *testing.T) {
+				pod := renderPod(t, kind, patch)
+				require.Len(t, pod.Containers, 1)
+				require.Equal(t, envoyContainerName, pod.Containers[0].Name)
+				require.Empty(t, pod.InitContainers)
+			})
+		}
+	})
+
+	t.Run("appends to existing initContainers in patch and keeps other container patches", func(t *testing.T) {
+		patch := &egv1a1.KubernetesPatchSpec{
+			Type: new(egv1a1.StrategicMerge),
+			Value: apiextensionsv1.JSON{
+				Raw: []byte(`{
+					"spec":{
+						"template":{
+							"spec":{
+								"initContainers":[{
+									"name":"custom-init",
+									"image":"busybox:latest"
+								}],
+								"containers":[
+									{
+										"name":"envoy",
+										"resources":{"limits":{"cpu":"500m"}}
+									},
+									{
+										"name":"shutdown-manager",
+										"readinessProbe":{"httpGet":null,"tcpSocket":{"port":19002}}
+									}
+								]
+							}
+						}
+					}
+				}`),
+			},
+		}
+
+		for _, kind := range []string{"Deployment", "DaemonSet"} {
+			t.Run(kind, func(t *testing.T) {
+				pod := renderPod(t, kind, patch)
+				require.Len(t, pod.Containers, 1)
+				require.Equal(t, envoyContainerName, pod.Containers[0].Name)
+				require.Equal(t, resource.MustParse("500m"), pod.Containers[0].Resources.Limits[corev1.ResourceCPU])
+
+				require.Len(t, pod.InitContainers, 2)
+				var customInit, shutdown *corev1.Container
+				for i := range pod.InitContainers {
+					switch pod.InitContainers[i].Name {
+					case "custom-init":
+						customInit = &pod.InitContainers[i]
+					case shutdownManagerContainerName:
+						shutdown = &pod.InitContainers[i]
+					}
+				}
+				require.NotNil(t, customInit)
+				require.Equal(t, "busybox:latest", customInit.Image)
+				require.NotNil(t, shutdown)
+				require.Nil(t, shutdown.ReadinessProbe.HTTPGet)
+				require.NotNil(t, shutdown.ReadinessProbe.TCPSocket)
+				require.Equal(t, intstr.FromInt32(19002), shutdown.ReadinessProbe.TCPSocket.Port)
+			})
+		}
+	})
+
+	t.Run("merges when patch targets shutdown-manager in both containers and initContainers", func(t *testing.T) {
+		patch := &egv1a1.KubernetesPatchSpec{
+			Type: new(egv1a1.StrategicMerge),
+			Value: apiextensionsv1.JSON{
+				Raw: []byte(`{
+					"spec":{
+						"template":{
+							"spec":{
+								"initContainers":[{
+									"name":"shutdown-manager",
+									"resources":{
+										"requests":{"cpu":"150m"}
+									},
+									"readinessProbe":{
+										"timeoutSeconds":5
+									}
+								}],
+								"containers":[{
+									"name":"shutdown-manager",
+									"resources":{
+										"requests":{"cpu":"100m","memory":"64Mi"},
+										"limits":{"cpu":"200m"}
+									},
+									"readinessProbe":{
+										"httpGet":null,
+										"tcpSocket":{"port":19002}
+									}
+								}]
+							}
+						}
+					}
+				}`),
+			},
+		}
+
+		for _, kind := range []string{"Deployment", "DaemonSet"} {
+			t.Run(kind, func(t *testing.T) {
+				pod := renderPod(t, kind, patch)
+				require.Len(t, pod.Containers, 1)
+				require.Equal(t, envoyContainerName, pod.Containers[0].Name)
+				require.Len(t, pod.InitContainers, 1)
+
+				shutdown := pod.InitContainers[0]
+				require.Equal(t, shutdownManagerContainerName, shutdown.Name)
+				// Explicit initContainers value wins on conflict; non-conflicting fields from containers survive.
+				require.Equal(t, resource.MustParse("150m"), shutdown.Resources.Requests[corev1.ResourceCPU])
+				require.Equal(t, resource.MustParse("64Mi"), shutdown.Resources.Requests[corev1.ResourceMemory])
+				require.Equal(t, resource.MustParse("200m"), shutdown.Resources.Limits[corev1.ResourceCPU])
+
+				require.NotNil(t, shutdown.ReadinessProbe)
+				require.Nil(t, shutdown.ReadinessProbe.HTTPGet)
+				require.NotNil(t, shutdown.ReadinessProbe.TCPSocket)
+				require.Equal(t, intstr.FromInt32(19002), shutdown.ReadinessProbe.TCPSocket.Port)
+				require.Equal(t, int32(5), shutdown.ReadinessProbe.TimeoutSeconds)
+			})
+		}
+	})
+
+	t.Run("podSpec replace directive leaves patch untouched", func(t *testing.T) {
+		rawPatch := []byte(`{
+			"spec":{
+				"template":{
+					"spec":{
+						"$patch":"replace",
+						"containers":[
+							{
+								"name":"envoy",
+								"image":"envoyproxy/envoy:test"
+							},
+							{
+								"name":"shutdown-manager",
+								"image":"envoyproxy/gateway:test"
+							}
+						]
+					}
+				}
+			}
+		}`)
+
+		patch := &egv1a1.KubernetesPatchSpec{
+			Type:  new(egv1a1.StrategicMerge),
+			Value: apiextensionsv1.JSON{Raw: append([]byte(nil), rawPatch...)},
+		}
+		pod := renderPod(t, "Deployment", patch)
+		// Original patch JSON must not be mutated.
+		require.Equal(t, string(rawPatch), string(patch.Value.Raw))
+		assertNoDuplicateContainerNames(t, &pod)
+
+		// The replacement drops the rendered native sidecar init container,
+		// so the patch must stay untouched: shutdown-manager remains a
+		// regular container instead of being redirected to initContainers.
+		require.Len(t, pod.Containers, 2)
+		require.Equal(t, envoyContainerName, pod.Containers[0].Name)
+		require.Equal(t, "envoyproxy/envoy:test", pod.Containers[0].Image)
+		require.Equal(t, shutdownManagerContainerName, pod.Containers[1].Name)
+		require.Equal(t, "envoyproxy/gateway:test", pod.Containers[1].Image)
+
+		require.Empty(t, pod.InitContainers)
+	})
+
+	t.Run("containers replacement without shutdown-manager drops native sidecar", func(t *testing.T) {
+		cases := []struct {
+			name      string
+			mergeType egv1a1.MergeType
+			raw       string
+			wantInit  bool
+		}{
+			{
+				name:      "JSONMerge",
+				mergeType: egv1a1.JSONMerge,
+				raw:       `{"spec":{"template":{"spec":{"containers":[{"name":"envoy","image":"custom-envoy:v1"}],"volumes":null}}}}`,
+			},
+			{
+				name:      "StrategicMerge list-level replace",
+				mergeType: egv1a1.StrategicMerge,
+				raw:       `{"spec":{"template":{"spec":{"containers":[{"$patch":"replace"},{"name":"envoy","image":"custom-envoy:v1"}]}}}}`,
+			},
+			{
+				name:      "JSONMerge keeps sidecar named in initContainers",
+				mergeType: egv1a1.JSONMerge,
+				raw:       `{"spec":{"template":{"spec":{"containers":[{"name":"envoy","image":"custom-envoy:v1"}],"initContainers":[{"name":"shutdown-manager","image":"custom-shutdown:v1","restartPolicy":"Always"}]}}}}`,
+				wantInit:  true,
+			},
+			{
+				name:      "StrategicMerge merge without replace keeps sidecar",
+				mergeType: egv1a1.StrategicMerge,
+				raw:       `{"spec":{"template":{"spec":{"containers":[{"name":"envoy","image":"custom-envoy:v1"}]}}}}`,
+				wantInit:  true,
+			},
+		}
+		for _, tc := range cases {
+			for _, kind := range []string{"Deployment", "DaemonSet"} {
+				t.Run(tc.name+"/"+kind, func(t *testing.T) {
+					patch := &egv1a1.KubernetesPatchSpec{
+						Type:  new(tc.mergeType),
+						Value: apiextensionsv1.JSON{Raw: []byte(tc.raw)},
+					}
+					pod := renderPod(t, kind, patch)
+					assertNoDuplicateContainerNames(t, &pod)
+					require.Len(t, pod.Containers, 1)
+					require.Equal(t, envoyContainerName, pod.Containers[0].Name)
+					hasSidecar := slices.ContainsFunc(pod.InitContainers, func(c corev1.Container) bool {
+						return c.Name == shutdownManagerContainerName
+					})
+					require.Equal(t, tc.wantInit, hasSidecar)
+				})
+			}
+		}
+	})
+
+	t.Run("JSONMerge legacy containers list moves shutdown-manager to initContainers", func(t *testing.T) {
+		rawPatch := []byte(`{
+			"spec":{
+				"template":{
+					"spec":{
+						"containers":[
+							{
+								"name":"envoy",
+								"image":"custom-envoy:v1"
+							},
+							{
+								"name":"shutdown-manager",
+								"image":"custom-shutdown:v1"
+							}
+						]
+					}
+				}
+			}
+		}`)
+
+		for _, kind := range []string{"Deployment", "DaemonSet"} {
+			t.Run(kind, func(t *testing.T) {
+				patch := &egv1a1.KubernetesPatchSpec{
+					Type:  new(egv1a1.JSONMerge),
+					Value: apiextensionsv1.JSON{Raw: append([]byte(nil), rawPatch...)},
+				}
+				pod := renderPod(t, kind, patch)
+				// Original patch JSON must not be mutated.
+				require.Equal(t, string(rawPatch), string(patch.Value.Raw))
+				assertNoDuplicateContainerNames(t, &pod)
+
+				require.Len(t, pod.Containers, 1)
+				require.Equal(t, envoyContainerName, pod.Containers[0].Name)
+				require.Equal(t, "custom-envoy:v1", pod.Containers[0].Image)
+
+				require.Len(t, pod.InitContainers, 1)
+				shutdown := pod.InitContainers[0]
+				require.Equal(t, shutdownManagerContainerName, shutdown.Name)
+				require.Equal(t, "custom-shutdown:v1", shutdown.Image)
+				require.NotNil(t, shutdown.RestartPolicy)
+				require.Equal(t, corev1.ContainerRestartPolicyAlways, *shutdown.RestartPolicy)
+				// JSONMerge replaces the containers entry outright: fields
+				// the user did not specify are not inherited from the
+				// rendered container.
+				require.Empty(t, shutdown.Command)
+				require.Nil(t, shutdown.StartupProbe)
+			})
+		}
+	})
+
+	t.Run("JSONMerge moved container keeps user tcpSocket probe", func(t *testing.T) {
+		t.Run("containers only", func(t *testing.T) {
+			rawPatch := []byte(`{
+				"spec":{
+					"template":{
+						"spec":{
+							"containers":[
+								{
+									"name":"envoy",
+									"image":"custom-envoy:v1"
+								},
+								{
+									"name":"shutdown-manager",
+									"image":"custom-shutdown:v1",
+									"readinessProbe":{
+										"tcpSocket":{"port":19002}
+									}
+								}
+							]
+						}
+					}
+				}
+			}`)
+
+			for _, kind := range []string{"Deployment", "DaemonSet"} {
+				t.Run(kind, func(t *testing.T) {
+					patch := &egv1a1.KubernetesPatchSpec{
+						Type:  new(egv1a1.JSONMerge),
+						Value: apiextensionsv1.JSON{Raw: append([]byte(nil), rawPatch...)},
+					}
+					pod := renderPod(t, kind, patch)
+					// Original patch JSON must not be mutated.
+					require.Equal(t, string(rawPatch), string(patch.Value.Raw))
+					assertNoDuplicateContainerNames(t, &pod)
+
+					require.Len(t, pod.Containers, 1)
+					require.Equal(t, envoyContainerName, pod.Containers[0].Name)
+
+					require.Len(t, pod.InitContainers, 1)
+					shutdown := pod.InitContainers[0]
+					require.Equal(t, shutdownManagerContainerName, shutdown.Name)
+					require.Equal(t, "custom-shutdown:v1", shutdown.Image)
+					require.NotNil(t, shutdown.RestartPolicy)
+					require.Equal(t, corev1.ContainerRestartPolicyAlways, *shutdown.RestartPolicy)
+
+					// JSONMerge replaces the containers entry outright, so
+					// the user's tcpSocket probe must not keep the generated
+					// httpGet handler alongside it.
+					require.NotNil(t, shutdown.ReadinessProbe)
+					require.Nil(t, shutdown.ReadinessProbe.HTTPGet)
+					require.NotNil(t, shutdown.ReadinessProbe.TCPSocket)
+					require.Equal(t, intstr.FromInt32(19002), shutdown.ReadinessProbe.TCPSocket.Port)
+				})
+			}
+		})
+
+		t.Run("explicit initContainers", func(t *testing.T) {
+			rawPatch := []byte(`{
+				"spec":{
+					"template":{
+						"spec":{
+							"initContainers":[{
+								"name":"custom-init",
+								"image":"busybox:latest"
+							}],
+							"containers":[
+								{
+									"name":"envoy",
+									"image":"custom-envoy:v1"
+								},
+								{
+									"name":"shutdown-manager",
+									"image":"custom-shutdown:v1",
+									"readinessProbe":{
+										"tcpSocket":{"port":19002}
+									}
+								}
+							]
+						}
+					}
+				}
+			}`)
+
+			for _, kind := range []string{"Deployment", "DaemonSet"} {
+				t.Run(kind, func(t *testing.T) {
+					patch := &egv1a1.KubernetesPatchSpec{
+						Type:  new(egv1a1.JSONMerge),
+						Value: apiextensionsv1.JSON{Raw: append([]byte(nil), rawPatch...)},
+					}
+					pod := renderPod(t, kind, patch)
+					// Original patch JSON must not be mutated.
+					require.Equal(t, string(rawPatch), string(patch.Value.Raw))
+					assertNoDuplicateContainerNames(t, &pod)
+
+					require.Len(t, pod.Containers, 1)
+					require.Equal(t, envoyContainerName, pod.Containers[0].Name)
+
+					require.Len(t, pod.InitContainers, 2)
+					require.Equal(t, "custom-init", pod.InitContainers[0].Name)
+
+					shutdown := pod.InitContainers[1]
+					require.Equal(t, shutdownManagerContainerName, shutdown.Name)
+					require.Equal(t, "custom-shutdown:v1", shutdown.Image)
+					require.NotNil(t, shutdown.RestartPolicy)
+					require.Equal(t, corev1.ContainerRestartPolicyAlways, *shutdown.RestartPolicy)
+
+					// JSONMerge replaces the containers entry outright, so
+					// the user's tcpSocket probe must not keep the generated
+					// httpGet handler alongside it.
+					require.NotNil(t, shutdown.ReadinessProbe)
+					require.Nil(t, shutdown.ReadinessProbe.HTTPGet)
+					require.NotNil(t, shutdown.ReadinessProbe.TCPSocket)
+					require.Equal(t, intstr.FromInt32(19002), shutdown.ReadinessProbe.TCPSocket.Port)
+				})
+			}
+		})
+	})
+
+	t.Run("StrategicMerge list-level replace on containers keeps user tcpSocket probe", func(t *testing.T) {
+		cases := []struct {
+			name               string
+			patchType          *egv1a1.MergeType
+			userInit           []corev1.Container
+			kinds              []string
+			rawPatch           []byte
+			wantInitOrder      []string
+			wantShutdownCPUReq string
+		}{
+			{
+				name:      "containers only",
+				patchType: new(egv1a1.StrategicMerge),
+				kinds:     []string{"Deployment", "DaemonSet"},
+				rawPatch: []byte(`{
+					"spec":{
+						"template":{
+							"spec":{
+								"containers":[
+									{"$patch":"replace"},
+									{
+										"name":"envoy",
+										"image":"custom-envoy:v1"
+									},
+									{
+										"name":"shutdown-manager",
+										"image":"custom-shutdown:v1",
+										"readinessProbe":{
+											"tcpSocket":{"port":19002}
+										}
+									}
+								]
+							}
+						}
+					}
+				}`),
+				wantInitOrder: []string{shutdownManagerContainerName},
+			},
+			{
+				name:      "containers only default nil Type",
+				patchType: nil,
+				kinds:     []string{"Deployment", "DaemonSet"},
+				rawPatch: []byte(`{
+					"spec":{
+						"template":{
+							"spec":{
+								"containers":[
+									{"$patch":"replace"},
+									{
+										"name":"envoy",
+										"image":"custom-envoy:v1"
+									},
+									{
+										"name":"shutdown-manager",
+										"image":"custom-shutdown:v1",
+										"readinessProbe":{
+											"tcpSocket":{"port":19002}
+										}
+									}
+								]
+							}
+						}
+					}
+				}`),
+				wantInitOrder: []string{shutdownManagerContainerName},
+			},
+			{
+				name:      "explicit initContainers",
+				patchType: new(egv1a1.StrategicMerge),
+				kinds:     []string{"Deployment", "DaemonSet"},
+				rawPatch: []byte(`{
+					"spec":{
+						"template":{
+							"spec":{
+								"initContainers":[{
+									"name":"custom-init",
+									"image":"busybox:latest"
+								}],
+								"containers":[
+									{"$patch":"replace"},
+									{
+										"name":"envoy",
+										"image":"custom-envoy:v1"
+									},
+									{
+										"name":"shutdown-manager",
+										"image":"custom-shutdown:v1",
+										"readinessProbe":{
+											"tcpSocket":{"port":19002}
+										}
+									}
+								]
+							}
+						}
+					}
+				}`),
+				wantInitOrder: []string{"custom-init", shutdownManagerContainerName},
+			},
+			{
+				name:      "duplicate shutdown-manager entries",
+				patchType: new(egv1a1.StrategicMerge),
+				kinds:     []string{"Deployment", "DaemonSet"},
+				rawPatch: []byte(`{
+					"spec":{
+						"template":{
+							"spec":{
+								"containers":[
+									{"$patch":"replace"},
+									{
+										"name":"envoy",
+										"image":"custom-envoy:v1"
+									},
+									{
+										"name":"shutdown-manager",
+										"image":"custom-shutdown:v1",
+										"readinessProbe":{
+											"tcpSocket":{"port":19002}
+										}
+									},
+									{
+										"name":"shutdown-manager",
+										"resources":{
+											"requests":{"cpu":"100m"}
+										}
+									}
+								]
+							}
+						}
+					}
+				}`),
+				wantInitOrder:      []string{shutdownManagerContainerName},
+				wantShutdownCPUReq: "100m",
+			},
+			{
+				name:      "explicit initContainers targeting shutdown-manager",
+				patchType: new(egv1a1.StrategicMerge),
+				kinds:     []string{"Deployment", "DaemonSet"},
+				rawPatch: []byte(`{
+					"spec":{
+						"template":{
+							"spec":{
+								"initContainers":[{
+									"name":"shutdown-manager",
+									"resources":{
+										"requests":{"cpu":"150m"}
+									}
+								}],
+								"containers":[
+									{"$patch":"replace"},
+									{
+										"name":"envoy",
+										"image":"custom-envoy:v1"
+									},
+									{
+										"name":"shutdown-manager",
+										"image":"custom-shutdown:v1",
+										"readinessProbe":{
+											"tcpSocket":{"port":19002}
+										}
+									}
+								]
+							}
+						}
+					}
+				}`),
+				wantInitOrder:      []string{shutdownManagerContainerName},
+				wantShutdownCPUReq: "150m",
+			},
+			{
+				name:      "preserves spec-level initContainers before moved shutdown-manager",
+				patchType: new(egv1a1.StrategicMerge),
+				userInit: []corev1.Container{{
+					Name:  "install-filter-foo",
+					Image: "alpine:3.11.3",
+				}},
+				kinds: []string{"Deployment"},
+				rawPatch: []byte(`{
+					"spec":{
+						"template":{
+							"spec":{
+								"containers":[
+									{"$patch":"replace"},
+									{
+										"name":"envoy",
+										"image":"custom-envoy:v1"
+									},
+									{
+										"name":"shutdown-manager",
+										"image":"custom-shutdown:v1",
+										"readinessProbe":{
+											"tcpSocket":{"port":19002}
+										}
+									}
+								]
+							}
+						}
+					}
+				}`),
+				wantInitOrder: []string{"install-filter-foo", shutdownManagerContainerName},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				for _, kind := range tc.kinds {
+					t.Run(kind, func(t *testing.T) {
+						patch := &egv1a1.KubernetesPatchSpec{
+							Type:  tc.patchType,
+							Value: apiextensionsv1.JSON{Raw: append([]byte(nil), tc.rawPatch...)},
+						}
+						pod := renderPodWithInit(t, kind, patch, tc.userInit)
+						// Original patch JSON must not be mutated.
+						require.Equal(t, string(tc.rawPatch), string(patch.Value.Raw))
+						assertNoDuplicateContainerNames(t, &pod)
+
+						// The list-level $patch: replace stays on the remaining
+						// regular containers list, so envoy is replaced outright.
+						require.Len(t, pod.Containers, 1)
+						require.Equal(t, envoyContainerName, pod.Containers[0].Name)
+						require.Equal(t, "custom-envoy:v1", pod.Containers[0].Image)
+						require.Empty(t, pod.Containers[0].Command)
+
+						require.Len(t, pod.InitContainers, len(tc.wantInitOrder))
+						for i, wantName := range tc.wantInitOrder {
+							require.Equal(t, wantName, pod.InitContainers[i].Name)
+						}
+
+						shutdown := pod.InitContainers[len(pod.InitContainers)-1]
+						require.Equal(t, shutdownManagerContainerName, shutdown.Name)
+						require.Equal(t, "custom-shutdown:v1", shutdown.Image)
+						require.NotNil(t, shutdown.RestartPolicy)
+						require.Equal(t, corev1.ContainerRestartPolicyAlways, *shutdown.RestartPolicy)
+
+						// List-level replace drops generated defaults, so the
+						// user's tcpSocket probe must not keep the generated
+						// httpGet handler alongside it.
+						require.NotNil(t, shutdown.ReadinessProbe)
+						require.Nil(t, shutdown.ReadinessProbe.HTTPGet)
+						require.NotNil(t, shutdown.ReadinessProbe.TCPSocket)
+						require.Equal(t, intstr.FromInt32(19002), shutdown.ReadinessProbe.TCPSocket.Port)
+						require.Empty(t, shutdown.Command)
+						require.Nil(t, shutdown.StartupProbe)
+						require.Nil(t, shutdown.LivenessProbe)
+
+						if tc.wantShutdownCPUReq != "" {
+							require.Equal(t, resource.MustParse(tc.wantShutdownCPUReq), shutdown.Resources.Requests[corev1.ResourceCPU])
+						}
+					})
+				}
+			})
+		}
+	})
+
+	t.Run("StrategicMerge setElementOrder directives", func(t *testing.T) {
+		cases := []struct {
+			name                        string
+			userInit                    []corev1.Container
+			kinds                       []string
+			rawPatch                    []byte
+			wantInitOrder               []string
+			wantContainerOrder          []string
+			wantEnvoyCPULimit           string
+			wantShutdownCPUReq          string
+			wantShutdownCPULimit        string
+			wantHasSetOrderInit         bool
+			wantSetOrderInitNames       []string
+			wantHasSetOrderContainers   bool
+			wantSetOrderContainersNames []string
+		}{
+			{
+				name:  "setElementOrder initContainers appends shutdown-manager",
+				kinds: []string{"Deployment", "DaemonSet"},
+				rawPatch: []byte(`{
+					"spec":{
+						"template":{
+							"spec":{
+								"$setElementOrder/initContainers":[
+									{"name":"init-a"}
+								],
+								"initContainers":[{
+									"name":"init-a",
+									"image":"busybox:latest"
+								}],
+								"containers":[{
+									"name":"shutdown-manager",
+									"resources":{
+										"requests":{"cpu":"100m"}
+									}
+								}]
+							}
+						}
+					}
+				}`),
+				wantInitOrder:             []string{"init-a", shutdownManagerContainerName},
+				wantContainerOrder:        []string{envoyContainerName},
+				wantShutdownCPUReq:        "100m",
+				wantHasSetOrderInit:       true,
+				wantSetOrderInitNames:     []string{"init-a", shutdownManagerContainerName},
+				wantHasSetOrderContainers: false,
+			},
+			{
+				name:  "setElementOrder initContainers and containers with remaining container",
+				kinds: []string{"Deployment", "DaemonSet"},
+				rawPatch: []byte(`{
+					"spec":{
+						"template":{
+							"spec":{
+								"$setElementOrder/initContainers":[
+									{"name":"init-a"}
+								],
+								"initContainers":[{
+									"name":"init-a",
+									"image":"busybox:latest"
+								}],
+								"$setElementOrder/containers":[
+									{"name":"extra-sidecar"},
+									{"name":"envoy"},
+									{"name":"shutdown-manager"}
+								],
+								"containers":[
+									{
+										"name":"extra-sidecar",
+										"image":"busybox:latest"
+									},
+									{
+										"name":"envoy",
+										"resources":{
+											"limits":{"cpu":"500m"}
+										}
+									},
+									{
+										"name":"shutdown-manager",
+										"resources":{
+											"requests":{"cpu":"100m"}
+										}
+									}
+								]
+							}
+						}
+					}
+				}`),
+				wantInitOrder:               []string{"init-a", shutdownManagerContainerName},
+				wantContainerOrder:          []string{"extra-sidecar", envoyContainerName},
+				wantEnvoyCPULimit:           "500m",
+				wantShutdownCPUReq:          "100m",
+				wantHasSetOrderInit:         true,
+				wantSetOrderInitNames:       []string{"init-a", shutdownManagerContainerName},
+				wantHasSetOrderContainers:   true,
+				wantSetOrderContainersNames: []string{"extra-sidecar", envoyContainerName},
+			},
+			{
+				name:  "setElementOrder containers dropped when containers becomes empty",
+				kinds: []string{"Deployment", "DaemonSet"},
+				rawPatch: []byte(`{
+					"spec":{
+						"template":{
+							"spec":{
+								"$setElementOrder/initContainers":[
+									{"name":"init-a"}
+								],
+								"initContainers":[{
+									"name":"init-a",
+									"image":"busybox:latest"
+								}],
+								"$setElementOrder/containers":[
+									{"name":"envoy"},
+									{"name":"shutdown-manager"}
+								],
+								"containers":[{
+									"name":"shutdown-manager",
+									"resources":{
+										"requests":{"cpu":"100m"}
+									}
+								}]
+							}
+						}
+					}
+				}`),
+				wantInitOrder:             []string{"init-a", shutdownManagerContainerName},
+				wantContainerOrder:        []string{envoyContainerName},
+				wantShutdownCPUReq:        "100m",
+				wantHasSetOrderInit:       true,
+				wantSetOrderInitNames:     []string{"init-a", shutdownManagerContainerName},
+				wantHasSetOrderContainers: false,
+			},
+			{
+				name:  "setElementOrder initContainers already containing shutdown-manager avoids duplicate",
+				kinds: []string{"Deployment", "DaemonSet"},
+				rawPatch: []byte(`{
+					"spec":{
+						"template":{
+							"spec":{
+								"$setElementOrder/initContainers":[
+									{"name":"init-a"},
+									{"name":"shutdown-manager"}
+								],
+								"initContainers":[{
+									"name":"init-a",
+									"image":"busybox:latest"
+								}],
+								"containers":[{
+									"name":"shutdown-manager",
+									"resources":{
+										"requests":{"cpu":"100m"}
+									}
+								}]
+							}
+						}
+					}
+				}`),
+				wantInitOrder:             []string{"init-a", shutdownManagerContainerName},
+				wantContainerOrder:        []string{envoyContainerName},
+				wantShutdownCPUReq:        "100m",
+				wantHasSetOrderInit:       true,
+				wantSetOrderInitNames:     []string{"init-a", shutdownManagerContainerName},
+				wantHasSetOrderContainers: false,
+			},
+			{
+				name:  "setElementOrder initContainers merged into existing shutdown-manager entry",
+				kinds: []string{"Deployment", "DaemonSet"},
+				rawPatch: []byte(`{
+					"spec":{
+						"template":{
+							"spec":{
+								"$setElementOrder/initContainers":[
+									{"name":"init-a"}
+								],
+								"initContainers":[
+									{
+										"name":"init-a",
+										"image":"busybox:latest"
+									},
+									{
+										"name":"shutdown-manager",
+										"resources":{
+											"limits":{"cpu":"200m"}
+										}
+									}
+								],
+								"containers":[{
+									"name":"shutdown-manager",
+									"resources":{
+										"requests":{"cpu":"100m"}
+									}
+								}]
+							}
+						}
+					}
+				}`),
+				wantInitOrder:             []string{"init-a", shutdownManagerContainerName},
+				wantContainerOrder:        []string{envoyContainerName},
+				wantShutdownCPUReq:        "100m",
+				wantShutdownCPULimit:      "200m",
+				wantHasSetOrderInit:       true,
+				wantSetOrderInitNames:     []string{"init-a", shutdownManagerContainerName},
+				wantHasSetOrderContainers: false,
+			},
+			{
+				name: "setElementOrder initContainers without patch initContainers",
+				userInit: []corev1.Container{{
+					Name:  "init-a",
+					Image: "busybox:latest",
+				}},
+				kinds: []string{"Deployment"},
+				rawPatch: []byte(`{
+					"spec":{
+						"template":{
+							"spec":{
+								"$setElementOrder/initContainers":[
+									{"name":"init-a"}
+								],
+								"containers":[{
+									"name":"shutdown-manager",
+									"resources":{
+										"requests":{"cpu":"100m"}
+									}
+								}]
+							}
+						}
+					}
+				}`),
+				wantInitOrder:             []string{"init-a", shutdownManagerContainerName},
+				wantContainerOrder:        []string{envoyContainerName},
+				wantShutdownCPUReq:        "100m",
+				wantHasSetOrderInit:       true,
+				wantSetOrderInitNames:     []string{"init-a", shutdownManagerContainerName},
+				wantHasSetOrderContainers: false,
+			},
+		}
+
+		extractOrderNames := func(t *testing.T, raw any) []string {
+			t.Helper()
+			list, ok := raw.([]any)
+			require.True(t, ok)
+			names := make([]string, 0, len(list))
+			for _, item := range list {
+				entry, ok := item.(map[string]any)
+				require.True(t, ok)
+				name, ok := entry["name"].(string)
+				require.True(t, ok)
+				names = append(names, name)
+			}
+			return names
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				// Verify the rewritten patch directives directly.
+				r := &ResourceRender{KubernetesVersion: "v1.33.0"}
+				patchForRewrite := &egv1a1.KubernetesPatchSpec{
+					Type:  new(egv1a1.StrategicMerge),
+					Value: apiextensionsv1.JSON{Raw: append([]byte(nil), tc.rawPatch...)},
+				}
+				basePod := &corev1.PodSpec{
+					InitContainers: append(append([]corev1.Container(nil), tc.userInit...), corev1.Container{Name: shutdownManagerContainerName}),
+				}
+				rewritten, err := r.redirectShutdownManagerPatch(patchForRewrite, basePod)
+				require.NoError(t, err)
+				require.Equal(t, string(tc.rawPatch), string(patchForRewrite.Value.Raw))
+
+				var doc map[string]any
+				require.NoError(t, json.Unmarshal(rewritten.Value.Raw, &doc))
+				podSpec := doc["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)
+
+				orderInit, hasOrderInit := podSpec[setElementOrderInitContainersKey]
+				require.Equal(t, tc.wantHasSetOrderInit, hasOrderInit)
+				if tc.wantHasSetOrderInit {
+					require.Equal(t, tc.wantSetOrderInitNames, extractOrderNames(t, orderInit))
+				}
+
+				orderContainers, hasOrderContainers := podSpec[setElementOrderContainersKey]
+				require.Equal(t, tc.wantHasSetOrderContainers, hasOrderContainers)
+				if tc.wantHasSetOrderContainers {
+					require.Equal(t, tc.wantSetOrderContainersNames, extractOrderNames(t, orderContainers))
+				}
+
+				for _, kind := range tc.kinds {
+					t.Run(kind, func(t *testing.T) {
+						patch := &egv1a1.KubernetesPatchSpec{
+							Type:  new(egv1a1.StrategicMerge),
+							Value: apiextensionsv1.JSON{Raw: append([]byte(nil), tc.rawPatch...)},
+						}
+						pod := renderPodWithInit(t, kind, patch, tc.userInit)
+						// Original patch JSON must not be mutated.
+						require.Equal(t, string(tc.rawPatch), string(patch.Value.Raw))
+						assertNoDuplicateContainerNames(t, &pod)
+
+						require.Len(t, pod.Containers, len(tc.wantContainerOrder))
+						for i, wantName := range tc.wantContainerOrder {
+							require.Equal(t, wantName, pod.Containers[i].Name)
+							if wantName == envoyContainerName && tc.wantEnvoyCPULimit != "" {
+								require.Equal(t, resource.MustParse(tc.wantEnvoyCPULimit), pod.Containers[i].Resources.Limits[corev1.ResourceCPU])
+							}
+						}
+
+						require.Len(t, pod.InitContainers, len(tc.wantInitOrder))
+						for i, wantName := range tc.wantInitOrder {
+							require.Equal(t, wantName, pod.InitContainers[i].Name)
+						}
+
+						shutdown := pod.InitContainers[len(pod.InitContainers)-1]
+						require.Equal(t, shutdownManagerContainerName, shutdown.Name)
+						require.NotNil(t, shutdown.RestartPolicy)
+						require.Equal(t, corev1.ContainerRestartPolicyAlways, *shutdown.RestartPolicy)
+						require.Equal(t, egv1a1.DefaultShutdownManagerImage, shutdown.Image)
+						require.Equal(t, []string{"envoy-gateway"}, shutdown.Command)
+						require.Equal(t, resource.MustParse(tc.wantShutdownCPUReq), shutdown.Resources.Requests[corev1.ResourceCPU])
+						if tc.wantShutdownCPULimit != "" {
+							require.Equal(t, resource.MustParse(tc.wantShutdownCPULimit), shutdown.Resources.Limits[corev1.ResourceCPU])
+						}
+					})
+				}
+			})
+		}
+	})
+
+	t.Run("JSONMerge patch without containers is unchanged", func(t *testing.T) {
+		patch := &egv1a1.KubernetesPatchSpec{
+			Type: new(egv1a1.JSONMerge),
+			Value: apiextensionsv1.JSON{
+				Raw: []byte(`{
+					"spec":{
+						"template":{
+							"spec":{
+								"hostNetwork":true
+							}
+						}
+					}
+				}`),
+			},
+		}
+
+		for _, kind := range []string{"Deployment", "DaemonSet"} {
+			t.Run(kind, func(t *testing.T) {
+				pod := renderPod(t, kind, patch)
+				assertNoDuplicateContainerNames(t, &pod)
+
+				require.True(t, pod.HostNetwork)
+				require.Len(t, pod.Containers, 1)
+				require.Equal(t, envoyContainerName, pod.Containers[0].Name)
+				require.Len(t, pod.InitContainers, 1)
+				shutdown := pod.InitContainers[0]
+				require.Equal(t, shutdownManagerContainerName, shutdown.Name)
+				require.Equal(t, egv1a1.DefaultShutdownManagerImage, shutdown.Image)
+				require.NotNil(t, shutdown.RestartPolicy)
+				require.Equal(t, corev1.ContainerRestartPolicyAlways, *shutdown.RestartPolicy)
+			})
+		}
+	})
+
+	t.Run("JSONMerge preserves user-configured init container alongside moved shutdown-manager", func(t *testing.T) {
+		userInit := []corev1.Container{{
+			Name:  "install-filter-foo",
+			Image: "alpine:3.11.3",
+		}}
+
+		// Deployment with spec-level InitContainers and a JSONMerge patch that
+		// only sets containers (not initContainers).
+		t.Run("Deployment", func(t *testing.T) {
+			patch := &egv1a1.KubernetesPatchSpec{
+				Type: new(egv1a1.JSONMerge),
+				Value: apiextensionsv1.JSON{
+					Raw: []byte(`{
+						"spec":{
+							"template":{
+								"spec":{
+									"containers":[
+										{
+											"name":"envoy",
+											"image":"custom-envoy:v1"
+										},
+										{
+											"name":"shutdown-manager",
+											"image":"custom-shutdown:v1"
+										}
+									]
+								}
+							}
+						}
+					}`),
+				},
+			}
+
+			pod := renderPodWithInit(t, "Deployment", patch, userInit)
+			assertNoDuplicateContainerNames(t, &pod)
+
+			require.Len(t, pod.Containers, 1)
+			require.Equal(t, envoyContainerName, pod.Containers[0].Name)
+
+			require.Len(t, pod.InitContainers, 2)
+			require.Equal(t, "install-filter-foo", pod.InitContainers[0].Name)
+			require.Equal(t, "alpine:3.11.3", pod.InitContainers[0].Image)
+
+			shutdown := pod.InitContainers[1]
+			require.Equal(t, shutdownManagerContainerName, shutdown.Name)
+			require.Equal(t, "custom-shutdown:v1", shutdown.Image)
+			require.NotNil(t, shutdown.RestartPolicy)
+			require.Equal(t, corev1.ContainerRestartPolicyAlways, *shutdown.RestartPolicy)
+			// JSONMerge replaces the containers entry outright: fields the
+			// user did not specify are not inherited from the rendered
+			// container.
+			require.Empty(t, shutdown.Command)
+		})
+
+		// Deployment and DaemonSet with a user-configured init container in
+		// the JSONMerge patch itself (without shutdown-manager).
+		for _, kind := range []string{"Deployment", "DaemonSet"} {
+			t.Run(kind+" patch initContainers", func(t *testing.T) {
+				patch := &egv1a1.KubernetesPatchSpec{
+					Type: new(egv1a1.JSONMerge),
+					Value: apiextensionsv1.JSON{
+						Raw: []byte(`{
+							"spec":{
+								"template":{
+									"spec":{
+										"initContainers":[{
+											"name":"custom-init",
+											"image":"busybox:latest"
+										}],
+										"containers":[
+											{
+												"name":"envoy",
+												"image":"custom-envoy:v1"
+											},
+											{
+												"name":"shutdown-manager",
+												"image":"custom-shutdown:v1",
+												"restartPolicy":null
+											}
+										]
+									}
+								}
+							}
+						}`),
+					},
+				}
+
+				pod := renderPod(t, kind, patch)
+				assertNoDuplicateContainerNames(t, &pod)
+
+				require.Len(t, pod.Containers, 1)
+				require.Equal(t, envoyContainerName, pod.Containers[0].Name)
+
+				require.Len(t, pod.InitContainers, 2)
+				require.Equal(t, "custom-init", pod.InitContainers[0].Name)
+				require.Equal(t, "busybox:latest", pod.InitContainers[0].Image)
+
+				shutdown := pod.InitContainers[1]
+				require.Equal(t, shutdownManagerContainerName, shutdown.Name)
+				require.Equal(t, "custom-shutdown:v1", shutdown.Image)
+				require.NotNil(t, shutdown.RestartPolicy)
+				require.Equal(t, corev1.ContainerRestartPolicyAlways, *shutdown.RestartPolicy)
+				// JSONMerge replaces the containers entry outright: fields
+				// the user did not specify are not inherited from the
+				// rendered container.
+				require.Empty(t, shutdown.Command)
+			})
+		}
+	})
+
+	t.Run("JSONMerge keeps user initContainers shutdown-manager and drops containers entry", func(t *testing.T) {
+		patch := &egv1a1.KubernetesPatchSpec{
+			Type: new(egv1a1.JSONMerge),
+			Value: apiextensionsv1.JSON{
+				Raw: []byte(`{
+					"spec":{
+						"template":{
+							"spec":{
+								"initContainers":[{
+									"name":"shutdown-manager",
+									"image":"init-shutdown:v2",
+									"restartPolicy":"Always"
+								}],
+								"containers":[
+									{
+										"name":"envoy",
+										"image":"custom-envoy:v1"
+									},
+									{
+										"name":"shutdown-manager",
+										"image":"legacy-shutdown:v1"
+									}
+								]
+							}
+						}
+					}
+				}`),
+			},
+		}
+
+		for _, kind := range []string{"Deployment", "DaemonSet"} {
+			t.Run(kind, func(t *testing.T) {
+				pod := renderPod(t, kind, patch)
+				assertNoDuplicateContainerNames(t, &pod)
+
+				require.Len(t, pod.Containers, 1)
+				require.Equal(t, envoyContainerName, pod.Containers[0].Name)
+				require.Len(t, pod.InitContainers, 1)
+				require.Equal(t, shutdownManagerContainerName, pod.InitContainers[0].Name)
+				require.Equal(t, "init-shutdown:v2", pod.InitContainers[0].Image)
+			})
+		}
+	})
+
+	t.Run("strategic merge removing native sidecar keeps legacy shutdown-manager defaults", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			podSpecKV string
+			userInit  []corev1.Container
+		}{
+			{name: "initContainers null", podSpecKV: `"initContainers":null`},
+			{name: "initContainers list-level replace", podSpecKV: `"initContainers":[{"$patch":"replace"}]`},
+			{
+				name:      "initContainers list-level replace with other init container",
+				podSpecKV: `"initContainers":[{"$patch":"replace"},{"name":"custom-init","image":"busybox:latest"}]`,
+			},
+			{
+				name:      "initContainers null with user init container",
+				podSpecKV: `"initContainers":null`,
+				userInit:  []corev1.Container{{Name: "install-filter-foo", Image: "alpine:3.11.3"}},
+			},
+			{name: "retainKeys without initContainers", podSpecKV: `"$retainKeys":["containers","volumes"]`},
+			{name: "initContainers named delete", podSpecKV: `"initContainers":[{"name":"shutdown-manager","$patch":"delete"}]`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rawPatch := `{"spec":{"template":{"spec":{
+					` + tc.podSpecKV + `,
+					"containers":[{
+						"name":"shutdown-manager",
+						"resources":{"requests":{"cpu":"50m"}}
+					}]
+				}}}}`
+				for _, kind := range []string{"Deployment", "DaemonSet"} {
+					t.Run(kind, func(t *testing.T) {
+						if kind == "DaemonSet" && len(tc.userInit) > 0 {
+							t.Skip("user init containers are configured on the Deployment spec only")
+						}
+						patch := &egv1a1.KubernetesPatchSpec{
+							Type:  new(egv1a1.StrategicMerge),
+							Value: apiextensionsv1.JSON{Raw: []byte(rawPatch)},
+						}
+						pod := renderPodWithInit(t, kind, patch, tc.userInit)
+						assertNoDuplicateContainerNames(t, &pod)
+						require.Equal(t, rawPatch, string(patch.Value.Raw))
+
+						require.False(t, slices.ContainsFunc(pod.InitContainers, func(c corev1.Container) bool {
+							return c.Name == shutdownManagerContainerName
+						}))
+						require.Len(t, pod.Containers, 2)
+						require.Equal(t, envoyContainerName, pod.Containers[0].Name)
+						shutdown := pod.Containers[1]
+						require.Equal(t, shutdownManagerContainerName, shutdown.Name)
+						require.Equal(t, egv1a1.DefaultShutdownManagerImage, shutdown.Image)
+						require.Nil(t, shutdown.RestartPolicy)
+						require.NotNil(t, shutdown.Lifecycle)
+						require.NotNil(t, shutdown.Lifecycle.PreStop)
+						require.NotNil(t, shutdown.ReadinessProbe)
+						require.Equal(t, resource.MustParse("50m"), shutdown.Resources.Requests[corev1.ResourceCPU])
+					})
+				}
+			})
+		}
+	})
+
+	t.Run("JSONMerge replacing initContainers keeps legacy shutdown-manager", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			initList string
+			wantInit []string
+		}{
+			{name: "setup init container only", initList: `[{"name":"setup","image":"busybox:latest"}]`, wantInit: []string{"setup"}},
+			{name: "initContainers null", initList: `null`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				patch := &egv1a1.KubernetesPatchSpec{
+					Type:  new(egv1a1.JSONMerge),
+					Value: apiextensionsv1.JSON{Raw: []byte(`{"spec":{"template":{"spec":{"initContainers":` + tc.initList + `}}}}`)},
+				}
+				for _, kind := range []string{"Deployment", "DaemonSet"} {
+					t.Run(kind, func(t *testing.T) {
+						pod := renderPod(t, kind, patch)
+						assertNoDuplicateContainerNames(t, &pod)
+
+						var gotInit []string
+						for _, c := range pod.InitContainers {
+							gotInit = append(gotInit, c.Name)
+						}
+						require.Equal(t, tc.wantInit, gotInit)
+						require.Len(t, pod.Containers, 2)
+						require.Equal(t, envoyContainerName, pod.Containers[0].Name)
+						shutdown := pod.Containers[1]
+						require.Equal(t, shutdownManagerContainerName, shutdown.Name)
+						require.Equal(t, egv1a1.DefaultShutdownManagerImage, shutdown.Image)
+						require.Nil(t, shutdown.RestartPolicy)
+						require.NotNil(t, shutdown.Lifecycle)
+						require.NotNil(t, shutdown.Lifecycle.PreStop)
+					})
+				}
+			})
+		}
+	})
+
+	t.Run("StrategicMerge removing the native sidecar keeps legacy shutdown-manager", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			podSpec  string
+			wantInit []string
+		}{
+			{name: "initContainers null", podSpec: `{"initContainers":null}`},
+			{name: "list-level replace", podSpec: `{"initContainers":[{"$patch":"replace"},{"name":"setup","image":"busybox:latest"}]}`, wantInit: []string{"setup"}},
+			{name: "named delete", podSpec: `{"initContainers":[{"name":"shutdown-manager","$patch":"delete"}]}`},
+			{name: "initContainers null with envoy edit", podSpec: `{"initContainers":null,"containers":[{"name":"envoy","image":"custom-envoy:v1"}]}`},
+			{name: "list-level replace with envoy edit", podSpec: `{"initContainers":[{"$patch":"replace"},{"name":"setup","image":"busybox:latest"}],"containers":[{"name":"envoy","resources":{"limits":{"cpu":"2"}}}]}`, wantInit: []string{"setup"}},
+			{name: "named delete with envoy edit", podSpec: `{"initContainers":[{"name":"shutdown-manager","$patch":"delete"}],"containers":[{"name":"envoy","image":"custom-envoy:v1"}]}`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				patch := &egv1a1.KubernetesPatchSpec{
+					Type:  new(egv1a1.StrategicMerge),
+					Value: apiextensionsv1.JSON{Raw: []byte(`{"spec":{"template":{"spec":` + tc.podSpec + `}}}`)},
+				}
+				for _, kind := range []string{"Deployment", "DaemonSet"} {
+					t.Run(kind, func(t *testing.T) {
+						pod := renderPod(t, kind, patch)
+						assertNoDuplicateContainerNames(t, &pod)
+
+						var gotInit []string
+						for _, c := range pod.InitContainers {
+							gotInit = append(gotInit, c.Name)
+						}
+						require.Equal(t, tc.wantInit, gotInit)
+						require.Len(t, pod.Containers, 2)
+						require.Equal(t, envoyContainerName, pod.Containers[0].Name)
+						shutdown := pod.Containers[1]
+						require.Equal(t, shutdownManagerContainerName, shutdown.Name)
+						require.Equal(t, egv1a1.DefaultShutdownManagerImage, shutdown.Image)
+						require.Nil(t, shutdown.RestartPolicy)
+						require.NotNil(t, shutdown.Lifecycle)
+						require.NotNil(t, shutdown.Lifecycle.PreStop)
+					})
+				}
+			})
+		}
+	})
+
+	t.Run("StrategicMerge adding an init container keeps native sidecar", func(t *testing.T) {
+		patch := &egv1a1.KubernetesPatchSpec{
+			Type:  new(egv1a1.StrategicMerge),
+			Value: apiextensionsv1.JSON{Raw: []byte(`{"spec":{"template":{"spec":{"initContainers":[{"name":"setup","image":"busybox:latest"}]}}}}`)},
+		}
+		for _, kind := range []string{"Deployment", "DaemonSet"} {
+			t.Run(kind, func(t *testing.T) {
+				pod := renderPod(t, kind, patch)
+				assertNoDuplicateContainerNames(t, &pod)
+				require.Len(t, pod.Containers, 1)
+				require.True(t, slices.ContainsFunc(pod.InitContainers, func(c corev1.Container) bool {
+					return c.Name == shutdownManagerContainerName && c.RestartPolicy != nil
+				}))
+			})
+		}
+	})
+
+	t.Run("JSONMerge leaves patch unchanged when initContainers is null", func(t *testing.T) {
+		patch := &egv1a1.KubernetesPatchSpec{
+			Type: new(egv1a1.JSONMerge),
+			Value: apiextensionsv1.JSON{
+				Raw: []byte(`{
+					"spec":{
+						"template":{
+							"spec":{
+								"initContainers":null,
+								"containers":[
+									{
+										"name":"envoy",
+										"image":"custom-envoy:v1"
+									},
+									{
+										"name":"shutdown-manager",
+										"image":"legacy-shutdown:v1"
+									}
+								]
+							}
+						}
+					}
+				}`),
+			},
+		}
+
+		for _, kind := range []string{"Deployment", "DaemonSet"} {
+			t.Run(kind, func(t *testing.T) {
+				pod := renderPod(t, kind, patch)
+				assertNoDuplicateContainerNames(t, &pod)
+
+				require.Empty(t, pod.InitContainers)
+				require.Len(t, pod.Containers, 2)
+				require.Equal(t, envoyContainerName, pod.Containers[0].Name)
+				require.Equal(t, shutdownManagerContainerName, pod.Containers[1].Name)
+				require.Equal(t, "legacy-shutdown:v1", pod.Containers[1].Image)
+			})
+		}
 	})
 }
