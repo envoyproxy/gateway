@@ -274,6 +274,7 @@ func validateIP(epIP *egv1a1.IPEndpoint, runningOnHost bool) status.Error {
 			fmt.Errorf("IP address %s is unspecified and connects to the loopback interface, which is only supported when using the Host infrastructure", epIP.Address),
 			status.RouteReasonInvalidAddress,
 		)
+	default:
+		return nil
 	}
-	return nil
 }
