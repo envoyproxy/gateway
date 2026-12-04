@@ -19,7 +19,6 @@ import (
 	discoveryv1 "k8s.io/api/discovery/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	"k8s.io/apimachinery/pkg/labels"
-	"k8s.io/apimachinery/pkg/selection"
 	"k8s.io/client-go/rest"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/ptr"
@@ -204,12 +203,11 @@ func newProvider(ctx context.Context, restCfg *rest.Config, svrCfg *ec.Server,
 		Label:                 labels.SelectorFromSet(proxy.EnvoyAppLabel()),
 	}
 
-	namesReq, err := labels.NewRequirement("app.kubernetes.io/name", selection.In,
-		[]string{"envoy", "envoy-ratelimit"})
-	if err != nil {
-		panic(err)
-	}
-	managedSelector := labels.NewSelector().Add(*namesReq)
+	// Keep dedicated infrastructure visible even when its feature is disabled, so
+	// startup recovery can clean up resources left by a previous configuration.
+	// Dedicated resources have generated app names; all EG infrastructure shares
+	// the managed-by label.
+	managedSelector := labels.SelectorFromSet(labels.Set{"app.kubernetes.io/managed-by": "envoy-gateway"})
 
 	// If GatewayNamespaceMode is enabled, we need to watch all namespaces for the envoy proxy infrastructure resources.
 	// If not, we only watch the controller namespace to avoid unnecessary RBAC permissions.
@@ -383,6 +381,12 @@ func newProvider(ctx context.Context, restCfg *rest.Config, svrCfg *ec.Server,
 	updateHandler := NewUpdateHandler(mgr.GetLogger(), mgr.GetClient(), mgr.GetAPIReader())
 	if err := mgr.Add(updateHandler); err != nil {
 		return nil, fmt.Errorf("failed to add status update handler %w", err)
+	}
+
+	if svrCfg.DedicatedRateLimitEnabled() {
+		if err := mgr.Add(dedicatedRateLimitPermissionCheck(mgr.GetClient(), svrCfg)); err != nil {
+			return nil, fmt.Errorf("failed to add dedicated rate limit permission check: %w", err)
+		}
 	}
 
 	// Create and register the controllers with the manager.

@@ -8,6 +8,7 @@ package kubernetes
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -17,6 +18,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/selection"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -27,6 +29,7 @@ import (
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/apihelpers"
 	"github.com/envoyproxy/gateway/internal/gatewayapi"
+	"github.com/envoyproxy/gateway/internal/globalratelimit/scope"
 	"github.com/envoyproxy/gateway/internal/utils"
 )
 
@@ -239,6 +242,10 @@ func (r *gatewayAPIReconciler) validateSecretForReconcile(secret *corev1.Secret)
 		return true
 	}
 
+	if r.isRateLimitCASecret(&nsName) {
+		return true
+	}
+
 	if r.epCRDExists {
 		if r.isEnvoyProxyReferencingSecret(&nsName) {
 			return true
@@ -415,6 +422,9 @@ func (r *gatewayAPIReconciler) isEnvoyProxyReferencingSecret(nsName *types.Names
 
 	for i := range epList.Items {
 		ep := &epList.Items[i]
+		if r.dedicatedRateLimitEnabled() && slices.Contains(rateLimitSecretRefs(ep), *nsName) {
+			return true
+		}
 		if ep.Spec.BackendTLS != nil {
 			if ep.Spec.BackendTLS.ClientCertificateRef != nil {
 				certRef := ep.Spec.BackendTLS.ClientCertificateRef
@@ -883,6 +893,13 @@ func envoyObjectNamespace(r *gatewayAPIReconciler, gateway *gwapiv1.Gateway) str
 	return r.namespace
 }
 
+// proxySelector selects the proxy resources of gateway. A dedicated rate limit service carries
+// the same owning-gateway labels as the proxies of its Gateway, so its resources are excluded.
+func proxySelector(gateway *gwapiv1.Gateway, merged bool) labels.Selector {
+	notRateLimit, _ := labels.NewRequirement(scope.LabelScope, selection.DoesNotExist, nil)
+	return labels.SelectorFromSet(gatewayapi.OwnerLabels(gateway, merged)).Add(*notRateLimit)
+}
+
 // envoyObjectForGateway returns the Envoy Deployment or DaemonSet, returning nil if neither exists.
 func (r *gatewayAPIReconciler) envoyObjectForGateway(ctx context.Context, gateway *gwapiv1.Gateway) (client.Object, error) {
 	// Helper func to list and return the first object from results
@@ -890,7 +907,7 @@ func (r *gatewayAPIReconciler) envoyObjectForGateway(ctx context.Context, gatewa
 
 	listResource := func(list client.ObjectList) (client.Object, error) {
 		if err := r.client.List(ctx, list, &client.ListOptions{
-			LabelSelector: labels.SelectorFromSet(gatewayapi.OwnerLabels(gateway, merged)),
+			LabelSelector: proxySelector(gateway, merged),
 			Namespace:     envoyObjectNamespace(r, gateway),
 		}); err != nil {
 			if !kerrors.IsNotFound(err) {
@@ -923,9 +940,8 @@ func (r *gatewayAPIReconciler) envoyObjectForGateway(ctx context.Context, gatewa
 func (r *gatewayAPIReconciler) envoyServiceForGateway(ctx context.Context, gateway *gwapiv1.Gateway) (*corev1.Service, error) {
 	var services corev1.ServiceList
 	merged := r.isGatewayClassMerged(string(gateway.Spec.GatewayClassName))
-	labelSelector := labels.SelectorFromSet(labels.Set(gatewayapi.OwnerLabels(gateway, merged)))
 	if err := r.client.List(ctx, &services, &client.ListOptions{
-		LabelSelector: labelSelector,
+		LabelSelector: proxySelector(gateway, merged),
 		Namespace:     envoyObjectNamespace(r, gateway),
 	}); err != nil {
 		if kerrors.IsNotFound(err) {

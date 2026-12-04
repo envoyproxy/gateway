@@ -23,6 +23,7 @@ import (
 	mcsapiv1a1 "sigs.k8s.io/mcs-api/pkg/apis/v1alpha1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/globalratelimit/scope"
 	"github.com/envoyproxy/gateway/internal/ir"
 	labelsutil "github.com/envoyproxy/gateway/internal/utils/labels"
 )
@@ -115,9 +116,14 @@ func (r *Resources) GetEnvoyProxy(namespace, name string) *egv1a1.EnvoyProxy {
 }
 
 // GetServiceByLabels returns the Service matching the given labels and namespace target.
+// Services of dedicated rate limit services are skipped: they carry the same owning-gateway
+// labels as the proxy Service of their Gateway.
 func (r *Resources) GetServiceByLabels(labels map[string]string, namespace string) *corev1.Service {
 	for _, svc := range r.Services {
 		if (namespace != "" && svc.Namespace != namespace) || svc.Labels == nil {
+			continue
+		}
+		if _, ok := svc.Labels[scope.LabelScope]; ok {
 			continue
 		}
 		match, _ := labelsutil.Matches(labels, svc.Labels)

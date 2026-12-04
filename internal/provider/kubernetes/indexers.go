@@ -332,6 +332,9 @@ func secretEnvoyProxyIndexFunc(rawObj client.Object) []string {
 			}
 		}
 	}
+	for _, ref := range rateLimitSecretRefs(ep) {
+		secretReferences = append(secretReferences, ref.String())
+	}
 	return secretReferences
 }
 

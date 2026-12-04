@@ -116,8 +116,26 @@ func (r *ResourceRender) ConfigMap(_ string) (*corev1.ConfigMap, error) {
 
 // Service returns the expected rate limit Service based on the provided infra.
 func (r *ResourceRender) Service() (*corev1.Service, error) {
-	const apiVersion = "v1"
+	svc := newService(InfraName, r.Namespace(), rateLimitLabels(), enablePrometheus(r.rateLimit))
 
+	if r.ownerReferenceUID != nil {
+		if uid, ok := r.ownerReferenceUID[ResourceKindService]; ok {
+			svc.OwnerReferences = []metav1.OwnerReference{
+				{
+					Kind:       ResourceKindService,
+					APIVersion: "v1",
+					Name:       "envoy-gateway",
+					UID:        uid,
+				},
+			}
+		}
+	}
+
+	return svc, nil
+}
+
+// newService returns a rate limit Service selecting the pods with labels.
+func newService(name, namespace string, labels map[string]string, prometheus bool) *corev1.Service {
 	ports := []corev1.ServicePort{
 		{
 			Name:       "http",
@@ -127,7 +145,7 @@ func (r *ResourceRender) Service() (*corev1.Service, error) {
 		},
 	}
 
-	if enablePrometheus(r.rateLimit) {
+	if prometheus {
 		metricsPort := corev1.ServicePort{
 			Name:       "metrics",
 			Protocol:   corev1.ProtocolTCP,
@@ -137,7 +155,6 @@ func (r *ResourceRender) Service() (*corev1.Service, error) {
 		ports = append(ports, metricsPort)
 	}
 
-	labels := rateLimitLabels()
 	kubernetesServiceSpec := &egv1a1.KubernetesServiceSpec{
 		Type: apihelpers.GetKubernetesServiceType(egv1a1.ServiceTypeClusterIP),
 	}
@@ -145,33 +162,18 @@ func (r *ResourceRender) Service() (*corev1.Service, error) {
 	serviceSpec.Ports = ports
 	serviceSpec.Selector = resource.GetSelector(labels).MatchLabels
 
-	svc := &corev1.Service{
+	return &corev1.Service{
 		TypeMeta: metav1.TypeMeta{
 			Kind:       ResourceKindService,
-			APIVersion: apiVersion,
+			APIVersion: "v1",
 		},
 		ObjectMeta: metav1.ObjectMeta{
-			Namespace: r.Namespace(),
-			Name:      InfraName,
+			Namespace: namespace,
+			Name:      name,
 			Labels:    labels,
 		},
 		Spec: serviceSpec,
 	}
-
-	if r.ownerReferenceUID != nil {
-		if uid, ok := r.ownerReferenceUID[ResourceKindService]; ok {
-			svc.OwnerReferences = []metav1.OwnerReference{
-				{
-					Kind:       ResourceKindService,
-					APIVersion: apiVersion,
-					Name:       "envoy-gateway",
-					UID:        uid,
-				},
-			}
-		}
-	}
-
-	return svc, nil
 }
 
 // ServiceAccount returns the expected rateLimit serviceAccount.
@@ -209,84 +211,16 @@ func (r *ResourceRender) ServiceAccount() (*corev1.ServiceAccount, error) {
 
 // Deployment returns the expected rate limit Deployment based on the provided infra.
 func (r *ResourceRender) Deployment() (*appsv1.Deployment, error) {
-	containers := expectedRateLimitContainers(r.rateLimit, r.rateLimitDeployment, r.Namespace())
-	selector := resource.GetSelector(rateLimitLabels())
-
-	podLabels := rateLimitLabels()
-	if r.rateLimitDeployment.Pod.Labels != nil {
-		maps.Copy(podLabels, r.rateLimitDeployment.Pod.Labels)
-		// Copy overwrites values in the dest map if they exist in the src map https://pkg.go.dev/maps#Copy
-		// It's applied again with the rateLimitLabels that are used as deployment selector to ensure those are not overwritten by user input
-		maps.Copy(podLabels, rateLimitLabels())
-	}
-
-	var podAnnotations map[string]string
-	if enablePrometheus(r.rateLimit) {
-		podAnnotations = map[string]string{
-			"prometheus.io/path":   "/metrics",
-			"prometheus.io/port":   strconv.Itoa(PrometheusPort),
-			"prometheus.io/scrape": "true",
-		}
-	}
-	if r.rateLimitDeployment.Pod.Annotations != nil {
-		if podAnnotations != nil {
-			maps.Copy(podAnnotations, r.rateLimitDeployment.Pod.Annotations)
-		} else {
-			podAnnotations = r.rateLimitDeployment.Pod.Annotations
-		}
-	}
-
-	// When an HPA is configured, the replica count is owned by the HPA, so the replicas
-	// field is left unset here. Since the field is omitted from the server-side apply
-	// patch, Envoy Gateway doesn't take ownership of it and won't revert the replica
-	// count computed by the HPA on subsequent reconciliations.
-	replicas := r.rateLimitDeployment.Replicas
-	if r.rateLimitHpa != nil {
-		replicas = nil
-	}
-
-	deployment := &appsv1.Deployment{
-		TypeMeta: metav1.TypeMeta{
-			Kind:       ResourceKindDeployment,
-			APIVersion: appsAPIVersion,
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: r.Namespace(),
-			Labels:    rateLimitLabels(),
-		},
-		Spec: appsv1.DeploymentSpec{
-			Replicas: replicas,
-			Strategy: *r.rateLimitDeployment.Strategy,
-			Selector: selector,
-			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{
-					Labels:      podLabels,
-					Annotations: podAnnotations,
-				},
-				Spec: corev1.PodSpec{
-					Containers:                    containers,
-					ServiceAccountName:            InfraName,
-					AutomountServiceAccountToken:  new(false),
-					TerminationGracePeriodSeconds: new(int64(300)),
-					DNSPolicy:                     corev1.DNSClusterFirst,
-					RestartPolicy:                 corev1.RestartPolicyAlways,
-					SchedulerName:                 "default-scheduler",
-					SecurityContext:               r.rateLimitDeployment.Pod.SecurityContext,
-					Volumes:                       expectedDeploymentVolumes(r.rateLimit, r.rateLimitDeployment),
-					Affinity:                      r.rateLimitDeployment.Pod.Affinity,
-					Tolerations:                   r.rateLimitDeployment.Pod.Tolerations,
-					ImagePullSecrets:              r.rateLimitDeployment.Pod.ImagePullSecrets,
-					NodeSelector:                  r.rateLimitDeployment.Pod.NodeSelector,
-					TopologySpreadConstraints:     r.rateLimitDeployment.Pod.TopologySpreadConstraints,
-					// Honor rateLimitDeployment.pod.priorityClassName so the rate limit
-					// pod uses the same scheduling priority as other managed workloads.
-					PriorityClassName: ptr.Deref(r.rateLimitDeployment.Pod.PriorityClassName, ""),
-				},
-			},
-			RevisionHistoryLimit:    new(int32(10)),
-			ProgressDeadlineSeconds: new(int32(600)),
-		},
-	}
+	deployment := newDeployment(&deploymentParams{
+		namespace:          r.Namespace(),
+		labels:             rateLimitLabels(),
+		deploymentSpec:     r.rateLimitDeployment,
+		hpaEnabled:         r.rateLimitHpa != nil,
+		prometheus:         enablePrometheus(r.rateLimit),
+		serviceAccountName: InfraName,
+		containers:         expectedRateLimitContainers(r.rateLimit, r.rateLimitDeployment, r.Namespace()),
+		volumes:            expectedDeploymentVolumes(r.rateLimit, r.rateLimitDeployment),
+	})
 
 	// set name
 	if r.rateLimitDeployment.Name != nil {
@@ -336,28 +270,7 @@ func (r *ResourceRender) HorizontalPodAutoscaler() (*autoscalingv2.HorizontalPod
 		return nil, err
 	}
 
-	hpa := &autoscalingv2.HorizontalPodAutoscaler{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: "autoscaling/v2",
-			Kind:       "HorizontalPodAutoscaler",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace:       r.Namespace(),
-			Name:            r.Name(),
-			Labels:          rateLimitLabels(),
-			OwnerReferences: r.ownerReferences(),
-		},
-		Spec: autoscalingv2.HorizontalPodAutoscalerSpec{
-			ScaleTargetRef: autoscalingv2.CrossVersionObjectReference{
-				APIVersion: "apps/v1",
-				Kind:       "Deployment",
-			},
-			MinReplicas: hpaConfig.MinReplicas,
-			MaxReplicas: ptr.Deref(hpaConfig.MaxReplicas, 1),
-			Metrics:     hpaConfig.Metrics,
-			Behavior:    hpaConfig.Behavior,
-		},
-	}
+	hpa := newHPA(r.Name(), r.Namespace(), rateLimitLabels(), r.ownerReferences(), hpaConfig, "")
 
 	// set deployment target ref name
 	deploymentConfig := r.rateLimitDeployment
@@ -418,4 +331,139 @@ func (r *ResourceRender) ownerReferences() []metav1.OwnerReference {
 		}
 	}
 	return ownerReferences
+}
+
+// deploymentParams holds the inputs of newDeployment.
+type deploymentParams struct {
+	name               string
+	namespace          string
+	labels             map[string]string
+	deploymentSpec     *egv1a1.KubernetesDeploymentSpec
+	hpaEnabled         bool
+	prometheus         bool
+	serviceAccountName string
+	containers         []corev1.Container
+	volumes            []corev1.Volume
+	// podAnnotations are set on the pod template after the user-provided pod annotations.
+	podAnnotations map[string]string
+}
+
+// newDeployment returns a rate limit Deployment. labels are the object labels and the
+// selector, and are always set on the pods, overriding user-provided pod labels.
+func newDeployment(p *deploymentParams) *appsv1.Deployment {
+	deploymentSpec := p.deploymentSpec
+	selector := resource.GetSelector(p.labels)
+
+	podLabels := maps.Clone(p.labels)
+	if deploymentSpec.Pod.Labels != nil {
+		maps.Copy(podLabels, deploymentSpec.Pod.Labels)
+		// Copy overwrites values in the dest map if they exist in the src map https://pkg.go.dev/maps#Copy
+		// It's applied again with the labels that are used as deployment selector to ensure those are not overwritten by user input
+		maps.Copy(podLabels, p.labels)
+	}
+
+	var podAnnotations map[string]string
+	if p.prometheus {
+		podAnnotations = map[string]string{
+			"prometheus.io/path":   "/metrics",
+			"prometheus.io/port":   strconv.Itoa(PrometheusPort),
+			"prometheus.io/scrape": "true",
+		}
+	}
+	if deploymentSpec.Pod.Annotations != nil {
+		if podAnnotations != nil {
+			maps.Copy(podAnnotations, deploymentSpec.Pod.Annotations)
+		} else {
+			podAnnotations = deploymentSpec.Pod.Annotations
+		}
+	}
+	if len(p.podAnnotations) > 0 {
+		podAnnotations = maps.Clone(podAnnotations)
+		if podAnnotations == nil {
+			podAnnotations = map[string]string{}
+		}
+		maps.Copy(podAnnotations, p.podAnnotations)
+	}
+
+	// When an HPA is configured, the replica count is owned by the HPA, so the replicas
+	// field is left unset here. Since the field is omitted from the server-side apply
+	// patch, Envoy Gateway doesn't take ownership of it and won't revert the replica
+	// count computed by the HPA on subsequent reconciliations.
+	replicas := deploymentSpec.Replicas
+	if p.hpaEnabled {
+		replicas = nil
+	}
+
+	return &appsv1.Deployment{
+		TypeMeta: metav1.TypeMeta{
+			Kind:       ResourceKindDeployment,
+			APIVersion: appsAPIVersion,
+		},
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: p.namespace,
+			Name:      p.name,
+			Labels:    maps.Clone(p.labels),
+		},
+		Spec: appsv1.DeploymentSpec{
+			Replicas: replicas,
+			Strategy: *deploymentSpec.Strategy,
+			Selector: selector,
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{
+					Labels:      podLabels,
+					Annotations: podAnnotations,
+				},
+				Spec: corev1.PodSpec{
+					Containers:                    p.containers,
+					ServiceAccountName:            p.serviceAccountName,
+					AutomountServiceAccountToken:  new(false),
+					TerminationGracePeriodSeconds: new(int64(300)),
+					DNSPolicy:                     corev1.DNSClusterFirst,
+					RestartPolicy:                 corev1.RestartPolicyAlways,
+					SchedulerName:                 "default-scheduler",
+					SecurityContext:               deploymentSpec.Pod.SecurityContext,
+					Volumes:                       p.volumes,
+					Affinity:                      deploymentSpec.Pod.Affinity,
+					Tolerations:                   deploymentSpec.Pod.Tolerations,
+					ImagePullSecrets:              deploymentSpec.Pod.ImagePullSecrets,
+					NodeSelector:                  deploymentSpec.Pod.NodeSelector,
+					TopologySpreadConstraints:     deploymentSpec.Pod.TopologySpreadConstraints,
+					// Honor rateLimitDeployment.pod.priorityClassName so the rate limit
+					// pod uses the same scheduling priority as other managed workloads.
+					PriorityClassName: ptr.Deref(deploymentSpec.Pod.PriorityClassName, ""),
+				},
+			},
+			RevisionHistoryLimit:    new(int32(10)),
+			ProgressDeadlineSeconds: new(int32(600)),
+		},
+	}
+}
+
+// newHPA returns a rate limit HorizontalPodAutoscaler scaling the Deployment targetName.
+func newHPA(name, namespace string, labels map[string]string, ownerReferences []metav1.OwnerReference,
+	hpaConfig *egv1a1.KubernetesHorizontalPodAutoscalerSpec, targetName string,
+) *autoscalingv2.HorizontalPodAutoscaler {
+	return &autoscalingv2.HorizontalPodAutoscaler{
+		TypeMeta: metav1.TypeMeta{
+			APIVersion: "autoscaling/v2",
+			Kind:       "HorizontalPodAutoscaler",
+		},
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace:       namespace,
+			Name:            name,
+			Labels:          labels,
+			OwnerReferences: ownerReferences,
+		},
+		Spec: autoscalingv2.HorizontalPodAutoscalerSpec{
+			ScaleTargetRef: autoscalingv2.CrossVersionObjectReference{
+				APIVersion: "apps/v1",
+				Kind:       "Deployment",
+				Name:       targetName,
+			},
+			MinReplicas: hpaConfig.MinReplicas,
+			MaxReplicas: ptr.Deref(hpaConfig.MaxReplicas, 1),
+			Metrics:     hpaConfig.Metrics,
+			Behavior:    hpaConfig.Behavior,
+		},
+	}
 }

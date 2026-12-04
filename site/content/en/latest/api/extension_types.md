@@ -1224,6 +1224,7 @@ ClusterSettings contains CDS-only fields that configure the upstream Envoy Clust
 _Appears in:_
 - [BackendSettings](#backendsettings)
 - [BackendTrafficPolicySpec](#backendtrafficpolicyspec)
+- [EnvoyProxyRateLimit](#envoyproxyratelimit)
 - [ExtensionBackend](#extensionbackend)
 - [RateLimit](#ratelimit)
 
@@ -2515,6 +2516,29 @@ _Appears in:_
 | `Host` | EnvoyProxyProviderTypeHost defines the "Host" provider.<br /> | 
 
 
+#### EnvoyProxyRateLimit
+
+
+
+EnvoyProxyRateLimit configures the dedicated rate limit service (RLS) of a Gateway:
+the rate limit settings shared with EnvoyGateway.rateLimit, plus the workload settings
+of the dedicated RLS.
+
+_Appears in:_
+- [EnvoyProxySpec](#envoyproxyspec)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `backend` | _[RateLimitDatabaseBackend](#ratelimitdatabasebackend)_ |  true  |  | Backend holds the configuration associated with the<br />database backend used by the rate limit service to store<br />state associated with global ratelimiting. |
+| `timeout` | _[Duration](https://gateway-api.sigs.k8s.io/reference/api-spec/1.5/spec/#duration)_ |  false  |  | Timeout specifies the timeout period for the proxy to access the ratelimit server<br />If not set, timeout is 20ms. |
+| `failClosed` | _boolean_ |  false  |  | FailClosed is a switch used to control the flow of traffic<br />when the response from the ratelimit server cannot be obtained.<br />If FailClosed is false, let the traffic pass,<br />otherwise, don't let the traffic pass and return 500.<br />If not set, FailClosed is False. |
+| `telemetry` | _[RateLimitTelemetry](#ratelimittelemetry)_ |  false  |  | Telemetry defines telemetry configuration for RateLimit. |
+| `serviceSettings` | _[ClusterSettings](#clustersettings)_ |  false  |  | ServiceSettings holds configuration for the Envoy cluster that connects the proxies<br />to the rate limit service, such as circuit breakers, timeouts and health checks.<br />The rate limit service is a gRPC (HTTP/2) service reached over mTLS, with no<br />associated route, so NOT all of the ClusterSettings fields are supported here.<br />Fields are supported on a best-effort basis: a field that only applies to routes<br />or to other protocols (e.g. timeout.http.streamIdleTimeout) may have no effect.<br />Envoy Gateway fails to start if any of these known-unsupported fields are set:<br />  - http1, http3 and proxyProtocol: the rate limit service only accepts gRPC over mTLS.<br />  - healthCheck.active of type HTTP: the rate limit service only serves its HTTP<br />    health endpoint in plaintext; use the GRPC or TCP type instead.<br />  - timeout.http.requestTimeout: use RateLimit.Timeout instead.<br />  - loadBalancer of type ConsistentHash: there is no route to compute the hash from. |
+| `deployment` | _[KubernetesDeploymentSpec](#kubernetesdeploymentspec)_ |  false  |  | Deployment defines the desired state of the dedicated rate limit service Deployment.<br />Omitted settings use built-in defaults; the container image, image pull secrets and<br />image pull policy default to those of the shared rate limit deployment.<br />The name field is not supported and is ignored. |
+| `hpa` | _[KubernetesHorizontalPodAutoscalerSpec](#kuberneteshorizontalpodautoscalerspec)_ |  false  |  | HPA defines the Horizontal Pod Autoscaler settings for the dedicated rate limit<br />service Deployment. If the HPA is set, the Replicas field from Deployment will be<br />ignored. The name field is not supported and is ignored. |
+| `pdb` | _[KubernetesPodDisruptionBudgetSpec](#kubernetespoddisruptionbudgetspec)_ |  false  |  | PDB allows to control the pod disruption budget of the dedicated rate limit service.<br />The name field is not supported and is ignored. |
+
+
 #### EnvoyProxySpec
 
 
@@ -2547,6 +2571,7 @@ _Appears in:_
 | `dynamicModules` | _[DynamicModuleEntry](#dynamicmoduleentry) array_ |  false  |  | DynamicModules defines the set of dynamic modules that are allowed to be<br />used by EnvoyExtensionPolicy resources and dynamic module load balancer<br />policies. Each entry registers a module by a logical name and specifies<br />the shared library that Envoy will load.<br />The EnvoyProxy owner is responsible for ensuring the module .so files are available<br />on the proxy container's filesystem (e.g., via init containers, custom images,<br />or shared volumes). |
 | `wasmModules` | _[WasmModuleEntry](#wasmmoduleentry) array_ |  false  |  | WasmModules defines the set of Wasm modules that are allowed to be used by<br />EnvoyExtensionPolicy resources. Each entry registers a module by a logical<br />name and a source (currently Local path).<br />When EnvoyExtensionPolicy.wasm[].code is omitted, wasm[].name is looked up<br />in this list.<br />The EnvoyProxy owner is responsible for ensuring Local modules are available<br />on the proxy container's filesystem (e.g., via init containers, custom images,<br />or shared volumes). EnvoyExtensionPolicy never carries a raw filesystem path. |
 | `geoIP` | _[EnvoyProxyGeoIP](#envoyproxygeoip)_ |  false  |  | GeoIP defines shared GeoIP provider configuration for this EnvoyProxy fleet. |
+| `rateLimit` | _[EnvoyProxyRateLimit](#envoyproxyratelimit)_ |  false  |  | RateLimit configures a dedicated rate limit service (RLS) for the Gateway that<br />references this EnvoyProxy through spec.infrastructure.parametersRef. Envoy Gateway<br />deploys one RLS per such Gateway, and the Gateway's proxies use it for global rate<br />limiting instead of the shared rate limit service configured in EnvoyGateway.rateLimit.<br />It takes effect only when extensionApis.enableDedicatedRateLimit is enabled in the<br />EnvoyGateway configuration, and only on an EnvoyProxy referenced by a Gateway. It is<br />ignored, with a warning, on an EnvoyProxy referenced by a GatewayClass, and it is never<br />inherited from the GatewayClass through mergeType. Merged Gateways (mergeGateways)<br />always use the shared rate limit service.<br />Secrets referenced by the Redis settings must be in the namespace of this EnvoyProxy. |
 | `mergeType` | _[MergeType](#mergetype)_ |  false  |  | MergeType controls how this EnvoyProxy merges with less specific configurations<br />in the hierarchy (EnvoyGateway defaults < GatewayClass < Gateway).<br />If unset, this EnvoyProxy completely replaces less specific settings.<br />Note: this field has no effect when set in EnvoyGateway's default EnvoyProxySpec. |
 
 
@@ -2694,6 +2719,7 @@ _Appears in:_
 | `disableLua` | _boolean_ |  false  |  | DisableLua determines if Lua EnvoyExtensionPolicies should be disabled.<br />If set to true, the Lua EnvoyExtensionPolicy feature will be disabled.<br />This field is mutually exclusive with EnableLua.<br />Deprecated: Use EnableLua instead. This field will be removed in a future release. |
 | `enableLua` | _boolean_ |  false  |  | EnableLua enables the Lua EnvoyExtensionPolicy feature.<br />If set to true, the Lua EnvoyExtensionPolicy feature will be enabled.<br />By default, Lua policies are disabled.<br />This field is mutually exclusive with DisableLua. |
 | `enableSDSSecretRef` | _boolean_ |  true  |  | EnableSDSSecretRef enables read SDS(Secret Discovery Service) settings from a secret(with type gateway.envoyproxy.io/sds). |
+| `enableDedicatedRateLimit` | _boolean_ |  false  |  | EnableDedicatedRateLimit enables dedicated rate limit services configured through<br />EnvoyProxy.spec.rateLimit on a Gateway's EnvoyProxy, including their workload settings<br />(rateLimit.deployment, rateLimit.hpa and rateLimit.pdb).<br />Disabled by default.<br />Warning: whoever can author a Gateway's EnvoyProxy can configure the dedicated rate<br />limit service pods with the same authority they have over the proxy pods, and choose<br />the Redis and telemetry addresses it connects to. The controller also needs permission<br />to write Secrets where dedicated rate limit services run; see the Helm value<br />dedicatedRateLimit.rbac.enabled. Turning this off does not remove existing dedicated<br />rate limit services. |
 
 
 #### ExtensionBackend
@@ -4317,6 +4343,7 @@ _Appears in:_
 - [EnvoyGatewayKubernetesInfrastructureConfiguration](#envoygatewaykubernetesinfrastructureconfiguration)
 - [EnvoyGatewayKubernetesProvider](#envoygatewaykubernetesprovider)
 - [EnvoyProxyKubernetesProvider](#envoyproxykubernetesprovider)
+- [EnvoyProxyRateLimit](#envoyproxyratelimit)
 
 | Field | Type | Required | Default | Description |
 | ---   | ---  | ---      | ---     | ---         |
@@ -4342,6 +4369,7 @@ _Appears in:_
 - [EnvoyGatewayKubernetesInfrastructureConfiguration](#envoygatewaykubernetesinfrastructureconfiguration)
 - [EnvoyGatewayKubernetesProvider](#envoygatewaykubernetesprovider)
 - [EnvoyProxyKubernetesProvider](#envoyproxykubernetesprovider)
+- [EnvoyProxyRateLimit](#envoyproxyratelimit)
 
 | Field | Type | Required | Default | Description |
 | ---   | ---  | ---      | ---     | ---         |
@@ -4392,6 +4420,7 @@ _Appears in:_
 - [EnvoyGatewayKubernetesInfrastructureConfiguration](#envoygatewaykubernetesinfrastructureconfiguration)
 - [EnvoyGatewayKubernetesProvider](#envoygatewaykubernetesprovider)
 - [EnvoyProxyKubernetesProvider](#envoyproxykubernetesprovider)
+- [EnvoyProxyRateLimit](#envoyproxyratelimit)
 
 | Field | Type | Required | Default | Description |
 | ---   | ---  | ---      | ---     | ---         |
@@ -5858,12 +5887,13 @@ used for Global Rate Limiting.
 _Appears in:_
 - [EnvoyGateway](#envoygateway)
 - [EnvoyGatewaySpec](#envoygatewayspec)
+- [EnvoyProxyRateLimit](#envoyproxyratelimit)
 
 | Field | Type | Required | Default | Description |
 | ---   | ---  | ---      | ---     | ---         |
 | `backend` | _[RateLimitDatabaseBackend](#ratelimitdatabasebackend)_ |  true  |  | Backend holds the configuration associated with the<br />database backend used by the rate limit service to store<br />state associated with global ratelimiting. |
 | `timeout` | _[Duration](https://gateway-api.sigs.k8s.io/reference/api-spec/1.5/spec/#duration)_ |  false  |  | Timeout specifies the timeout period for the proxy to access the ratelimit server<br />If not set, timeout is 20ms. |
-| `failClosed` | _boolean_ |  true  |  | FailClosed is a switch used to control the flow of traffic<br />when the response from the ratelimit server cannot be obtained.<br />If FailClosed is false, let the traffic pass,<br />otherwise, don't let the traffic pass and return 500.<br />If not set, FailClosed is False. |
+| `failClosed` | _boolean_ |  false  |  | FailClosed is a switch used to control the flow of traffic<br />when the response from the ratelimit server cannot be obtained.<br />If FailClosed is false, let the traffic pass,<br />otherwise, don't let the traffic pass and return 500.<br />If not set, FailClosed is False. |
 | `telemetry` | _[RateLimitTelemetry](#ratelimittelemetry)_ |  false  |  | Telemetry defines telemetry configuration for RateLimit. |
 | `serviceSettings` | _[ClusterSettings](#clustersettings)_ |  false  |  | ServiceSettings holds configuration for the Envoy cluster that connects the proxies<br />to the rate limit service, such as circuit breakers, timeouts and health checks.<br />The rate limit service is a gRPC (HTTP/2) service reached over mTLS, with no<br />associated route, so NOT all of the ClusterSettings fields are supported here.<br />Fields are supported on a best-effort basis: a field that only applies to routes<br />or to other protocols (e.g. timeout.http.streamIdleTimeout) may have no effect.<br />Envoy Gateway fails to start if any of these known-unsupported fields are set:<br />  - http1, http3 and proxyProtocol: the rate limit service only accepts gRPC over mTLS.<br />  - healthCheck.active of type HTTP: the rate limit service only serves its HTTP<br />    health endpoint in plaintext; use the GRPC or TCP type instead.<br />  - timeout.http.requestTimeout: use RateLimit.Timeout instead.<br />  - loadBalancer of type ConsistentHash: there is no route to compute the hash from. |
 
@@ -5939,6 +5969,7 @@ RateLimitDatabaseBackend defines the configuration associated with
 the database backend used by the rate limit service.
 
 _Appears in:_
+- [EnvoyProxyRateLimit](#envoyproxyratelimit)
 - [RateLimit](#ratelimit)
 
 | Field | Type | Required | Default | Description |
@@ -6002,7 +6033,7 @@ _Appears in:_
 | Field | Type | Required | Default | Description |
 | ---   | ---  | ---      | ---     | ---         |
 | `url` | _string_ |  false  |  | URL of the Redis Database.<br />This can reference a single Redis host or a comma delimited list for Sentinel and Cluster deployments of Redis.<br />Mutually exclusive with URLRef. |
-| `urlRef` | _[RedisURLSource](#redisurlsource)_ |  false  |  | URLRef sources the Redis URL from a Kubernetes Secret key. Use this for GitOps<br />flows where the Redis endpoint is provisioned by an external controller.<br />The referenced Secret must exist in the namespace of the Envoy Gateway rate limit<br />deployment. Mutually exclusive with URL. |
+| `urlRef` | _[RedisURLSource](#redisurlsource)_ |  false  |  | URLRef sources the Redis URL from a Kubernetes Secret key. Use this for GitOps<br />flows where the Redis endpoint is provisioned by an external controller.<br />In EnvoyGateway.rateLimit, the referenced Secret must exist in the Envoy Gateway<br />controller namespace. In EnvoyProxy.spec.rateLimit, it must exist in the namespace of<br />the EnvoyProxy; a ReferenceGrant does not lift this restriction.<br />Mutually exclusive with URL. |
 | `tls` | _[RedisTLSSettings](#redistlssettings)_ |  false  |  | TLS defines TLS configuration for connecting to redis database. |
 
 
@@ -6071,6 +6102,7 @@ _Appears in:_
 
 
 _Appears in:_
+- [EnvoyProxyRateLimit](#envoyproxyratelimit)
 - [RateLimit](#ratelimit)
 
 | Field | Type | Required | Default | Description |
@@ -6198,7 +6230,7 @@ _Appears in:_
 
 | Field | Type | Required | Default | Description |
 | ---   | ---  | ---      | ---     | ---         |
-| `certificateRef` | _[SecretObjectReference](https://gateway-api.sigs.k8s.io/reference/api-spec/1.5/spec/#secretobjectreference)_ |  false  |  | CertificateRef defines the client certificate reference for TLS connections.<br />Currently only a Kubernetes Secret of type TLS is supported. |
+| `certificateRef` | _[SecretObjectReference](https://gateway-api.sigs.k8s.io/reference/api-spec/1.5/spec/#secretobjectreference)_ |  false  |  | CertificateRef defines the client certificate reference for TLS connections.<br />Currently only a Kubernetes Secret of type TLS is supported.<br />In EnvoyGateway.rateLimit, the Secret must be in the Envoy Gateway controller namespace.<br />In EnvoyProxy.spec.rateLimit, the Secret must be in the namespace of the EnvoyProxy.<br />In the default (ControllerNamespace) deployment mode, it may instead name a Secret in<br />the controller namespace that a ReferenceGrant there allows the EnvoyProxy's namespace<br />to reference; Secrets owned or required by Envoy Gateway are never accepted. |
 
 
 #### RedisURLSource
@@ -6212,7 +6244,7 @@ _Appears in:_
 
 | Field | Type | Required | Default | Description |
 | ---   | ---  | ---      | ---     | ---         |
-| `secretKeyRef` | _[SecretKeySelector](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#secretkeyselector-v1-core)_ |  true  |  | SecretKeyRef references the Secret and key that hold the Redis URL.<br />The Secret must be in the same namespace as the Envoy Gateway rate limit deployment.<br />The reference is always required: optional must not be set to true, otherwise<br />the rate limit pod could start with an unset REDIS_URL instead of waiting for<br />the externally provisioned Secret. |
+| `secretKeyRef` | _[SecretKeySelector](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#secretkeyselector-v1-core)_ |  true  |  | SecretKeyRef references the Secret and key that hold the Redis URL.<br />In EnvoyGateway.rateLimit, the Secret must be in the Envoy Gateway controller<br />namespace. In EnvoyProxy.spec.rateLimit, it must be in the namespace of the EnvoyProxy.<br />The reference is always required: optional must not be set to true, otherwise<br />the rate limit pod could start with an unset REDIS_URL instead of waiting for<br />the externally provisioned Secret. |
 
 
 #### RemoteDynamicModuleSource

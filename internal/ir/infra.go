@@ -27,6 +27,68 @@ const (
 type Infra struct {
 	// Proxy defines managed proxy infrastructure.
 	Proxy *ProxyInfra `json:"proxy" yaml:"proxy"`
+	// RateLimit defines the managed dedicated rate limit service of the Gateway, if any.
+	// When nil, any dedicated rate limit service of the Gateway is removed.
+	RateLimit *RateLimitInfra `json:"rateLimit,omitempty" yaml:"rateLimit,omitempty"`
+}
+
+// RateLimitInfra defines the managed dedicated rate limit service (RLS) of a Gateway.
+// +k8s:deepcopy-gen=true
+type RateLimitInfra struct {
+	// GatewayNamespace and GatewayName identify the Gateway that the RLS serves. All names,
+	// labels and identities of the RLS are derived from them.
+	GatewayNamespace string `json:"gatewayNamespace" yaml:"gatewayNamespace"`
+	GatewayName      string `json:"gatewayName" yaml:"gatewayName"`
+	// Namespace is the namespace the RLS runs in: the namespace of the Gateway's proxies.
+	Namespace string `json:"namespace" yaml:"namespace"`
+	// EnvoyProxyNamespace is the namespace of the EnvoyProxy that configures the RLS, against
+	// which its Secret references are resolved.
+	EnvoyProxyNamespace string `json:"envoyProxyNamespace" yaml:"envoyProxyNamespace"`
+	// Config holds the rate limit settings from the Gateway's EnvoyProxy.
+	Config *egv1a1.RateLimit `json:"config" yaml:"config"`
+	// Deployment, HPA and PDB hold the workload settings from the Gateway's EnvoyProxy.
+	Deployment *egv1a1.KubernetesDeploymentSpec              `json:"deployment,omitempty" yaml:"deployment,omitempty"`
+	HPA        *egv1a1.KubernetesHorizontalPodAutoscalerSpec `json:"hpa,omitempty" yaml:"hpa,omitempty"`
+	PDB        *egv1a1.KubernetesPodDisruptionBudgetSpec     `json:"pdb,omitempty" yaml:"pdb,omitempty"`
+	// OwnerReference is the owner of the RLS resources other than its Secrets, or nil when they
+	// have no owner (the default deployment mode, where the RLS runs in the controller namespace).
+	OwnerReference *ResourceMetadata `json:"ownerReference,omitempty" yaml:"ownerReference,omitempty"`
+	// Credentials are the resolved Secret references of the Redis settings.
+	Credentials []*RateLimitCredential `json:"credentials,omitempty" yaml:"credentials,omitempty"`
+	// CredentialVersion is a hash of non-secret version data of Credentials: each reference's
+	// purpose, resolved namespace and name, selected keys, source Secret UID and resourceVersion,
+	// and authorization state. It never depends on credential values. It is set as an annotation
+	// on the RLS pod template, so a credential change rolls the RLS.
+	CredentialVersion string `json:"credentialVersion,omitempty" yaml:"credentialVersion,omitempty"`
+	// CAVersion identifies the current version of the RLS CA Secret. It changes when the Secret is
+	// created, fixed or replaced, so the RLS certificates are reconciled again.
+	CAVersion string `json:"caVersion,omitempty" yaml:"caVersion,omitempty"`
+}
+
+// RateLimitCredentialPurpose is what a credential of a dedicated rate limit service is used for.
+type RateLimitCredentialPurpose string
+
+const (
+	// RateLimitCredentialRedisURL is the Redis URL, from RateLimitRedisSettings.URLRef.
+	RateLimitCredentialRedisURL RateLimitCredentialPurpose = "RedisURL"
+	// RateLimitCredentialRedisTLS is the Redis client certificate, from RedisTLSSettings.CertificateRef.
+	RateLimitCredentialRedisTLS RateLimitCredentialPurpose = "RedisTLS"
+)
+
+// RateLimitCredential is a resolved Secret reference of a dedicated rate limit service.
+// +k8s:deepcopy-gen=true
+type RateLimitCredential struct {
+	// Purpose is what the credential is used for.
+	Purpose RateLimitCredentialPurpose `json:"purpose" yaml:"purpose"`
+	// SecretNamespace and SecretName identify the source Secret.
+	SecretNamespace string `json:"secretNamespace" yaml:"secretNamespace"`
+	SecretName      string `json:"secretName" yaml:"secretName"`
+	// Keys are the keys of the source Secret used by the RLS.
+	Keys []string `json:"keys" yaml:"keys"`
+	// Valid is false when the reference cannot be used: the Secret or a key is missing, or the
+	// reference is not allowed. An invalid reference is never added to the RLS pod template, and
+	// any controller-owned copy of it is deleted.
+	Valid bool `json:"valid" yaml:"valid"`
 }
 
 func (i *Infra) YAMLString() string {

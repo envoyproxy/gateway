@@ -221,6 +221,12 @@ func validateEnvoyGatewayLogging(logging *egv1a1.EnvoyGatewayLogging) error {
 }
 
 func validateEnvoyGatewayRateLimit(rateLimit *egv1a1.RateLimit) error {
+	return ValidateRateLimitBackend(rateLimit)
+}
+
+// ValidateRateLimitBackend validates the backend of a RateLimit, as used by the shared rate limit
+// service in EnvoyGateway.rateLimit and by a dedicated rate limit service in EnvoyProxy.spec.rateLimit.
+func ValidateRateLimitBackend(rateLimit *egv1a1.RateLimit) error {
 	if rateLimit == nil {
 		return nil
 	}

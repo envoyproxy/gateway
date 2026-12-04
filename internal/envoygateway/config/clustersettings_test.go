@@ -229,7 +229,7 @@ func TestValidateRateLimitServiceSettings(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := validateRateLimitServiceSettings(field.NewPath("rateLimit", "serviceSettings"), tc.cs)
+			err := ValidateRateLimitServiceSettings(field.NewPath("rateLimit", "serviceSettings"), tc.cs)
 			if tc.expectedErr == "" {
 				require.NoError(t, err)
 				return

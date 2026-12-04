@@ -18,6 +18,7 @@ import (
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/apihelpers"
 	"github.com/envoyproxy/gateway/internal/deprecation"
+	"github.com/envoyproxy/gateway/internal/globalratelimit/scope"
 	"github.com/envoyproxy/gateway/internal/logging"
 	"github.com/envoyproxy/gateway/internal/utils/env"
 	"github.com/envoyproxy/gateway/internal/validation"
@@ -67,6 +68,29 @@ type Server struct {
 	// KubernetesClient holds the controller-runtime client created by the Kubernetes provider.
 	// This is used by the infrastructure runner to create the envoy proxy and rate limit infra resources.
 	KubernetesClient *KubernetesClientHolder
+	// RateLimitProvisioning holds the provisioning results of dedicated rate limit services,
+	// reported by the infrastructure runner and read when computing Gateway status.
+	RateLimitProvisioning *scope.ProvisioningStore
+}
+
+// DedicatedRateLimitEnabled reports whether dedicated rate limit services are enabled.
+func (s *Server) DedicatedRateLimitEnabled() bool {
+	return s != nil && s.EnvoyGateway != nil && s.EnvoyGateway.ExtensionAPIs != nil &&
+		s.EnvoyGateway.ExtensionAPIs.EnableDedicatedRateLimit
+}
+
+// DedicatedRateLimitSupported reports whether the configured infrastructure can provision
+// dedicated rate limit services: only Envoy Gateway's built-in Kubernetes infrastructure can.
+func (s *Server) DedicatedRateLimitSupported() bool {
+	return s != nil && s.EnvoyGateway != nil && s.EnvoyGateway.Provider != nil &&
+		s.EnvoyGateway.Provider.Type == egv1a1.ProviderTypeKubernetes
+}
+
+// RateLimitConfigServerNeeded reports whether the rate limit configuration server must run: when
+// the shared rate limit service is configured, or dedicated rate limit services are enabled.
+func (s *Server) RateLimitConfigServerNeeded() bool {
+	return s != nil && s.EnvoyGateway != nil &&
+		(s.EnvoyGateway.RateLimit != nil || (s.DedicatedRateLimitEnabled() && s.DedicatedRateLimitSupported()))
 }
 
 type KubernetesClientHolder struct {
@@ -126,6 +150,7 @@ func New(stdout, stderr io.Writer) (*Server, error) {
 		Elected:                      make(chan struct{}),
 		ProviderReady:                make(chan struct{}),
 		KubernetesClient:             NewKubernetesClientHolder(),
+		RateLimitProvisioning:        scope.NewProvisioningStore(),
 	}, nil
 }
 
@@ -168,6 +193,10 @@ func ValidateEnvoyGateway(eg *egv1a1.EnvoyGateway) error {
 		}
 	}
 
+	if err := validateDefaultEnvoyProxyRateLimit(eg.EnvoyProxy); err != nil {
+		return fmt.Errorf("invalid EnvoyProxy template: %w", err)
+	}
+
 	// The CRD schema, including its CEL rules, is the single source of truth for
 	// ClusterSettings, so validate against it rather than duplicating each rule in Go.
 	if eg.RateLimit != nil {
@@ -175,7 +204,7 @@ func ValidateEnvoyGateway(eg *egv1a1.EnvoyGateway) error {
 		if err := ValidateClusterSettings(fldPath, eg.RateLimit.ServiceSettings); err != nil {
 			return fmt.Errorf("invalid rateLimit.serviceSettings: %w", err)
 		}
-		if err := validateRateLimitServiceSettings(fldPath, eg.RateLimit.ServiceSettings); err != nil {
+		if err := ValidateRateLimitServiceSettings(fldPath, eg.RateLimit.ServiceSettings); err != nil {
 			return fmt.Errorf("invalid rateLimit.serviceSettings: %w", err)
 		}
 	}
@@ -199,9 +228,23 @@ func ApplyEnvoyGatewaySchemaDefaults(eg *egv1a1.EnvoyGateway) error {
 	return nil
 }
 
-// validateRateLimitServiceSettings rejects the ClusterSettings fields that can't be used for the
+// validateDefaultEnvoyProxyRateLimit rejects dedicated rate limit settings in the control-plane
+// default EnvoyProxy (EnvoyGateway.envoyProxy). Control-plane-wide rate limiting is configured
+// only in EnvoyGateway.rateLimit, and dedicated rate limit services, including their workload
+// settings, are configured only on a Gateway's EnvoyProxy.
+func validateDefaultEnvoyProxyRateLimit(spec *egv1a1.EnvoyProxySpec) error {
+	if spec == nil {
+		return nil
+	}
+	if spec.RateLimit != nil {
+		return field.Forbidden(field.NewPath("envoyProxy", "rateLimit"), "use EnvoyGateway.rateLimit for the shared rate limit service")
+	}
+	return nil
+}
+
+// ValidateRateLimitServiceSettings rejects the ClusterSettings fields that can't be used for the
 // rate limit service cluster: it is a gRPC (HTTP/2) service reached over mTLS, with no associated route.
-func validateRateLimitServiceSettings(fldPath *field.Path, cs *egv1a1.ClusterSettings) error {
+func ValidateRateLimitServiceSettings(fldPath *field.Path, cs *egv1a1.ClusterSettings) error {
 	if cs == nil {
 		return nil
 	}

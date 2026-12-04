@@ -294,3 +294,46 @@ verbs:
   verbs:
   - create
 {{- end }}
+
+{{/*
+Secret write access for dedicated rate limit services. Rendered only when
+dedicatedRateLimit.rbac.enabled is true.
+*/}}
+{{- define "eg.rbac.dedicatedratelimit.secrets.write" -}}
+- apiGroups:
+  - ""
+  resources:
+  - secrets
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+{{- end }}
+
+{{/*
+ReferenceGrant read access in the controller namespace for dedicated rate limit
+services. Rendered only when dedicatedRateLimit.rbac.enabled is true.
+*/}}
+{{- define "eg.rbac.dedicatedratelimit.referencegrants.read" -}}
+- apiGroups:
+  - gateway.networking.k8s.io
+  resources:
+  - referencegrants
+  verbs:
+  - get
+  - list
+  - watch
+{{- end }}
+
+{{/*
+Whether the chart grants the RBAC needed by dedicated rate limit services.
+*/}}
+{{- define "eg.dedicatedRateLimit.rbac.enabled" -}}
+{{- $drl := .Values.dedicatedRateLimit | default dict -}}
+{{- $drlRBAC := $drl.rbac | default dict -}}
+{{- if $drlRBAC.enabled }}true{{- end }}
+{{- end }}
