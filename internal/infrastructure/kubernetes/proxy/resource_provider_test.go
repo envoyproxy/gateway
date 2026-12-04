@@ -4701,6 +4701,62 @@ func TestShutdownManagerNativeSidecarPatchDirectives(t *testing.T) {
 		}
 	})
 
+	t.Run("StrategicMerge removing the native sidecar keeps legacy shutdown-manager", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			podSpec  string
+			wantInit []string
+		}{
+			{name: "initContainers null", podSpec: `{"initContainers":null}`},
+			{name: "list-level replace", podSpec: `{"initContainers":[{"$patch":"replace"},{"name":"setup","image":"busybox:latest"}]}`, wantInit: []string{"setup"}},
+			{name: "named delete", podSpec: `{"initContainers":[{"name":"shutdown-manager","$patch":"delete"}]}`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				patch := &egv1a1.KubernetesPatchSpec{
+					Type:  new(egv1a1.StrategicMerge),
+					Value: apiextensionsv1.JSON{Raw: []byte(`{"spec":{"template":{"spec":` + tc.podSpec + `}}}`)},
+				}
+				for _, kind := range []string{"Deployment", "DaemonSet"} {
+					t.Run(kind, func(t *testing.T) {
+						pod := renderPod(t, kind, patch)
+						assertNoDuplicateContainerNames(t, &pod)
+
+						var gotInit []string
+						for _, c := range pod.InitContainers {
+							gotInit = append(gotInit, c.Name)
+						}
+						require.Equal(t, tc.wantInit, gotInit)
+						require.Len(t, pod.Containers, 2)
+						require.Equal(t, envoyContainerName, pod.Containers[0].Name)
+						shutdown := pod.Containers[1]
+						require.Equal(t, shutdownManagerContainerName, shutdown.Name)
+						require.Equal(t, egv1a1.DefaultShutdownManagerImage, shutdown.Image)
+						require.Nil(t, shutdown.RestartPolicy)
+						require.NotNil(t, shutdown.Lifecycle)
+						require.NotNil(t, shutdown.Lifecycle.PreStop)
+					})
+				}
+			})
+		}
+	})
+
+	t.Run("StrategicMerge adding an init container keeps native sidecar", func(t *testing.T) {
+		patch := &egv1a1.KubernetesPatchSpec{
+			Type:  new(egv1a1.StrategicMerge),
+			Value: apiextensionsv1.JSON{Raw: []byte(`{"spec":{"template":{"spec":{"initContainers":[{"name":"setup","image":"busybox:latest"}]}}}}`)},
+		}
+		for _, kind := range []string{"Deployment", "DaemonSet"} {
+			t.Run(kind, func(t *testing.T) {
+				pod := renderPod(t, kind, patch)
+				assertNoDuplicateContainerNames(t, &pod)
+				require.Len(t, pod.Containers, 1)
+				require.True(t, slices.ContainsFunc(pod.InitContainers, func(c corev1.Container) bool {
+					return c.Name == shutdownManagerContainerName && c.RestartPolicy != nil
+				}))
+			})
+		}
+	})
+
 	t.Run("JSONMerge leaves patch unchanged when initContainers is null", func(t *testing.T) {
 		patch := &egv1a1.KubernetesPatchSpec{
 			Type: new(egv1a1.JSONMerge),

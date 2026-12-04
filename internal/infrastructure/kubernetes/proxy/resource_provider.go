@@ -915,6 +915,17 @@ func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPa
 		}
 	}
 
+	// The same holds for a StrategicMerge patch that removes the native sidecar
+	// without touching containers (initContainers: null, a list-level $patch:
+	// replace, a named shutdown-manager $patch: delete, or a PodSpec
+	// $retainKeys without initContainers). Patches that also set containers are
+	// handled below.
+	if mergeType == egv1a1.StrategicMerge {
+		if _, hasContainers := podSpec["containers"]; !hasContainers && strategicPatchDropsNativeSidecar(podSpec) {
+			restoreLegacyShutdownManagerContainer(pod, shutdownIdx)
+		}
+	}
+
 	containers, ok := podSpec["containers"].([]any)
 	if !ok {
 		return patch, nil
@@ -1074,8 +1085,8 @@ func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPa
 // regular container, to pod.Containers. It is used when a strategic merge patch
 // removes the native sidecar init container (initContainers: null, a
 // list-level $patch: replace, a named $patch: delete, or a PodSpec
-// $retainKeys without initContainers) while also customizing
-// containers[name=shutdown-manager], or when a JSONMerge patch replaces
+// $retainKeys without initContainers), with or without a
+// containers[name=shutdown-manager] entry, or when a JSONMerge patch replaces
 // initContainers with a list that has no shutdown-manager. The unchanged patch then merges the legacy
 // entry into the generated defaults, as it did before shutdown-manager moved to
 // initContainers, instead of creating a partial container with no image.
@@ -1088,6 +1099,43 @@ func restoreLegacyShutdownManagerContainer(pod *corev1.PodSpec, shutdownIdx int)
 	legacy := *pod.InitContainers[shutdownIdx].DeepCopy()
 	legacy.RestartPolicy = nil
 	pod.Containers = append(slices.Clone(pod.Containers), legacy)
+}
+
+// strategicPatchDropsNativeSidecar reports whether a raw StrategicMerge PodSpec
+// patch removes the shutdown-manager native sidecar init container.
+func strategicPatchDropsNativeSidecar(podSpec map[string]any) bool {
+	if retainKeys, ok := podSpec["$retainKeys"].([]any); ok && !slices.Contains(retainKeys, any("initContainers")) {
+		return true
+	}
+	initVal, has := podSpec["initContainers"]
+	if !has {
+		return false
+	}
+	initContainers, ok := initVal.([]any)
+	if !ok {
+		return true
+	}
+	hasShutdownManager, listReplace := false, false
+	for _, item := range initContainers {
+		entry, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		directive, _ := entry["$patch"].(string)
+		if name, hasName := entry["name"].(string); hasName {
+			if name == shutdownManagerContainerName {
+				if directive == "delete" {
+					return true
+				}
+				hasShutdownManager = true
+			}
+			continue
+		}
+		if directive == "replace" {
+			listReplace = true
+		}
+	}
+	return listReplace && !hasShutdownManager
 }
 
 // hasNamedEntry reports whether list is a raw patch list holding an entry
