@@ -949,7 +949,7 @@ func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPa
 
 		initVal, hasInitContainers := podSpec["initContainers"]
 		if !hasInitContainers {
-			podSpec["initContainers"] = []any{movedEntry}
+			podSpec["initContainers"] = []any{protectNativeSidecarRestartPolicy(movedEntry)}
 		} else {
 			initContainers, ok := initVal.([]any)
 			if !ok {
@@ -995,13 +995,13 @@ func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPa
 			case existingIdx >= 0:
 				existingEntry := initContainers[existingIdx].(map[string]any)
 				// Explicit initContainers fields take precedence over legacy containers fields.
-				initContainers[existingIdx] = mergeContainerPatchEntry(movedEntry, existingEntry)
+				initContainers[existingIdx] = protectNativeSidecarRestartPolicy(mergeContainerPatchEntry(movedEntry, existingEntry))
 			case listReplace:
 				// List-level replace without shutdown-manager removes the native sidecar.
 				return patch, nil
 			default:
 				orderList, _ := podSpec[setElementOrderInitContainersKey].([]any)
-				initContainers = insertInitContainerForOrder(initContainers, movedEntry, orderList)
+				initContainers = insertInitContainerForOrder(initContainers, protectNativeSidecarRestartPolicy(movedEntry), orderList)
 			}
 			podSpec["initContainers"] = initContainers
 		}
@@ -1187,6 +1187,34 @@ func nativeSidecarContainer(moved []map[string]any) map[string]any {
 	}
 	merged["restartPolicy"] = string(corev1.ContainerRestartPolicyAlways)
 	return merged
+}
+
+// protectNativeSidecarRestartPolicy keeps the restartPolicy Always that the
+// native sidecar requires on a shutdown-manager entry redirected by an ordinary
+// strategic merge patch. A legacy containers entry may carry restartPolicy: null
+// or a container-level $retainKeys list that omits restartPolicy; either would
+// strip the policy from the rendered init container while its lifecycle hook and
+// probes remain, which the API server rejects for a regular init container. An
+// entry with $patch: delete is returned unchanged so explicit removal still works.
+func protectNativeSidecarRestartPolicy(entry map[string]any) map[string]any {
+	if entry["$patch"] == "delete" {
+		return entry
+	}
+	out := maps.Clone(entry)
+	out["restartPolicy"] = string(corev1.ContainerRestartPolicyAlways)
+	if keys, ok := out["$retainKeys"].([]any); ok {
+		retained := false
+		for _, k := range keys {
+			if name, ok := k.(string); ok && name == "restartPolicy" {
+				retained = true
+				break
+			}
+		}
+		if !retained {
+			out["$retainKeys"] = append(slices.Clone(keys), "restartPolicy")
+		}
+	}
+	return out
 }
 
 // decodeJSONValue marshals v to JSON and decodes it into generic Go values

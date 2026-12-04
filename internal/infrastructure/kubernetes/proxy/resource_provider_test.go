@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"testing"
 
@@ -3396,6 +3397,91 @@ func TestShutdownManagerNativeSidecarPatchDirectives(t *testing.T) {
 				require.NotNil(t, probe.TCPSocket)
 				require.Equal(t, intstr.FromInt32(19002), probe.TCPSocket.Port)
 				require.Zero(t, probe.PeriodSeconds)
+			})
+		}
+	})
+
+	t.Run("ordinary strategic merge keeps native sidecar restartPolicy", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			rawPatch string
+			userInit []corev1.Container
+		}{
+			{
+				name: "restartPolicy null",
+				rawPatch: `{"spec":{"template":{"spec":{"containers":[{
+					"name":"shutdown-manager",
+					"image":"custom-shutdown:v1",
+					"restartPolicy":null
+				}]}}}}`,
+			},
+			{
+				name: "restartPolicy null with user init container",
+				rawPatch: `{"spec":{"template":{"spec":{"containers":[{
+					"name":"shutdown-manager",
+					"image":"custom-shutdown:v1",
+					"restartPolicy":null
+				}]}}}}`,
+				userInit: []corev1.Container{{Name: "install-filter-foo", Image: "alpine:3.11.3"}},
+			},
+			{
+				name: "restartPolicy null with initContainers entry in patch",
+				rawPatch: `{"spec":{"template":{"spec":{
+					"initContainers":[{"name":"shutdown-manager","restartPolicy":null}],
+					"containers":[{
+						"name":"shutdown-manager",
+						"image":"custom-shutdown:v1",
+						"restartPolicy":null
+					}]
+				}}}}`,
+			},
+			{
+				name: "restartPolicy null with other initContainers entry in patch",
+				rawPatch: `{"spec":{"template":{"spec":{
+					"initContainers":[{"name":"custom-init","image":"busybox:latest"}],
+					"containers":[{
+						"name":"shutdown-manager",
+						"image":"custom-shutdown:v1",
+						"restartPolicy":null
+					}]
+				}}}}`,
+			},
+			{
+				name: "container-level retainKeys omitting restartPolicy",
+				rawPatch: `{"spec":{"template":{"spec":{"containers":[{
+					"name":"shutdown-manager",
+					"$retainKeys":["name","image"],
+					"image":"custom-shutdown:v1"
+				}]}}}}`,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				for _, kind := range []string{"Deployment", "DaemonSet"} {
+					t.Run(kind, func(t *testing.T) {
+						if kind == "DaemonSet" && len(tc.userInit) > 0 {
+							t.Skip("user init containers are configured on the Deployment spec only")
+						}
+						patch := &egv1a1.KubernetesPatchSpec{
+							Type:  new(egv1a1.StrategicMerge),
+							Value: apiextensionsv1.JSON{Raw: []byte(tc.rawPatch)},
+						}
+						pod := renderPodWithInit(t, kind, patch, tc.userInit)
+						assertNoDuplicateContainerNames(t, &pod)
+						require.Equal(t, tc.rawPatch, string(patch.Value.Raw))
+
+						require.Len(t, pod.Containers, 1)
+						require.Equal(t, envoyContainerName, pod.Containers[0].Name)
+
+						idx := slices.IndexFunc(pod.InitContainers, func(c corev1.Container) bool {
+							return c.Name == shutdownManagerContainerName
+						})
+						require.GreaterOrEqual(t, idx, 0)
+						shutdown := pod.InitContainers[idx]
+						require.Equal(t, "custom-shutdown:v1", shutdown.Image)
+						require.NotNil(t, shutdown.RestartPolicy)
+						require.Equal(t, corev1.ContainerRestartPolicyAlways, *shutdown.RestartPolicy)
+					})
+				}
 			})
 		}
 	})
