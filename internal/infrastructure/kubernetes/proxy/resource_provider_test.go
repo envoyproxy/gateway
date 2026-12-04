@@ -4605,25 +4605,26 @@ func TestShutdownManagerNativeSidecarPatchDirectives(t *testing.T) {
 
 	t.Run("strategic merge removing native sidecar keeps legacy shutdown-manager defaults", func(t *testing.T) {
 		for _, tc := range []struct {
-			name           string
-			initContainers string
-			userInit       []corev1.Container
+			name      string
+			podSpecKV string
+			userInit  []corev1.Container
 		}{
-			{name: "initContainers null", initContainers: `null`},
-			{name: "initContainers list-level replace", initContainers: `[{"$patch":"replace"}]`},
+			{name: "initContainers null", podSpecKV: `"initContainers":null`},
+			{name: "initContainers list-level replace", podSpecKV: `"initContainers":[{"$patch":"replace"}]`},
 			{
-				name:           "initContainers list-level replace with other init container",
-				initContainers: `[{"$patch":"replace"},{"name":"custom-init","image":"busybox:latest"}]`,
+				name:      "initContainers list-level replace with other init container",
+				podSpecKV: `"initContainers":[{"$patch":"replace"},{"name":"custom-init","image":"busybox:latest"}]`,
 			},
 			{
-				name:           "initContainers null with user init container",
-				initContainers: `null`,
-				userInit:       []corev1.Container{{Name: "install-filter-foo", Image: "alpine:3.11.3"}},
+				name:      "initContainers null with user init container",
+				podSpecKV: `"initContainers":null`,
+				userInit:  []corev1.Container{{Name: "install-filter-foo", Image: "alpine:3.11.3"}},
 			},
+			{name: "retainKeys without initContainers", podSpecKV: `"$retainKeys":["containers","volumes"]`},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				rawPatch := `{"spec":{"template":{"spec":{
-					"initContainers":` + tc.initContainers + `,
+					` + tc.podSpecKV + `,
 					"containers":[{
 						"name":"shutdown-manager",
 						"resources":{"requests":{"cpu":"50m"}}
