@@ -8482,10 +8482,10 @@ func (in *RedisTLSSettings) DeepCopyInto(out *RedisTLSSettings) {
 		*out = new(v1.SecretObjectReference)
 		(*in).DeepCopyInto(*out)
 	}
-	if in.CACertificateRef != nil {
-		in, out := &in.CACertificateRef, &out.CACertificateRef
-		*out = new(v1.LocalObjectReference)
-		**out = **in
+	if in.CACertificateRefs != nil {
+		in, out := &in.CACertificateRefs, &out.CACertificateRefs
+		*out = make([]v1.LocalObjectReference, len(*in))
+		copy(*out, *in)
 	}
 }
 

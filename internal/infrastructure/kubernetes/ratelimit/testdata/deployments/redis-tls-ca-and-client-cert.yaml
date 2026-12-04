@@ -172,7 +172,7 @@ spec:
           secretName: ratelimit-cert
       - configMap:
           defaultMode: 420
-          name: redis-ca
+          name: envoy-ratelimit-redis-ca
         name: redis-ca-certs
       - name: certs
         secret:

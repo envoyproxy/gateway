@@ -254,7 +254,7 @@ func expectedContainerVolumeMounts(rateLimit *egv1a1.RateLimit, rateLimitDeploym
 
 	if rateLimit.Backend.Redis != nil &&
 		rateLimit.Backend.Redis.TLS != nil &&
-		rateLimit.Backend.Redis.TLS.CACertificateRef != nil {
+		len(rateLimit.Backend.Redis.TLS.CACertificateRefs) > 0 {
 		volumeMounts = append(volumeMounts, corev1.VolumeMount{
 			Name:      RedisTLSCACertVolumeName,
 			MountPath: "/redis-ca-certs",
@@ -285,26 +285,16 @@ func expectedDeploymentVolumes(rateLimit *egv1a1.RateLimit, rateLimitDeployment 
 
 	if rateLimit.Backend.Redis != nil &&
 		rateLimit.Backend.Redis.TLS != nil &&
-		rateLimit.Backend.Redis.TLS.CACertificateRef != nil {
-		ref := rateLimit.Backend.Redis.TLS.CACertificateRef
-		volume := corev1.Volume{Name: RedisTLSCACertVolumeName}
-		switch string(ref.Kind) {
-		case "ConfigMap":
-			volume.VolumeSource = corev1.VolumeSource{
+		len(rateLimit.Backend.Redis.TLS.CACertificateRefs) > 0 {
+		volumes = append(volumes, corev1.Volume{
+			Name: RedisTLSCACertVolumeName,
+			VolumeSource: corev1.VolumeSource{
 				ConfigMap: &corev1.ConfigMapVolumeSource{
-					LocalObjectReference: corev1.LocalObjectReference{Name: string(ref.Name)},
+					LocalObjectReference: corev1.LocalObjectReference{Name: RedisTLSCABundleConfigMapName},
 					DefaultMode:          new(int32(420)),
 				},
-			}
-		case "Secret":
-			volume.VolumeSource = corev1.VolumeSource{
-				Secret: &corev1.SecretVolumeSource{
-					SecretName:  string(ref.Name),
-					DefaultMode: new(int32(420)),
-				},
-			}
-		}
-		volumes = append(volumes, volume)
+			},
+		})
 	}
 
 	volumes = append(volumes, corev1.Volume{
@@ -451,7 +441,7 @@ func expectedRateLimitContainerEnv(rateLimit *egv1a1.RateLimit, rateLimitDeploym
 				},
 			}...)
 		}
-		if rateLimit.Backend.Redis.TLS.CACertificateRef != nil {
+		if len(rateLimit.Backend.Redis.TLS.CACertificateRefs) > 0 {
 			env = append(env, corev1.EnvVar{
 				Name:  RedisTLSCACertEnvVar,
 				Value: RedisTLSCACertFilename,
@@ -558,20 +548,21 @@ func Validate(ctx context.Context, client client.Client, gateway *egv1a1.EnvoyGa
 		}
 	}
 
-	if redis.TLS != nil && redis.TLS.CACertificateRef != nil {
-		ref := redis.TLS.CACertificateRef
-		key := types.NamespacedName{Namespace: namespace, Name: string(ref.Name)}
-		switch string(ref.Kind) {
-		case "ConfigMap":
-			if err := client.Get(ctx, key, &corev1.ConfigMap{}); err != nil {
-				return fmt.Errorf("failed to get ConfigMap %s in namespace %s: %w", ref.Name, namespace, err)
+	if redis.TLS != nil {
+		for _, ref := range redis.TLS.CACertificateRefs {
+			key := types.NamespacedName{Namespace: namespace, Name: string(ref.Name)}
+			switch string(ref.Kind) {
+			case "ConfigMap":
+				if err := client.Get(ctx, key, &corev1.ConfigMap{}); err != nil {
+					return fmt.Errorf("failed to get ConfigMap %s in namespace %s: %w", ref.Name, namespace, err)
+				}
+			case "Secret":
+				if err := client.Get(ctx, key, &corev1.Secret{}); err != nil {
+					return fmt.Errorf("failed to get Secret %s in namespace %s: %w", ref.Name, namespace, err)
+				}
+			default:
+				return fmt.Errorf("unsupported kind %q for redis tls caCertificateRefs; only ConfigMap and Secret are supported", ref.Kind)
 			}
-		case "Secret":
-			if err := client.Get(ctx, key, &corev1.Secret{}); err != nil {
-				return fmt.Errorf("failed to get Secret %s in namespace %s: %w", ref.Name, namespace, err)
-			}
-		default:
-			return fmt.Errorf("unsupported kind %q for redis tls caCertificateRef; only ConfigMap and Secret are supported", ref.Kind)
 		}
 	}
 
@@ -620,3 +611,7 @@ func defaultSecurityContext() *corev1.SecurityContext {
 	defaultSC.RunAsUser = new(int64(65534))
 	return defaultSC
 }
+
+// RedisTLSCABundleConfigMapName is the name of the ConfigMap that holds the merged
+// CA bundle built from rateLimit.backend.redis.tls.caCertificateRefs.
+const RedisTLSCABundleConfigMapName = "envoy-ratelimit-redis-ca"

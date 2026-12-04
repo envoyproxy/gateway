@@ -855,16 +855,18 @@ type RedisTLSSettings struct {
 	// +optional
 	CertificateRef *gwapiv1.SecretObjectReference `json:"certificateRef,omitempty"`
 
-	// CACertificateRef contains a reference to a Kubernetes ConfigMap or Secret that
-	// holds the certificate of the Certificate Authority used as a trust anchor to
-	// validate the certificate presented by the Redis server. The CA certificate must
-	// be stored in a key named `ca.crt`.
+	// CACertificateRefs contains one or more references to Kubernetes ConfigMaps or
+	// Secrets that hold the certificates of the Certificate Authorities used as trust
+	// anchors to validate the certificate presented by the Redis server. Each CA
+	// certificate must be stored in a key named `ca.crt`. The certificates of all
+	// references are merged into a single bundle.
 	//
 	// If unspecified, the system trust store is used.
 	//
-	// +kubebuilder:validation:XValidation:rule="(self.group == '' && self.kind in ['ConfigMap', 'Secret'])",message="only ConfigMap and Secret in the core API group are supported"
+	// +kubebuilder:validation:MaxItems=8
+	// +kubebuilder:validation:XValidation:rule="self.all(ref, ref.group == '' && ref.kind in ['ConfigMap', 'Secret'])",message="only ConfigMap and Secret in the core API group are supported"
 	// +optional
-	CACertificateRef *gwapiv1.LocalObjectReference `json:"caCertificateRef,omitempty"`
+	CACertificateRefs []gwapiv1.LocalObjectReference `json:"caCertificateRefs,omitempty"`
 }
 
 // RateLimitRedisSettings defines the configuration for connecting to redis database.
