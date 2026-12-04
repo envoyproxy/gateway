@@ -1899,6 +1899,13 @@ spec:
                     - message: The grpc field can only be set if the Health Checker
                         type is GRPC.
                       rule: 'has(self.grpc) ? self.type == ''GRPC'' : true'
+                  closeConnectionsOnHostHealthFailure:
+                    description: |-
+                      CloseConnectionsOnHostHealthFailure immediately closes existing connections to a backend
+                      endpoint when active health checking marks it unhealthy or passive health checking ejects it.
+                      This applies only to connections established by Envoy's TCP proxy, including TLS passthrough.
+                      Defaults to false.
+                    type: boolean
                   panicThreshold:
                     description: |-
                       When number of unhealthy endpoints for a backend reaches this threshold
@@ -8477,6 +8484,13 @@ spec:
                               - message: The grpc field can only be set if the Health
                                   Checker type is GRPC.
                                 rule: 'has(self.grpc) ? self.type == ''GRPC'' : true'
+                            closeConnectionsOnHostHealthFailure:
+                              description: |-
+                                CloseConnectionsOnHostHealthFailure immediately closes existing connections to a backend
+                                endpoint when active health checking marks it unhealthy or passive health checking ejects it.
+                                This applies only to connections established by Envoy's TCP proxy, including TLS passthrough.
+                                Defaults to false.
+                              type: boolean
                             panicThreshold:
                               description: |-
                                 When number of unhealthy endpoints for a backend reaches this threshold
@@ -10096,6 +10110,13 @@ spec:
                               - message: The grpc field can only be set if the Health
                                   Checker type is GRPC.
                                 rule: 'has(self.grpc) ? self.type == ''GRPC'' : true'
+                            closeConnectionsOnHostHealthFailure:
+                              description: |-
+                                CloseConnectionsOnHostHealthFailure immediately closes existing connections to a backend
+                                endpoint when active health checking marks it unhealthy or passive health checking ejects it.
+                                This applies only to connections established by Envoy's TCP proxy, including TLS passthrough.
+                                Defaults to false.
+                              type: boolean
                             panicThreshold:
                               description: |-
                                 When number of unhealthy endpoints for a backend reaches this threshold
@@ -25339,6 +25360,13 @@ spec:
                                                     is GRPC.
                                                   rule: 'has(self.grpc) ? self.type
                                                     == ''GRPC'' : true'
+                                              closeConnectionsOnHostHealthFailure:
+                                                description: |-
+                                                  CloseConnectionsOnHostHealthFailure immediately closes existing connections to a backend
+                                                  endpoint when active health checking marks it unhealthy or passive health checking ejects it.
+                                                  This applies only to connections established by Envoy's TCP proxy, including TLS passthrough.
+                                                  Defaults to false.
+                                                type: boolean
                                               panicThreshold:
                                                 description: |-
                                                   When number of unhealthy endpoints for a backend reaches this threshold
@@ -27154,6 +27182,13 @@ spec:
                                                     is GRPC.
                                                   rule: 'has(self.grpc) ? self.type
                                                     == ''GRPC'' : true'
+                                              closeConnectionsOnHostHealthFailure:
+                                                description: |-
+                                                  CloseConnectionsOnHostHealthFailure immediately closes existing connections to a backend
+                                                  endpoint when active health checking marks it unhealthy or passive health checking ejects it.
+                                                  This applies only to connections established by Envoy's TCP proxy, including TLS passthrough.
+                                                  Defaults to false.
+                                                type: boolean
                                               panicThreshold:
                                                 description: |-
                                                   When number of unhealthy endpoints for a backend reaches this threshold
@@ -29374,6 +29409,13 @@ spec:
                                               if the Health Checker type is GRPC.
                                             rule: 'has(self.grpc) ? self.type == ''GRPC''
                                               : true'
+                                        closeConnectionsOnHostHealthFailure:
+                                          description: |-
+                                            CloseConnectionsOnHostHealthFailure immediately closes existing connections to a backend
+                                            endpoint when active health checking marks it unhealthy or passive health checking ejects it.
+                                            This applies only to connections established by Envoy's TCP proxy, including TLS passthrough.
+                                            Defaults to false.
+                                          type: boolean
                                         panicThreshold:
                                           description: |-
                                             When number of unhealthy endpoints for a backend reaches this threshold
@@ -31303,6 +31345,13 @@ spec:
                                         Health Checker type is GRPC.
                                       rule: 'has(self.grpc) ? self.type == ''GRPC''
                                         : true'
+                                  closeConnectionsOnHostHealthFailure:
+                                    description: |-
+                                      CloseConnectionsOnHostHealthFailure immediately closes existing connections to a backend
+                                      endpoint when active health checking marks it unhealthy or passive health checking ejects it.
+                                      This applies only to connections established by Envoy's TCP proxy, including TLS passthrough.
+                                      Defaults to false.
+                                    type: boolean
                                   panicThreshold:
                                     description: |-
                                       When number of unhealthy endpoints for a backend reaches this threshold
@@ -35097,6 +35146,13 @@ spec:
                                     Checker type is GRPC.
                                   rule: 'has(self.grpc) ? self.type == ''GRPC'' :
                                     true'
+                              closeConnectionsOnHostHealthFailure:
+                                description: |-
+                                  CloseConnectionsOnHostHealthFailure immediately closes existing connections to a backend
+                                  endpoint when active health checking marks it unhealthy or passive health checking ejects it.
+                                  This applies only to connections established by Envoy's TCP proxy, including TLS passthrough.
+                                  Defaults to false.
+                                type: boolean
                               panicThreshold:
                                 description: |-
                                   When number of unhealthy endpoints for a backend reaches this threshold
@@ -36768,6 +36824,13 @@ spec:
                                     Checker type is GRPC.
                                   rule: 'has(self.grpc) ? self.type == ''GRPC'' :
                                     true'
+                              closeConnectionsOnHostHealthFailure:
+                                description: |-
+                                  CloseConnectionsOnHostHealthFailure immediately closes existing connections to a backend
+                                  endpoint when active health checking marks it unhealthy or passive health checking ejects it.
+                                  This applies only to connections established by Envoy's TCP proxy, including TLS passthrough.
+                                  Defaults to false.
+                                type: boolean
                               panicThreshold:
                                 description: |-
                                   When number of unhealthy endpoints for a backend reaches this threshold
@@ -38774,6 +38837,13 @@ spec:
                                           the Health Checker type is GRPC.
                                         rule: 'has(self.grpc) ? self.type == ''GRPC''
                                           : true'
+                                    closeConnectionsOnHostHealthFailure:
+                                      description: |-
+                                        CloseConnectionsOnHostHealthFailure immediately closes existing connections to a backend
+                                        endpoint when active health checking marks it unhealthy or passive health checking ejects it.
+                                        This applies only to connections established by Envoy's TCP proxy, including TLS passthrough.
+                                        Defaults to false.
+                                      type: boolean
                                     panicThreshold:
                                       description: |-
                                         When number of unhealthy endpoints for a backend reaches this threshold
@@ -40914,6 +40984,13 @@ spec:
                                     Checker type is GRPC.
                                   rule: 'has(self.grpc) ? self.type == ''GRPC'' :
                                     true'
+                              closeConnectionsOnHostHealthFailure:
+                                description: |-
+                                  CloseConnectionsOnHostHealthFailure immediately closes existing connections to a backend
+                                  endpoint when active health checking marks it unhealthy or passive health checking ejects it.
+                                  This applies only to connections established by Envoy's TCP proxy, including TLS passthrough.
+                                  Defaults to false.
+                                type: boolean
                               panicThreshold:
                                 description: |-
                                   When number of unhealthy endpoints for a backend reaches this threshold

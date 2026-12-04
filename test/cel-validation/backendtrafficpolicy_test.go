@@ -14,10 +14,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 	gwapiv1a2 "sigs.k8s.io/gateway-api/apis/v1alpha2"
 	mcsapiv1a1 "sigs.k8s.io/mcs-api/pkg/apis/v1alpha1"
@@ -6455,4 +6457,37 @@ func TestBackendTrafficPolicyTarget(t *testing.T) {
 			t.Fatalf("Unexpected response while creating BackendTrafficPolicy; got err=\n%v\n;want error=%q", err, wantError)
 		}
 	})
+}
+
+func TestBackendTrafficPolicyCloseConnectionsOnHostHealthFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want *bool
+	}{
+		{"enabled", new(true)},
+		{"disabled", new(false)},
+		{"omitted", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			btp := baseBTP.DeepCopy()
+			btp.Name = "close-connections-" + tc.name
+			btp.Spec.TargetRefs = []gwapiv1.LocalPolicyTargetReferenceWithSectionName{{
+				LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+					Group: "gateway.networking.k8s.io",
+					Kind:  "TLSRoute",
+					Name:  "passthrough",
+				},
+			}}
+			btp.Spec.HealthCheck = &egv1a1.HealthCheck{
+				Passive:                             &egv1a1.PassiveHealthCheck{},
+				CloseConnectionsOnHostHealthFailure: tc.want,
+			}
+			require.NoError(t, c.Create(t.Context(), btp))
+
+			var stored egv1a1.BackendTrafficPolicy
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(btp), &stored))
+			require.NotNil(t, stored.Spec.HealthCheck)
+			require.Equal(t, tc.want, stored.Spec.HealthCheck.CloseConnectionsOnHostHealthFailure)
+		})
+	}
 }
