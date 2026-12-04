@@ -10,14 +10,18 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
 	"time"
 
+	listenerv3 "github.com/envoyproxy/go-control-plane/envoy/config/listener/v3"
 	routev3 "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
+	hcmv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
 	"github.com/envoyproxy/go-control-plane/pkg/cache/types"
 	resourcev3 "github.com/envoyproxy/go-control-plane/pkg/resource/v3"
+	"github.com/envoyproxy/go-control-plane/pkg/wellknown"
 	ratelimitv3 "github.com/envoyproxy/go-control-plane/ratelimit/config/ratelimit/v3"
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
@@ -839,4 +843,74 @@ func requireResourcesToYAMLString(t *testing.T, resources []types.Resource) stri
 	data, err := yaml.JSONToYAML(jsonBytes)
 	require.NoError(t, err)
 	return test.NormalizeCertPath(string(data))
+}
+
+func TestGRPCWebAcrossPlaintextListeners(t *testing.T) {
+	const filterName = "envoy.filters.http.grpc_web"
+	newListener := func(name, kind string, enableWeb *bool) *ir.HTTPListener {
+		host := name + ".example.com"
+		return &ir.HTTPListener{
+			CoreListenerDetails: ir.CoreListenerDetails{
+				Name: "default/gateway/" + name, Address: "0.0.0.0", Port: 8080, ExternalPort: 8080,
+			},
+			Hostnames: []string{host},
+			GRPC:      &ir.GRPCSettings{EnableGRPCWeb: enableWeb},
+			Routes: []*ir.HTTPRoute{{
+				Name: name, Hostname: host,
+				Metadata:       &ir.ResourceMetadata{Kind: kind},
+				DirectResponse: &ir.CustomResponse{StatusCode: new(uint32(200))},
+			}},
+		}
+	}
+
+	for _, grpcFirst := range []bool{false, true} {
+		name := "HTTP listener first"
+		if grpcFirst {
+			name = "gRPC listener first"
+		}
+		t.Run(name, func(t *testing.T) {
+			listeners := []*ir.HTTPListener{
+				newListener("http", "HTTPRoute", nil),
+				newListener("grpc", "GRPCRoute", nil),
+				newListener("opt-in", "HTTPRoute", new(true)),
+				newListener("opt-out", "GRPCRoute", new(false)),
+			}
+			if grpcFirst {
+				listeners[0], listeners[1] = listeners[1], listeners[0]
+			}
+			tr := &Translator{}
+			result, err := tr.Translate(t.Context(), &ir.Xds{HTTP: listeners})
+			require.NoError(t, err)
+
+			resources := result.XdsResources[resourcev3.ListenerType]
+			require.Len(t, resources, 1)
+			listener := resources[0].(*listenerv3.Listener)
+			filters := listener.GetDefaultFilterChain().GetFilters()
+			hcmIndex := slices.IndexFunc(filters, func(filter *listenerv3.Filter) bool {
+				return filter.GetName() == wellknown.HTTPConnectionManager
+			})
+			require.NotEqual(t, -1, hcmIndex)
+			var hcm hcmv3.HttpConnectionManager
+			require.NoError(t, filters[hcmIndex].GetTypedConfig().UnmarshalTo(&hcm))
+			require.True(t, slices.ContainsFunc(hcm.GetHttpFilters(), func(filter *hcmv3.HttpFilter) bool {
+				return filter.GetName() == filterName
+			}))
+
+			routes := result.XdsResources[resourcev3.RouteType]
+			require.Len(t, routes, 1)
+			gotBypass := map[string]bool{}
+			for _, vhost := range routes[0].(*routev3.RouteConfiguration).GetVirtualHosts() {
+				for _, route := range vhost.GetRoutes() {
+					config := route.GetTypedPerFilterConfig()[filterName]
+					gotBypass[route.GetName()] = config != nil
+					if config != nil {
+						var override routev3.FilterConfig
+						require.NoError(t, config.UnmarshalTo(&override))
+						require.True(t, override.GetDisabled())
+					}
+				}
+			}
+			require.Equal(t, map[string]bool{"http": true, "grpc": false, "opt-in": false, "opt-out": true}, gotBypass)
+		})
+	}
 }
