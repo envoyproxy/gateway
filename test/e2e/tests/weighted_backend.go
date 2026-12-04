@@ -26,6 +26,14 @@ import (
 
 const sendRequests = 50
 
+// Envoy may pick the backend for each request at random (for example, with mergeBackends each
+// backend is its own cluster), so the split only matches the weights on average. 500 requests
+// with a 10% margin keeps false failures to about 1 run in 100,000.
+const (
+	weightedRouteRequests  = 500
+	weightedRouteTolerance = weightedRouteRequests / 10
+)
+
 func init() {
 	ConformanceTests = append(ConformanceTests, WeightedBackendTest)
 }
@@ -43,26 +51,26 @@ var WeightedBackendTest = suite.ConformanceTest{
 		t.Run("SameWeight", func(t *testing.T) {
 			// The received request is approximately 1:1
 			expected := map[string]int{
-				"infra-backend-v1": sendRequests * .5,
-				"infra-backend-v2": sendRequests * .5,
+				"infra-backend-v1": weightedRouteRequests * .5,
+				"infra-backend-v2": weightedRouteRequests * .5,
 			}
-			runWeightedBackendTest(t, suite, nil, "weight-equal-http-route", "/same-weight", "infra-backend", expected)
+			runWeightedRouteTest(t, suite, "weight-equal-http-route", "/same-weight", expected)
 		})
 		t.Run("BlueGreen", func(t *testing.T) {
 			// The received request is approximately 9:1
 			expected := map[string]int{
-				"infra-backend-v1": sendRequests * .9,
-				"infra-backend-v2": sendRequests * .1,
+				"infra-backend-v1": weightedRouteRequests * .9,
+				"infra-backend-v2": weightedRouteRequests * .1,
 			}
-			runWeightedBackendTest(t, suite, nil, "weight-bluegreen-http-route", "/blue-green", "infra-backend", expected)
+			runWeightedRouteTest(t, suite, "weight-bluegreen-http-route", "/blue-green", expected)
 		})
 		t.Run("CompleteRollout", func(t *testing.T) {
 			// All the requests should be proxied to v1
 			expected := map[string]int{
-				"infra-backend-v1": sendRequests * 1,
-				"infra-backend-v2": sendRequests * 0,
+				"infra-backend-v1": weightedRouteRequests * 1,
+				"infra-backend-v2": weightedRouteRequests * 0,
 			}
-			runWeightedBackendTest(t, suite, nil, "weight-complete-rollout-http-route", "/complete-rollout", "infra-backend", expected)
+			runWeightedRouteTest(t, suite, "weight-complete-rollout-http-route", "/complete-rollout", expected)
 		})
 
 		t.Run("MixedValidAndInvalid", func(t *testing.T) {
@@ -72,7 +80,17 @@ var WeightedBackendTest = suite.ConformanceTest{
 	},
 }
 
+func runWeightedRouteTest(t *testing.T, suite *suite.ConformanceTestSuite, routeName, path string, expectedOutput map[string]int) {
+	runWeightedBackendTestWithSamples(t, suite, nil, routeName, path, "infra-backend", expectedOutput, weightedRouteRequests, weightedRouteTolerance)
+}
+
 func runWeightedBackendTest(t *testing.T, suite *suite.ConformanceTestSuite, gateway *types.NamespacedName, routeName, path, backendName string, expectedOutput map[string]int) {
+	runWeightedBackendTestWithSamples(t, suite, gateway, routeName, path, backendName, expectedOutput, sendRequests, 3)
+}
+
+func runWeightedBackendTestWithSamples(t *testing.T, suite *suite.ConformanceTestSuite, gateway *types.NamespacedName,
+	routeName, path, backendName string, expectedOutput map[string]int, requests, tolerance int,
+) {
 	weightEqualRoute := types.NamespacedName{Name: routeName, Namespace: ConformanceInfraNamespace}
 
 	gatewayRef := kubernetes.NewGatewayRef(SameNamespaceGateway)
@@ -100,7 +118,7 @@ func runWeightedBackendTest(t *testing.T, suite *suite.ConformanceTestSuite, gat
 	req := http.MakeRequest(t, &expectedResponse, gwAddr, "HTTP", "http")
 
 	weightMap := make(map[string]int)
-	for range sendRequests {
+	for range requests {
 		var (
 			cReq  *roundtripper.CapturedRequest
 			cResp *roundtripper.CapturedResponse
@@ -135,10 +153,10 @@ func runWeightedBackendTest(t *testing.T, suite *suite.ConformanceTestSuite, gat
 	}
 
 	// We iterate over the actual traffic Map with podNamePrefix as the key to get the actual traffic.
-	// Given an offset of 3, we expect the expected traffic to be within the actual traffic [actual-3,actual+3] interval.
+	// Each backend's count must be within tolerance of its expected share.
 	for prefix, actual := range weightMap {
 		expect := expectedOutput[prefix]
-		if !AlmostEquals(actual, expect, 3) {
+		if !AlmostEquals(actual, expect, tolerance) {
 			t.Errorf("The actual traffic weights are not consistent with the expected routing weights, actual %s %d, expected %s %d", prefix, actual, prefix, expect)
 		}
 	}
