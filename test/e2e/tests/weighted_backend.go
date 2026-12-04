@@ -10,6 +10,7 @@ package tests
 import (
 	"context"
 	"fmt"
+	"math"
 	"regexp"
 	"testing"
 	"time"
@@ -27,12 +28,16 @@ import (
 const sendRequests = 50
 
 // Envoy may pick the backend for each request at random (for example, with mergeBackends each
-// backend is its own cluster), so the split only matches the weights on average. 500 requests
-// with a 10% margin keeps false failures to about 1 run in 100,000.
-const (
-	weightedRouteRequests  = 500
-	weightedRouteTolerance = weightedRouteRequests / 10
-)
+// backend is its own cluster), so the split only matches the weights on average.
+const weightedRouteRequests = 500
+
+// weightedRouteTolerance allows 4.5 standard deviations of a random split around a backend's
+// expected count, so a false failure happens about once in 100,000 runs. It scales with the
+// backend's share: ±51 for 250 of 500, ±31 for 50 of 500, 0 for all or nothing.
+func weightedRouteTolerance(expect int) int {
+	p := float64(expect) / weightedRouteRequests
+	return int(math.Ceil(4.5 * math.Sqrt(weightedRouteRequests*p*(1-p))))
+}
 
 func init() {
 	ConformanceTests = append(ConformanceTests, WeightedBackendTest)
@@ -85,11 +90,11 @@ func runWeightedRouteTest(t *testing.T, suite *suite.ConformanceTestSuite, route
 }
 
 func runWeightedBackendTest(t *testing.T, suite *suite.ConformanceTestSuite, gateway *types.NamespacedName, routeName, path, backendName string, expectedOutput map[string]int) {
-	runWeightedBackendTestWithSamples(t, suite, gateway, routeName, path, backendName, expectedOutput, sendRequests, 3)
+	runWeightedBackendTestWithSamples(t, suite, gateway, routeName, path, backendName, expectedOutput, sendRequests, func(int) int { return 3 })
 }
 
 func runWeightedBackendTestWithSamples(t *testing.T, suite *suite.ConformanceTestSuite, gateway *types.NamespacedName,
-	routeName, path, backendName string, expectedOutput map[string]int, requests, tolerance int,
+	routeName, path, backendName string, expectedOutput map[string]int, requests int, tolerance func(expect int) int,
 ) {
 	weightEqualRoute := types.NamespacedName{Name: routeName, Namespace: ConformanceInfraNamespace}
 
@@ -152,11 +157,17 @@ func runWeightedBackendTestWithSamples(t *testing.T, suite *suite.ConformanceTes
 		}
 	}
 
-	// We iterate over the actual traffic Map with podNamePrefix as the key to get the actual traffic.
-	// Each backend's count must be within tolerance of its expected share.
-	for prefix, actual := range weightMap {
-		expect := expectedOutput[prefix]
-		if !AlmostEquals(actual, expect, tolerance) {
+	// Check every backend that was expected or seen, so one that got no traffic is still checked.
+	prefixes := make(map[string]struct{}, len(weightMap)+len(expectedOutput))
+	for prefix := range weightMap {
+		prefixes[prefix] = struct{}{}
+	}
+	for prefix := range expectedOutput {
+		prefixes[prefix] = struct{}{}
+	}
+	for prefix := range prefixes {
+		actual, expect := weightMap[prefix], expectedOutput[prefix]
+		if !AlmostEquals(actual, expect, tolerance(expect)) {
 			t.Errorf("The actual traffic weights are not consistent with the expected routing weights, actual %s %d, expected %s %d", prefix, actual, prefix, expect)
 		}
 	}
