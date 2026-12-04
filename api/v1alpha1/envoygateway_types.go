@@ -721,6 +721,14 @@ type EnvoyGatewayHostInfrastructureProvider struct {
 	// Defaults to /tmp/envoy-gateway-${UID}
 	// +optional
 	RuntimeDir *string `json:"runtimeDir,omitempty"`
+
+	// SystemCACertificatesPath is the absolute path of the PEM bundle Envoy reads as the system
+	// trust store, e.g. for backends using wellKnownCACertificates: System.
+	// Set it when the host does not keep the bundle at the default location, e.g.
+	// /etc/pki/tls/certs/ca-bundle.crt on RHEL or /etc/ssl/certs/ca-bundle.crt on Alpine.
+	// Defaults to /etc/ssl/certs/ca-certificates.crt on Linux.
+	// +optional
+	SystemCACertificatesPath *string `json:"systemCACertificatesPath,omitempty"`
 }
 
 // EnvoyGatewayRemoteInfrastructureProvider defines configuration for the Remote Infrastructure provider.

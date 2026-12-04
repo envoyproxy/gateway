@@ -25,6 +25,7 @@ import (
 	"github.com/envoyproxy/gateway/internal/metrics"
 	providerrunner "github.com/envoyproxy/gateway/internal/provider/runner"
 	"github.com/envoyproxy/gateway/internal/traces"
+	"github.com/envoyproxy/gateway/internal/utils/cert"
 	xdsrunner "github.com/envoyproxy/gateway/internal/xds/runner"
 )
 
@@ -185,6 +186,10 @@ func startRunners(ctx context.Context, cfg *config.Server, runnerErrors *message
 	// returns -- a deadlock.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+
+	// The runners read it, so it is set before any of them starts. A config reload stops every runner
+	// before this runs again.
+	cert.SystemCertPath = cert.SystemCertPathFor(cfg.EnvoyGateway)
 
 	channels := struct {
 		pResources *message.ProviderResources
