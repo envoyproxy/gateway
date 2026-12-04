@@ -11,6 +11,10 @@ backendTrafficPolicies:
       maxParallelRetries: 1024
       maxPendingRequests: 1
       maxRequestsPerConnection: 1
+    connection:
+      bufferLimit: 64Ki
+      preconnect:
+        perEndpointPercent: 150
     dns:
       dnsRefreshRate: 30s
       respectDnsTtl: true
@@ -268,6 +272,10 @@ xdsIR:
         name: service/default/service-1/8163/tcp
         protocol: TCP
       traffic:
+        backendConnection:
+          bufferLimit: 65536
+          preconnect:
+            perEndpointPercent: 150
         circuitBreaker:
           maxConnections: 2048
           maxParallelRequests: 4294967295
@@ -376,7 +384,11 @@ xdsIR:
       name: default/tcp-gateway/bar
       port: 8089
       routes:
-      - circuitBreaker:
+      - backendConnection:
+          bufferLimit: 65536
+          preconnect:
+            perEndpointPercent: 150
+        circuitBreaker:
           maxConnections: 2048
           maxParallelRequests: 4294967295
           maxParallelRetries: 1024
