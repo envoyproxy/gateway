@@ -444,5 +444,6 @@ type OIDCCookieConfig struct {
 	// +kubebuilder:validation:MaxLength=1024
 	// +kubebuilder:validation:Pattern=`^/(?:[-A-Za-z0-9/._~!$&'()*+=:@]|%[0-9a-fA-F]{2})*$`
 	// +kubebuilder:validation:XValidation:rule="!self.lowerAscii().matches('(^|/)([.]|%2e){1,2}(/|$)')",message="path must not contain . or .. segments"
+	// +kubebuilder:validation:XValidation:rule="!self.lowerAscii().contains('%2f') && !self.lowerAscii().contains('%5c')",message="path must not contain encoded slashes or backslashes"
 	Path *string `json:"path,omitempty"`
 }

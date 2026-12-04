@@ -4048,6 +4048,42 @@ func TestSecurityPolicyOIDCCookiePath(t *testing.T) {
 			},
 		},
 		{
+			desc:       "path with an encoded slash",
+			path:       new("/myapp%2Fprivate"),
+			logoutPath: new("/myapp%2Fprivate/logout"),
+			wantErrors: []string{
+				"spec.oidc.cookieConfig.path",
+				"path must not contain encoded slashes or backslashes",
+			},
+		},
+		{
+			desc:       "path with a lowercase encoded slash",
+			path:       new("/myapp%2fprivate"),
+			logoutPath: new("/myapp%2fprivate/logout"),
+			wantErrors: []string{
+				"spec.oidc.cookieConfig.path",
+				"path must not contain encoded slashes or backslashes",
+			},
+		},
+		{
+			desc:       "path with an encoded backslash",
+			path:       new("/myapp%5Cprivate"),
+			logoutPath: new("/myapp%5Cprivate/logout"),
+			wantErrors: []string{
+				"spec.oidc.cookieConfig.path",
+				"path must not contain encoded slashes or backslashes",
+			},
+		},
+		{
+			desc:       "path with a lowercase encoded backslash",
+			path:       new("/myapp%5cprivate"),
+			logoutPath: new("/myapp%5cprivate/logout"),
+			wantErrors: []string{
+				"spec.oidc.cookieConfig.path",
+				"path must not contain encoded slashes or backslashes",
+			},
+		},
+		{
 			desc:        "__Host- session cookie with the root path",
 			cookieNames: &egv1a1.OIDCCookieNames{AccessToken: new("__Host-access-token")},
 			path:        new("/"),

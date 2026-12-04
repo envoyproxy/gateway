@@ -39850,6 +39850,8 @@ spec:
                         x-kubernetes-validations:
                         - message: path must not contain . or .. segments
                           rule: '!self.lowerAscii().matches(''(^|/)([.]|%2e){1,2}(/|$)'')'
+                        - message: path must not contain encoded slashes or backslashes
+                          rule: '!self.lowerAscii().contains(''%2f'') && !self.lowerAscii().contains(''%5c'')'
                       sameSite:
                         enum:
                         - Lax
