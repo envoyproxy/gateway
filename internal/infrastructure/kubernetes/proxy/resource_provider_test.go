@@ -4760,6 +4760,9 @@ func TestShutdownManagerNativeSidecarPatchDirectives(t *testing.T) {
 			{name: "initContainers null", podSpec: `{"initContainers":null}`},
 			{name: "list-level replace", podSpec: `{"initContainers":[{"$patch":"replace"},{"name":"setup","image":"busybox:latest"}]}`, wantInit: []string{"setup"}},
 			{name: "named delete", podSpec: `{"initContainers":[{"name":"shutdown-manager","$patch":"delete"}]}`},
+			{name: "initContainers null with envoy edit", podSpec: `{"initContainers":null,"containers":[{"name":"envoy","image":"custom-envoy:v1"}]}`},
+			{name: "list-level replace with envoy edit", podSpec: `{"initContainers":[{"$patch":"replace"},{"name":"setup","image":"busybox:latest"}],"containers":[{"name":"envoy","resources":{"limits":{"cpu":"2"}}}]}`, wantInit: []string{"setup"}},
+			{name: "named delete with envoy edit", podSpec: `{"initContainers":[{"name":"shutdown-manager","$patch":"delete"}],"containers":[{"name":"envoy","image":"custom-envoy:v1"}]}`},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				patch := &egv1a1.KubernetesPatchSpec{

@@ -916,14 +916,14 @@ func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPa
 	}
 
 	// The same holds for a StrategicMerge patch that removes the native sidecar
-	// without touching containers (initContainers: null, a list-level $patch:
-	// replace, a named shutdown-manager $patch: delete, or a PodSpec
-	// $retainKeys without initContainers). Patches that also set containers are
-	// handled below.
-	if mergeType == egv1a1.StrategicMerge {
-		if _, hasContainers := podSpec["containers"]; !hasContainers && strategicPatchDropsNativeSidecar(podSpec) {
-			restoreLegacyShutdownManagerContainer(pod, shutdownIdx)
-		}
+	// (initContainers: null, a list-level $patch: replace, a named
+	// shutdown-manager $patch: delete, or a PodSpec $retainKeys without
+	// initContainers), including one that also merges keyed containers entries
+	// such as containers[name=envoy]. Only a patch that replaces or deletes the
+	// whole containers list removed the legacy container, so skip those.
+	if mergeType == egv1a1.StrategicMerge && !strategicPatchReplacesContainers(podSpec) &&
+		strategicPatchDropsNativeSidecar(podSpec) {
+		restoreLegacyShutdownManagerContainer(pod, shutdownIdx)
 	}
 
 	containers, ok := podSpec["containers"].([]any)
@@ -1145,6 +1145,32 @@ func strategicPatchDropsNativeSidecar(podSpec map[string]any) bool {
 		}
 	}
 	return listReplace && !hasShutdownManager
+}
+
+// strategicPatchReplacesContainers reports whether a raw StrategicMerge PodSpec
+// patch replaces or deletes the whole containers list (containers: null, or a
+// list-level $patch: replace or delete entry), which also removed a legacy
+// shutdown-manager regular container.
+func strategicPatchReplacesContainers(podSpec map[string]any) bool {
+	val, has := podSpec["containers"]
+	if !has {
+		return false
+	}
+	containers, ok := val.([]any)
+	if !ok {
+		return true
+	}
+	return slices.ContainsFunc(containers, func(item any) bool {
+		entry, ok := item.(map[string]any)
+		if !ok {
+			return false
+		}
+		if _, hasName := entry["name"]; hasName {
+			return false
+		}
+		directive, _ := entry["$patch"].(string)
+		return directive == "replace" || directive == "delete"
+	})
 }
 
 // hasNamedEntry reports whether list is a raw patch list holding an entry
