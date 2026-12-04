@@ -7,6 +7,7 @@ package proxy
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"sort"
@@ -3998,6 +3999,329 @@ func TestShutdownManagerNativeSidecarPatchDirectives(t *testing.T) {
 
 						if tc.wantShutdownCPUReq != "" {
 							require.Equal(t, resource.MustParse(tc.wantShutdownCPUReq), shutdown.Resources.Requests[corev1.ResourceCPU])
+						}
+					})
+				}
+			})
+		}
+	})
+
+	t.Run("StrategicMerge setElementOrder directives", func(t *testing.T) {
+		cases := []struct {
+			name                        string
+			userInit                    []corev1.Container
+			kinds                       []string
+			rawPatch                    []byte
+			wantInitOrder               []string
+			wantContainerOrder          []string
+			wantEnvoyCPULimit           string
+			wantShutdownCPUReq          string
+			wantShutdownCPULimit        string
+			wantHasSetOrderInit         bool
+			wantSetOrderInitNames       []string
+			wantHasSetOrderContainers   bool
+			wantSetOrderContainersNames []string
+		}{
+			{
+				name:  "setElementOrder initContainers appends shutdown-manager",
+				kinds: []string{"Deployment", "DaemonSet"},
+				rawPatch: []byte(`{
+					"spec":{
+						"template":{
+							"spec":{
+								"$setElementOrder/initContainers":[
+									{"name":"init-a"}
+								],
+								"initContainers":[{
+									"name":"init-a",
+									"image":"busybox:latest"
+								}],
+								"containers":[{
+									"name":"shutdown-manager",
+									"resources":{
+										"requests":{"cpu":"100m"}
+									}
+								}]
+							}
+						}
+					}
+				}`),
+				wantInitOrder:             []string{"init-a", shutdownManagerContainerName},
+				wantContainerOrder:        []string{envoyContainerName},
+				wantShutdownCPUReq:        "100m",
+				wantHasSetOrderInit:       true,
+				wantSetOrderInitNames:     []string{"init-a", shutdownManagerContainerName},
+				wantHasSetOrderContainers: false,
+			},
+			{
+				name:  "setElementOrder initContainers and containers with remaining container",
+				kinds: []string{"Deployment", "DaemonSet"},
+				rawPatch: []byte(`{
+					"spec":{
+						"template":{
+							"spec":{
+								"$setElementOrder/initContainers":[
+									{"name":"init-a"}
+								],
+								"initContainers":[{
+									"name":"init-a",
+									"image":"busybox:latest"
+								}],
+								"$setElementOrder/containers":[
+									{"name":"extra-sidecar"},
+									{"name":"envoy"},
+									{"name":"shutdown-manager"}
+								],
+								"containers":[
+									{
+										"name":"extra-sidecar",
+										"image":"busybox:latest"
+									},
+									{
+										"name":"envoy",
+										"resources":{
+											"limits":{"cpu":"500m"}
+										}
+									},
+									{
+										"name":"shutdown-manager",
+										"resources":{
+											"requests":{"cpu":"100m"}
+										}
+									}
+								]
+							}
+						}
+					}
+				}`),
+				wantInitOrder:               []string{"init-a", shutdownManagerContainerName},
+				wantContainerOrder:          []string{"extra-sidecar", envoyContainerName},
+				wantEnvoyCPULimit:           "500m",
+				wantShutdownCPUReq:          "100m",
+				wantHasSetOrderInit:         true,
+				wantSetOrderInitNames:       []string{"init-a", shutdownManagerContainerName},
+				wantHasSetOrderContainers:   true,
+				wantSetOrderContainersNames: []string{"extra-sidecar", envoyContainerName},
+			},
+			{
+				name:  "setElementOrder containers dropped when containers becomes empty",
+				kinds: []string{"Deployment", "DaemonSet"},
+				rawPatch: []byte(`{
+					"spec":{
+						"template":{
+							"spec":{
+								"$setElementOrder/initContainers":[
+									{"name":"init-a"}
+								],
+								"initContainers":[{
+									"name":"init-a",
+									"image":"busybox:latest"
+								}],
+								"$setElementOrder/containers":[
+									{"name":"envoy"},
+									{"name":"shutdown-manager"}
+								],
+								"containers":[{
+									"name":"shutdown-manager",
+									"resources":{
+										"requests":{"cpu":"100m"}
+									}
+								}]
+							}
+						}
+					}
+				}`),
+				wantInitOrder:             []string{"init-a", shutdownManagerContainerName},
+				wantContainerOrder:        []string{envoyContainerName},
+				wantShutdownCPUReq:        "100m",
+				wantHasSetOrderInit:       true,
+				wantSetOrderInitNames:     []string{"init-a", shutdownManagerContainerName},
+				wantHasSetOrderContainers: false,
+			},
+			{
+				name:  "setElementOrder initContainers already containing shutdown-manager avoids duplicate",
+				kinds: []string{"Deployment", "DaemonSet"},
+				rawPatch: []byte(`{
+					"spec":{
+						"template":{
+							"spec":{
+								"$setElementOrder/initContainers":[
+									{"name":"init-a"},
+									{"name":"shutdown-manager"}
+								],
+								"initContainers":[{
+									"name":"init-a",
+									"image":"busybox:latest"
+								}],
+								"containers":[{
+									"name":"shutdown-manager",
+									"resources":{
+										"requests":{"cpu":"100m"}
+									}
+								}]
+							}
+						}
+					}
+				}`),
+				wantInitOrder:             []string{"init-a", shutdownManagerContainerName},
+				wantContainerOrder:        []string{envoyContainerName},
+				wantShutdownCPUReq:        "100m",
+				wantHasSetOrderInit:       true,
+				wantSetOrderInitNames:     []string{"init-a", shutdownManagerContainerName},
+				wantHasSetOrderContainers: false,
+			},
+			{
+				name:  "setElementOrder initContainers merged into existing shutdown-manager entry",
+				kinds: []string{"Deployment", "DaemonSet"},
+				rawPatch: []byte(`{
+					"spec":{
+						"template":{
+							"spec":{
+								"$setElementOrder/initContainers":[
+									{"name":"init-a"}
+								],
+								"initContainers":[
+									{
+										"name":"init-a",
+										"image":"busybox:latest"
+									},
+									{
+										"name":"shutdown-manager",
+										"resources":{
+											"limits":{"cpu":"200m"}
+										}
+									}
+								],
+								"containers":[{
+									"name":"shutdown-manager",
+									"resources":{
+										"requests":{"cpu":"100m"}
+									}
+								}]
+							}
+						}
+					}
+				}`),
+				wantInitOrder:             []string{"init-a", shutdownManagerContainerName},
+				wantContainerOrder:        []string{envoyContainerName},
+				wantShutdownCPUReq:        "100m",
+				wantShutdownCPULimit:      "200m",
+				wantHasSetOrderInit:       true,
+				wantSetOrderInitNames:     []string{"init-a", shutdownManagerContainerName},
+				wantHasSetOrderContainers: false,
+			},
+			{
+				name: "setElementOrder initContainers without patch initContainers",
+				userInit: []corev1.Container{{
+					Name:  "init-a",
+					Image: "busybox:latest",
+				}},
+				kinds: []string{"Deployment"},
+				rawPatch: []byte(`{
+					"spec":{
+						"template":{
+							"spec":{
+								"$setElementOrder/initContainers":[
+									{"name":"init-a"}
+								],
+								"containers":[{
+									"name":"shutdown-manager",
+									"resources":{
+										"requests":{"cpu":"100m"}
+									}
+								}]
+							}
+						}
+					}
+				}`),
+				wantInitOrder:             []string{"init-a", shutdownManagerContainerName},
+				wantContainerOrder:        []string{envoyContainerName},
+				wantShutdownCPUReq:        "100m",
+				wantHasSetOrderInit:       true,
+				wantSetOrderInitNames:     []string{"init-a", shutdownManagerContainerName},
+				wantHasSetOrderContainers: false,
+			},
+		}
+
+		extractOrderNames := func(t *testing.T, raw any) []string {
+			t.Helper()
+			list, ok := raw.([]any)
+			require.True(t, ok)
+			names := make([]string, 0, len(list))
+			for _, item := range list {
+				entry, ok := item.(map[string]any)
+				require.True(t, ok)
+				name, ok := entry["name"].(string)
+				require.True(t, ok)
+				names = append(names, name)
+			}
+			return names
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				// Verify the rewritten patch directives directly.
+				r := &ResourceRender{KubernetesVersion: "v1.33.0"}
+				patchForRewrite := &egv1a1.KubernetesPatchSpec{
+					Type:  new(egv1a1.StrategicMerge),
+					Value: apiextensionsv1.JSON{Raw: append([]byte(nil), tc.rawPatch...)},
+				}
+				basePod := &corev1.PodSpec{
+					InitContainers: append(append([]corev1.Container(nil), tc.userInit...), corev1.Container{Name: shutdownManagerContainerName}),
+				}
+				rewritten, err := r.redirectShutdownManagerPatch(patchForRewrite, basePod)
+				require.NoError(t, err)
+				require.Equal(t, string(tc.rawPatch), string(patchForRewrite.Value.Raw))
+
+				var doc map[string]any
+				require.NoError(t, json.Unmarshal(rewritten.Value.Raw, &doc))
+				podSpec := doc["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)
+
+				orderInit, hasOrderInit := podSpec[setElementOrderInitContainersKey]
+				require.Equal(t, tc.wantHasSetOrderInit, hasOrderInit)
+				if tc.wantHasSetOrderInit {
+					require.Equal(t, tc.wantSetOrderInitNames, extractOrderNames(t, orderInit))
+				}
+
+				orderContainers, hasOrderContainers := podSpec[setElementOrderContainersKey]
+				require.Equal(t, tc.wantHasSetOrderContainers, hasOrderContainers)
+				if tc.wantHasSetOrderContainers {
+					require.Equal(t, tc.wantSetOrderContainersNames, extractOrderNames(t, orderContainers))
+				}
+
+				for _, kind := range tc.kinds {
+					t.Run(kind, func(t *testing.T) {
+						patch := &egv1a1.KubernetesPatchSpec{
+							Type:  new(egv1a1.StrategicMerge),
+							Value: apiextensionsv1.JSON{Raw: append([]byte(nil), tc.rawPatch...)},
+						}
+						pod := renderPodWithInit(t, kind, patch, tc.userInit)
+						// Original patch JSON must not be mutated.
+						require.Equal(t, string(tc.rawPatch), string(patch.Value.Raw))
+						assertNoDuplicateContainerNames(t, &pod)
+
+						require.Len(t, pod.Containers, len(tc.wantContainerOrder))
+						for i, wantName := range tc.wantContainerOrder {
+							require.Equal(t, wantName, pod.Containers[i].Name)
+							if wantName == envoyContainerName && tc.wantEnvoyCPULimit != "" {
+								require.Equal(t, resource.MustParse(tc.wantEnvoyCPULimit), pod.Containers[i].Resources.Limits[corev1.ResourceCPU])
+							}
+						}
+
+						require.Len(t, pod.InitContainers, len(tc.wantInitOrder))
+						for i, wantName := range tc.wantInitOrder {
+							require.Equal(t, wantName, pod.InitContainers[i].Name)
+						}
+
+						shutdown := pod.InitContainers[len(pod.InitContainers)-1]
+						require.Equal(t, shutdownManagerContainerName, shutdown.Name)
+						require.NotNil(t, shutdown.RestartPolicy)
+						require.Equal(t, corev1.ContainerRestartPolicyAlways, *shutdown.RestartPolicy)
+						require.Equal(t, egv1a1.DefaultShutdownManagerImage, shutdown.Image)
+						require.Equal(t, []string{"envoy-gateway"}, shutdown.Command)
+						require.Equal(t, resource.MustParse(tc.wantShutdownCPUReq), shutdown.Resources.Requests[corev1.ResourceCPU])
+						if tc.wantShutdownCPULimit != "" {
+							require.Equal(t, resource.MustParse(tc.wantShutdownCPULimit), shutdown.Resources.Limits[corev1.ResourceCPU])
 						}
 					})
 				}

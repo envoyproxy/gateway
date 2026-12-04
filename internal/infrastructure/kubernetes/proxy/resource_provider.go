@@ -811,6 +811,11 @@ func mergeInitContainers(user, extra []corev1.Container) []corev1.Container {
 	return merged
 }
 
+const (
+	setElementOrderContainersKey     = "$setElementOrder/containers"
+	setElementOrderInitContainersKey = "$setElementOrder/initContainers"
+)
+
 // containerListMergeKeys maps corev1.Container slice fields that use strategic
 // merge by key to their patchMergeKey JSON field name.
 var containerListMergeKeys = map[string]string{
@@ -995,10 +1000,13 @@ func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPa
 				// List-level replace without shutdown-manager removes the native sidecar.
 				return patch, nil
 			default:
-				initContainers = append(initContainers, movedEntry)
+				orderList, _ := podSpec[setElementOrderInitContainersKey].([]any)
+				initContainers = insertInitContainerForOrder(initContainers, movedEntry, orderList)
 			}
 			podSpec["initContainers"] = initContainers
 		}
+
+		ensureInSetElementOrder(podSpec, setElementOrderInitContainersKey, shutdownManagerContainerName)
 
 		if containersListReplace {
 			// Clear the rendered shutdown-manager init container to a stub with only
@@ -1011,8 +1019,10 @@ func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPa
 
 		if len(remaining) == 0 {
 			delete(podSpec, "containers")
+			delete(podSpec, setElementOrderContainersKey)
 		} else {
 			podSpec["containers"] = remaining
+			removeFromSetElementOrder(podSpec, setElementOrderContainersKey, shutdownManagerContainerName)
 		}
 	}
 
@@ -1031,6 +1041,82 @@ func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPa
 // merge "$patch": "replace" directive.
 func hasReplaceDirective(m map[string]any) bool {
 	return m["$patch"] == "replace"
+}
+
+func isNamedElementOrderEntry(item any, name string) bool {
+	entry, ok := item.(map[string]any)
+	if !ok {
+		return false
+	}
+	entryName, ok := entry["name"].(string)
+	return ok && entryName == name
+}
+
+func findInSetElementOrder(orderList []any, name string) int {
+	return slices.IndexFunc(orderList, func(item any) bool {
+		return isNamedElementOrderEntry(item, name)
+	})
+}
+
+// insertInitContainerForOrder appends movedEntry to initContainers unless
+// orderList already places shutdown-manager ahead of an entry in initContainers,
+// in which case movedEntry is inserted before the first such entry so the patch
+// list stays consistent with $setElementOrder/initContainers.
+func insertInitContainerForOrder(initContainers []any, movedEntry map[string]any, orderList []any) []any {
+	targetIdx := findInSetElementOrder(orderList, shutdownManagerContainerName)
+	if targetIdx >= 0 {
+		for i, item := range initContainers {
+			entry, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			name, ok := entry["name"].(string)
+			if !ok {
+				continue
+			}
+			if idx := findInSetElementOrder(orderList, name); idx > targetIdx {
+				return slices.Insert(initContainers, i, any(movedEntry))
+			}
+		}
+	}
+	return append(initContainers, movedEntry)
+}
+
+// ensureInSetElementOrder appends {"name": name} to podSpec[key] when key holds
+// a non-empty $setElementOrder list that does not already reference name.
+func ensureInSetElementOrder(podSpec map[string]any, key, name string) {
+	orderList, ok := podSpec[key].([]any)
+	if !ok || len(orderList) == 0 {
+		return
+	}
+	if findInSetElementOrder(orderList, name) >= 0 {
+		return
+	}
+	podSpec[key] = append(orderList, map[string]any{"name": name})
+}
+
+// removeFromSetElementOrder removes any entries matching name from podSpec[key]
+// when key holds a $setElementOrder list, dropping the key if the list becomes empty.
+func removeFromSetElementOrder(podSpec map[string]any, key, name string) {
+	orderList, ok := podSpec[key].([]any)
+	if !ok {
+		return
+	}
+	filtered := make([]any, 0, len(orderList))
+	for _, item := range orderList {
+		if isNamedElementOrderEntry(item, name) {
+			continue
+		}
+		filtered = append(filtered, item)
+	}
+	if len(filtered) == len(orderList) {
+		return
+	}
+	if len(filtered) == 0 {
+		delete(podSpec, key)
+		return
+	}
+	podSpec[key] = filtered
 }
 
 // redirectShutdownManagerJSONMerge rewrites a JSONMerge podSpec patch in place,
