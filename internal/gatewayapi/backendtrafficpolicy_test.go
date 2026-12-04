@@ -3236,7 +3236,7 @@ func TestApplyGatewayPolicyToMergedClusterExhaustive(t *testing.T) {
 			"CircuitBreaker":    true,
 			"Timeout":           true,
 			"TCPKeepalive":      true,
-			"BackendConnection": false,
+			"BackendConnection": true,
 			"HTTP2":             false,
 			"HTTP3":             false,
 			"HTTP1":             false,
