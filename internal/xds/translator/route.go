@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -45,7 +46,7 @@ var defaultUpgradeConfig = []*routev3.RouteAction_UpgradeConfig{
 	},
 }
 
-func buildXdsRoute(httpRoute *ir.HTTPRoute, httpListener *ir.HTTPListener, backendIndex backendClusterIndex, geoIPHeaders []string, downstreamHTTP3Enabled bool) (*routev3.Route, error) {
+func buildXdsRoute(httpRoute *ir.HTTPRoute, httpListener *ir.HTTPListener, backendIndex backendClusterIndex, geoIPHeaders []string) (*routev3.Route, error) {
 	connectMatch := httpRoute.Traffic.HasConnectUpgrade()
 	router := &routev3.Route{
 		Name:     httpRoute.Name,
@@ -67,6 +68,12 @@ func buildXdsRoute(httpRoute *ir.HTTPRoute, httpListener *ir.HTTPListener, backe
 	}
 	if len(httpRoute.RemoveResponseHeaders) > 0 {
 		router.ResponseHeadersToRemove = httpRoute.RemoveResponseHeaders
+	}
+	// A backend reached over HTTP/3 advertises alt-svc for its own port, which must not reach
+	// clients. The router strips it after the cluster's alternate protocols cache filter has
+	// recorded it, and before adding the gateway's own alt-svc. Clip so the IR slice is not mutated.
+	if routeUsesUpstreamHTTP3(httpRoute, backendIndex) {
+		router.ResponseHeadersToRemove = append(slices.Clip(router.ResponseHeadersToRemove), altSvcHeader)
 	}
 
 	switch {
@@ -166,15 +173,6 @@ func buildXdsRoute(httpRoute *ir.HTTPRoute, httpListener *ir.HTTPListener, backe
 	// Add per route filter configs to the route, if needed.
 	if err := patchRouteWithPerRouteConfig(router, httpRoute, httpListener); err != nil {
 		return nil, err
-	}
-	if err := patchRouteWithAlternateProtocolsCache(router, httpRoute, backendIndex); err != nil {
-		return nil, err
-	}
-	// A route proxying over upstream HTTP/3 strips the backend's alt-svc in the header mutation filter.
-	if routeUsesUpstreamHTTP3(httpRoute, backendIndex) {
-		if err := patchRouteWithUpstreamHTTP3AltSvc(router, httpListener, downstreamHTTP3Enabled); err != nil {
-			return nil, err
-		}
 	}
 
 	return router, nil
