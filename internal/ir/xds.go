@@ -1341,6 +1341,46 @@ type ClusterTrafficFeatures struct {
 	DNS *DNS `json:"dns,omitempty" yaml:"dns,omitempty"`
 }
 
+// ForProtocol returns the part of cf that a cluster serving protocol p uses, or nil when none of
+// it does. This is the one place that decides which settings reach which kind of cluster: UDP
+// and TCP clusters only take what ir.UDPRoute and ir.TCPRoute carry, and a gRPC cluster always
+// speaks HTTP/2, so HTTP/1 settings are dropped. Route-scoped timeouts never reach a cluster.
+func (cf *ClusterTrafficFeatures) ForProtocol(p AppProtocol) *ClusterTrafficFeatures {
+	if cf == nil {
+		return nil
+	}
+	var out *ClusterTrafficFeatures
+	switch p {
+	case UDP:
+		out = &ClusterTrafficFeatures{
+			LoadBalancer:   cf.LoadBalancer.DeepCopy(),
+			CircuitBreaker: cf.CircuitBreaker.UDPOnly(),
+			DNS:            cf.DNS.DeepCopy(),
+		}
+	case TCP:
+		out = &ClusterTrafficFeatures{
+			LoadBalancer:      cf.LoadBalancer.DeepCopy(),
+			ProxyProtocol:     cf.ProxyProtocol.DeepCopy(),
+			HealthCheck:       cf.HealthCheck.DeepCopy(),
+			CircuitBreaker:    cf.CircuitBreaker.DeepCopy(),
+			Timeout:           cf.Timeout.ClusterOnly().AsTimeout(),
+			TCPKeepalive:      cf.TCPKeepalive.DeepCopy(),
+			BackendConnection: cf.BackendConnection.DeepCopy(),
+			DNS:               cf.DNS.DeepCopy(),
+		}
+	default:
+		out = cf.DeepCopy()
+		out.Timeout = cf.Timeout.ClusterOnly().AsTimeout()
+		if p == GRPC {
+			out.HTTP1 = nil
+		}
+	}
+	if *out == (ClusterTrafficFeatures{}) {
+		return nil
+	}
+	return out
+}
+
 // TrafficFeatures holds the information associated with the Backend Traffic Policy.
 // +k8s:deepcopy-gen=true
 type TrafficFeatures struct {

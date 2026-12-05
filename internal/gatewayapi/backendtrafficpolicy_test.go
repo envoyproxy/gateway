@@ -2551,44 +2551,37 @@ func TestBTPRoutingTypeIndex(t *testing.T) {
 	}
 }
 
-func TestBtpSpecHasClusterScopedFields(t *testing.T) {
-	circuitBreakerSet := &egv1a1.ClusterSettings{CircuitBreaker: &egv1a1.CircuitBreaker{}}
-	useClientProtocolTrue := true
+func TestBtpChangesCluster(t *testing.T) {
+	http1 := egv1a1.ClusterSettings{HTTP1: &egv1a1.BackendHTTP1Settings{EnableTrailers: new(true)}}
+	healthCheck := egv1a1.ClusterSettings{HealthCheck: &egv1a1.HealthCheck{
+		Passive: &egv1a1.PassiveHealthCheck{ConsecutiveGatewayErrors: new(uint32(3))},
+	}}
+	maxRequests := egv1a1.ClusterSettings{CircuitBreaker: &egv1a1.CircuitBreaker{MaxPendingRequests: new(int64(10))}}
 
 	tests := []struct {
-		name string
-		spec *egv1a1.BackendTrafficPolicySpec
-		want bool
+		name     string
+		spec     egv1a1.BackendTrafficPolicySpec
+		protocol ir.AppProtocol
+		want     bool
 	}{
-		{
-			name: "nil spec",
-			spec: nil,
-			want: false,
-		},
-		{
-			name: "empty spec has no cluster-scoped settings",
-			spec: &egv1a1.BackendTrafficPolicySpec{},
-			want: false,
-		},
-		{
-			name: "ClusterSettings field set",
-			spec: &egv1a1.BackendTrafficPolicySpec{BackendSettings: egv1a1.BackendSettings{ClusterSettings: *circuitBreakerSet}},
-			want: true,
-		},
-		{
-			name: "UseClientProtocol set, no ClusterSettings field",
-			spec: &egv1a1.BackendTrafficPolicySpec{UseClientProtocol: &useClientProtocolTrue},
-			want: true,
-		},
-		{
-			name: "AdmissionControl set, no ClusterSettings field",
-			spec: &egv1a1.BackendTrafficPolicySpec{AdmissionControl: &egv1a1.AdmissionControl{}},
-			want: true,
-		},
+		{name: "empty spec", protocol: ir.HTTP, want: false},
+		{name: "circuit breaker on HTTP", spec: egv1a1.BackendTrafficPolicySpec{BackendSettings: egv1a1.BackendSettings{ClusterSettings: maxRequests}}, protocol: ir.HTTP, want: true},
+		{name: "http1 on HTTP", spec: egv1a1.BackendTrafficPolicySpec{BackendSettings: egv1a1.BackendSettings{ClusterSettings: http1}}, protocol: ir.HTTP, want: true},
+		{name: "http1 on gRPC", spec: egv1a1.BackendTrafficPolicySpec{BackendSettings: egv1a1.BackendSettings{ClusterSettings: http1}}, protocol: ir.GRPC, want: false},
+		{name: "http1 on TCP", spec: egv1a1.BackendTrafficPolicySpec{BackendSettings: egv1a1.BackendSettings{ClusterSettings: http1}}, protocol: ir.TCP, want: false},
+		{name: "health check on TCP", spec: egv1a1.BackendTrafficPolicySpec{BackendSettings: egv1a1.BackendSettings{ClusterSettings: healthCheck}}, protocol: ir.TCP, want: true},
+		{name: "health check on UDP", spec: egv1a1.BackendTrafficPolicySpec{BackendSettings: egv1a1.BackendSettings{ClusterSettings: healthCheck}}, protocol: ir.UDP, want: false},
+		{name: "max pending requests on UDP", spec: egv1a1.BackendTrafficPolicySpec{BackendSettings: egv1a1.BackendSettings{ClusterSettings: maxRequests}}, protocol: ir.UDP, want: false},
+		{name: "useClientProtocol on HTTP", spec: egv1a1.BackendTrafficPolicySpec{UseClientProtocol: new(true)}, protocol: ir.HTTP, want: true},
+		{name: "useClientProtocol on TCP", spec: egv1a1.BackendTrafficPolicySpec{UseClientProtocol: new(true)}, protocol: ir.TCP, want: false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			require.Equal(t, tc.want, btpSpecHasClusterScopedFields(tc.spec))
+			policy := &egv1a1.BackendTrafficPolicy{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "btp"},
+				Spec:       tc.spec,
+			}
+			require.Equal(t, tc.want, btpChangesCluster(policy, tc.protocol))
 		})
 	}
 }
@@ -3151,8 +3144,8 @@ func TestBTPClusterSettingsIndex(t *testing.T) {
 }
 
 // TestBtpSpecHasClusterScopedFieldsExhaustive locks in today's field-by-field classification for
-// btpSpecHasClusterScopedFields, so a new field must be explicitly classified here too.
-func TestBtpSpecHasClusterScopedFieldsExhaustive(t *testing.T) {
+// btpChangesCluster, so a new field must be explicitly classified here too.
+func TestBtpChangesClusterExhaustive(t *testing.T) {
 	expected := map[string]bool{
 		"LoadBalancer":      true,
 		"Retry":             false,
@@ -3188,12 +3181,21 @@ func TestBtpSpecHasClusterScopedFieldsExhaustive(t *testing.T) {
 		if !ok {
 			t.Fatalf("BackendTrafficPolicySpec field %q has no entry in this test's classification map - "+
 				"decide whether it must disqualify MergeBackends cluster deduplication (see "+
-				"btpSpecHasClusterScopedFields) and add it here", name)
+				"btpChangesCluster) and add it here", name)
 		}
 		t.Run(name, func(t *testing.T) {
 			spec := structWithFieldSet[egv1a1.BackendTrafficPolicySpec](name)
-			require.Equal(t, want, btpSpecHasClusterScopedFields(spec),
-				"btpSpecHasClusterScopedFields's behavior for field %q doesn't match this test's classification map", name)
+			// btpChangesCluster builds the IR settings, and an empty load balancer or proxy
+			// protocol builds to nothing, so give those two a value.
+			switch name {
+			case "LoadBalancer":
+				spec.LoadBalancer.Type = egv1a1.RoundRobinLoadBalancerType
+			case "ProxyProtocol":
+				spec.ProxyProtocol.Version = egv1a1.ProxyProtocolVersionV2
+			}
+			policy := &egv1a1.BackendTrafficPolicy{Spec: *spec}
+			require.Equal(t, want, btpChangesCluster(policy, ir.HTTP),
+				"btpChangesCluster's behavior for field %q doesn't match this test's classification map", name)
 		})
 	}
 
@@ -3277,8 +3279,7 @@ func TestApplyGatewayPolicyToMergedClusterExhaustive(t *testing.T) {
 					features.CircuitBreaker.MaxConnections = new(uint32(1024))
 				}
 				applyGatewayPolicyToMergedCluster(bc, features, nil)
-				require.NotNil(t, bc.Traffic)
-				kept := !reflect.ValueOf(bc.Traffic).Elem().FieldByName(name).IsNil()
+				kept := bc.Traffic != nil && !reflect.ValueOf(bc.Traffic).Elem().FieldByName(name).IsNil()
 				require.Equal(t, want, kept,
 					"applyGatewayPolicyToMergedCluster's behavior for field %q on a %s cluster doesn't "+
 						"match this test's classification map", name, protocol)
@@ -3569,8 +3570,7 @@ func TestApplyGatewayPolicyToMergedClusterHTTP3(t *testing.T) {
 			bc := &ir.BackendCluster{Name: "bc-1", Setting: tc.setting}
 			reasons := applyGatewayPolicyToMergedCluster(bc, &tf.ClusterTrafficFeatures, nil)
 			require.Len(t, reasons, tc.wantReasons)
-			require.NotNil(t, bc.Traffic)
-			require.Equal(t, tc.wantHTTP3, bc.Traffic.HTTP3 != nil)
+			require.Equal(t, tc.wantHTTP3, bc.Traffic != nil && bc.Traffic.HTTP3 != nil)
 		})
 	}
 }

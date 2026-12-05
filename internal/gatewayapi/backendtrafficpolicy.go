@@ -85,26 +85,17 @@ func (idx *BTPRoutingTypeIndex) LookupGatewayBTRoutingType(gatewayNN types.Names
 	return routingType
 }
 
-// btpSpecHasClusterScopedFields reports whether spec sets any backend-cluster-scoped (CDS) field —
-// either directly inside its embedded ClusterSettings, or via a sibling field on the spec that also
-// affects the generated Cluster resource.
-func btpSpecHasClusterScopedFields(spec *egv1a1.BackendTrafficPolicySpec) bool {
-	if spec == nil {
-		return false
+// btpChangesCluster reports whether policy changes a cluster serving protocol. It builds the
+// same cluster settings translation applies and keeps only what that protocol uses, so a field
+// that never reaches the cluster, like http1 on a GRPCRoute, doesn't count. A policy whose
+// settings fail to build counts, which keeps its routes off the shared cluster.
+func btpChangesCluster(policy *egv1a1.BackendTrafficPolicy, protocol ir.AppProtocol) bool {
+	cf, err := buildClusterTrafficFeatures(policy)
+	if err != nil || cf.ForProtocol(protocol) != nil {
+		return true
 	}
-	return spec.LoadBalancer != nil ||
-		spec.ProxyProtocol != nil ||
-		spec.HealthCheck != nil ||
-		spec.CircuitBreaker != nil ||
-		spec.Timeout != nil ||
-		spec.TCPKeepalive != nil ||
-		spec.Connection != nil ||
-		spec.HTTP2 != nil ||
-		spec.HTTP3 != nil ||
-		spec.DNS != nil ||
-		spec.AdmissionControl != nil ||
-		spec.UseClientProtocol != nil ||
-		spec.HTTP1 != nil
+	// UseClientProtocol rides beside the cluster settings and only reaches HTTP-family clusters.
+	return policy.Spec.UseClientProtocol != nil && protocol != ir.TCP && protocol != ir.UDP
 }
 
 // BTPClusterSettingsIndex holds, per route-rule/route/listener target, whether a
@@ -181,7 +172,9 @@ func BuildBTPIndexes(
 		}
 
 		hasRoutingType := btp.Spec.RoutingType != nil
-		hasClusterScoped := btpSpecHasClusterScopedFields(&btp.Spec)
+		// A Gateway, listener or ListenerSet can serve any route kind, so judge those targets
+		// against an HTTP cluster, which takes every cluster setting.
+		hasClusterScoped := mergeBackendsEnabled && btpChangesCluster(btp, ir.HTTP)
 
 		// Unlike ClusterSettings, RoutingType can never be skipped here: every
 		// accepted BTP must claim its target's first-write-wins slot, even one that sets nothing
@@ -230,9 +223,11 @@ func BuildBTPIndexes(
 				case kind == resource.KindListenerSet:
 					clusterSettingsIdx.setListenerSetLevel(nn, hasClusterScoped, true)
 				case ref.SectionName != nil:
-					clusterSettingsIdx.setRouteRuleLevel(nn, kind, *ref.SectionName, hasClusterScoped, btp.Spec.MergeType)
+					changesRouteCluster := btpChangesCluster(btp, inspectAppProtocolByRouteKind(ref.Kind))
+					clusterSettingsIdx.setRouteRuleLevel(nn, kind, *ref.SectionName, changesRouteCluster, btp.Spec.MergeType)
 				default:
-					clusterSettingsIdx.setRouteLevel(nn, kind, hasClusterScoped, btp.Spec.MergeType)
+					changesRouteCluster := btpChangesCluster(btp, inspectAppProtocolByRouteKind(ref.Kind))
+					clusterSettingsIdx.setRouteLevel(nn, kind, changesRouteCluster, btp.Spec.MergeType)
 				}
 			}
 		}
@@ -661,7 +656,7 @@ func (t *Translator) processBackendTrafficPolicyForBackend(
 				continue
 			}
 			// A route-scoped field failing on gwPolicy must not block this cluster-scoped result.
-			cf, err := t.buildClusterTrafficFeatures(mergedPolicy)
+			cf, err := buildClusterTrafficFeatures(mergedPolicy)
 			if err != nil || cf == nil {
 				if err != nil {
 					ref := getAncestorRefForPolicy(gwNN, nil)
@@ -1839,6 +1834,7 @@ func (t *Translator) applyTrafficFeatureToRoute(route RouteContext,
 	}
 
 	prefix := irRoutePrefix(route)
+	tcpFeatures, udpFeatures := tf.ForProtocol(ir.TCP), tf.ForProtocol(ir.UDP)
 	for _, tcp := range x.TCP {
 		// if listenerName is not nil, only apply to the specific listener
 		if policyTargetListenerName != "" && policyTargetListenerName != tcp.Name {
@@ -1853,14 +1849,7 @@ func (t *Translator) applyTrafficFeatureToRoute(route RouteContext,
 			if strings.HasPrefix(r.Destination.Name, prefix) {
 				// only set attributes which weren't already set by a more
 				// specific policy
-				setIfNil(&r.LoadBalancer, tf.LoadBalancer)
-				setIfNil(&r.ProxyProtocol, tf.ProxyProtocol)
-				setIfNil(&r.HealthCheck, tf.HealthCheck)
-				setIfNil(&r.CircuitBreaker, tf.CircuitBreaker)
-				setIfNil(&r.TCPKeepalive, tf.TCPKeepalive)
-				setIfNil(&r.Timeout, tf.Timeout)
-				setIfNil(&r.BackendConnection, tf.BackendConnection)
-				setIfNil(&r.DNS, tf.DNS)
+				setTCPRouteClusterFeatures(r, tcpFeatures)
 				setIfNil(&r.StatName, buildRouteStatName(routeStatName, r.Metadata))
 				appendTrafficPolicyMetadata(r.Metadata, policy)
 			}
@@ -1882,9 +1871,7 @@ func (t *Translator) applyTrafficFeatureToRoute(route RouteContext,
 			if strings.HasPrefix(r.Destination.Name, prefix) {
 				// only set attributes which weren't already set by a more
 				// specific policy
-				setIfNil(&r.LoadBalancer, tf.LoadBalancer)
-				setIfNil(&r.DNS, tf.DNS)
-				setIfNil(&r.CircuitBreaker, tf.CircuitBreaker.UDPOnly())
+				setUDPRouteClusterFeatures(r, udpFeatures)
 			}
 		}
 	}
@@ -1981,7 +1968,7 @@ func (t *Translator) mergeBackendTrafficPolicy(routePolicy, gwPolicy *egv1a1.Bac
 }
 
 // buildClusterTrafficFeatures builds the cluster-scoped subset so a route-scoped field error can't block it.
-func (t *Translator) buildClusterTrafficFeatures(policy *egv1a1.BackendTrafficPolicy) (*ir.ClusterTrafficFeatures, error) {
+func buildClusterTrafficFeatures(policy *egv1a1.BackendTrafficPolicy) (*ir.ClusterTrafficFeatures, error) {
 	var (
 		lb        *ir.LoadBalancer
 		pp        *ir.ProxyProtocol
@@ -2008,7 +1995,7 @@ func (t *Translator) buildClusterTrafficFeatures(policy *egv1a1.BackendTrafficPo
 		errs = errors.Join(errs, err)
 	}
 	if policy.Spec.AdmissionControl != nil {
-		ac = t.buildAdmissionControl(policy)
+		ac = buildAdmissionControl(policy)
 	}
 	if ka, err = buildTCPKeepAlive(&policy.Spec.BackendSettings); err != nil {
 		err = perr.WithMessage(err, "TCPKeepalive")
@@ -2054,7 +2041,7 @@ func (t *Translator) buildClusterTrafficFeatures(policy *egv1a1.BackendTrafficPo
 // the per-field owners for a merged policy, or nil to resolve references against the
 // policy's own namespace.
 func (t *Translator) buildTrafficFeatures(policy *egv1a1.BackendTrafficPolicy, owners *backendTrafficPolicyOwners) (*ir.TrafficFeatures, error) {
-	cf, errs := t.buildClusterTrafficFeatures(policy)
+	cf, errs := buildClusterTrafficFeatures(policy)
 
 	var (
 		rl          *ir.RateLimit
@@ -2224,6 +2211,7 @@ func (t *Translator) translateBackendTrafficPolicyForListeners(
 		listenerNames.Insert(irListenerName(listener))
 	}
 
+	tcpFeatures, udpFeatures := tf.ForProtocol(ir.TCP), tf.ForProtocol(ir.UDP)
 	for _, tcp := range x.TCP {
 		if !listenerNames.Has(tcp.Name) {
 			continue
@@ -2232,14 +2220,7 @@ func (t *Translator) translateBackendTrafficPolicyForListeners(
 		for _, r := range tcp.Routes {
 			// only set attributes which weren't already set by a more
 			// specific policy
-			setIfNil(&r.LoadBalancer, tf.LoadBalancer)
-			setIfNil(&r.ProxyProtocol, tf.ProxyProtocol)
-			setIfNil(&r.HealthCheck, tf.HealthCheck)
-			setIfNil(&r.CircuitBreaker, tf.CircuitBreaker)
-			setIfNil(&r.TCPKeepalive, tf.TCPKeepalive)
-			setIfNil(&r.Timeout, tf.Timeout)
-			setIfNil(&r.BackendConnection, tf.BackendConnection)
-			setIfNil(&r.DNS, tf.DNS)
+			setTCPRouteClusterFeatures(r, tcpFeatures)
 			setIfNil(&r.StatName, buildRouteStatName(routeStatName, r.Metadata))
 			appendTrafficPolicyMetadata(r.Metadata, policy)
 		}
@@ -2258,9 +2239,7 @@ func (t *Translator) translateBackendTrafficPolicyForListeners(
 
 		// only set attributes which weren't already set by a more
 		// specific policy
-		setIfNil(&route.LoadBalancer, tf.LoadBalancer)
-		setIfNil(&route.DNS, tf.DNS)
-		setIfNil(&route.CircuitBreaker, tf.CircuitBreaker.UDPOnly())
+		setUDPRouteClusterFeatures(route, udpFeatures)
 	}
 
 	routesWithDirectResponse := sets.New[string]()
@@ -2315,7 +2294,7 @@ func (t *Translator) translateBackendTrafficPolicyForListeners(
 	// takes from it still depends on the protocol it serves.
 	// Gate on the cluster-scoped subset's own error, not buildErr - a route-scoped field failure shouldn't block it.
 	if applyToBackendClusters {
-		if _, clusterErrs := t.buildClusterTrafficFeatures(policy); clusterErrs == nil {
+		if _, clusterErrs := buildClusterTrafficFeatures(policy); clusterErrs == nil {
 			for _, bc := range x.BackendClusters {
 				warnings := applyGatewayPolicyToMergedCluster(bc, &tf.ClusterTrafficFeatures, policy.Spec.UseClientProtocol)
 				h3Warnings.addMergedCluster(bc, warnings)
@@ -2436,51 +2415,22 @@ func applyRouteHTTP3(r *ir.HTTPRoute, warnings http3Warnings) {
 // caller to report as a Warning; a merged cluster is shared, so this is judged per cluster
 // rather than per route.
 //
-// Without MergeBackends a TCP/UDP backend's cluster is built from ir.TCPRoute / ir.UDPRoute, which
-// carry a deliberately narrower feature set than an HTTP route's - ir.UDPRoute, for instance, only
-// has LoadBalancer, DNS and the UDP subset of CircuitBreaker, so a health check can never reach the
-// cluster udp_proxy routes to.
-// Deduplicating clusters must not change that, so the subsets below mirror exactly what the TCP
-// and UDP loops in translateBackendTrafficPolicyForListeners set on their routes; keep them in
-// sync with those loops.
+// The subset comes from ClusterTrafficFeatures.ForProtocol, the same one the TCP and UDP route
+// loops use, so merging clusters never changes which settings a cluster gets.
 func applyGatewayPolicyToMergedCluster(bc *ir.BackendCluster, cf *ir.ClusterTrafficFeatures, useClientProtocol *bool) (http3Warnings []string) {
 	if bc == nil || cf == nil {
 		return nil
 	}
 
+	bc.Traffic = cf.ForProtocol(bc.Protocol())
 	// UseClientProtocol only ever reaches a cluster through ir.HTTPRoute, so a tcp_proxy or
-	// udp_proxy cluster must not pick it up either. Only the HTTP branch below restores it.
+	// udp_proxy cluster must not pick it up.
 	bc.UseClientProtocol = nil
-
-	switch bc.Protocol() {
-	case ir.UDP:
-		bc.Traffic = &ir.ClusterTrafficFeatures{
-			LoadBalancer:   cf.LoadBalancer.DeepCopy(),
-			DNS:            cf.DNS.DeepCopy(),
-			CircuitBreaker: cf.CircuitBreaker.UDPOnly(),
-		}
-	case ir.TCP:
-		bc.Traffic = &ir.ClusterTrafficFeatures{
-			LoadBalancer:   cf.LoadBalancer.DeepCopy(),
-			ProxyProtocol:  cf.ProxyProtocol.DeepCopy(),
-			HealthCheck:    cf.HealthCheck.DeepCopy(),
-			CircuitBreaker: cf.CircuitBreaker.DeepCopy(),
-			TCPKeepalive:   cf.TCPKeepalive.DeepCopy(),
-			// Drop the route-scoped timeout members, exactly as TCPRouteTranslator does when it
-			// builds the same cluster from an ir.TCPRoute.
-			Timeout:           cf.Timeout.ClusterOnly().AsTimeout(),
-			BackendConnection: cf.BackendConnection.DeepCopy(),
-			DNS:               cf.DNS.DeepCopy(),
-		}
-	default:
-		bc.Traffic = cf.DeepCopy()
-		// Drop the route-scoped timeout members: they are never read from a cluster, and a
-		// merged cluster must not advertise settings it cannot honor.
-		bc.Traffic.Timeout = cf.Timeout.ClusterOnly().AsTimeout()
+	if p := bc.Protocol(); p != ir.TCP && p != ir.UDP {
 		bc.UseClientProtocol = useClientProtocol
 		// Drop HTTP/3 from the cluster if any of its backends cannot use it, and report why so the
 		// caller can add a Warning condition to the Gateway.
-		if bc.Traffic.HTTP3 != nil {
+		if bc.Traffic != nil && bc.Traffic.HTTP3 != nil {
 			reasons := ir.HTTP3Incompatibilities([]*ir.DestinationSetting{bc.Setting},
 				ptr.Deref(useClientProtocol, false), bc.Traffic.ProxyProtocol != nil)
 			if len(reasons) > 0 {
@@ -2490,6 +2440,33 @@ func applyGatewayPolicyToMergedCluster(bc *ir.BackendCluster, cf *ir.ClusterTraf
 		}
 	}
 	return nil
+}
+
+// setTCPRouteClusterFeatures copies cf, already trimmed with ForProtocol(ir.TCP), onto r,
+// leaving alone anything a more specific policy already set.
+func setTCPRouteClusterFeatures(r *ir.TCPRoute, cf *ir.ClusterTrafficFeatures) {
+	if cf == nil {
+		return
+	}
+	setIfNil(&r.LoadBalancer, cf.LoadBalancer)
+	setIfNil(&r.ProxyProtocol, cf.ProxyProtocol)
+	setIfNil(&r.HealthCheck, cf.HealthCheck)
+	setIfNil(&r.CircuitBreaker, cf.CircuitBreaker)
+	setIfNil(&r.TCPKeepalive, cf.TCPKeepalive)
+	setIfNil(&r.Timeout, cf.Timeout)
+	setIfNil(&r.BackendConnection, cf.BackendConnection)
+	setIfNil(&r.DNS, cf.DNS)
+}
+
+// setUDPRouteClusterFeatures is setTCPRouteClusterFeatures for a UDP route, with cf trimmed by
+// ForProtocol(ir.UDP).
+func setUDPRouteClusterFeatures(r *ir.UDPRoute, cf *ir.ClusterTrafficFeatures) {
+	if cf == nil {
+		return
+	}
+	setIfNil(&r.LoadBalancer, cf.LoadBalancer)
+	setIfNil(&r.CircuitBreaker, cf.CircuitBreaker)
+	setIfNil(&r.DNS, cf.DNS)
 }
 
 // translateBackendHTTP1Settings converts BTP BackendHTTP1Settings to the IR representation.
@@ -2993,7 +2970,7 @@ func (t *Translator) buildFaultInjection(policy *egv1a1.BackendTrafficPolicy) *i
 	return fi
 }
 
-func (t *Translator) buildAdmissionControl(policy *egv1a1.BackendTrafficPolicy) *ir.AdmissionControl {
+func buildAdmissionControl(policy *egv1a1.BackendTrafficPolicy) *ir.AdmissionControl {
 	if policy.Spec.AdmissionControl == nil {
 		return nil
 	}
