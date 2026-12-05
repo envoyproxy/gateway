@@ -4309,6 +4309,8 @@ type RetryOn struct {
 type PerRetryPolicy struct {
 	// Timeout is the timeout per retry attempt.
 	Timeout *metav1.Duration `json:"timeout,omitempty"`
+	// IdleTimeout is the idle timeout per retry attempt, including the initial attempt.
+	IdleTimeout *metav1.Duration `json:"idleTimeout,omitempty"`
 	// Backoff is the backoff policy to be applied per retry attempt.
 	BackOff *BackOffPolicy `json:"backOff,omitempty"`
 }
