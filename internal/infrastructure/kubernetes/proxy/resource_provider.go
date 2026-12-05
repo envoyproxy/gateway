@@ -1424,6 +1424,9 @@ func mergeContainerPatchEntry(base, override map[string]any) map[string]any {
 }
 
 func mergeRawJSONValue(baseVal, overrideVal any) any {
+	if baseVal == nil {
+		return replaceAfterDelete(overrideVal)
+	}
 	baseMap, baseIsMap := baseVal.(map[string]any)
 	overrideMap, overrideIsMap := overrideVal.(map[string]any)
 	if !baseIsMap || !overrideIsMap {
@@ -1442,6 +1445,43 @@ func mergeRawJSONValue(baseVal, overrideVal any) any {
 		}
 	}
 	return merged
+}
+
+// replaceAfterDelete composes an explicit null (a strategic merge delete)
+// followed by overrideVal. Applied one after the other, the null removes the
+// generated value and overrideVal then stands alone; merged into one entry,
+// overrideVal would instead merge into the generated value. A map therefore
+// carries $patch: replace, and a list of maps a {"$patch": "replace"} element,
+// so the composed entry still discards what the null deleted.
+func replaceAfterDelete(overrideVal any) any {
+	switch v := overrideVal.(type) {
+	case map[string]any:
+		if _, hasPatch := v["$patch"]; hasPatch {
+			return v
+		}
+		out := maps.Clone(v)
+		out["$patch"] = "replace"
+		return out
+	case []any:
+		if len(v) == 0 {
+			return v
+		}
+		for _, item := range v {
+			m, ok := item.(map[string]any)
+			if !ok {
+				// A list of scalars is replaced whole by a strategic merge anyway.
+				return v
+			}
+			if _, hasPatch := m["$patch"]; hasPatch {
+				if _, hasName := m["name"]; !hasName {
+					return v
+				}
+			}
+		}
+		return append([]any{map[string]any{"$patch": "replace"}}, v...)
+	default:
+		return overrideVal
+	}
 }
 
 func mergeRawJSONListByKey(base, override []any, mergeKey string) []any {

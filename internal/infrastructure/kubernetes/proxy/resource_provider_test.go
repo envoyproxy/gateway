@@ -3571,6 +3571,49 @@ func TestShutdownManagerNativeSidecarPatchDirectives(t *testing.T) {
 		}
 	})
 
+	t.Run("keeps a delete before a later duplicate entry sets the same field", func(t *testing.T) {
+		patch := &egv1a1.KubernetesPatchSpec{
+			Type: new(egv1a1.StrategicMerge),
+			Value: apiextensionsv1.JSON{
+				Raw: []byte(`{
+					"spec":{
+						"template":{
+							"spec":{
+								"containers":[
+									{
+										"name":"shutdown-manager",
+										"readinessProbe":null
+									},
+									{
+										"name":"shutdown-manager",
+										"readinessProbe":{"tcpSocket":{"port":19002}}
+									}
+								]
+							}
+						}
+					}
+				}`),
+			},
+		}
+
+		for _, kind := range []string{"Deployment", "DaemonSet"} {
+			t.Run(kind, func(t *testing.T) {
+				pod := renderPod(t, kind, patch)
+				var shutdown *corev1.Container
+				for i := range pod.InitContainers {
+					if pod.InitContainers[i].Name == shutdownManagerContainerName {
+						shutdown = &pod.InitContainers[i]
+					}
+				}
+				require.NotNil(t, shutdown)
+				require.NotNil(t, shutdown.ReadinessProbe)
+				require.Nil(t, shutdown.ReadinessProbe.HTTPGet)
+				require.NotNil(t, shutdown.ReadinessProbe.TCPSocket)
+				require.Equal(t, intstr.FromInt32(19002), shutdown.ReadinessProbe.TCPSocket.Port)
+			})
+		}
+	})
+
 	t.Run("merges when patch targets shutdown-manager in both containers and initContainers", func(t *testing.T) {
 		patch := &egv1a1.KubernetesPatchSpec{
 			Type: new(egv1a1.StrategicMerge),
