@@ -5,6 +5,15 @@
 
 package v1alpha1
 
+// TCPSecuritySettings defines the security configuration for TCP traffic.
+type TCPSecuritySettings struct {
+	// Authorization defines the authorization configuration for TCP traffic.
+	// When set, it replaces the policy's top-level Authorization for TCP traffic.
+	//
+	// +optional
+	Authorization *TCPAuthorization `json:"authorization,omitempty"`
+}
+
 // TCPAuthorization defines the authorization configuration for TCP traffic.
 //
 // Note: if neither `Rules` nor `DefaultAction` is specified, the default action is to deny all connections.
