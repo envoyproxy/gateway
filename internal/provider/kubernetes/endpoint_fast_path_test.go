@@ -81,13 +81,12 @@ func TestEndpointFullCaptureRefreshesBeforeEndpointWorker(t *testing.T) {
 			require.Len(t, next.BackendEndpoints[0].EndpointsByPort[endpoint.Port{Name: "http", Protocol: corev1.ProtocolTCP}], len(tc.endpoints))
 			require.Greater(t, next.BackendEndpoints[0].Revision, tree.BackendEndpoints[0].Revision)
 			require.Equal(t, "10.0.0.1", tree.EndpointSlices[0].Endpoints[0].Addresses[0], "the earlier full capture must stay immutable")
-			require.Empty(t, r.resources.EndpointUpdates.Drain(), "full collection must not queue fast-path updates")
-			require.Empty(t, r.resources.EndpointUpdates.Ready())
+			require.Zero(t, r.resources.EndpointUpdates.Len(), "full collection must not send fast-path updates")
 
 			_, err := r.reconcileBackendEndpoints(t.Context(), key)
 			require.NoError(t, err)
-			require.Equal(t, &next.BackendEndpoints[0], r.resources.EndpointUpdates.Drain()[key], "the endpoint worker must queue the update even when the full path collected the same revision first")
-			require.Len(t, r.resources.EndpointUpdates.Ready(), 1)
+			sent, _ := r.resources.EndpointUpdates.Load(key)
+			require.Equal(t, &next.BackendEndpoints[0], sent, "the endpoint worker must send the update even when the full path collected the same revision first")
 		})
 	}
 }
@@ -106,26 +105,28 @@ func TestEndpointCollectionServiceImportAndSliceDeduplication(t *testing.T) {
 	require.Equal(t, "10.0.0.1", tree.BackendEndpoints[1].EndpointsByPort[endpoint.Port{Name: "http", Protocol: corev1.ProtocolTCP}][0].Host)
 }
 
-// The endpoint controller only queues backends that full reconciliation has
-// loaded into the revision tracker.
-func TestEndpointReconcileQueuesOnlyTrackedBackends(t *testing.T) {
+// The endpoint controller only sends backends that full reconciliation has
+// loaded into the revision tracker, and pruning a backend removes what was sent.
+func TestEndpointReconcileSendsOnlyTrackedBackends(t *testing.T) {
 	r, service, slice := endpointReconciler(t)
 	key := ir.ServiceKey{Kind: resource.KindService, Namespace: service.Namespace, Name: service.Name}
-	reconcileKey := func() map[ir.ServiceKey]*endpoint.BackendEndpoints {
+	reconcileKey := func() *endpoint.BackendEndpoints {
 		t.Helper()
 		_, err := r.reconcileBackendEndpoints(t.Context(), key)
 		require.NoError(t, err)
-		return r.resources.EndpointUpdates.Drain()
+		sent, _ := r.resources.EndpointUpdates.Load(key)
+		return sent
 	}
-	require.Empty(t, reconcileKey(), "a backend full reconciliation hasn't loaded is skipped")
+	require.Nil(t, reconcileKey(), "a backend full reconciliation hasn't loaded is skipped")
 
 	require.NoError(t, r.loadBackendEndpoints(t.Context(), resource.ControllerResources{{Services: []*corev1.Service{service}}}))
-	updated := reconcileKey()[key]
+	updated := reconcileKey()
 	require.NotNil(t, updated, "a loaded backend takes the fast path")
 	require.Equal(t, slice.Endpoints[0].Addresses[0], updated.EndpointsByPort[endpoint.Port{Name: "http", Protocol: corev1.ProtocolTCP}][0].Host)
 
 	require.NoError(t, r.loadBackendEndpoints(t.Context(), resource.ControllerResources{{}}))
-	require.Empty(t, reconcileKey(), "a backend pruned by full reconciliation is skipped")
+	require.Zero(t, r.resources.EndpointUpdates.Len(), "pruning a backend removes its sent endpoints")
+	require.Nil(t, reconcileKey(), "a backend pruned by full reconciliation is skipped")
 }
 
 func TestEndpointCacheClearedWithoutManagedGatewayClasses(t *testing.T) {

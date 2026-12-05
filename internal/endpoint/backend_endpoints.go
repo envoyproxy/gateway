@@ -3,8 +3,7 @@
 // The full text of the Apache license is available in the LICENSE file at
 // the root of the repo.
 
-// Package endpoint holds Kubernetes endpoint data with a revision, and queues
-// fast-path endpoint updates for the xDS publisher.
+// Package endpoint holds Kubernetes endpoint data with a revision.
 package endpoint
 
 import (
@@ -35,6 +34,16 @@ type BackendEndpoints struct {
 func (in *BackendEndpoints) DeepCopy() *BackendEndpoints { return in }
 
 func (in *BackendEndpoints) DeepCopyInto(out *BackendEndpoints) { *out = *in }
+
+// Equal compares backend and revision only. A backend's revision changes
+// whenever its endpoints do, so this is enough for watchable to skip repeats
+// without comparing every endpoint.
+func (in *BackendEndpoints) Equal(other *BackendEndpoints) bool {
+	if in == nil || other == nil {
+		return in == other
+	}
+	return in.Backend == other.Backend && in.Revision == other.Revision
+}
 
 // ForPort returns this revision's endpoints, address type, and source for one port.
 // The source records the backend, port and revision the endpoints came from.

@@ -28,8 +28,8 @@ import (
 type ProviderResources struct {
 	// EndpointUpdates passes changed backend endpoints from the provider to the
 	// xDS runner, which pushes them to Envoy without waiting for full translation.
-	// Only the newest endpoints of each backend are kept until the runner takes them.
-	EndpointUpdates endpoint.UpdateQueue
+	// It holds the latest endpoints of each backend the provider still tracks.
+	EndpointUpdates watchable.Map[ir.ServiceKey, *endpoint.BackendEndpoints]
 
 	// GatewayAPIResources is a map from a GatewayClass name to
 	// a group of gateway API and other related resources with trace context.
@@ -81,6 +81,7 @@ func (p *ProviderResources) GetResourcesKey() string {
 }
 
 func (p *ProviderResources) Close() {
+	p.EndpointUpdates.Close()
 	p.GatewayAPIResources.Close()
 	p.GatewayAPIStatuses.Close()
 	p.PolicyStatuses.Close()

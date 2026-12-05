@@ -9,19 +9,25 @@ import (
 	"maps"
 	"time"
 
+	"github.com/telepresenceio/watchable"
+
 	"github.com/envoyproxy/gateway/internal/endpoint"
 	"github.com/envoyproxy/gateway/internal/ir"
 	"github.com/envoyproxy/gateway/internal/xds/cache"
 	"github.com/envoyproxy/gateway/internal/xds/translator"
 )
 
-// processEndpointUpdates takes the pending endpoint updates, rebuilds the EDS
-// resources they affect using the new endpoints, and publishes the updated
-// snapshots.
-func (p *Publisher) processEndpointUpdates() {
-	// Group one drained batch by IR key so each affected cluster is rebuilt once.
+// processEndpointUpdates rebuilds the EDS resources affected by one batch of
+// endpoint updates and publishes the updated snapshots. Deletes are skipped:
+// a backend is only deleted once full translation no longer uses it.
+func (p *Publisher) processEndpointUpdates(batch []watchable.Update[ir.ServiceKey, *endpoint.BackendEndpoints]) {
+	// Group the batch by IR key so each affected cluster is rebuilt once.
 	updatesByKey := make(map[string]map[ir.ServiceKey]*endpoint.BackendEndpoints)
-	for _, backendEndpoints := range p.endpointUpdates.Drain() {
+	for _, update := range batch {
+		if update.Delete {
+			continue
+		}
+		backendEndpoints := update.Value
 		// Find all the IR keys that are affected by each backend update.
 		for key := range p.publishedEndpoints.clustersUsing(backendEndpoints.Backend) {
 			if updatesByKey[key] == nil {

@@ -13,6 +13,7 @@ import (
 
 	discoveryv1 "k8s.io/api/discovery/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -79,9 +80,22 @@ func (r *gatewayAPIReconciler) reconcileBackendEndpoints(ctx context.Context, ke
 	}
 	// Send the endpoints just loaded and let the publisher decide whether they're
 	// newer (rule 3). Don't skip an unchanged revision: full reconciliation may
-	// have stored it without publishing it yet.
-	r.resources.EndpointUpdates.Add(backendEndpoints)
+	// have stored it without publishing it yet. The watchable map still drops a
+	// revision the publisher has already received.
+	r.resources.EndpointUpdates.Store(key, backendEndpoints)
 	return reconcile.Result{}, nil
+}
+
+// pruneBackends drops backends that are no longer referenced from the revision
+// tracker and from the endpoint updates sent to the xDS runner.
+func (r *gatewayAPIReconciler) pruneBackends(keys []ir.ServiceKey) {
+	r.endpointRevisions.pruneBackends(keys)
+	keep := sets.New(keys...)
+	for key := range r.resources.EndpointUpdates.LoadAll() {
+		if !keep.Has(key) {
+			r.resources.EndpointUpdates.Delete(key)
+		}
+	}
 }
 
 // trackBackendEndpoints loads one backend's EndpointSlices from Kubernetes
@@ -139,7 +153,7 @@ func (r *gatewayAPIReconciler) loadBackendEndpoints(ctx context.Context, resourc
 
 	// Remove any backends that are no longer referenced by the current resource trees from the endpoint source.
 	// This ensures that the source only retains endpoints for backends that are still relevant.
-	r.endpointRevisions.pruneBackends(keys)
+	r.pruneBackends(keys)
 
 	// Load each backend's endpoints through the revision tracker, which gives
 	// them a revision.
