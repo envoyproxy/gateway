@@ -4775,11 +4775,11 @@ func TestShutdownManagerNativeSidecarPatchDirectives(t *testing.T) {
 						pod := renderPod(t, kind, patch)
 						assertNoDuplicateContainerNames(t, &pod)
 
-						var gotInit []string
+						gotInit := make([]string, 0, len(pod.InitContainers))
 						for _, c := range pod.InitContainers {
 							gotInit = append(gotInit, c.Name)
 						}
-						require.Equal(t, tc.wantInit, gotInit)
+						require.Equal(t, append([]string{}, tc.wantInit...), gotInit)
 						require.Len(t, pod.Containers, 2)
 						require.Equal(t, envoyContainerName, pod.Containers[0].Name)
 						shutdown := pod.Containers[1]
@@ -4817,11 +4817,11 @@ func TestShutdownManagerNativeSidecarPatchDirectives(t *testing.T) {
 						pod := renderPod(t, kind, patch)
 						assertNoDuplicateContainerNames(t, &pod)
 
-						var gotInit []string
+						gotInit := make([]string, 0, len(pod.InitContainers))
 						for _, c := range pod.InitContainers {
 							gotInit = append(gotInit, c.Name)
 						}
-						require.Equal(t, tc.wantInit, gotInit)
+						require.Equal(t, append([]string{}, tc.wantInit...), gotInit)
 						require.Len(t, pod.Containers, 2)
 						require.Equal(t, envoyContainerName, pod.Containers[0].Name)
 						shutdown := pod.Containers[1]
