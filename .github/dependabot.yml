@@ -80,6 +80,10 @@ updates:
     ignore:
       # Ignore cel-go, since it should be updated alongside k8s.io/apiserver
       - dependency-name: "github.com/google/cel-go"
+      # Ignore controller-tools, since a new version regenerates all CRDs and must be bumped manually
+      - dependency-name: "sigs.k8s.io/controller-tools"
+      # Ignore code-generator, since a new version regenerates the Kubernetes clients and must be bumped manually
+      - dependency-name: "k8s.io/code-generator"
     groups:
       tools:
         patterns:
