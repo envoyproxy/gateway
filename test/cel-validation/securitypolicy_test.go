@@ -3921,43 +3921,43 @@ func TestSecurityPolicyL4Authorization(t *testing.T) {
 	}{
 		{
 			desc: "tcp and udp authorization on Gateway",
-			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRef("Gateway"), TCPAuthorization: tcpAuthz, UDPAuthorization: udpAuthz},
+			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRef("Gateway"), TCP: &egv1a1.TCPSecuritySettings{Authorization: tcpAuthz}, UDP: &egv1a1.UDPSecuritySettings{Authorization: udpAuthz}},
 		},
 		{
 			desc: "tcp and udp authorization on ListenerSet",
-			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRef("ListenerSet"), TCPAuthorization: tcpAuthz, UDPAuthorization: udpAuthz},
+			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRef("ListenerSet"), TCP: &egv1a1.TCPSecuritySettings{Authorization: tcpAuthz}, UDP: &egv1a1.UDPSecuritySettings{Authorization: udpAuthz}},
 		},
 		{
 			desc: "tcp authorization on TCPRoute",
-			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRef("TCPRoute"), TCPAuthorization: tcpAuthz},
+			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRef("TCPRoute"), TCP: &egv1a1.TCPSecuritySettings{Authorization: tcpAuthz}},
 		},
 		{
 			desc: "udp authorization on UDPRoute",
-			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRef("UDPRoute"), UDPAuthorization: udpAuthz},
+			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRef("UDPRoute"), UDP: &egv1a1.UDPSecuritySettings{Authorization: udpAuthz}},
 		},
 		{
 			desc: "empty tcp authorization",
-			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRef("TCPRoute"), TCPAuthorization: &egv1a1.TCPAuthorization{}},
+			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRef("TCPRoute"), TCP: &egv1a1.TCPSecuritySettings{Authorization: &egv1a1.TCPAuthorization{}}},
 		},
 		{
 			desc: "tcp and udp authorization on mixed TCPRoute and UDPRoute targetRefs",
-			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRefs("TCPRoute", "UDPRoute"), TCPAuthorization: tcpAuthz, UDPAuthorization: udpAuthz},
+			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRefs("TCPRoute", "UDPRoute"), TCP: &egv1a1.TCPSecuritySettings{Authorization: tcpAuthz}, UDP: &egv1a1.UDPSecuritySettings{Authorization: udpAuthz}},
 		},
 		{
 			desc: "tcp authorization on mixed HTTPRoute and TCPRoute targetRefs",
-			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRefs("HTTPRoute", "TCPRoute"), TCPAuthorization: tcpAuthz},
+			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRefs("HTTPRoute", "TCPRoute"), TCP: &egv1a1.TCPSecuritySettings{Authorization: tcpAuthz}},
 		},
 		{
 			desc: "udp authorization on GRPCRoute targetSelector is ignored",
-			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetSelector("GRPCRoute"), UDPAuthorization: udpAuthz},
+			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetSelector("GRPCRoute"), UDP: &egv1a1.UDPSecuritySettings{Authorization: udpAuthz}},
 		},
 		{
 			desc: "tcp rule without client CIDRs",
 			spec: egv1a1.SecurityPolicySpec{
 				PolicyTargetReferences: targetRef("TCPRoute"),
-				TCPAuthorization: &egv1a1.TCPAuthorization{Rules: []egv1a1.TCPAuthorizationRule{{
+				TCP: &egv1a1.TCPSecuritySettings{Authorization: &egv1a1.TCPAuthorization{Rules: []egv1a1.TCPAuthorizationRule{{
 					Action: egv1a1.AuthorizationActionAllow,
-				}}},
+				}}}},
 			},
 			wantErrors: []string{"clientCIDRs must be specified"},
 		},
@@ -3965,9 +3965,9 @@ func TestSecurityPolicyL4Authorization(t *testing.T) {
 			desc: "udp rule without client CIDRs",
 			spec: egv1a1.SecurityPolicySpec{
 				PolicyTargetReferences: targetRef("UDPRoute"),
-				UDPAuthorization: &egv1a1.UDPAuthorization{Rules: []egv1a1.UDPAuthorizationRule{{
+				UDP: &egv1a1.UDPSecuritySettings{Authorization: &egv1a1.UDPAuthorization{Rules: []egv1a1.UDPAuthorizationRule{{
 					Action: egv1a1.AuthorizationActionAllow,
-				}}},
+				}}}},
 			},
 			wantErrors: []string{"clientCIDRs must be specified"},
 		},

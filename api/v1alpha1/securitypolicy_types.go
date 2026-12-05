@@ -39,10 +39,10 @@ type SecurityPolicy struct {
 //
 // NOTE: SecurityPolicy can target Gateway, ListenerSet, HTTPRoute, GRPCRoute, TCPRoute,
 // TLSRoute, and UDPRoute.
-// When a SecurityPolicy targets a TCPRoute, TLSRoute, or UDPRoute, only TCPAuthorization or
-// UDPAuthorization applies. Using Authorization for TCPRoute, TLSRoute, or UDPRoute targets is
+// When a SecurityPolicy targets a TCPRoute, TLSRoute, or UDPRoute, only TCP.Authorization or
+// UDP.Authorization applies. Using Authorization for TCPRoute, TLSRoute, or UDPRoute targets is
 // deprecated and will be removed in a future release; until then it still applies when
-// the matching TCPAuthorization or UDPAuthorization is not set. Other authentication/
+// the matching TCP.Authorization or UDP.Authorization is not set. Other authentication/
 // authorization features such as JWT, API Key, Basic Auth, OIDC, External Authorization,
 // or GeoIP based authorization are not applicable to TCPRoute, TLSRoute, or UDPRoute targets.
 //
@@ -111,28 +111,26 @@ type SecurityPolicySpec struct {
 	// HTTP, HTTPS and GRPC listeners, HTTPRoute and GRPCRoute.
 	//
 	// Using Authorization for TCP and UDP traffic is deprecated and will be removed
-	// in a future release: use TCPAuthorization and UDPAuthorization instead. Until
+	// in a future release: use TCP.Authorization and UDP.Authorization instead. Until
 	// they are set, Authorization still applies to TCP and UDP listeners and to
 	// TCPRoute, TLSRoute and UDPRoute targets, as it did before.
 	//
 	// +optional
 	Authorization *Authorization `json:"authorization,omitempty"`
 
-	// TCPAuthorization defines the authorization configuration for TCP traffic:
+	// TCP defines the security configuration for TCP traffic:
 	// TCP and TLS listeners, TCPRoute and TLSRoute. It is ignored for other targets.
-	// When set, it replaces Authorization for TCP traffic.
 	//
 	// +optional
 	// +notImplementedHide
-	TCPAuthorization *TCPAuthorization `json:"tcpAuthorization,omitempty"`
+	TCP *TCPSecuritySettings `json:"tcp,omitempty"`
 
-	// UDPAuthorization defines the authorization configuration for UDP traffic:
+	// UDP defines the security configuration for UDP traffic:
 	// UDP listeners and UDPRoute. It is ignored for other targets.
-	// When set, it replaces Authorization for UDP traffic.
 	//
 	// +optional
 	// +notImplementedHide
-	UDPAuthorization *UDPAuthorization `json:"udpAuthorization,omitempty"`
+	UDP *UDPSecuritySettings `json:"udp,omitempty"`
 }
 
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
