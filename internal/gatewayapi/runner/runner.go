@@ -70,6 +70,10 @@ type Runner struct {
 	Config
 	wasmCache wasm.Cache
 
+	// rateLimitClientCerts caches the client certificates proxies present to dedicated rate limit
+	// services across translations.
+	rateLimitClientCerts *gatewayapi.RateLimitClientCertCache
+
 	// Key tracking for mark and sweep - avoids expensive LoadAll operations
 	keyCache *KeyCache
 
@@ -158,8 +162,9 @@ func mergeEnvoyProxyStatus(aggregated, incoming *egv1a1.EnvoyProxyStatus) *egv1a
 
 func New(cfg *Config) *Runner {
 	return &Runner{
-		Config:   *cfg,
-		keyCache: newKeyCache(),
+		Config:               *cfg,
+		keyCache:             newKeyCache(),
+		rateLimitClientCerts: gatewayapi.NewRateLimitClientCertCache(),
 	}
 }
 
@@ -327,6 +332,10 @@ func (r *Runner) subscribeAndTranslate(sub <-chan watchable.Snapshot[string, *re
 					GatewayClassName:                gwapiv1.ObjectName(resources.GatewayClass.Name),
 					GlobalRateLimitEnabled:          r.EnvoyGateway.RateLimit != nil,
 					RateLimitClusterSettings:        apihelpers.GetRateLimitServiceSettings(r.EnvoyGateway.RateLimit),
+					DedicatedRateLimitEnabled:       r.DedicatedRateLimitEnabled(),
+					DedicatedRateLimitSupported:     r.DedicatedRateLimitSupported(),
+					RateLimitClientCerts:            r.rateLimitClientCerts,
+					DNSDomain:                       r.DNSDomain,
 					EnvoyPatchPolicyEnabled:         r.EnvoyGateway.ExtensionAPIs != nil && r.EnvoyGateway.ExtensionAPIs.EnableEnvoyPatchPolicy,
 					EnvoyProxyPatchDisabled:         !apihelpers.IsRuntimeFlagEnabled(r.EnvoyGateway.RuntimeFlags, egv1a1.EnvoyProxyPatch),
 					CTPHTTP1ClientScopeOnly:         apihelpers.IsRuntimeFlagEnabled(r.EnvoyGateway.RuntimeFlags, egv1a1.ApplyClientTrafficPolicyHTTP1SettingsToClientsOnly),

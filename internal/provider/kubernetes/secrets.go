@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/envoyproxy/gateway/internal/crypto"
+	"github.com/envoyproxy/gateway/internal/globalratelimit/scope"
 	"github.com/envoyproxy/gateway/internal/utils"
 )
 
@@ -49,7 +50,7 @@ func newSecret(secretType corev1.SecretType, name, namespace string, data map[st
 
 // CertsToSecret creates secrets in the provided namespace, in compact form, from the provided certs.
 func CertsToSecret(namespace string, certs *crypto.Certificates) []corev1.Secret {
-	return []corev1.Secret{
+	secrets := []corev1.Secret{
 		newSecret(
 			corev1.SecretTypeTLS,
 			"envoy-gateway",
@@ -85,6 +86,17 @@ func CertsToSecret(namespace string, certs *crypto.Certificates) []corev1.Secret
 				hmacSecretKey: certs.OIDCHMACSecret,
 			}),
 	}
+	if len(certs.RateLimitCACertificate) > 0 {
+		secrets = append(secrets, newSecret(
+			corev1.SecretTypeTLS,
+			scope.CASecretName,
+			namespace,
+			map[string][]byte{
+				corev1.TLSCertKey:       certs.RateLimitCACertificate,
+				corev1.TLSPrivateKeyKey: certs.RateLimitCAPrivateKey,
+			}))
+	}
+	return secrets
 }
 
 // CreateOrUpdateSecrets creates the provided secrets if they don't exist or updates
@@ -110,6 +122,12 @@ func CreateOrUpdateSecrets(ctx context.Context, client client.Client, secrets []
 			}
 			// Update if current value is different and update arg is set.
 		} else {
+			// The RLS CA is created when missing and otherwise left alone, even with update:
+			// replacing it would invalidate every issued dedicated rate limit certificate, and CA
+			// rotation is not supported.
+			if secret.Name == scope.CASecretName {
+				continue
+			}
 			if !update {
 				existingSecrets = append(existingSecrets, fmt.Sprintf("%s/%s", secret.Namespace, secret.Name))
 				continue

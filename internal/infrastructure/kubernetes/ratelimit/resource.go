@@ -143,6 +143,16 @@ func rateLimitLabels() map[string]string {
 func expectedRateLimitContainers(rateLimit *egv1a1.RateLimit, rateLimitDeployment *egv1a1.KubernetesDeploymentSpec,
 	namespace string,
 ) []corev1.Container {
+	return rateLimitContainers(rateLimit, rateLimitDeployment,
+		expectedRateLimitContainerEnv(rateLimit, rateLimitDeployment, namespace),
+		expectedContainerVolumeMounts(rateLimit, rateLimitDeployment))
+}
+
+// rateLimitContainers returns the rate limit container with the given env and volume mounts,
+// shared by the shared and the dedicated rate limit services.
+func rateLimitContainers(rateLimit *egv1a1.RateLimit, rateLimitDeployment *egv1a1.KubernetesDeploymentSpec,
+	env []corev1.EnvVar, volumeMounts []corev1.VolumeMount,
+) []corev1.Container {
 	ports := []corev1.ContainerPort{
 		{
 			Name:          "grpc",
@@ -167,11 +177,11 @@ func expectedRateLimitContainers(rateLimit *egv1a1.RateLimit, rateLimitDeploymen
 			Command: []string{
 				"/bin/ratelimit",
 			},
-			Env:                      expectedRateLimitContainerEnv(rateLimit, rateLimitDeployment, namespace),
+			Env:                      env,
 			Ports:                    ports,
 			Resources:                *rateLimitDeployment.Container.Resources,
 			SecurityContext:          expectedRateLimitContainerSecurityContext(rateLimitDeployment),
-			VolumeMounts:             expectedContainerVolumeMounts(rateLimit, rateLimitDeployment),
+			VolumeMounts:             volumeMounts,
 			TerminationMessagePolicy: corev1.TerminationMessageReadFile,
 			TerminationMessagePath:   "/dev/termination-log",
 			StartupProbe: &corev1.Probe{
@@ -300,35 +310,8 @@ func expectedDeploymentVolumes(rateLimit *egv1a1.RateLimit, rateLimitDeployment 
 func expectedRateLimitContainerEnv(rateLimit *egv1a1.RateLimit, rateLimitDeployment *egv1a1.KubernetesDeploymentSpec,
 	namespace string,
 ) []corev1.EnvVar {
-	env := []corev1.EnvVar{
-		{
-			Name:  RuntimeRootEnvVar,
-			Value: "/data",
-		},
-		{
-			Name:  RuntimeSubdirectoryEnvVar,
-			Value: "ratelimit",
-		},
-		{
-			Name:  RuntimeIgnoreDotfilesEnvVar,
-			Value: "true",
-		},
-		{
-			Name:  RuntimeWatchRootEnvVar,
-			Value: "false",
-		},
-		{
-			Name:  LogLevelEnvVar,
-			Value: "info",
-		},
-		{
-			Name:  UseStatsdEnvVar,
-			Value: "false",
-		},
-		{
-			Name:  ConfigTypeEnvVar,
-			Value: "GRPC_XDS_SOTW",
-		},
+	env := runtimeEnv()
+	env = append(env, []corev1.EnvVar{
 		{
 			Name:  ConfigGrpcXdsServerURLEnvVar,
 			Value: net.JoinHostPort(XdsGrpcSotwConfigServerHost, strconv.Itoa(XdsGrpcSotwConfigServerPort)),
@@ -373,7 +356,7 @@ func expectedRateLimitContainerEnv(rateLimit *egv1a1.RateLimit, rateLimitDeploym
 			Name:  ForceStartWithoutInitialConfigEnvVar,
 			Value: "true",
 		},
-	}
+	}...)
 
 	if rateLimit.Backend.Redis != nil {
 		redisURLEnv := corev1.EnvVar{Name: RedisURLEnvVar}
@@ -384,97 +367,156 @@ func expectedRateLimitContainerEnv(rateLimit *egv1a1.RateLimit, rateLimitDeploym
 		} else if rateLimit.Backend.Redis.URL != nil {
 			redisURLEnv.Value = *rateLimit.Backend.Redis.URL
 		}
-		env = append(env, []corev1.EnvVar{
-			{
-				Name:  RedisSocketTypeEnvVar,
-				Value: "tcp",
-			},
-			redisURLEnv,
-		}...)
+		env = append(env, redisURLEnvs(redisURLEnv)...)
 	}
 
 	if rateLimit.Backend.Redis != nil && rateLimit.Backend.Redis.TLS != nil {
-		env = append(env, corev1.EnvVar{
-			Name:  RedisTLSEnvVar,
-			Value: "true",
-		})
-
-		if rateLimit.Backend.Redis.TLS.CertificateRef != nil {
-			env = append(env, []corev1.EnvVar{
-				{
-					Name:  RedisTLSClientCertEnvVar,
-					Value: RedisTLSClientCertFilename,
-				},
-				{
-					Name:  RedisTLSClientKeyEnvVar,
-					Value: RedisTLSClientKeyFilename,
-				},
-			}...)
-		}
+		env = append(env, redisTLSEnvs(rateLimit.Backend.Redis.TLS.CertificateRef != nil)...)
 	}
 
 	if enablePrometheus(rateLimit) {
-		env = append(env, corev1.EnvVar{
-			Name:  "USE_PROMETHEUS",
-			Value: "true",
-		}, corev1.EnvVar{
-			Name:  "PROMETHEUS_ADDR",
-			Value: ":19001",
-		}, corev1.EnvVar{
-			Name:  "PROMETHEUS_MAPPER_YAML",
-			Value: "/etc/statsd-exporter/conf.yaml",
-		})
+		env = append(env, prometheusEnvs()...)
 	}
 
 	if enableTracing(rateLimit) {
-		sampleRate := 1.0
-		if rateLimit.Telemetry.Tracing.SamplingRate != nil {
-			sampleRate = float64(*rateLimit.Telemetry.Tracing.SamplingRate) / 100.0
-		}
-
-		traceEndpoint := checkTraceEndpointScheme(rateLimit.Telemetry.Tracing.Provider.URL)
-		tracingEnvs := []corev1.EnvVar{
-			{
-				Name:  TracingEnabledVar,
-				Value: "true",
-			},
-			{
-				Name:  TracingServiceNameVar,
-				Value: InfraName,
-			},
-			{
-				Name:  TracingServiceNamespaceVar,
-				Value: namespace,
-			},
-			{
-				// By default, this is a random instanceID,
-				// we use the RateLimit pod name as the trace service instanceID.
-				Name: TracingServiceInstanceIDVar,
-				ValueFrom: &corev1.EnvVarSource{
-					FieldRef: &corev1.ObjectFieldSelector{
-						APIVersion: "v1",
-						FieldPath:  "metadata.name",
-					},
-				},
-			},
-			{
-				Name: TracingSamplingRateVar,
-				// The api is configured with [0,100], but sampling can only be [0,1].
-				// doc: https://github.com/envoyproxy/ratelimit?tab=readme-ov-file#tracing
-				// You will lose precision during the conversion process, but don't worry,
-				// this follows the rounding rule and won't make the expected sampling rate too different
-				// from the actual sampling rate
-				Value: strconv.FormatFloat(sampleRate, 'f', 1, 64),
-			},
-			{
-				Name:  OTELExporterOTLPTraceEndpointVar,
-				Value: traceEndpoint,
-			},
-		}
-		env = append(env, tracingEnvs...)
+		env = append(env, tracingEnvs(rateLimit, InfraName, namespace)...)
 	}
 
 	return resource.ExpectedContainerEnv(rateLimitDeployment.Container, env)
+}
+
+// runtimeEnv returns the runtime, logging and configuration type envs common to every rate limit service.
+func runtimeEnv() []corev1.EnvVar {
+	return []corev1.EnvVar{
+		{
+			Name:  RuntimeRootEnvVar,
+			Value: "/data",
+		},
+		{
+			Name:  RuntimeSubdirectoryEnvVar,
+			Value: "ratelimit",
+		},
+		{
+			Name:  RuntimeIgnoreDotfilesEnvVar,
+			Value: "true",
+		},
+		{
+			Name:  RuntimeWatchRootEnvVar,
+			Value: "false",
+		},
+		{
+			Name:  LogLevelEnvVar,
+			Value: "info",
+		},
+		{
+			Name:  UseStatsdEnvVar,
+			Value: "false",
+		},
+		{
+			Name:  ConfigTypeEnvVar,
+			Value: "GRPC_XDS_SOTW",
+		},
+	}
+}
+
+// redisURLEnvs returns the Redis socket type env and the given Redis URL env.
+func redisURLEnvs(redisURLEnv corev1.EnvVar) []corev1.EnvVar {
+	return []corev1.EnvVar{
+		{
+			Name:  RedisSocketTypeEnvVar,
+			Value: "tcp",
+		},
+		redisURLEnv,
+	}
+}
+
+// redisTLSEnvs returns the Redis TLS envs, including the client certificate envs when withClientCert is true.
+func redisTLSEnvs(withClientCert bool) []corev1.EnvVar {
+	env := []corev1.EnvVar{
+		{
+			Name:  RedisTLSEnvVar,
+			Value: "true",
+		},
+	}
+	if withClientCert {
+		env = append(env, []corev1.EnvVar{
+			{
+				Name:  RedisTLSClientCertEnvVar,
+				Value: RedisTLSClientCertFilename,
+			},
+			{
+				Name:  RedisTLSClientKeyEnvVar,
+				Value: RedisTLSClientKeyFilename,
+			},
+		}...)
+	}
+	return env
+}
+
+// prometheusEnvs returns the envs that enable the Prometheus metrics endpoint.
+func prometheusEnvs() []corev1.EnvVar {
+	return []corev1.EnvVar{
+		{
+			Name:  "USE_PROMETHEUS",
+			Value: "true",
+		},
+		{
+			Name:  "PROMETHEUS_ADDR",
+			Value: ":19001",
+		},
+		{
+			Name:  "PROMETHEUS_MAPPER_YAML",
+			Value: "/etc/statsd-exporter/conf.yaml",
+		},
+	}
+}
+
+// tracingEnvs returns the tracing envs of a rate limit service named serviceName in namespace.
+func tracingEnvs(rateLimit *egv1a1.RateLimit, serviceName, namespace string) []corev1.EnvVar {
+	sampleRate := 1.0
+	if rateLimit.Telemetry.Tracing.SamplingRate != nil {
+		sampleRate = float64(*rateLimit.Telemetry.Tracing.SamplingRate) / 100.0
+	}
+
+	traceEndpoint := checkTraceEndpointScheme(rateLimit.Telemetry.Tracing.Provider.URL)
+	return []corev1.EnvVar{
+		{
+			Name:  TracingEnabledVar,
+			Value: "true",
+		},
+		{
+			Name:  TracingServiceNameVar,
+			Value: serviceName,
+		},
+		{
+			Name:  TracingServiceNamespaceVar,
+			Value: namespace,
+		},
+		{
+			// By default, this is a random instanceID,
+			// we use the RateLimit pod name as the trace service instanceID.
+			Name: TracingServiceInstanceIDVar,
+			ValueFrom: &corev1.EnvVarSource{
+				FieldRef: &corev1.ObjectFieldSelector{
+					APIVersion: "v1",
+					FieldPath:  "metadata.name",
+				},
+			},
+		},
+		{
+			Name: TracingSamplingRateVar,
+			// The api is configured with [0,100], but sampling can only be [0,1].
+			// doc: https://github.com/envoyproxy/ratelimit?tab=readme-ov-file#tracing
+			// You will lose precision during the conversion process, but don't worry,
+			// this follows the rounding rule and won't make the expected sampling rate too different
+			// from the actual sampling rate
+			Value: strconv.FormatFloat(sampleRate, 'f', 1, 64),
+		},
+		{
+			Name:  OTELExporterOTLPTraceEndpointVar,
+			Value: traceEndpoint,
+		},
+	}
 }
 
 // Validate validates the ratelimit redis url/tls secret references.

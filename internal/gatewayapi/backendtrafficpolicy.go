@@ -1688,13 +1688,19 @@ func (t *Translator) translateBackendTrafficPolicyForRoute(
 	}
 
 	// Apply IR to all relevant routes
+	var unavailableErr error
 	for key, x := range xdsIR {
 		// if policyTargetListener is not nil, only apply within its parent Gateway
 		if policyTargetListener != nil && key != t.getIRKey(policyTargetListener.gateway.Gateway) {
 			// Skip if not the gateway wanted
 			continue
 		}
-		t.applyTrafficFeatureToRoute(route, tf, errs, policy, target, x, httpRouteIndex, targetListenerName, h3Warnings)
+		if rlErr := t.applyTrafficFeatureToRoute(route, tf, errs, policy, target, x, httpRouteIndex, targetListenerName, h3Warnings); rlErr != nil {
+			unavailableErr = rlErr
+		}
+	}
+	if unavailableErr != nil {
+		errs = errors.Join(errs, unavailableErr)
 	}
 
 	return h3Warnings, errs
@@ -1781,7 +1787,9 @@ func (t *Translator) translateBackendTrafficPolicyForRouteWithMerge(
 		return nil, nil
 	}
 	h3Warnings := map[string]http3Warnings{}
-	t.applyTrafficFeatureToRoute(route, tf, buildErr, mergedPolicy, target, x, httpRouteIndex, irListenerName(policyTargetListener), h3Warnings)
+	if rlErr := t.applyTrafficFeatureToRoute(route, tf, buildErr, mergedPolicy, target, x, httpRouteIndex, irListenerName(policyTargetListener), h3Warnings); rlErr != nil {
+		buildErr = errors.Join(buildErr, rlErr)
+	}
 
 	return h3Warnings[irListenerName(policyTargetListener)], buildErr
 }
@@ -1832,10 +1840,19 @@ func (t *Translator) applyTrafficFeatureToRoute(route RouteContext,
 	httpRouteIndex backendTrafficPolicyHTTPRouteIndex,
 	policyTargetListenerName string,
 	h3Warnings map[string]http3Warnings,
-) {
+) error {
 	routeStatName := ""
 	if tf.Telemetry != nil && tf.Telemetry.Metrics != nil {
 		routeStatName = ptr.Deref(tf.Telemetry.Metrics.RouteStatName, "")
+	}
+
+	// With dedicated rate limit services enabled, global rate limits are accepted only for the
+	// Gateways that have a rate limit service, dedicated or shared. The error is returned only
+	// when the policy actually applies to a route of x.
+	var rlErr, appliedRLErr error
+	if hasGlobalRateLimit(tf) && !t.globalRateLimitAvailable(x) {
+		rlErr = perr.WithMessage(errGlobalRateLimitUnavailable, "RateLimit")
+		buildErr = errors.Join(buildErr, rlErr)
 	}
 
 	prefix := irRoutePrefix(route)
@@ -1921,6 +1938,7 @@ func (t *Translator) applyTrafficFeatureToRoute(route RouteContext,
 						StatusCode: new(uint32(500)),
 					}
 					routesWithDirectResponse.Insert(r.Name)
+					appliedRLErr = rlErr
 					continue
 				}
 
@@ -1963,6 +1981,7 @@ func (t *Translator) applyTrafficFeatureToRoute(route RouteContext,
 			"error", buildErr,
 		)
 	}
+	return appliedRLErr
 }
 
 // mergeBackendTrafficPolicy merges route policy into gateway policy, returning the merged
@@ -2218,6 +2237,12 @@ func (t *Translator) translateBackendTrafficPolicyForListeners(
 	irKey := t.getIRKey(gtwCtx.Gateway)
 	// Should exist since we've validated this
 	x := xdsIR[irKey]
+
+	// With dedicated rate limit services enabled, global rate limits are accepted for the
+	// Gateways that have a rate limit service, dedicated or shared.
+	if hasGlobalRateLimit(tf) && !t.globalRateLimitAvailable(x) {
+		buildErr = errors.Join(buildErr, perr.WithMessage(errGlobalRateLimitUnavailable, "RateLimit"))
+	}
 
 	listenerNames := sets.New[string]()
 	for _, listener := range targetListeners {
@@ -2617,7 +2642,7 @@ func (t *Translator) buildGlobalRateLimit(policy *egv1a1.BackendTrafficPolicy) (
 	if policy.Spec.RateLimit.Global == nil {
 		return nil, fmt.Errorf("global configuration empty for rateLimit")
 	}
-	if !t.GlobalRateLimitEnabled {
+	if !t.GlobalRateLimitEnabled && !t.DedicatedRateLimitEnabled {
 		return nil, fmt.Errorf("enable Ratelimit in the EnvoyGateway config to configure global rateLimit")
 	}
 

@@ -1,0 +1,80 @@
+envoyProxiesForGateways:
+  - apiVersion: gateway.envoyproxy.io/v1alpha1
+    kind: EnvoyProxy
+    metadata:
+      namespace: team-a
+      name: team-a
+    spec:
+      rateLimit:
+        backend:
+          type: Redis
+          redis:
+            url: team-a-redis.redis.svc:6379
+gateways:
+  - apiVersion: gateway.networking.k8s.io/v1
+    kind: Gateway
+    metadata:
+      namespace: team-a
+      name: gateway-1
+    spec:
+      gatewayClassName: envoy-gateway-class
+      infrastructure:
+        parametersRef:
+          group: gateway.envoyproxy.io
+          kind: EnvoyProxy
+          name: team-a
+      listeners:
+        - name: http
+          protocol: HTTP
+          port: 80
+          allowedRoutes:
+            namespaces:
+              from: All
+httpRoutes:
+  - apiVersion: gateway.networking.k8s.io/v1
+    kind: HTTPRoute
+    metadata:
+      namespace: default
+      name: httproute-1
+    spec:
+      parentRefs:
+        - namespace: team-a
+          name: gateway-1
+      rules:
+        - matches:
+            - path:
+                value: /
+          backendRefs:
+            - name: service-1
+              port: 8080
+backendTrafficPolicies:
+  - apiVersion: gateway.envoyproxy.io/v1alpha1
+    kind: BackendTrafficPolicy
+    metadata:
+      namespace: default
+      name: policy-1
+    spec:
+      targetRefs:
+        - group: gateway.networking.k8s.io
+          kind: HTTPRoute
+          name: httproute-1
+      rateLimit:
+        global:
+          rules:
+            - clientSelectors:
+                - headers:
+                    - name: x-user-id
+                      value: one
+              limit:
+                requests: 5
+                unit: Hour
+secrets:
+  - apiVersion: v1
+    kind: Secret
+    metadata:
+      namespace: envoy-gateway-system
+      name: envoy-rate-limit-ca
+    type: kubernetes.io/tls
+    data:
+      tls.crt: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUJzRENDQVZlZ0F3SUJBZ0lVWEh1L1g5bkFmenM0MjFRYnZDZ3c2bnY5OFZ3d0NnWUlLb1pJemowRUF3SXcKSlRFak1DRUdBMVVFQXd3YVpXNTJiM2t0WjJGMFpYZGhlUzF5WVhSbGJHbHRhWFF0WTJFd0lCY05Nall4TWpBMApNREl4TnpFNVdoZ1BNakV5TmpFeE1UQXdNakUzTVRsYU1DVXhJekFoQmdOVkJBTU1HbVZ1ZG05NUxXZGhkR1YzCllYa3RjbUYwWld4cGJXbDBMV05oTUZrd0V3WUhLb1pJemowQ0FRWUlLb1pJemowREFRY0RRZ0FFU0gxWm5GRmEKZzlOaVl5Unk4akpZeDBKeUU2UW9FNHprRE8wbUNzaW9xWnNoMnVLQlMxQXkza085U0pvK2tHR3F4aDVTc2x4bQplTTBYYzA3MWdJbS80YU5qTUdFd0hRWURWUjBPQkJZRUZLQW4yUlRZVUJkQThIbGxLNUZ1VUVOVFBST0hNQjhHCkExVWRJd1FZTUJhQUZLQW4yUlRZVUJkQThIbGxLNUZ1VUVOVFBST0hNQThHQTFVZEV3RUIvd1FGTUFNQkFmOHcKRGdZRFZSMFBBUUgvQkFRREFnRUdNQW9HQ0NxR1NNNDlCQU1DQTBjQU1FUUNJRTAxTWVMbUFsWEtWUUNSTUFxcQppbUlOaWRuNnQza2VNSFRhYldTWnZpOVZBaUJUVE5hVmUrYUczOHJqcnVNV0g3MGxHcEZod1dIdlBXM0RRczdpCnBZQnN1dz09Ci0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K
+      tls.key: LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0tCk1JR0hBZ0VBTUJNR0J5cUdTTTQ5QWdFR0NDcUdTTTQ5QXdFSEJHMHdhd0lCQVFRZ2FUeGZFd05IRURiYlo5TTgKSUFpenUzKzYwbUlOMzA0b056RGpGdVRQSWdLaFJBTkNBQVJJZlZtY1VWcUQwMkpqSkhMeU1sakhRbklUcENnVApqT1FNN1NZS3lLaXBteUhhNG9GTFVETGVRNzFJbWo2UVlhckdIbEt5WEdaNHpSZHpUdldBaWIvaAotLS0tLUVORCBQUklWQVRFIEtFWS0tLS0tCg==

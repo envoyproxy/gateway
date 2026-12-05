@@ -1,0 +1,38 @@
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/component: ratelimit
+    app.kubernetes.io/managed-by: envoy-gateway
+    app.kubernetes.io/name: envoy-ratelimit-gw-de5e2a35c2e17c53
+    gateway.envoyproxy.io/owning-gateway-name: gw
+    gateway.envoyproxy.io/owning-gateway-namespace: team-a
+    gateway.envoyproxy.io/ratelimit-scope: gateway
+  name: envoy-ratelimit-gw-de5e2a35c2e17c53
+  namespace: team-a
+  ownerReferences:
+  - apiVersion: gateway.networking.k8s.io/v1
+    kind: Gateway
+    name: gw
+    uid: gateway-uid
+spec:
+  ports:
+  - name: http
+    port: 8081
+    protocol: TCP
+    targetPort: 8081
+  - name: metrics
+    port: 19001
+    protocol: TCP
+    targetPort: 19001
+  selector:
+    app.kubernetes.io/component: ratelimit
+    app.kubernetes.io/managed-by: envoy-gateway
+    app.kubernetes.io/name: envoy-ratelimit-gw-de5e2a35c2e17c53
+    gateway.envoyproxy.io/owning-gateway-name: gw
+    gateway.envoyproxy.io/owning-gateway-namespace: team-a
+    gateway.envoyproxy.io/ratelimit-scope: gateway
+  sessionAffinity: None
+  type: ClusterIP
+status:
+  loadBalancer: {}

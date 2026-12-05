@@ -65,7 +65,40 @@ func TestTranslate(t *testing.T) {
 		EnvoyProxyPatchDisabled         bool
 		CTPHTTP1ClientScopeOnly         bool
 		OIDCTokenCookieChunkingDisabled bool
+		DedicatedRateLimitEnabled       bool
+		DedicatedRateLimitUnsupported   bool
+		SharedRateLimitDisabled         bool
 	}{
+		{
+			name:                      "dedicated-ratelimit",
+			DedicatedRateLimitEnabled: true,
+		},
+		{
+			name: "dedicated-ratelimit-disabled",
+		},
+		{
+			name:                      "dedicated-ratelimit-only",
+			DedicatedRateLimitEnabled: true,
+			SharedRateLimitDisabled:   true,
+		},
+		{
+			name:                          "dedicated-ratelimit-unsupported",
+			DedicatedRateLimitEnabled:     true,
+			DedicatedRateLimitUnsupported: true,
+		},
+		{
+			name:                      "dedicated-ratelimit-credentials",
+			DedicatedRateLimitEnabled: true,
+		},
+		{
+			name:                      "dedicated-ratelimit-missing-ca",
+			DedicatedRateLimitEnabled: true,
+		},
+		{
+			name:                      "dedicated-ratelimit-gateway-namespace-mode",
+			DedicatedRateLimitEnabled: true,
+			GatewayNamespaceMode:      true,
+		},
 		{
 			name:                    "envoypatchpolicy-invalid-feature-disabled",
 			EnvoyPatchPolicyEnabled: false,
@@ -233,6 +266,9 @@ func TestTranslate(t *testing.T) {
 			envoyProxyPatchDisabled := false
 			ctpHTTP1ClientScopeOnly := false
 			oidcTokenCookieChunkingDisabled := false
+			dedicatedRateLimitEnabled := false
+			dedicatedRateLimitUnsupported := false
+			sharedRateLimitDisabled := false
 
 			for _, config := range testCasesConfig {
 				if config.name == strings.Split(filepath.Base(inputFile), ".")[0] {
@@ -247,6 +283,9 @@ func TestTranslate(t *testing.T) {
 					envoyProxyPatchDisabled = config.EnvoyProxyPatchDisabled
 					ctpHTTP1ClientScopeOnly = config.CTPHTTP1ClientScopeOnly
 					oidcTokenCookieChunkingDisabled = config.OIDCTokenCookieChunkingDisabled
+					dedicatedRateLimitEnabled = config.DedicatedRateLimitEnabled
+					dedicatedRateLimitUnsupported = config.DedicatedRateLimitUnsupported
+					sharedRateLimitDisabled = config.SharedRateLimitDisabled
 				}
 			}
 			// The config loader applies the schema defaults before settings reach the translator.
@@ -259,7 +298,10 @@ func TestTranslate(t *testing.T) {
 			translator := &Translator{
 				GatewayControllerName:           egv1a1.GatewayControllerName,
 				GatewayClassName:                "envoy-gateway-class",
-				GlobalRateLimitEnabled:          true,
+				GlobalRateLimitEnabled:          !sharedRateLimitDisabled,
+				DedicatedRateLimitEnabled:       dedicatedRateLimitEnabled,
+				DedicatedRateLimitSupported:     !dedicatedRateLimitUnsupported,
+				DNSDomain:                       "cluster.local",
 				RateLimitClusterSettings:        rateLimitClusterSettings,
 				EnvoyPatchPolicyEnabled:         envoyPatchPolicyEnabled,
 				BackendEnabled:                  backendEnabled,
@@ -617,6 +659,12 @@ func TestTranslate(t *testing.T) {
 
 			got, _ := translator.Translate(t.Context(), resources)
 			require.NoError(t, field.SetValue(got, "LastTransitionTime", metav1.NewTime(time.Time{})))
+			// Client certificates for dedicated rate limit services are issued at random.
+			for _, x := range got.XdsIR {
+				if x.DedicatedRateLimit != nil && x.DedicatedRateLimit.ClientCertificate != nil {
+					x.DedicatedRateLimit.ClientCertificate.Certificate = []byte("[issued]")
+				}
+			}
 
 			outputFilePath := strings.ReplaceAll(inputFile, ".in.yaml", ".out.yaml")
 			out, err := yaml.Marshal(got)
@@ -1318,6 +1366,7 @@ func xdsWithoutEqual(a *ir.Xds) any {
 		ExtensionBackends       []*ir.ExtensionBackend
 		CACertificates          []*ir.CACertificateEntry
 		ClientCertificates      []*ir.TLSCertificate
+		DedicatedRateLimit      *ir.DedicatedRateLimitService
 	}{
 		ReadyListener:           a.ReadyListener,
 		AccessLog:               a.AccessLog,
@@ -1337,6 +1386,7 @@ func xdsWithoutEqual(a *ir.Xds) any {
 		ExtensionBackends:       a.ExtensionBackends,
 		CACertificates:          a.CACertificates,
 		ClientCertificates:      a.ClientCertificates,
+		DedicatedRateLimit:      a.DedicatedRateLimit,
 	}
 
 	// Ensure we didn't drop an exported field.

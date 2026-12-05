@@ -49,6 +49,7 @@ import (
 	"github.com/envoyproxy/gateway/internal/gatewayapi"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/status"
+	"github.com/envoyproxy/gateway/internal/globalratelimit/scope"
 	"github.com/envoyproxy/gateway/internal/infrastructure/kubernetes/proxy"
 	"github.com/envoyproxy/gateway/internal/logging"
 	"github.com/envoyproxy/gateway/internal/message"
@@ -80,6 +81,10 @@ type gatewayAPIReconciler struct {
 	extBackendGVKs       []schema.GroupVersionKind
 	extSecretGVKs        []schema.GroupVersionKind
 	gatewayNamespaceMode bool
+
+	// rateLimitProvisioning holds the provisioning results of dedicated rate limit services,
+	// used for the Gateway RateLimitReady condition.
+	rateLimitProvisioning *scope.ProvisioningStore
 
 	backendCRDExists       bool
 	btlsCRDExists          bool
@@ -207,7 +212,10 @@ func newGatewayAPIController(ctx context.Context, mgr manager.Manager, cfg *conf
 		extSecretGVKs:        extSecretGVKs,
 		extSecretCRDExists:   make(map[schema.GroupVersionKind]bool),
 		gatewayNamespaceMode: apihelpers.GatewayNamespaceMode(cfg.EnvoyGateway),
+
+		rateLimitProvisioning: cfg.RateLimitProvisioning,
 	}
+	r.watchRateLimitProvisioning()
 
 	if byNamespaceSelectorEnabled(cfg.EnvoyGateway) {
 		r.namespaceLabel = apihelpers.GetKubernetesConfiguration(cfg.EnvoyGateway.Provider).Watch.NamespaceSelector
@@ -528,6 +536,15 @@ func (r *gatewayAPIReconciler) reconcileGatewayClass(ctx context.Context, manage
 			return nil, err
 		}
 		gcLogger.Error(err, "failed to process EnvoyTLSSecret")
+	}
+
+	// add the RLS CA Secret to the resourceTree
+	if err = r.processRateLimitCASecret(ctx, gwcResource, gwcResourceMapping); err != nil {
+		if isTransientError(err) {
+			gcLogger.Error(err, "transient error processing RLS CA Secret")
+			return nil, err
+		}
+		gcLogger.Error(err, "failed to process RLS CA Secret")
 	}
 
 	// add the rate limit Service and its EndpointSlices to the resourceTree
@@ -3318,6 +3335,8 @@ func (r *gatewayAPIReconciler) processGatewayParamsRef(ctx context.Context, gtw 
 			}
 		}
 	}
+
+	r.processDedicatedRateLimitSecrets(ctx, ep, resourceMap, resourceTree)
 
 	resourceTree.EnvoyProxiesForGateways = append(resourceTree.EnvoyProxiesForGateways, ep)
 	return nil

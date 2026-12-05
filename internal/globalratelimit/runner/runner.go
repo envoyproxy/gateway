@@ -25,12 +25,13 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/apihelpers"
 	"github.com/envoyproxy/gateway/internal/crypto"
 	"github.com/envoyproxy/gateway/internal/envoygateway/config"
+	"github.com/envoyproxy/gateway/internal/globalratelimit/scope"
 	"github.com/envoyproxy/gateway/internal/infrastructure/host"
 	"github.com/envoyproxy/gateway/internal/infrastructure/kubernetes/ratelimit"
 	"github.com/envoyproxy/gateway/internal/ir"
@@ -100,12 +101,20 @@ func (r *Runner) Start(ctx context.Context) error {
 	}
 	r.Logger.Info("loaded TLS certificate and key")
 
-	r.grpc = grpc.NewServer(grpc.Creds(credentials.NewTLS(tlsConfig)))
+	// Dedicated rate limit services authenticate with configuration client certificates
+	// signed by the RLS CA, which is read from its Secret and followed without a restart.
+	var rlsCA rlsCASource
+	if r.DedicatedRateLimitEnabled() {
+		rlsCA = newSecretRLSCASource(r.kubernetesReader, r.ControllerNamespace, r.Logger)
+	}
+
+	r.grpc = grpc.NewServer(grpc.Creds(newConfigServerCredentials(tlsConfig, rlsCA)))
 
 	r.cache = cachev3.NewSnapshotCache(false, cachev3.IDHash{}, r.Logger.Sugar())
 
-	// Register xDS Config server.
-	discoveryv3.RegisterAggregatedDiscoveryServiceServer(r.grpc, serverv3.NewServer(ctx, r.cache, serverv3.CallbackFuncs{}))
+	// Register xDS Config server. The callbacks authorize every request against the identity
+	// of the client certificate.
+	discoveryv3.RegisterAggregatedDiscoveryServiceServer(r.grpc, serverv3.NewServer(ctx, r.cache, newAuthorizer(r.Logger).callbacks()))
 
 	// Bind the config server port before returning, so a bind failure stops
 	// startup and the readiness probe only passes once the port is open.
@@ -142,18 +151,49 @@ func (r *Runner) serveXdsConfigServer(ctx context.Context, l net.Listener) {
 	}
 }
 
-func buildXDSResourceFromCache(rateLimitConfigsCache map[string][]cachetype.Resource) types.XdsResources {
+// rateLimitConfigs is the rate limit configuration translated from one xds IR, and the node ID
+// of the snapshot it is served in.
+type rateLimitConfigs struct {
+	nodeID    string
+	resources []cachetype.Resource
+}
+
+// snapshotNodeID returns the node ID of the snapshot that serves the rate limit configuration of
+// xdsIR: its dedicated rate limit service's, or the shared rate limit service's.
+func snapshotNodeID(xdsIR *ir.Xds) string {
+	if xdsIR != nil && xdsIR.DedicatedRateLimit != nil {
+		return xdsIR.DedicatedRateLimit.NodeID
+	}
+	return scope.SharedName
+}
+
+// buildXDSResourceFromCache returns the rate limit configuration of every xds IR served in the
+// snapshot of nodeID.
+func buildXDSResourceFromCache(rateLimitConfigsCache map[string]rateLimitConfigs, nodeID string) types.XdsResources {
 	xdsResourcesToUpdate := types.XdsResources{}
-	for _, xdsR := range rateLimitConfigsCache {
-		xdsResourcesToUpdate[resourcev3.RateLimitConfigType] = append(xdsResourcesToUpdate[resourcev3.RateLimitConfigType], xdsR...)
+	for _, c := range rateLimitConfigsCache {
+		if c.nodeID != nodeID {
+			continue
+		}
+		xdsResourcesToUpdate[resourcev3.RateLimitConfigType] = append(xdsResourcesToUpdate[resourcev3.RateLimitConfigType], c.resources...)
 	}
 
 	return xdsResourcesToUpdate
 }
 
+// hasNode reports whether any xds IR is served in the snapshot of nodeID.
+func hasNode(rateLimitConfigsCache map[string]rateLimitConfigs, nodeID string) bool {
+	for _, c := range rateLimitConfigsCache {
+		if c.nodeID == nodeID {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *Runner) translateFromSubscription(ctx context.Context, c <-chan watchable.Snapshot[string, *message.XdsIRWithContext]) {
 	// rateLimitConfigsCache is a cache of the rate limit config, which is keyed by the xdsIR key.
-	rateLimitConfigsCache := map[string][]cachetype.Resource{}
+	rateLimitConfigsCache := map[string]rateLimitConfigs{}
 
 	message.HandleSubscription(
 		r.Logger,
@@ -179,8 +219,12 @@ func (r *Runner) translateFromSubscription(ctx context.Context, c <-chan watchab
 			)
 
 			if update.Delete {
+				nodeID := scope.SharedName
+				if old, ok := rateLimitConfigsCache[update.Key]; ok {
+					nodeID = old.nodeID
+				}
 				delete(rateLimitConfigsCache, update.Key)
-				r.updateSnapshot(traceCtx, buildXDSResourceFromCache(rateLimitConfigsCache))
+				r.updateSnapshots(traceCtx, rateLimitConfigsCache, nodeID)
 			} else {
 				// Translate to ratelimit xDS Config.
 				_, tSpan := tracer.Start(traceCtx, "Translator.Translate")
@@ -193,9 +237,18 @@ func (r *Runner) translateFromSubscription(ctx context.Context, c <-chan watchab
 
 				// Update ratelimit xDS config cache.
 				if rvt != nil {
-					// Build XdsResources to use for the snapshot update from the cache.
-					rateLimitConfigsCache[update.Key] = rvt.XdsResources[resourcev3.RateLimitConfigType]
-					r.updateSnapshot(traceCtx, buildXDSResourceFromCache(rateLimitConfigsCache))
+					// Update the snapshot the xds IR is served in, and the one it was served in
+					// before if that changed.
+					nodeID := snapshotNodeID(update.Value.XdsIR)
+					nodeIDs := []string{nodeID}
+					if old, ok := rateLimitConfigsCache[update.Key]; ok && old.nodeID != nodeID {
+						nodeIDs = append(nodeIDs, old.nodeID)
+					}
+					rateLimitConfigsCache[update.Key] = rateLimitConfigs{
+						nodeID:    nodeID,
+						resources: rvt.XdsResources[resourcev3.RateLimitConfigType],
+					}
+					r.updateSnapshots(traceCtx, rateLimitConfigsCache, nodeIDs...)
 				}
 			}
 		},
@@ -222,7 +275,9 @@ func (r *Runner) translate(xdsIR *ir.Xds) (*types.ResourceVersionTable, error) {
 	return resourceVT, nil
 }
 
-func (r *Runner) updateSnapshot(ctx context.Context, resource types.XdsResources) {
+// updateSnapshots updates the snapshots of nodeIDs from the cache. The snapshot of a dedicated rate
+// limit service that no longer serves any xds IR is removed; the shared snapshot is kept, empty.
+func (r *Runner) updateSnapshots(ctx context.Context, rateLimitConfigsCache map[string]rateLimitConfigs, nodeIDs ...string) {
 	_, span := tracer.Start(ctx, "GlobalRateLimitRunner.updateSnapshot")
 	defer span.End()
 
@@ -231,12 +286,18 @@ func (r *Runner) updateSnapshot(ctx context.Context, resource types.XdsResources
 		return
 	}
 
-	if err := r.addNewSnapshot(ctx, resource); err != nil {
-		r.Logger.Error(err, "failed to update the snapshot cache")
+	for _, nodeID := range nodeIDs {
+		if nodeID != scope.SharedName && !hasNode(rateLimitConfigsCache, nodeID) {
+			r.cache.ClearSnapshot(nodeID)
+			continue
+		}
+		if err := r.addNewSnapshot(ctx, nodeID, buildXDSResourceFromCache(rateLimitConfigsCache, nodeID)); err != nil {
+			r.Logger.Error(err, "failed to update the snapshot cache", "nodeID", nodeID)
+		}
 	}
 }
 
-func (r *Runner) addNewSnapshot(ctx context.Context, resource types.XdsResources) error {
+func (r *Runner) addNewSnapshot(ctx context.Context, nodeID string, resource types.XdsResources) error {
 	// Increment the snapshot version.
 	if r.snapshotVersion == math.MaxInt64 {
 		r.snapshotVersion = 0
@@ -247,9 +308,21 @@ func (r *Runner) addNewSnapshot(ctx context.Context, resource types.XdsResources
 	if err != nil {
 		return fmt.Errorf("failed to generate a config snapshot: %w", err)
 	}
-	err = r.cache.SetSnapshot(ctx, ratelimit.InfraName, snapshot)
+	err = r.cache.SetSnapshot(ctx, nodeID, snapshot)
 	if err != nil {
 		return fmt.Errorf("failed to set a config snapshot: %w", err)
+	}
+	return nil
+}
+
+// kubernetesReader returns the reader used to read the RLS CA Secret: the uncached API reader if
+// available, else the cached client, or nil while the Kubernetes provider isn't ready.
+func (r *Runner) kubernetesReader() client.Reader {
+	if reader := r.KubernetesClient.GetAPIReader(); reader != nil {
+		return reader
+	}
+	if c := r.KubernetesClient.Get(); c != nil {
+		return c
 	}
 	return nil
 }
