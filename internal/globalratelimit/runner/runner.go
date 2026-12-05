@@ -106,9 +106,15 @@ func (r *Runner) Start(ctx context.Context) error {
 	// Register xDS Config server.
 	discoveryv3.RegisterAggregatedDiscoveryServiceServer(r.grpc, serverv3.NewServer(ctx, r.cache, serverv3.CallbackFuncs{}))
 
-	// Start and listen xDS gRPC config Server.
+	// Bind the config server port before returning, so a bind failure stops
+	// startup and the readiness probe only passes once the port is open.
+	addr := net.JoinHostPort(XdsGrpcSotwConfigServerAddress, strconv.Itoa(ratelimit.XdsGrpcSotwConfigServerPort))
+	l, err := net.Listen("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("failed to listen on %s: %w", addr, err)
+	}
 	r.done.Go(func() {
-		r.serveXdsConfigServer(ctx)
+		r.serveXdsConfigServer(ctx, l)
 	})
 
 	// Start message subscription.
@@ -123,21 +129,14 @@ func (r *Runner) Start(ctx context.Context) error {
 	return err
 }
 
-func (r *Runner) serveXdsConfigServer(ctx context.Context) {
-	addr := net.JoinHostPort(XdsGrpcSotwConfigServerAddress, strconv.Itoa(ratelimit.XdsGrpcSotwConfigServerPort))
-	l, err := net.Listen("tcp", addr)
-	if err != nil {
-		r.Logger.Error(err, "failed to listen on address", "address", addr)
-		return
-	}
-
+func (r *Runner) serveXdsConfigServer(ctx context.Context, l net.Listener) {
 	go func() {
 		<-ctx.Done()
 		r.Logger.Info("grpc server shutting down")
 		r.grpc.Stop()
 	}()
 
-	if err = r.grpc.Serve(l); err != nil {
+	if err := r.grpc.Serve(l); err != nil {
 		r.Logger.Error(err, "failed to start grpc based xds config server")
 	}
 }

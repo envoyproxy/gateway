@@ -312,11 +312,10 @@ func TestLoadTLSConfig_HostMode(t *testing.T) {
 	require.Equal(t, uint16(tls.VersionTLS13), tlsConfig.MinVersion)
 }
 
-// TestRunner_CloseWaitsForGoroutines asserts that Close does not return until
-// the goroutines started by Start have actually exited, rather than racing
-// with them. It verifies this by checking that the xDS config server's
-// listening port is free the instant Close returns, with no grace-period sleep.
-func TestRunner_CloseWaitsForGoroutines(t *testing.T) {
+// newHostModeRunner returns a runner that can load TLS config from host-mode
+// certs written to a temp dir.
+func newHostModeRunner(t *testing.T) *Runner {
+	t.Helper()
 	// Set up host-mode certs so Start can load TLS config without relying on
 	// the fixed Kubernetes cert paths under /certs.
 	configHome := t.TempDir()
@@ -346,13 +345,21 @@ func TestRunner_CloseWaitsForGoroutines(t *testing.T) {
 	}
 
 	xdsIR := new(message.XdsIR)
-	defer xdsIR.Close()
+	t.Cleanup(xdsIR.Close)
 
-	r := New(&Config{
+	return New(&Config{
 		Server:       *cfg,
 		XdsIR:        xdsIR,
 		RunnerErrors: new(message.RunnerErrors),
 	})
+}
+
+// TestRunner_CloseWaitsForGoroutines asserts that Close does not return until
+// the goroutines started by Start have actually exited, rather than racing
+// with them. It verifies this by checking that the xDS config server's
+// listening port is free the instant Close returns, with no grace-period sleep.
+func TestRunner_CloseWaitsForGoroutines(t *testing.T) {
+	r := newHostModeRunner(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	require.NoError(t, r.Start(ctx))
@@ -366,4 +373,18 @@ func TestRunner_CloseWaitsForGoroutines(t *testing.T) {
 	l, err := net.Listen("tcp", addr)
 	require.NoError(t, err, "xDS config server port should be free immediately after Close returns")
 	require.NoError(t, l.Close())
+}
+
+func TestStartConfigServerListenFailed(t *testing.T) {
+	r := newHostModeRunner(t)
+
+	// Occupy the config server port so Start can't bind it.
+	addr := net.JoinHostPort(XdsGrpcSotwConfigServerAddress, strconv.Itoa(ratelimit.XdsGrpcSotwConfigServerPort))
+	l, err := net.Listen("tcp", addr)
+	require.NoError(t, err)
+	defer l.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	require.ErrorContains(t, r.Start(ctx), "failed to listen")
 }
