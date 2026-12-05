@@ -17,6 +17,8 @@ const (
 // OIDC defines the configuration for the OpenID Connect (OIDC) authentication.
 // +kubebuilder:validation:XValidation:rule="(has(self.clientID) && !has(self.clientIDRef)) || (!has(self.clientID) && has(self.clientIDRef))", message="only one of clientID or clientIDRef must be set"
 // +kubebuilder:validation:XValidation:rule="!(has(self.forwardAccessToken) && self.forwardAccessToken && has(self.forwardIDToken) && self.forwardIDToken.header.lowerAscii() == 'authorization')", message="forwardAccessToken cannot be true when forwardIDToken.header is Authorization"
+// +kubebuilder:validation:XValidation:rule="!has(self.cookieConfig) || !has(self.cookieConfig.path) || self.cookieConfig.path == '/' || !has(self.cookieNames) || !((has(self.cookieNames.accessToken) && self.cookieNames.accessToken.lowerAscii().startsWith('__host-')) || (has(self.cookieNames.idToken) && self.cookieNames.idToken.lowerAscii().startsWith('__host-')) || (has(self.cookieNames.refreshToken) && self.cookieNames.refreshToken.lowerAscii().startsWith('__host-')) || (has(self.cookieNames.oauthHmac) && self.cookieNames.oauthHmac.lowerAscii().startsWith('__host-')) || (has(self.cookieNames.oauthExpires) && self.cookieNames.oauthExpires.lowerAscii().startsWith('__host-')))", message="cookieConfig.path must be / when a session cookie name starts with the __Host- prefix"
+// +kubebuilder:validation:XValidation:rule="!has(self.cookieConfig) || !has(self.cookieConfig.path) || self.cookieConfig.path == '/' || (has(self.logoutPath) ? self.logoutPath : '/logout') == self.cookieConfig.path || (has(self.logoutPath) ? self.logoutPath : '/logout').startsWith(self.cookieConfig.path.endsWith('/') ? self.cookieConfig.path : self.cookieConfig.path + '/')", message="logoutPath, which defaults to /logout, must be within cookieConfig.path"
 type OIDC struct {
 	// The OIDC Provider configuration.
 	Provider OIDCProvider `json:"provider"`
@@ -57,7 +59,7 @@ type OIDC struct {
 	// +optional
 	CookieNames *OIDCCookieNames `json:"cookieNames,omitempty"`
 
-	// CookieConfigs allows setting the SameSite attribute for OIDC cookies.
+	// CookieConfigs allows setting the SameSite and Path attributes for OIDC cookies.
 	// By default, its unset.
 	//
 	// +optional
@@ -330,7 +332,7 @@ type OIDCCookieNames struct {
 	// Set this field to keep the cookie names stable across the lifetime of the
 	// policy, or to share a session between policies that authenticate the same
 	// users against the same provider. Policies sharing a suffix must also agree
-	// on the OIDC provider, the client, and the cookieDomain.
+	// on the OIDC provider, the client, the cookieDomain, and the cookieConfig.path.
 	//
 	// If not specified, the generated suffix is used.
 	// +optional
@@ -413,4 +415,35 @@ type OIDCCookieConfig struct {
 	// +optional
 	// +kubebuilder:validation:Enum=Lax;Strict;None
 	SameSite *string `json:"sameSite,omitempty"`
+
+	// Path sets the Path attribute of the session cookies: the access token,
+	// ID token, refresh token, OAuth HMAC and OAuth expires cookies.
+	// The nonce and code verifier cookies are always scoped to the path of the
+	// redirectURL and are not affected by this field.
+	//
+	// Note: the path must cover all routes protected by this SecurityPolicy.
+	// Otherwise, the browser does not send the session cookies on those requests
+	// and the user is redirected to the OIDC Provider again.
+	//
+	// The logoutPath, which defaults to "/logout", must be within the path, so
+	// that the browser sends the session cookies on logout.
+	//
+	// The path must be "/" if any session cookie name in cookieNames starts with
+	// the "__Host-" prefix.
+	//
+	// Changing the path of an existing SecurityPolicy leaves the cookies issued
+	// under the previous path in the browser until they expire, and logout does
+	// not clear them. Rename the session cookies together with the new path, by
+	// setting a new cookieNames.suffix and new names for the session cookies set
+	// explicitly in cookieNames, so that the cookies issued under the previous
+	// path are no longer used.
+	//
+	// If not specified, defaults to "/".
+	//
+	// +optional
+	// +kubebuilder:validation:MaxLength=1024
+	// +kubebuilder:validation:Pattern=`^/(?:[-A-Za-z0-9/._~!$&'()*+=:@]|%[0-9a-fA-F]{2})*$`
+	// +kubebuilder:validation:XValidation:rule="!self.lowerAscii().matches('(^|/)([.]|%2e){1,2}(/|$)')",message="path must not contain . or .. segments"
+	// +kubebuilder:validation:XValidation:rule="!self.lowerAscii().contains('%2f') && !self.lowerAscii().contains('%5c')",message="path must not contain encoded slashes or backslashes"
+	Path *string `json:"path,omitempty"`
 }
