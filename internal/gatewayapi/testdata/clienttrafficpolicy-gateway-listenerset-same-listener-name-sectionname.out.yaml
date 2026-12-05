@@ -230,6 +230,11 @@ xdsIR:
       - '*'
       metadata:
         kind: Gateway
+        listenerSet:
+          kind: ListenerSet
+          name: ls-a
+          namespace: envoy-gateway
+          sectionName: shared
         name: composite-gateway
         namespace: envoy-gateway
         sectionName: shared

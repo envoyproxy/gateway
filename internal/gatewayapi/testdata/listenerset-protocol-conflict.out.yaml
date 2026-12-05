@@ -762,6 +762,11 @@ xdsIR:
       - listener-set-1-listener.com
       metadata:
         kind: Gateway
+        listenerSet:
+          kind: ListenerSet
+          name: listenerset-with-protocol-conflict-with-gateway-1
+          namespace: gateway-conformance-infra
+          sectionName: listener-set-1-listener
         name: gateway-with-listenerset-protocol-conflict
         namespace: gateway-conformance-infra
         sectionName: listener-set-1-listener
@@ -776,6 +781,11 @@ xdsIR:
       - protocol-conflict-with-listener-set-listener.com
       metadata:
         kind: Gateway
+        listenerSet:
+          kind: ListenerSet
+          name: listenerset-with-protocol-conflict-with-gateway-1
+          namespace: gateway-conformance-infra
+          sectionName: protocol-conflict-with-listener-set-listener
         name: gateway-with-listenerset-protocol-conflict
         namespace: gateway-conformance-infra
         sectionName: protocol-conflict-with-listener-set-listener
@@ -790,6 +800,11 @@ xdsIR:
       - listener-set-2-listener.com
       metadata:
         kind: Gateway
+        listenerSet:
+          kind: ListenerSet
+          name: listenerset-with-protocol-conflict-with-listener-set-1
+          namespace: gateway-conformance-infra
+          sectionName: listener-set-2-listener
         name: gateway-with-listenerset-protocol-conflict
         namespace: gateway-conformance-infra
         sectionName: listener-set-2-listener
@@ -804,6 +819,11 @@ xdsIR:
       - valid-http-after-invalid.com
       metadata:
         kind: Gateway
+        listenerSet:
+          kind: ListenerSet
+          name: listenerset-invalid-first-should-not-block-valid
+          namespace: gateway-conformance-infra
+          sectionName: valid-http-after-invalid
         name: gateway-with-listenerset-protocol-conflict
         namespace: gateway-conformance-infra
         sectionName: valid-http-after-invalid

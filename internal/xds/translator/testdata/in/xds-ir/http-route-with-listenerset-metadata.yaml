@@ -1,0 +1,52 @@
+http:
+- name: envoy-gateway/composite-gateway/shared
+  address: 0.0.0.0
+  port: 10080
+  metadata:
+    kind: Gateway
+    name: composite-gateway
+    namespace: envoy-gateway
+    sectionName: shared
+  hostnames:
+  - gateway.example.com
+  path:
+    mergeSlashes: true
+    escapedSlashesAction: UnescapeAndRedirect
+  routes:
+  - name: httproute/envoy-gateway/gateway-route/rule/0/match/0/gateway_example_com
+    hostname: gateway.example.com
+    destination:
+      name: httproute/envoy-gateway/gateway-route/rule/0
+      settings:
+      - endpoints:
+        - host: 1.2.3.4
+          port: 50000
+        name: httproute/envoy-gateway/gateway-route/rule/0/backend/0
+- name: envoy-gateway/ext-listeners/shared
+  address: 0.0.0.0
+  port: 10080
+  metadata:
+    kind: Gateway
+    name: composite-gateway
+    namespace: envoy-gateway
+    sectionName: shared
+    listenerSet:
+      kind: ListenerSet
+      name: ext-listeners
+      namespace: envoy-gateway
+      sectionName: shared
+  hostnames:
+  - listenerset.example.com
+  path:
+    mergeSlashes: true
+    escapedSlashesAction: UnescapeAndRedirect
+  routes:
+  - name: httproute/envoy-gateway/listenerset-route/rule/0/match/0/listenerset_example_com
+    hostname: listenerset.example.com
+    destination:
+      name: httproute/envoy-gateway/listenerset-route/rule/0
+      settings:
+      - endpoints:
+        - host: 1.2.3.5
+          port: 50000
+        name: httproute/envoy-gateway/listenerset-route/rule/0/backend/0

@@ -4680,6 +4680,11 @@ func (in *ResourceMetadata) DeepCopyInto(out *ResourceMetadata) {
 		*out = make([]MapEntry, len(*in))
 		copy(*out, *in)
 	}
+	if in.ListenerSet != nil {
+		in, out := &in.ListenerSet, &out.ListenerSet
+		*out = new(ResourceMetadata)
+		(*in).DeepCopyInto(*out)
+	}
 	if in.Policies != nil {
 		in, out := &in.Policies, &out.Policies
 		*out = make([]*PolicyMetadata, len(*in))

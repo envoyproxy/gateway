@@ -32,6 +32,9 @@ listenerSets:
   metadata:
     namespace: gateway-xls
     name: same-namespace-valid
+    annotations:
+      gateway.envoyproxy.io/foo: bar
+      example.com/ignored: ignored
   spec:
     parentRef:
       name: composite-gateway
