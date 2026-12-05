@@ -14,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -25,6 +26,7 @@ import (
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	gwapiresource "github.com/envoyproxy/gateway/internal/gatewayapi/resource"
+	"github.com/envoyproxy/gateway/internal/gatewayapi/status"
 	"github.com/envoyproxy/gateway/internal/ir"
 )
 
@@ -3299,13 +3301,15 @@ func TestApplyGatewayPolicyToMergedClusterExhaustive(t *testing.T) {
 // HTTP-family cluster may carry it, since it reaches a cluster solely through ir.HTTPRoute.
 func TestApplyGatewayPolicyToMergedClusterUseClientProtocol(t *testing.T) {
 	tests := []struct {
-		protocol ir.AppProtocol
-		want     *bool
+		protocol    ir.AppProtocol
+		want        *bool
+		wantIgnored bool
 	}{
 		{protocol: ir.UDP, want: nil},
 		{protocol: ir.TCP, want: nil},
 		{protocol: ir.HTTP, want: new(true)},
-		{protocol: ir.GRPC, want: new(true)},
+		// gRPC needs HTTP/2 whatever the client used, so it is left off with a warning.
+		{protocol: ir.GRPC, want: nil, wantIgnored: true},
 	}
 	for _, test := range tests {
 		t.Run(string(test.protocol), func(t *testing.T) {
@@ -3313,8 +3317,43 @@ func TestApplyGatewayPolicyToMergedClusterUseClientProtocol(t *testing.T) {
 			// Pre-set it, so a protocol that must not carry it is seen to clear it rather than
 			// merely leave it alone.
 			bc.UseClientProtocol = new(true)
-			applyGatewayPolicyToMergedCluster(bc, &ir.ClusterTrafficFeatures{}, new(true))
+			_, ignored := applyGatewayPolicyToMergedCluster(bc, &ir.ClusterTrafficFeatures{}, new(true))
 			require.Equal(t, test.want, bc.UseClientProtocol)
+			require.Equal(t, test.wantIgnored, ignored)
+		})
+	}
+}
+
+func TestApplyRouteUseClientProtocol(t *testing.T) {
+	metadata := &ir.ResourceMetadata{Kind: "HTTPRoute", Namespace: "default", Name: "route"}
+	settings := func(protocols ...ir.AppProtocol) *ir.RouteDestination {
+		d := &ir.RouteDestination{}
+		for _, p := range protocols {
+			d.Settings = append(d.Settings, &ir.DestinationSetting{Protocol: p})
+		}
+		return d
+	}
+	tests := []struct {
+		name         string
+		destination  *ir.RouteDestination
+		value        *bool
+		want         *bool
+		wantWarnings int
+	}{
+		{name: "unset", destination: settings(ir.GRPC)},
+		{name: "http backend", destination: settings(ir.HTTP), value: new(true), want: new(true)},
+		{name: "grpc backend", destination: settings(ir.GRPC), value: new(true), wantWarnings: 1},
+		{name: "grpc among http backends", destination: settings(ir.HTTP, ir.GRPC), value: new(true), wantWarnings: 1},
+		{name: "false on grpc backend", destination: settings(ir.GRPC), value: new(false), want: new(false)},
+		{name: "no destination", value: new(true), want: new(true)},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &ir.HTTPRoute{Metadata: metadata, Destination: tc.destination}
+			warnings := trafficWarnings{}
+			applyRouteUseClientProtocol(r, tc.value, warnings)
+			require.Equal(t, tc.want, r.UseClientProtocol)
+			require.Len(t, warnings, tc.wantWarnings)
 		})
 	}
 }
@@ -3496,7 +3535,7 @@ func TestApplyRouteHTTP3(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			warnings := http3Warnings{}
+			warnings := trafficWarnings{}
 			applyRouteHTTP3(tc.route, warnings)
 			dropped := tc.route.Traffic != nil && tc.route.Traffic.HTTP3 == nil
 			require.Equal(t, tc.wantDropped, dropped)
@@ -3506,7 +3545,7 @@ func TestApplyRouteHTTP3(t *testing.T) {
 }
 
 func TestHTTP3WarningsMessage(t *testing.T) {
-	w := http3Warnings{}
+	w := trafficWarnings{}
 	require.Empty(t, w.message())
 
 	route := func(name, rule string) *ir.HTTPRoute {
@@ -3515,17 +3554,29 @@ func TestHTTP3WarningsMessage(t *testing.T) {
 			Metadata: &ir.ResourceMetadata{Kind: "HTTPRoute", Namespace: "default", Name: name, SectionName: rule},
 		}
 	}
-	w.addMergedCluster(&ir.BackendCluster{Name: "service/default/svc-2/8080/http"}, []string{"reason b"})
-	w.addRoute(http3Warning{disabled: true, reason: "reason a"}, route("route-2", "0"))
-	w.addRoute(http3Warning{disabled: true, reason: "reason a"}, route("route-1", "0"))
+	w.addMergedCluster(&ir.BackendCluster{Name: "service/default/svc-2/8080/http"}, []string{"reason b"}, false)
+	w.addRoute(trafficWarning{disabled: true, reason: "reason a"}, route("route-2", "0"))
+	w.addRoute(trafficWarning{disabled: true, reason: "reason a"}, route("route-1", "0"))
 	// A second rule of the same HTTPRoute is listed once.
-	w.addRoute(http3Warning{disabled: true, reason: "reason a"}, route("route-1", "1"))
-	w.addRoute(http3Warning{reason: "reason c"}, route("route-3", "0"))
+	w.addRoute(trafficWarning{disabled: true, reason: "reason a"}, route("route-1", "1"))
+	w.addRoute(trafficWarning{reason: "reason c"}, route("route-3", "0"))
 	require.Equal(t,
 		"HTTP/3 is disabled because reason a, for these routes: [default/route-1 default/route-2]; "+
 			"HTTP/3 is disabled because reason b, for these backends: [service/default/svc-2/8080/http]; "+
 			"HTTP/3 ignores a setting because reason c, for these routes: [default/route-3]",
 		w.message())
+	require.Equal(t, status.PolicyReasonUnsupportedHTTP3Backend, w.reason())
+
+	w.addRoute(grpcClientProtocolWarning, route("route-4", "0"))
+	w.addMergedCluster(&ir.BackendCluster{Name: "service/default/grpc/9000/grpc"}, nil, true)
+	require.Equal(t, status.PolicyReasonMultipleWarnings, w.reason())
+	require.Contains(t, w.message(), "HTTP/3 ignores a setting because reason c, for these routes: [default/route-3]; "+
+		"useClientProtocol has no effect on gRPC backends, which always use HTTP/2, for these routes: [default/route-4]; "+
+		"useClientProtocol has no effect on gRPC backends, which always use HTTP/2, for these backends: [service/default/grpc/9000/grpc]")
+
+	only := trafficWarnings{}
+	only.addRoute(grpcClientProtocolWarning, route("route-4", "0"))
+	require.Equal(t, status.PolicyReasonUnsupportedField, only.reason())
 }
 
 // TestApplyGatewayPolicyToMergedClusterHTTP3 checks that a merged cluster only keeps HTTP3
@@ -3567,7 +3618,7 @@ func TestApplyGatewayPolicyToMergedClusterHTTP3(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			bc := &ir.BackendCluster{Name: "bc-1", Setting: tc.setting}
-			reasons := applyGatewayPolicyToMergedCluster(bc, &tf.ClusterTrafficFeatures, nil)
+			reasons, _ := applyGatewayPolicyToMergedCluster(bc, &tf.ClusterTrafficFeatures, nil)
 			require.Len(t, reasons, tc.wantReasons)
 			require.NotNil(t, bc.Traffic)
 			require.Equal(t, tc.wantHTTP3, bc.Traffic.HTTP3 != nil)
@@ -3832,16 +3883,19 @@ func TestProcessBackendTrafficPolicyForBackendUseClientProtocol(t *testing.T) {
 	}
 
 	tests := []struct {
-		protocol ir.AppProtocol
-		want     *bool
+		protocol    ir.AppProtocol
+		want        *bool
+		wantWarning bool
 	}{
 		{
 			protocol: ir.HTTP,
 			want:     new(true),
 		},
 		{
-			protocol: ir.GRPC,
-			want:     new(true),
+			// A gRPC backend needs HTTP/2 whatever the client used.
+			protocol:    ir.GRPC,
+			want:        nil,
+			wantWarning: true,
 		},
 		{
 			protocol: ir.UDP,
@@ -3869,6 +3923,14 @@ func TestProcessBackendTrafficPolicyForBackendUseClientProtocol(t *testing.T) {
 				map[backendPolicyKey]*egv1a1.BackendTrafficPolicy{})
 
 			require.Equal(t, test.want, bc.UseClientProtocol)
+			var warning *metav1.Condition
+			for _, ancestor := range policy.Status.Ancestors {
+				warning = meta.FindStatusCondition(ancestor.Conditions, string(egv1a1.PolicyConditionWarning))
+			}
+			require.Equal(t, test.wantWarning, warning != nil)
+			if warning != nil {
+				require.Equal(t, string(status.PolicyReasonUnsupportedField), warning.Reason)
+			}
 		})
 	}
 }

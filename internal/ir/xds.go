@@ -2451,6 +2451,18 @@ func AllSettingsHaveTLS(settings []*DestinationSetting) bool {
 	return true
 }
 
+// IgnoresUseClientProtocol reports whether useClientProtocol must be left off a route or
+// cluster reaching the given backends. A gRPC backend only speaks HTTP/2, and its cluster
+// is always HTTP/2, so following an HTTP/1.1 client (gRPC-Web, for example) would break it.
+func IgnoresUseClientProtocol(settings []*DestinationSetting) bool {
+	for _, s := range settings {
+		if s != nil && s.Protocol == GRPC {
+			return true
+		}
+	}
+	return false
+}
+
 // HTTP3Incompatibilities reports why HTTP/3 cannot be used to reach the given backends,
 // or nothing when it can. QUIC always runs over TLS and replaces the cluster's TCP
 // transport socket, so it is incompatible with plaintext or TCP backends and with
