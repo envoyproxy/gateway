@@ -6199,6 +6199,7 @@ _Appears in:_
 | Field | Type | Required | Default | Description |
 | ---   | ---  | ---      | ---     | ---         |
 | `certificateRef` | _[SecretObjectReference](https://gateway-api.sigs.k8s.io/reference/api-spec/1.5/spec/#secretobjectreference)_ |  false  |  | CertificateRef defines the client certificate reference for TLS connections.<br />Currently only a Kubernetes Secret of type TLS is supported. |
+| `caCertificateRefs` | _[LocalObjectReference](#localobjectreference) array_ |  false  |  | CACertificateRefs contains one or more references to Kubernetes ConfigMaps or<br />Secrets that hold the certificates of the Certificate Authorities used as trust<br />anchors to validate the certificate presented by the Redis server. Each CA<br />certificate must be stored in a key named `ca.crt`. The certificates of all<br />references are merged into a single bundle.<br />If unspecified, the system trust store is used. |
 
 
 #### RedisURLSource
