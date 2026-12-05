@@ -3651,6 +3651,7 @@ func getIREndpointsFromEndpointSlice(endpointSlice *discoveryv1.EndpointSlice, p
 
 			for _, address := range endpoint.Addresses {
 				ep := ir.NewDestEndpoint(nil, address, uint32(*endpointPort.Port), draining, endpoint.Zone)
+				ep.Pod = endpointPodIdentity(endpointSlice, &endpoint)
 				endpoints = append(endpoints, ep)
 			}
 
@@ -3658,6 +3659,26 @@ func getIREndpointsFromEndpointSlice(endpointSlice *discoveryv1.EndpointSlice, p
 	}
 
 	return endpoints
+}
+
+// endpointPodIdentity returns the name and namespace of the Pod backing an endpoint.
+// Only a core Pod reference in the EndpointSlice's own namespace is used, so FQDN
+// endpoints, non-Pod targets and cross-namespace references yield no identity.
+func endpointPodIdentity(endpointSlice *discoveryv1.EndpointSlice, endpoint *discoveryv1.Endpoint) *ir.PodMetadata {
+	ref := endpoint.TargetRef
+	if ref == nil || ref.Kind != "Pod" || ref.Name == "" || endpointSlice.Namespace == "" {
+		return nil
+	}
+	if endpointSlice.AddressType != discoveryv1.AddressTypeIPv4 && endpointSlice.AddressType != discoveryv1.AddressTypeIPv6 {
+		return nil
+	}
+	if ref.APIVersion != "" && ref.APIVersion != "v1" {
+		return nil
+	}
+	if ref.Namespace != "" && ref.Namespace != endpointSlice.Namespace {
+		return nil
+	}
+	return &ir.PodMetadata{Name: ref.Name, Namespace: endpointSlice.Namespace}
 }
 
 // isCustomBackendResource checks if the given group and kind match any of the configured custom backend resources
