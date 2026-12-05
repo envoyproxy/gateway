@@ -17,12 +17,20 @@ import (
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/endpoint"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
 	"github.com/envoyproxy/gateway/internal/ir"
 )
 
-// ProviderResources message
+// ProviderResources is the state shared between the provider and its consumers.
+// The provider publishes resources and endpoint updates for the Gateway API and
+// xDS runners, and the runners write statuses back for the provider to update.
 type ProviderResources struct {
+	// EndpointUpdates passes changed backend endpoints from the provider to the
+	// xDS runner, which pushes them to Envoy without waiting for full translation.
+	// It holds the latest endpoints of each backend the provider still tracks.
+	EndpointUpdates watchable.Map[ir.ServiceKey, *endpoint.BackendEndpoints]
+
 	// GatewayAPIResources is a map from a GatewayClass name to
 	// a group of gateway API and other related resources with trace context.
 	GatewayAPIResources watchable.Map[string, *resource.ControllerResourcesContext]
@@ -73,6 +81,7 @@ func (p *ProviderResources) GetResourcesKey() string {
 }
 
 func (p *ProviderResources) Close() {
+	p.EndpointUpdates.Close()
 	p.GatewayAPIResources.Close()
 	p.GatewayAPIStatuses.Close()
 	p.PolicyStatuses.Close()
