@@ -30,6 +30,7 @@ import (
 	"github.com/envoyproxy/gateway/internal/endpoint"
 	"github.com/envoyproxy/gateway/internal/ir"
 	"github.com/envoyproxy/gateway/internal/logging"
+	"github.com/envoyproxy/gateway/internal/message"
 	"github.com/envoyproxy/gateway/internal/xds/cache"
 	"github.com/envoyproxy/gateway/internal/xds/types"
 )
@@ -79,13 +80,22 @@ func endpointUpdate(revision uint64, address string) *endpoint.BackendEndpoints 
 
 func testPublisher(t *testing.T) (*Publisher, *[]*cachev3.Snapshot) {
 	t.Helper()
-	var updates endpoint.UpdateQueue
 	var installed []*cachev3.Snapshot
-	p := New(context.Background(), &updates, func(_ string, snapshot *cachev3.Snapshot, _ context.Context) error {
+	p := New(context.Background(), nil, func(_ string, snapshot *cachev3.Snapshot, _ context.Context) error {
 		installed = append(installed, snapshot)
 		return nil
 	}, logging.DefaultLogger(io.Discard, egv1a1.LogLevelError))
 	return p, &installed
+}
+
+// sendEndpointUpdates hands updates to the publisher the way Run does, in
+// order and coalesced per backend.
+func sendEndpointUpdates(p *Publisher, updates ...*endpoint.BackendEndpoints) {
+	batch := make([]watchable.Update[ir.ServiceKey, *endpoint.BackendEndpoints], 0, len(updates))
+	for _, update := range updates {
+		batch = append(batch, watchable.Update[ir.ServiceKey, *endpoint.BackendEndpoints]{Key: update.Backend, Value: update})
+	}
+	p.processEndpointUpdates(message.CoalesceUpdates(p.log, batch))
 }
 
 func applyFull(p *Publisher, publication *fullPublication) {
@@ -149,12 +159,10 @@ func TestPublisherConvergesToNewestEndpoints(t *testing.T) {
 			var fast []*endpoint.BackendEndpoints
 			sendFast := func() {
 				n := 1 + rng.IntN(len(fast))
-				for _, update := range fast[:n] {
-					p.endpointUpdates.Add(update)
-				}
+				batch := fast[:n]
 				fast = fast[n:]
 				before := publishedRevision(p)
-				p.processEndpointUpdates()
+				sendEndpointUpdates(p, batch...)
 				require.GreaterOrEqual(t, publishedRevision(p), before, "a fast update rolled endpoints back")
 				requireRecorded()
 			}
@@ -223,8 +231,7 @@ func TestPublisherTracksEachConsumerSeparately(t *testing.T) {
 	require.NoError(t, err)
 	full.endpointContexts["empty"] = empty.endpointContexts["orders"]
 	applyFull(p, full)
-	p.endpointUpdates.Add(endpointUpdate(2, "10.0.0.2"))
-	p.processEndpointUpdates()
+	sendEndpointUpdates(p, endpointUpdate(2, "10.0.0.2"))
 	require.Equal(t, uint64(2), publishedRevision(p))
 	require.Equal(t, uint64(1), publishedSetting(p, testSnapshotKey, "empty").EndpointSource.Revision)
 	require.Empty(t, publishedSetting(p, testSnapshotKey, "empty").Endpoints)
@@ -236,8 +243,7 @@ func TestPublisherFastUpdateKeepsBackendIndex(t *testing.T) {
 	p, _ := testPublisher(t)
 	applyFull(p, fullEndpointResult(t, 1, "10.0.0.1", 1))
 	before := maps.Clone(p.publishedEndpoints.clustersByBackend)
-	p.endpointUpdates.Add(endpointUpdate(2, "10.0.0.2"))
-	p.processEndpointUpdates()
+	sendEndpointUpdates(p, endpointUpdate(2, "10.0.0.2"))
 	require.Equal(t, uint64(2), publishedRevision(p))
 	require.Equal(t, before, p.publishedEndpoints.clustersByBackend)
 }
@@ -252,8 +258,7 @@ func TestPublisherNoClusterDropsPreviouslyPublishedInputs(t *testing.T) {
 	require.NoError(t, err)
 	applyFull(p, &fullPublication{ctx: t.Context(), snapshot: snapshot})
 	require.NotContains(t, p.publishedEndpoints.clustersByBackend, testBackend)
-	p.endpointUpdates.Add(endpointUpdate(2, "10.0.0.2"))
-	p.processEndpointUpdates()
+	sendEndpointUpdates(p, endpointUpdate(2, "10.0.0.2"))
 	require.Same(t, snapshot, p.snapshots[testSnapshotKey])
 	require.Empty(t, p.publishedEndpoints.get(testSnapshotKey))
 }
@@ -268,8 +273,7 @@ func TestPublisherSharedBackendAcrossKeys(t *testing.T) {
 	const otherKey = "default/other"
 	applyFull(p, fullEndpointResult(t, 1, "10.0.0.1", 1))
 	p.processFullResults(watchable.Update[string, *fullPublication]{Key: otherKey, Value: fullEndpointResult(t, 1, "10.0.0.1", 3)})
-	p.endpointUpdates.Add(endpointUpdate(2, "10.0.0.2"))
-	p.processEndpointUpdates()
+	sendEndpointUpdates(p, endpointUpdate(2, "10.0.0.2"))
 	for key, weight := range map[string]uint32{testSnapshotKey: 1, otherKey: 3} {
 		require.Len(t, installed[key], 2)
 		require.Equal(t, uint64(2), publishedSetting(p, key, "orders").EndpointSource.Revision)
@@ -281,8 +285,7 @@ func TestPublisherSharedBackendAcrossKeys(t *testing.T) {
 	applyFull(p, &fullPublication{ctx: t.Context()})
 	require.NotContains(t, p.snapshots, testSnapshotKey)
 	require.Contains(t, p.publishedEndpoints.clustersByBackend[testBackend], otherKey)
-	p.endpointUpdates.Add(endpointUpdate(3, "10.0.0.3"))
-	p.processEndpointUpdates()
+	sendEndpointUpdates(p, endpointUpdate(3, "10.0.0.3"))
 	require.Len(t, installed[testSnapshotKey], 3, "the deleted key must not receive endpoint publications")
 	require.Nil(t, installed[testSnapshotKey][2])
 	require.Len(t, installed[otherKey], 3)
@@ -300,8 +303,7 @@ func TestPublisherValidationFailurePreservesPublishedState(t *testing.T) {
 	update := endpointUpdate(2, "bad address")
 	// An invalid port is rejected by Envoy protobuf validation.
 	update.EndpointsByPort[endpoint.Port{Name: "http", Protocol: corev1.ProtocolTCP}][0].Port = 70000
-	p.endpointUpdates.Add(update)
-	p.processEndpointUpdates()
+	sendEndpointUpdates(p, update)
 	require.Len(t, *installed, 1)
 	require.Equal(t, uint64(1), publishedRevision(p))
 }
@@ -309,11 +311,12 @@ func TestPublisherValidationFailurePreservesPublishedState(t *testing.T) {
 func TestPublisherSerializesRefreshAndFullPublication(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	var updates endpoint.UpdateQueue
+	var updates watchable.Map[ir.ServiceKey, *endpoint.BackendEndpoints]
+	defer updates.Close()
 	entered, release := make(chan struct{}), make(chan struct{})
 	installed := make(chan *cachev3.Snapshot, 4)
 	first := true
-	publisher := New(ctx, &updates, func(_ string, snapshot *cachev3.Snapshot, _ context.Context) error {
+	publisher := New(ctx, updates.Subscribe(ctx), func(_ string, snapshot *cachev3.Snapshot, _ context.Context) error {
 		if first {
 			first = false
 			close(entered)
@@ -326,7 +329,7 @@ func TestPublisherSerializesRefreshAndFullPublication(t *testing.T) {
 	go func() { publisher.Run(); close(done) }()
 	require.NoError(t, publisher.enqueueFullResult("gateway", fullEndpointResult(t, 1, "10.0.0.1", 1)))
 	<-entered
-	updates.Add(endpointUpdate(2, "10.0.0.2"))
+	updates.Store(testBackend, endpointUpdate(2, "10.0.0.2"))
 	require.NoError(t, publisher.enqueueFullResult("gateway", fullEndpointResult(t, 1, "10.0.0.1", 3)))
 	close(release)
 	var last *cachev3.Snapshot

@@ -102,8 +102,11 @@ It handles two inputs one at a time:
 
 - **Full results and deletions** from the xDS runner, in the order the runner
   sent them. A deletion can't overtake an earlier result for the same key.
-- **Endpoint updates** from the endpoint controller. Pending updates are drained
-  together, so a burst produces at most one snapshot per key.
+- **Endpoint updates** from the endpoint controller, through a watchable map
+  keyed by backend, like the provider's other outputs. The publisher subscribes
+  to it, and a burst arrives as one batch that keeps only the latest endpoints
+  per backend, so it produces at most one snapshot per key. The provider
+  deletes a backend from the map once full reconciliation stops using it.
 
 ### Fast update
 

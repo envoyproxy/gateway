@@ -261,7 +261,7 @@ func (r *Runner) Start(ctx context.Context) error {
 	})
 
 	if apihelpers.IsRuntimeFlagEnabled(r.EnvoyGateway.RuntimeFlags, egv1a1.EndpointFastPath) {
-		r.publisher = publisher.New(ctx, &r.ProviderResources.EndpointUpdates, r.cache.PublishSnapshot, r.Logger)
+		r.publisher = publisher.New(ctx, r.ProviderResources.EndpointUpdates.Subscribe(ctx), r.cache.PublishSnapshot, r.Logger)
 		r.done.Go(r.publisher.Run)
 	}
 

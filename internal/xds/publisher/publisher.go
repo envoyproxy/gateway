@@ -12,6 +12,7 @@ import (
 	"github.com/telepresenceio/watchable"
 
 	"github.com/envoyproxy/gateway/internal/endpoint"
+	"github.com/envoyproxy/gateway/internal/ir"
 	"github.com/envoyproxy/gateway/internal/logging"
 	"github.com/envoyproxy/gateway/internal/message"
 	"github.com/envoyproxy/gateway/internal/metrics"
@@ -41,8 +42,8 @@ type Publisher struct {
 	log logging.Logger
 
 	// endpointUpdates carries fast-path endpoint updates from the endpoint
-	// controller. It signals when updates are pending, and the fast path drains them.
-	endpointUpdates *endpoint.UpdateQueue
+	// controller, as a subscription to the provider's endpoint map.
+	endpointUpdates <-chan watchable.Snapshot[ir.ServiceKey, *endpoint.BackendEndpoints]
 
 	// fullResults queues full translation results and deletions in the order
 	// the translator submitted them.
@@ -64,7 +65,7 @@ type Publisher struct {
 
 // New returns a publisher that sends snapshots with publishSnapshot and takes
 // fast-path endpoint updates from endpointUpdates. Start it with Run.
-func New(ctx context.Context, endpointUpdates *endpoint.UpdateQueue, publishSnapshot func(string, *cachev3.Snapshot, context.Context) error, log logging.Logger) *Publisher {
+func New(ctx context.Context, endpointUpdates <-chan watchable.Snapshot[ir.ServiceKey, *endpoint.BackendEndpoints], publishSnapshot func(string, *cachev3.Snapshot, context.Context) error, log logging.Logger) *Publisher {
 	return &Publisher{
 		ctx: ctx, endpointUpdates: endpointUpdates, publishSnapshot: publishSnapshot, log: log,
 		fullResults:        make(chan watchable.Update[string, *fullPublication], 2),
@@ -86,8 +87,11 @@ func (p *Publisher) Run() {
 			return
 		case result := <-p.fullResults:
 			p.processFullResults(result)
-		case <-p.endpointUpdates.Ready():
-			p.processEndpointUpdates()
+		case snapshot, ok := <-p.endpointUpdates:
+			if !ok {
+				return
+			}
+			p.processEndpointUpdates(message.CoalesceUpdates(p.log, snapshot.Updates))
 		}
 	}
 }
