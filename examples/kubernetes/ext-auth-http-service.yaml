@@ -57,7 +57,7 @@ spec:
         command:
         - node
         - /usr/src/app/http-ext-auth.js
-        image: node:19-bullseye
+        image: node:26-bullseye
         ports:
         - containerPort: 9002
         volumeMounts:
