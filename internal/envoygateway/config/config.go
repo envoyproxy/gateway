@@ -53,6 +53,9 @@ type Server struct {
 	Elected chan struct{}
 	// ProviderReady is closed once the Kubernetes provider cache is synced and the cached client is ready for consumers.
 	ProviderReady chan struct{}
+	// RunnersReady is closed once every runner has started. The readiness probe waits on it
+	// because a synced provider cache does not mean the xDS server is up yet.
+	RunnersReady chan struct{}
 	// Stdout is the writer for standard output.
 	Stdout io.Writer
 	// Stderr is the writer for error output.
@@ -97,6 +100,7 @@ func New(stdout, stderr io.Writer) (*Server, error) {
 		Stderr:                       stderr,
 		Elected:                      make(chan struct{}),
 		ProviderReady:                make(chan struct{}),
+		RunnersReady:                 make(chan struct{}),
 		KubernetesClient:             NewKubernetesClientHolder(),
 	}, nil
 }
@@ -115,4 +119,14 @@ func (s *Server) Validate() ([]string, error) {
 
 	warnings := validation.WarnEnvoyGateway(s.EnvoyGateway)
 	return warnings, nil
+}
+
+// RunnersStarted returns an error until every runner has started.
+func (s *Server) RunnersStarted() error {
+	select {
+	case <-s.RunnersReady:
+		return nil
+	default:
+		return errors.New("runners not started yet")
+	}
 }

@@ -398,6 +398,9 @@ func newProvider(ctx context.Context, restCfg *rest.Config, svrCfg *ec.Server,
 	if err := mgr.AddReadyzCheck("cache-sync", cacheReadyCheck(mgr)); err != nil {
 		return nil, fmt.Errorf("unable to set up ready check: %w", err)
 	}
+	if err := mgr.AddReadyzCheck("runners", func(_ *http.Request) error { return svrCfg.RunnersStarted() }); err != nil {
+		return nil, fmt.Errorf("unable to set up ready check: %w", err)
+	}
 
 	// Emit elected & continue with the tasks that require leadership.
 	go func() {
