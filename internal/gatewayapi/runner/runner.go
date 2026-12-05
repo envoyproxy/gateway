@@ -8,7 +8,9 @@ package runner
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -25,6 +27,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
 	ctrl "sigs.k8s.io/controller-runtime"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
@@ -68,7 +71,15 @@ type Config struct {
 
 type Runner struct {
 	Config
+	// wasmCache is set by Start before the translation goroutine starts.
 	wasmCache wasm.Cache
+	// wasmCacheStartTimeout bounds how long Start retries loading the Wasm
+	// cache's TLS config.
+	wasmCacheStartTimeout time.Duration
+	// wasmCacheRetry forces retries outside Kubernetes, for tests.
+	wasmCacheRetry bool
+	// wasmListenAddr overrides the Wasm HTTP server address in tests.
+	wasmListenAddr string
 
 	// Key tracking for mark and sweep - avoids expensive LoadAll operations
 	keyCache *KeyCache
@@ -158,8 +169,9 @@ func mergeEnvoyProxyStatus(aggregated, incoming *egv1a1.EnvoyProxyStatus) *egv1a
 
 func New(cfg *Config) *Runner {
 	return &Runner{
-		Config:   *cfg,
-		keyCache: newKeyCache(),
+		Config:                *cfg,
+		keyCache:              newKeyCache(),
+		wasmCacheStartTimeout: defaultWasmCacheStartTimeout,
 	}
 }
 
@@ -177,9 +189,16 @@ func (r *Runner) Name() string {
 // Start starts the gateway-api translator runner
 func (r *Runner) Start(ctx context.Context) error {
 	r.Logger = r.Logger.WithName(r.Name()).WithValues("runner", r.Name())
-	r.done.Go(func() {
-		r.startWasmCache(ctx)
-	})
+	// The Wasm cache is required to translate EnvoyExtensionPolicies with HTTP or
+	// Image Wasm sources, so start it before translating anything. If it cannot
+	// be started, fail so the error shows up as a restarting pod.
+	if err := r.startWasmCache(ctx); err != nil {
+		if ctx.Err() != nil {
+			// Shutting down before the cache started; not a startup failure.
+			return nil
+		}
+		return fmt.Errorf("failed to start wasm cache: %w", err)
+	}
 	// Do not call .Subscribe() inside Goroutine since it is supposed to be called from the same
 	// Goroutine where Close() is called.
 	c := r.ProviderResources.GatewayAPIResources.Subscribe(ctx)
@@ -190,14 +209,62 @@ func (r *Runner) Start(ctx context.Context) error {
 	return nil
 }
 
-func (r *Runner) startWasmCache(ctx context.Context) {
+func (r *Runner) startWasmCache(ctx context.Context) error {
 	// Start the wasm cache server
 	// EG reuse the OIDC HMAC secret as a hash salt to generate an unguessable
 	// downloading path for the Wasm module.
-	tlsConfig, salt, err := r.loadTLSConfig(ctx)
-	if err != nil {
+	// On Kubernetes, loading the HMAC secret can fail transiently, e.g. when the
+	// API server is briefly unable to serve reads, so retry for a limited time.
+	// In host mode the secret and certs are local files, so a failure is final.
+	retry := r.wasmCacheRetry || apihelpers.IsRunningOnKubernetes(r.EnvoyGateway.Provider)
+	var (
+		tlsConfig *tls.Config
+		salt      []byte
+		attempt   int
+		lastErr   error
+	)
+	backoff := wait.Backoff{
+		Duration: time.Second,
+		Factor:   2,
+		Jitter:   0.1,
+		Steps:    math.MaxInt32,
+		Cap:      5 * time.Second,
+	}
+	retryCtx, cancel := context.WithTimeout(ctx, r.wasmCacheStartTimeout)
+	defer cancel()
+	err := backoff.DelayFunc().Until(retryCtx, true, false, func(ctx context.Context) (bool, error) {
+		attempt++
+		var loadErr error
+		if tlsConfig, salt, loadErr = r.loadTLSConfig(ctx); loadErr != nil {
+			if errors.Is(loadErr, errNoWasmCacheTLSConfig) || !retry {
+				// Retrying will not help.
+				return false, loadErr
+			}
+			// Keep the cause from an earlier attempt rather than the deadline
+			// that cut this one short.
+			if lastErr == nil || ctx.Err() == nil {
+				lastErr = loadErr
+			}
+			r.Logger.Error(loadErr, "failed to start wasm cache, retrying", "attempt", attempt)
+			return false, nil
+		}
+		return true, nil
+	})
+	if errors.Is(err, errNoWasmCacheTLSConfig) {
+		// This provider has no TLS config for the Wasm cache, so translate
+		// without it, as before.
 		r.Logger.Error(err, "failed to start wasm cache")
-		return
+		return nil
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			// Shutting down, so this is not a failure to start the cache.
+			return ctx.Err()
+		}
+		if lastErr != nil {
+			return fmt.Errorf("gave up after %d attempts: %w", attempt, lastErr)
+		}
+		return err
 	}
 	cacheOption := wasm.CacheOptions{}
 	if apihelpers.IsRunningOnKubernetes(r.EnvoyGateway.Provider) {
@@ -208,17 +275,19 @@ func (r *Runner) startWasmCache(ctx context.Context) {
 	}
 	// Create the file directory if it does not exist.
 	if err = os.MkdirAll(cacheOption.CacheDir, 0o755); err != nil {
-		r.Logger.Error(err, "Failed to create Wasm cache directory")
-		return
+		return fmt.Errorf("failed to create Wasm cache directory: %w", err)
 	}
-	r.wasmCache = wasm.NewHTTPServerWithFileCache(
+	wasmCache := wasm.NewHTTPServerWithFileCache(
 		// HTTP server options
 		wasm.ServerOptions{
-			Salt:      salt,
-			TLSConfig: tlsConfig,
+			Salt:       salt,
+			TLSConfig:  tlsConfig,
+			ListenAddr: r.wasmListenAddr,
 		},
 		cacheOption, r.ControllerNamespace, r.DNSDomain, r.Logger)
-	r.wasmCache.Start(ctx)
+	wasmCache.Start(ctx)
+	r.wasmCache = wasmCache
+	return nil
 }
 
 func (r *Runner) subscribeAndTranslate(sub <-chan watchable.Snapshot[string, *resource.ControllerResourcesContext]) {
@@ -693,6 +762,13 @@ func (r *Runner) subscribeAndTranslate(sub <-chan watchable.Snapshot[string, *re
 	r.Logger.Info("shutting down")
 }
 
+// defaultWasmCacheStartTimeout covers a brief API server outage at startup.
+const defaultWasmCacheStartTimeout = 30 * time.Second
+
+// errNoWasmCacheTLSConfig is returned by loadTLSConfig when the provider has no
+// TLS config for the Wasm cache.
+var errNoWasmCacheTLSConfig = errors.New("no valid tls certificates")
+
 func (r *Runner) loadTLSConfig(ctx context.Context) (*tls.Config, []byte, error) {
 	switch {
 	case apihelpers.IsRunningOnKubernetes(r.EnvoyGateway.Provider):
@@ -739,7 +815,7 @@ func (r *Runner) loadTLSConfig(ctx context.Context) (*tls.Config, []byte, error)
 		return tlsConfig, salt, nil
 
 	default:
-		return nil, nil, fmt.Errorf("no valid tls certificates")
+		return nil, nil, errNoWasmCacheTLSConfig
 	}
 }
 
