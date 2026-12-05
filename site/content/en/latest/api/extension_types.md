@@ -6725,10 +6725,10 @@ SecurityPolicySpec defines the desired state of SecurityPolicy.
 
 NOTE: SecurityPolicy can target Gateway, ListenerSet, HTTPRoute, GRPCRoute, TCPRoute,
 TLSRoute, and UDPRoute.
-When a SecurityPolicy targets a TCPRoute, TLSRoute, or UDPRoute, only TCPAuthorization or
-UDPAuthorization applies. Using Authorization for TCPRoute, TLSRoute, or UDPRoute targets is
+When a SecurityPolicy targets a TCPRoute, TLSRoute, or UDPRoute, only TCP.Authorization or
+UDP.Authorization applies. Using Authorization for TCPRoute, TLSRoute, or UDPRoute targets is
 deprecated and will be removed in a future release; until then it still applies when
-the matching TCPAuthorization or UDPAuthorization is not set. Other authentication/
+the matching TCP.Authorization or UDP.Authorization is not set. Other authentication/
 authorization features such as JWT, API Key, Basic Auth, OIDC, External Authorization,
 or GeoIP based authorization are not applicable to TCPRoute, TLSRoute, or UDPRoute targets.
 
@@ -6748,7 +6748,7 @@ _Appears in:_
 | `jwt` | _[JWT](#jwt)_ |  false  |  | JWT defines the configuration for JSON Web Token (JWT) authentication. |
 | `oidc` | _[OIDC](#oidc)_ |  false  |  | OIDC defines the configuration for the OpenID Connect (OIDC) authentication. |
 | `extAuth` | _[ExtAuth](#extauth)_ |  false  |  | ExtAuth defines the configuration for External Authorization. |
-| `authorization` | _[Authorization](#authorization)_ |  false  |  | Authorization defines the authorization configuration for HTTP traffic:<br />HTTP, HTTPS and GRPC listeners, HTTPRoute and GRPCRoute.<br />Using Authorization for TCP and UDP traffic is deprecated and will be removed<br />in a future release: use TCPAuthorization and UDPAuthorization instead. Until<br />they are set, Authorization still applies to TCP and UDP listeners and to<br />TCPRoute, TLSRoute and UDPRoute targets, as it did before. |
+| `authorization` | _[Authorization](#authorization)_ |  false  |  | Authorization defines the authorization configuration for HTTP traffic:<br />HTTP, HTTPS and GRPC listeners, HTTPRoute and GRPCRoute.<br />Using Authorization for TCP and UDP traffic is deprecated and will be removed<br />in a future release: use TCP.Authorization and UDP.Authorization instead. Until<br />they are set, Authorization still applies to TCP and UDP listeners and to<br />TCPRoute, TLSRoute and UDPRoute targets, as it did before. |
 
 
 #### ServiceExternalTrafficPolicy
@@ -7071,7 +7071,7 @@ TCPAuthorization defines the authorization configuration for TCP traffic.
 Note: if neither `Rules` nor `DefaultAction` is specified, the default action is to deny all connections.
 
 _Appears in:_
-- [SecurityPolicySpec](#securitypolicyspec)
+- [TCPSecuritySettings](#tcpsecuritysettings)
 
 | Field | Type | Required | Default | Description |
 | ---   | ---  | ---      | ---     | ---         |
@@ -7143,6 +7143,20 @@ _Appears in:_
 | Field | Type | Required | Default | Description |
 | ---   | ---  | ---      | ---     | ---         |
 | `clientCIDRs` | _[CIDR](#cidr) array_ |  false  |  | ClientCIDRs are the IP CIDR ranges of the client.<br />Valid examples are "192.168.1.0/24" or "2001:db8::/64"<br />If multiple CIDR ranges are specified, one of the CIDR ranges must match<br />the client IP for the rule to match.<br />The client IP is the peer address of the TCP connection, or the address<br />carried by the PROXY protocol when it is enabled on the listener with<br />`ClientTrafficPolicy`. |
+
+
+#### TCPSecuritySettings
+
+
+
+TCPSecuritySettings defines the security configuration for TCP traffic.
+
+_Appears in:_
+- [SecurityPolicySpec](#securitypolicyspec)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `authorization` | _[TCPAuthorization](#tcpauthorization)_ |  false  |  | Authorization defines the authorization configuration for TCP traffic.<br />When set, it replaces the policy's top-level Authorization for TCP traffic. |
 
 
 #### TCPTimeout
@@ -7428,7 +7442,7 @@ UDPAuthorization defines the authorization configuration for UDP traffic.
 Note: if neither `Rules` nor `DefaultAction` is specified, the default action is to deny all datagrams.
 
 _Appears in:_
-- [SecurityPolicySpec](#securitypolicyspec)
+- [UDPSecuritySettings](#udpsecuritysettings)
 
 | Field | Type | Required | Default | Description |
 | ---   | ---  | ---      | ---     | ---         |
@@ -7465,6 +7479,20 @@ _Appears in:_
 | Field | Type | Required | Default | Description |
 | ---   | ---  | ---      | ---     | ---         |
 | `clientCIDRs` | _[CIDR](#cidr) array_ |  false  |  | ClientCIDRs are the IP CIDR ranges of the client.<br />Valid examples are "192.168.1.0/24" or "2001:db8::/64"<br />If multiple CIDR ranges are specified, one of the CIDR ranges must match<br />the client IP for the rule to match.<br />The client IP is the source address of the datagram. The PROXY protocol<br />is not available for UDP, so any load balancer or NAT in front of Envoy<br />must preserve the source address for this to match the original client. |
+
+
+#### UDPSecuritySettings
+
+
+
+UDPSecuritySettings defines the security configuration for UDP traffic.
+
+_Appears in:_
+- [SecurityPolicySpec](#securitypolicyspec)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `authorization` | _[UDPAuthorization](#udpauthorization)_ |  false  |  | Authorization defines the authorization configuration for UDP traffic.<br />When set, it replaces the policy's top-level Authorization for UDP traffic. |
 
 
 #### UnixSocket

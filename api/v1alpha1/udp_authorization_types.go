@@ -5,6 +5,15 @@
 
 package v1alpha1
 
+// UDPSecuritySettings defines the security configuration for UDP traffic.
+type UDPSecuritySettings struct {
+	// Authorization defines the authorization configuration for UDP traffic.
+	// When set, it replaces the policy's top-level Authorization for UDP traffic.
+	//
+	// +optional
+	Authorization *UDPAuthorization `json:"authorization,omitempty"`
+}
+
 // UDPAuthorization defines the authorization configuration for UDP traffic.
 //
 // Note: if neither `Rules` nor `DefaultAction` is specified, the default action is to deny all datagrams.
