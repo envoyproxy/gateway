@@ -622,9 +622,47 @@ type SDSConfig struct {
 	Scheme string `json:"scheme" yaml:"scheme"`
 	// Address is the host and port of the SDS server
 	Address string `json:"address" yaml:"address"`
+	// TLS holds the TLS settings Envoy Gateway uses to establish its own connection to an
+	// external SDS server reachable over the network. Nil when the SDS server is reached over
+	// a Unix domain socket in the same pod, or does not require TLS.
+	TLS *SDSTLSSettings `json:"tls,omitempty" yaml:"tls,omitempty"`
 
-	// TODO: support additional SDS configuration options
-	// such as TLS settings for the SDS server, or authentication credentials if needed.
+	// createdAt, refNamespace and refName record the provenance of the Secret this config was
+	// parsed from. They're unexported (and so excluded from JSON/YAML and don't affect equality
+	// in tests built from literals) and exist solely to resolve conflicting tlsSettings when two
+	// SDS references collapse onto the same URL: see CollectSDSReferences.
+	createdAt    metav1.Time
+	refNamespace string
+	refName      string
+}
+
+// SDSTLSSettings holds filesystem paths to the certificate material Envoy uses to connect to
+// an external SDS server. These are paths, not the certificate bytes themselves: the files must
+// be mounted into the Envoy Proxy pod (e.g. via EnvoyProxy's pod patch, the same way the socket
+// directory is mounted for a Unix domain socket SDS server). The material can't be sourced from
+// SDS itself, since that would make establishing the SDS connection depend on the SDS connection.
+// +k8s:deepcopy-gen=true
+// TODO: support the Secret itself carrying the certificate/key material inline (as Secret data
+// bytes) as an alternative to these filesystem paths, delivered to Envoy as inline bytes rather
+// than a mounted file.
+type SDSTLSSettings struct {
+	// CertificatePath is the path to the client certificate Envoy presents to the SDS server.
+	CertificatePath string `json:"certificatePath,omitempty" yaml:"certificatePath,omitempty"`
+	// PrivateKeyPath is the path to the private key for CertificatePath.
+	PrivateKeyPath string `json:"privateKeyPath,omitempty" yaml:"privateKeyPath,omitempty"`
+	// CACertificatePath is the path to the CA certificate used to validate the SDS server's certificate.
+	CACertificatePath string `json:"caCertificatePath,omitempty" yaml:"caCertificatePath,omitempty"`
+	// SNI overrides the hostname used for the TLS ClientHello SNI, and, when SubjectAltNames is
+	// unset, the hostname verified against the SDS server's presented certificate. Defaults to the
+	// hostname in the SDS server's address. Set this when the address is an IP literal, or
+	// otherwise differs from the hostname the server's certificate is issued for.
+	SNI string `json:"sni,omitempty" yaml:"sni,omitempty"`
+	// SubjectAltNames overrides the set of names verified against the SDS server's presented
+	// certificate's Subject Alternative Names. Defaults to a single entry equal to SNI. Each entry
+	// is matched as a DNS SAN, or as an IP address SAN if it parses as one, so this can validate a
+	// certificate's IP SAN, or a certificate presenting multiple valid names (e.g. several SDS
+	// replicas behind one address, each with its own SAN).
+	SubjectAltNames []string `json:"subjectAltNames,omitempty" yaml:"subjectAltNames,omitempty"`
 }
 
 func (s *SDSConfig) GetURL() string {
@@ -635,26 +673,87 @@ func (s *SDSConfig) GetURL() string {
 	return fmt.Sprintf("%s://%s", s.Scheme, s.Address)
 }
 
-func NewSDSConfig(s *corev1.Secret) (*SDSConfig, error) {
+// Equal reports whether s and other represent the same SDS configuration. It ignores the
+// unexported provenance fields (createdAt, refNamespace, refName), which exist only to break
+// ties between SDS references that conflict on tlsSettings (see CollectSDSReferences) and aren't
+// part of the configuration's observable shape. go-cmp calls this automatically wherever an
+// *SDSConfig is compared, which also sidesteps its default panic on unexported struct fields.
+func (s *SDSConfig) Equal(other *SDSConfig) bool {
+	if s == nil || other == nil {
+		return s == other
+	}
+	return s.SecretName == other.SecretName &&
+		s.Scheme == other.Scheme &&
+		s.Address == other.Address &&
+		SDSTLSSettingsEqual(s.TLS, other.TLS)
+}
+
+// olderThan reports whether the Secret s was parsed from precedes the one other was parsed from,
+// breaking ties by namespace then name for a deterministic result. This is the same oldest-first
+// precedence Envoy Gateway already applies when multiple Gateway API resources conflict (e.g.
+// BuildBackendTLSPolicyIndex), applied here to resolve two SDS references that collapse onto the
+// same URL/cluster but disagree on tlsSettings.
+func (s *SDSConfig) olderThan(other *SDSConfig) bool {
+	if !s.createdAt.Equal(&other.createdAt) {
+		return s.createdAt.Before(&other.createdAt)
+	}
+	if s.refNamespace != other.refNamespace {
+		return s.refNamespace < other.refNamespace
+	}
+	return s.refName < other.refName
+}
+
+// NewSDSConfig parses an SDS reference Secret into an SDSConfig. downgradedFromHTTPS reports
+// whether an https:// URL was downgraded to http:// because the secret carried no tlsSettings to
+// secure that connection; callers that have access to a logger should log this, since it silently
+// changes how Envoy Gateway talks to the external SDS server.
+func NewSDSConfig(s *corev1.Secret) (cfg *SDSConfig, downgradedFromHTTPS bool, err error) {
 	sdsSecretName, hasSecretName := s.Data["secretName"]
 	sdsURLBytes, hasURL := s.Data["url"]
-	// TODO: support more sds options if needed.
 	if !hasSecretName || len(sdsSecretName) == 0 {
-		return nil, fmt.Errorf("no secretName found in SDS reference secret %s/%s", s.Namespace, s.Name)
+		return nil, false, fmt.Errorf("no secretName found in SDS reference secret %s/%s", s.Namespace, s.Name)
 	}
 	if !hasURL || len(sdsURLBytes) == 0 {
-		return nil, fmt.Errorf("no url found in SDS reference secret %s/%s", s.Namespace, s.Name)
+		return nil, false, fmt.Errorf("no url found in SDS reference secret %s/%s", s.Namespace, s.Name)
 	}
 	scheme, hostAndPort, err := netutil.ParseURL(string(sdsURLBytes)) // validate the URL format
 	if err != nil {
-		return nil, fmt.Errorf("invalid URL in SDS reference secret %s/%s: %w", s.Namespace, s.Name, err)
+		return nil, false, fmt.Errorf("invalid URL in SDS reference secret %s/%s: %w", s.Namespace, s.Name, err)
 	}
 
-	return &SDSConfig{
-		SecretName: string(sdsSecretName),
-		Scheme:     scheme,
-		Address:    hostAndPort,
-	}, nil
+	cfg = &SDSConfig{
+		SecretName:   string(sdsSecretName),
+		Scheme:       scheme,
+		Address:      hostAndPort,
+		createdAt:    s.CreationTimestamp,
+		refNamespace: s.Namespace,
+		refName:      s.Name,
+	}
+
+	tlsSettingsBytes, hasTLSSettings := s.Data["tlsSettings"]
+	hasTLSSettings = hasTLSSettings && len(tlsSettingsBytes) > 0
+
+	if scheme == "https" && !hasTLSSettings {
+		// No tlsSettings to secure the connection: fall back to http rather than connecting over
+		// TLS with no certificate material.
+		cfg.Scheme = "http"
+		return cfg, true, nil
+	}
+
+	// For an http SDS server, Envoy's connection is unencrypted regardless of what tlsSettings
+	// the secret supplies, so it's ignored entirely.
+	if hasTLSSettings && scheme != "http" {
+		var tls SDSTLSSettings
+		if err := json.Unmarshal(tlsSettingsBytes, &tls); err != nil {
+			return nil, false, fmt.Errorf("invalid tlsSettings in SDS reference secret %s/%s: %w", s.Namespace, s.Name, err)
+		}
+		if (tls.CertificatePath == "") != (tls.PrivateKeyPath == "") {
+			return nil, false, fmt.Errorf("tlsSettings in SDS reference secret %s/%s must set both certificatePath and privateKeyPath, or neither", s.Namespace, s.Name)
+		}
+		cfg.TLS = &tls
+	}
+
+	return cfg, false, nil
 }
 
 // TLSCrl holds a single CRL's details

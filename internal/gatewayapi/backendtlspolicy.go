@@ -454,9 +454,14 @@ func (t *Translator) processClientTLSSettings(
 				return tlsConfig, fmt.Errorf("SDS Secret reference is not enabled in EnvoyGateway configuration")
 			}
 			// For SDS reference secrets, extract the SDS secret name and URL from data
-			s, err := ir.NewSDSConfig(secret)
+			s, downgraded, err := ir.NewSDSConfig(secret)
 			if err != nil {
 				return tlsConfig, fmt.Errorf("invalid SDS reference secret: %w", err)
+			}
+			if downgraded {
+				t.Logger.Sugar().Warn("SDS reference secret has no tlsSettings for an https URL, falling back to http",
+					"secret", types.NamespacedName{Namespace: secret.Namespace, Name: secret.Name},
+				)
 			}
 			tlsConfig.ClientCertificates = []ir.TLSCertificate{
 				{
@@ -465,7 +470,7 @@ func (t *Translator) processClientTLSSettings(
 			}
 		} else {
 			// Regular secret processing
-			tlsConfig.ClientCertificates = append(tlsConfig.ClientCertificates, getTLSCertificateFromSecret(secret))
+			tlsConfig.ClientCertificates = append(tlsConfig.ClientCertificates, t.getTLSCertificateFromSecret(secret))
 		}
 	}
 
@@ -678,9 +683,15 @@ func (t *Translator) getCaCertsFromCARefs(resources *resource.Resources, caCerti
 						return nil, nil, fmt.Errorf("multiple SDS reference secrets are not supported")
 					}
 					// For SDS reference secrets, extract the SDS secret name and URL from data
-					foundSDSConfig, err = ir.NewSDSConfig(secret)
+					var downgraded bool
+					foundSDSConfig, downgraded, err = ir.NewSDSConfig(secret)
 					if err != nil {
 						return nil, nil, fmt.Errorf("invalid SDS reference secret %s: %w", secret.Name, err)
+					}
+					if downgraded {
+						t.Logger.Sugar().Warn("SDS reference secret has no tlsSettings for an https URL, falling back to http",
+							"secret", types.NamespacedName{Namespace: secret.Namespace, Name: secret.Name},
+						)
 					}
 					continue
 				}
