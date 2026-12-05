@@ -557,6 +557,19 @@ func TestDeployment(t *testing.T) {
 			deploy: apihelpers.GetEnvoyGatewayKubeProvider(apihelpers.GetEnvoyGatewayProvider(cfg.EnvoyGateway)).RateLimitDeployment,
 		},
 		{
+			caseName: "redis-type-cluster",
+			rateLimit: &egv1a1.RateLimit{
+				Backend: egv1a1.RateLimitDatabaseBackend{
+					Type: egv1a1.RedisBackendType,
+					Redis: &egv1a1.RateLimitRedisSettings{
+						URL:  new("10.0.0.1:6379,10.0.0.2:6379"),
+						Type: new(egv1a1.RateLimitRedisTypeCluster),
+					},
+				},
+			},
+			deploy: apihelpers.GetEnvoyGatewayKubeProvider(apihelpers.GetEnvoyGatewayProvider(cfg.EnvoyGateway)).RateLimitDeployment,
+		},
+		{
 			caseName: "tolerations",
 			rateLimit: &egv1a1.RateLimit{
 				Backend: egv1a1.RateLimitDatabaseBackend{
