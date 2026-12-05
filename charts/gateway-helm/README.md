@@ -80,6 +80,38 @@ with the Gateway API bundle), so manage them outside this chart when these resou
 helm install eg --create-namespace oci://docker.io/envoyproxy/gateway-helm --version v0.0.0-latest -n envoy-gateway-system --set crds.enabled=false
 ```
 
+### Manage CRDs with Helm
+
+Helm applies the CRDs in the chart's `crds/` directory once, on install, and never upgrades them. To have Helm install
+and upgrade the CRDs with every release instead, render them as templates with `crds.envoyGateway.managed=true` (Envoy
+Gateway CRDs) and `crds.gatewayAPI.managed=true` (Gateway API CRDs, experimental channel). Install the release with
+`--skip-crds`, so the `crds/` directory is not applied first, or with `--take-ownership` (Helm 3.17 or later) to adopt
+CRDs that are already in the cluster, for example from an earlier release of this chart. `--skip-crds` skips every CRD
+in `crds/`, so use it only when each set is either managed or installed separately:
+
+``` shell
+helm install eg oci://docker.io/envoyproxy/gateway-helm --version v0.0.0-latest -n envoy-gateway-system --create-namespace --skip-crds --set crds.envoyGateway.managed=true --set crds.gatewayAPI.managed=true
+```
+
+To switch an existing release to managed CRDs, run `helm upgrade --take-ownership` with the same values, so the
+upgrade adopts the CRDs that `crds/` installed. A release installed with Helm 4 is applied server-side and also needs
+`--force-conflicts` when another tool, such as `kubectl apply --server-side`, applied the CRDs last.
+
+Both sets render from the chart's `crds` dependency, so they need `crds.enabled=true`, its default; the chart refuses
+a managed set with `crds.enabled=false`. `crds.enabled=true` also renders the Gateway API safe upgrade policy
+resources, so set `crds.gatewayAPI.safeUpgradePolicy.enabled=false` where the Gateway API CRDs are managed outside
+this chart.
+
+Managed CRDs carry `helm.sh/resource-policy: keep`, so Helm leaves them in place on `helm uninstall` and when they
+leave the release, for example when a managed set is turned off again. To have them deleted instead, together with
+every resource of those kinds, first apply `crds.keep=false` with a `helm upgrade` while the set is still managed, then
+uninstall or turn the set off: an upgrade that turns the set off no longer renders its CRDs, so a `crds.keep=false` in
+that same upgrade never reaches them and they are kept. Helm 3 also leaves the annotation on CRDs that already carried
+it when the release adopted them; remove it there with `kubectl annotate crd <name> helm.sh/resource-policy-` before
+turning the set off. The rendered CRDs are part of the release record, which
+Helm stores in a Secret of at most 1 MiB: managing the Envoy Gateway CRDs alone uses about half of that limit, managing
+both sets about three quarters, and both sets grow with each release.
+
 To uninstall the chart:
 
 ``` shell
@@ -94,6 +126,9 @@ helm uninstall eg -n envoy-gateway-system
 | commonLabels | object | `{}` | Labels to apply to all resources |
 | config.envoyGateway | object | `{"extensionApis":{},"gateway":{"controllerName":"gateway.envoyproxy.io/gatewayclass-controller"},"logging":{"level":{"default":"info"}},"provider":{"type":"Kubernetes"}}` | EnvoyGateway configuration. Visit https://gateway.envoyproxy.io/docs/api/extension_types/#envoygateway to view all options. |
 | crds.enabled | bool | `true` | Install Envoy Gateway CRDs, Gateway API CRDs, and Gateway API safe upgrade policy resources. Set to false when these resources are managed separately. |
+| crds.envoyGateway.managed | bool | `false` | Render the Envoy Gateway CRDs as templates of the release, so Helm installs and upgrades them with the chart instead of applying them once from the crds/ directory. Install or upgrade the release with `--take-ownership` to adopt CRDs that are already in the cluster, or install it with `--skip-crds` when every CRD set is managed or installed separately. |
+| crds.gatewayAPI.managed | bool | `false` | Render the Gateway API CRDs (experimental channel) as templates of the release, like `crds.envoyGateway.managed`. |
+| crds.keep | bool | `true` | Add `helm.sh/resource-policy: keep` to managed CRDs, so Helm leaves them and their resources in place on `helm uninstall` and when they leave the release. To delete them instead, apply `false` with a `helm upgrade` while the set is still managed, before the uninstall or the upgrade that turns it off. |
 | createNamespace | bool | `false` |  |
 | deployment.annotations | object | `{}` |  |
 | deployment.envoyGateway.extraEnv | list | `[]` | Additional environment variables for the envoy-gateway container. |
