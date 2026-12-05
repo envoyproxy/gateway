@@ -936,13 +936,17 @@ func (t *Translator) addRouteToRouteConfig(
 				// * There are invalid/empty settings in the destination settings
 				// * The rule also has a merged BackendClusterRef, whose weighted route action
 				//   entry always names each Settings entry individually (buildXdsWeightedRouteAction)
+				// * A setting has weight 0: only that setting gets its own cluster (see sharedSettings)
+				ownClusterSettings := httpRoute.Destination.Settings
 				if !httpRoute.NeedsClusterPerSetting() && len(httpRoute.Destination.BackendClusterRefs) == 0 {
+					var shared []*ir.DestinationSetting
+					shared, ownClusterSettings = sharedSettings(httpRoute.Destination)
 					ea.unstructuredRefs = clusterExtensionResources(httpRoute.ExtensionRefs,
-						httpRoute.Destination.Settings, httpRoute.Destination.Settings, t.extensionIndex)
+						httpRoute.Destination.Settings, shared, t.extensionIndex)
 					err = processXdsCluster(
 						tCtx,
 						httpRoute.Destination.Name,
-						httpRoute.Destination.Settings,
+						shared,
 						&HTTPRouteTranslator{httpRoute},
 						ea,
 						httpRoute.Destination.Metadata,
@@ -951,22 +955,21 @@ func (t *Translator) addRouteToRouteConfig(
 					if err != nil {
 						errs = errors.Join(errs, err)
 					}
-				} else {
-					for _, setting := range httpRoute.Destination.Settings {
-						tSettings := []*ir.DestinationSetting{setting}
-						ea.unstructuredRefs = clusterExtensionResources(httpRoute.ExtensionRefs,
-							httpRoute.Destination.Settings, tSettings, t.extensionIndex)
-						err = processXdsCluster(
-							tCtx,
-							setting.Name,
-							tSettings,
-							&HTTPRouteTranslator{httpRoute},
-							ea,
-							httpRoute.Destination.Metadata,
-							t.caIndex)
-						if err != nil {
-							errs = errors.Join(errs, err)
-						}
+				}
+				for _, setting := range ownClusterSettings {
+					tSettings := []*ir.DestinationSetting{setting}
+					ea.unstructuredRefs = clusterExtensionResources(httpRoute.ExtensionRefs,
+						httpRoute.Destination.Settings, tSettings, t.extensionIndex)
+					err = processXdsCluster(
+						tCtx,
+						setting.Name,
+						tSettings,
+						&HTTPRouteTranslator{httpRoute},
+						ea,
+						httpRoute.Destination.Metadata,
+						t.caIndex)
+					if err != nil {
+						errs = errors.Join(errs, err)
 					}
 				}
 			}
