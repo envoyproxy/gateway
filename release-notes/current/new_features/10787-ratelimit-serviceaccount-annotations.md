@@ -1,0 +1,1 @@
+Added `rateLimitServiceAccount` to the EnvoyGateway Kubernetes provider and an `annotations` field to `KubernetesServiceAccountSpec`, so the rate limit and Envoy proxy service accounts can carry annotations such as GKE Workload Identity or EKS IRSA bindings; setting `rateLimitServiceAccount.name` also runs the rate limit deployment under that service account.

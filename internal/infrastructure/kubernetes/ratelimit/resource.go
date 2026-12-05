@@ -14,11 +14,14 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	k8svalidation "k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/apihelpers"
 	"github.com/envoyproxy/gateway/internal/infrastructure/kubernetes/resource"
 	"github.com/envoyproxy/gateway/internal/kubernetes"
 	"github.com/envoyproxy/gateway/internal/validation"
@@ -511,6 +514,42 @@ func Validate(ctx context.Context, client client.Client, gateway *egv1a1.EnvoyGa
 		return err
 	}
 
+	return nil
+}
+
+// ValidateServiceAccountName rejects a ratelimit service account name that is not a valid
+// object name, or that Envoy Gateway must not take over: the controller's own service
+// accounts, or any service account that already exists without the ratelimit labels.
+// Applying under such a name would relabel it, and turning rate limiting off would delete it.
+func ValidateServiceAccountName(ctx context.Context, cli client.Client, gateway *egv1a1.EnvoyGateway,
+	namespace, controllerSAName, controllerFullName string,
+) error {
+	prov := apihelpers.GetEnvoyGatewayKubeProvider(apihelpers.GetEnvoyGatewayProvider(gateway))
+	name := serviceAccountName(prov.RateLimitServiceAccount)
+	// Fail fast on a name the API server would reject.
+	if errs := k8svalidation.IsDNS1123Subdomain(name); len(errs) > 0 {
+		return fmt.Errorf("invalid rateLimitServiceAccount name %q: %s", name, strings.Join(errs, ", "))
+	}
+	if (controllerSAName != "" && name == controllerSAName) ||
+		(controllerFullName != "" && name == controllerFullName+"-certgen") {
+		return fmt.Errorf("rateLimitServiceAccount name %q is reserved for the Envoy Gateway controller", name)
+	}
+	if name == InfraName {
+		return nil
+	}
+
+	existing := &corev1.ServiceAccount{}
+	err := cli.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, existing)
+	switch {
+	case apierrors.IsNotFound(err):
+		return nil
+	case err != nil:
+		return fmt.Errorf("failed to get ServiceAccount %s/%s: %w", namespace, name, err)
+	}
+	if !labels.SelectorFromSet(rateLimitLabels()).Matches(labels.Set(existing.Labels)) {
+		return fmt.Errorf("rateLimitServiceAccount name %q matches an existing ServiceAccount in namespace %s "+
+			"that is not managed by Envoy Gateway for ratelimit", name, namespace)
+	}
 	return nil
 }
 
