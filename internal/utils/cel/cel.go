@@ -66,6 +66,7 @@ func ParseAndExpandAuthorizationExpression(celExpr string) (*expr.ParsedExpr, er
 	if !containsCelBind(protoExpr) {
 		if protoSourceInfo != nil {
 			protoSourceInfo.Extensions = nil
+			protoSourceInfo.MacroCalls = nil
 		}
 		return parsed, nil
 	}

@@ -216,6 +216,21 @@ cel.bind(jwt, metadata.filter_metadata['envoy.filters.http.jwt_authn']['fromOidc
 			expr:     `cel.bind(unused, request.path, request.method == 'POST')`,
 			expected: true,
 		},
+		{
+			name: "erroring initializer with logical OR matches cel.bind non-strict semantics",
+			expr: `cel.bind(jwt, metadata.filter_metadata['missing']['fromOidc'], jwt.sub == 'alice' || request.path.startsWith('/api'))`,
+			expected: true,
+		},
+		{
+			name: "erroring initializer skipped by ternary branch matches cel.bind semantics",
+			expr: `cel.bind(jwt, metadata.filter_metadata['missing']['fromOidc'], request.path.startsWith('/api') ? true : jwt.sub == 'alice')`,
+			expected: true,
+		},
+		{
+			name:     "unused erroring initializer matches cel.bind semantics",
+			expr:     `cel.bind(unused, 1 / 0, true)`,
+			expected: true,
+		},
 	}
 
 	for _, tc := range testCases {
