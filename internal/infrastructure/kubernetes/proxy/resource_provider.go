@@ -14,6 +14,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -1420,6 +1421,7 @@ func mergeContainerPatchEntry(base, override map[string]any) map[string]any {
 		}
 		merged[k] = mergeRawJSONValue(baseVal, overrideVal)
 	}
+	composeRetainKeys(base, override, merged)
 	return merged
 }
 
@@ -1444,7 +1446,68 @@ func mergeRawJSONValue(baseVal, overrideVal any) any {
 			merged[k] = v
 		}
 	}
+	composeRetainKeys(baseMap, overrideMap, merged)
 	return merged
+}
+
+// composeRetainKeys fixes the $retainKeys directive of merged, the combination
+// of two raw patch maps base and override, so that applying merged once matches
+// applying base and then override. A $retainKeys list clears every field it
+// does not name, and the API server rejects a patch map that sets a field its
+// own $retainKeys list leaves out. So the composed list keeps the keys both
+// lists retain plus the fields override sets; base fields a later override
+// $retainKeys clears are dropped; and override fields that base's $retainKeys
+// had already cleared replace the generated value instead of merging into it.
+func composeRetainKeys(base, override, merged map[string]any) {
+	baseKeys, baseHas := base["$retainKeys"].([]any)
+	overrideKeys, overrideHas := override["$retainKeys"].([]any)
+	if !baseHas && !overrideHas {
+		return
+	}
+	isField := func(k string) bool { return !strings.HasPrefix(k, "$") }
+
+	if overrideHas {
+		for k := range base {
+			if _, inOverride := override[k]; isField(k) && !inOverride && !slices.Contains(overrideKeys, any(k)) {
+				delete(merged, k)
+			}
+		}
+	}
+	if baseHas {
+		for k, v := range override {
+			if _, inBase := base[k]; isField(k) && v != nil && !inBase && !slices.Contains(baseKeys, any(k)) {
+				merged[k] = replaceAfterDelete(v)
+			}
+		}
+	}
+
+	var composed []any
+	switch {
+	case baseHas && overrideHas:
+		for _, k := range baseKeys {
+			if slices.Contains(overrideKeys, k) {
+				composed = append(composed, k)
+			}
+		}
+	case baseHas:
+		composed = slices.Clone(baseKeys)
+	default:
+		composed = slices.Clone(overrideKeys)
+	}
+	fields := make([]string, 0, len(override))
+	for k, v := range override {
+		if isField(k) && v != nil && !slices.Contains(composed, any(k)) {
+			fields = append(fields, k)
+		}
+	}
+	slices.Sort(fields)
+	for _, k := range fields {
+		composed = append(composed, k)
+	}
+	if composed == nil {
+		composed = []any{}
+	}
+	merged["$retainKeys"] = composed
 }
 
 // replaceAfterDelete composes an explicit null (a strategic merge delete)
