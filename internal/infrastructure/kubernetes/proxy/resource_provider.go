@@ -1506,18 +1506,31 @@ func mergeRawJSONListByKey(base, override []any, mergeKey string) []any {
 			result = append(result, item)
 			continue
 		}
-		idx := slices.IndexFunc(result, func(existing any) bool {
-			bMap, ok := existing.(map[string]any)
+		// Match the last entry with this key: after a delete and a re-add,
+		// later entries apply to the re-added element.
+		idx := -1
+		for i := len(result) - 1; i >= 0; i-- {
+			bMap, ok := result[i].(map[string]any)
 			if !ok {
-				return false
+				continue
 			}
-			bKey, ok := bMap[mergeKey]
-			return ok && isComparableJSONScalar(bKey) && bKey == oKey
-		})
-		if idx >= 0 {
-			result[idx] = mergeRawJSONValue(result[idx], oMap)
-		} else {
+			if bKey, ok := bMap[mergeKey]; ok && isComparableJSONScalar(bKey) && bKey == oKey {
+				idx = i
+				break
+			}
+		}
+		_, overrideHasPatch := oMap["$patch"]
+		switch {
+		case idx < 0:
 			result = append(result, item)
+		case !overrideHasPatch && result[idx].(map[string]any)["$patch"] == "delete":
+			// A keyed delete followed by a re-add of the same key: keep both
+			// entries so the strategic merge removes the generated element
+			// before adding the new one, instead of merging the new fields
+			// into the generated element.
+			result = append(result, item)
+		default:
+			result[idx] = mergeRawJSONValue(result[idx], oMap)
 		}
 	}
 	return result

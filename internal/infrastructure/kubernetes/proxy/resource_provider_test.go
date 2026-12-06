@@ -3614,6 +3614,54 @@ func TestShutdownManagerNativeSidecarPatchDirectives(t *testing.T) {
 		}
 	})
 
+	t.Run("keeps a keyed env delete before a later duplicate entry re-adds it", func(t *testing.T) {
+		patch := &egv1a1.KubernetesPatchSpec{
+			Type: new(egv1a1.StrategicMerge),
+			Value: apiextensionsv1.JSON{
+				Raw: []byte(`{
+					"spec":{
+						"template":{
+							"spec":{
+								"containers":[
+									{
+										"name":"shutdown-manager",
+										"env":[{"name":"ENVOY_POD_NAMESPACE","$patch":"delete"}]
+									},
+									{
+										"name":"shutdown-manager",
+										"env":[{"name":"ENVOY_POD_NAMESPACE","value":"custom-ns"}]
+									}
+								]
+							}
+						}
+					}
+				}`),
+			},
+		}
+
+		for _, kind := range []string{"Deployment", "DaemonSet"} {
+			t.Run(kind, func(t *testing.T) {
+				pod := renderPod(t, kind, patch)
+				var shutdown *corev1.Container
+				for i := range pod.InitContainers {
+					if pod.InitContainers[i].Name == shutdownManagerContainerName {
+						shutdown = &pod.InitContainers[i]
+					}
+				}
+				require.NotNil(t, shutdown)
+				var found []corev1.EnvVar
+				for _, e := range shutdown.Env {
+					if e.Name == "ENVOY_POD_NAMESPACE" {
+						found = append(found, e)
+					}
+				}
+				require.Len(t, found, 1)
+				require.Equal(t, "custom-ns", found[0].Value)
+				require.Nil(t, found[0].ValueFrom)
+			})
+		}
+	})
+
 	t.Run("merges when patch targets shutdown-manager in both containers and initContainers", func(t *testing.T) {
 		patch := &egv1a1.KubernetesPatchSpec{
 			Type: new(egv1a1.StrategicMerge),
