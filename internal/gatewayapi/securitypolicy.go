@@ -49,6 +49,7 @@ import (
 	"github.com/envoyproxy/gateway/internal/gatewayapi/status"
 	"github.com/envoyproxy/gateway/internal/ir"
 	"github.com/envoyproxy/gateway/internal/utils"
+	egcel "github.com/envoyproxy/gateway/internal/utils/cel"
 	"github.com/envoyproxy/gateway/internal/utils/regex"
 )
 
@@ -3568,8 +3569,8 @@ func (t *Translator) buildAuthorization(
 
 		var celExpression *string
 		if rule.CEL != nil {
-			if !validCELExpression(string(*rule.CEL)) {
-				return nil, fmt.Errorf("invalid CEL expression: %s", *rule.CEL)
+			if err := egcel.ValidateAuthorizationExpression(string(*rule.CEL)); err != nil {
+				return nil, fmt.Errorf("invalid CEL expression: %s: %w", *rule.CEL, err)
 			}
 			celExpression = new(string(*rule.CEL))
 		}
