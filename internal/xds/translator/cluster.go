@@ -14,6 +14,7 @@ import (
 
 	xdscorev3 "github.com/cncf/xds/go/xds/core/v3"
 	clusterv3 "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
+	mutation_rulesv3 "github.com/envoyproxy/go-control-plane/envoy/config/common/mutation_rules/v3"
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	endpointv3 "github.com/envoyproxy/go-control-plane/envoy/config/endpoint/v3"
 	routev3 "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
@@ -21,6 +22,7 @@ import (
 	dnsclusterv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/clusters/dns/v3"
 	dfpv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/clusters/dynamic_forward_proxy/v3"
 	commondfpv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/common/dynamic_forward_proxy/v3"
+	mutationv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/header_mutation/v3"
 	codecv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/upstream_codec/v3"
 	hcmv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
 	hcfilev3 "github.com/envoyproxy/go-control-plane/envoy/extensions/health_check/event_sinks/file/v3"
@@ -1392,7 +1394,7 @@ func buildTypedExtensionProtocolOptions(args *xdsClusterArgs, requiresAutoHTTPCo
 	autoHTTP3 := requiresHTTP3 && !alwaysHTTP3
 
 	requiresHTTPFilters := (len(args.settings) > 0 && args.settings[0].Filters != nil && args.settings[0].Filters.CredentialInjection != nil) ||
-		args.admissionControl != nil
+		args.admissionControl != nil || nonRouteRequestHeaderFilters(args) != nil
 
 	var clusterHashPolicy []*routev3.RouteAction_HashPolicy
 	if !args.isRoute && args.loadBalancer != nil {
@@ -1579,6 +1581,14 @@ func buildClusterHTTPFilters(args *xdsClusterArgs) ([]*hcmv3.HttpFilter, []*tlsv
 		filters = append(filters, filter)
 	}
 
+	if headerFilters := nonRouteRequestHeaderFilters(args); headerFilters != nil {
+		filter, err := buildUpstreamRequestHeaderMutationFilter(headerFilters)
+		if err != nil {
+			return nil, nil, err
+		}
+		filters = append(filters, filter)
+	}
+
 	// UpstreamCodec filter is required as the terminal filter for the upstream HTTP filters.
 	if len(filters) > 0 {
 		upstreamCodec, err := buildUpstreamCodecFilter()
@@ -1610,6 +1620,44 @@ func alternateProtocolsCacheName(args *xdsClusterArgs) string {
 	}
 	sort.Strings(backends)
 	return utils.GetHashedName(strings.Join(backends, ","), 48)
+}
+
+// Route clusters apply DestinationFilters headers on the route's weighted cluster instead.
+func nonRouteRequestHeaderFilters(args *xdsClusterArgs) *ir.DestinationFilters {
+	if args.isRoute || len(args.settings) == 0 || args.settings[0].Filters == nil {
+		return nil
+	}
+	filters := args.settings[0].Filters
+	if len(filters.AddRequestHeaders) == 0 && len(filters.RemoveRequestHeaders) == 0 {
+		return nil
+	}
+	return filters
+}
+
+func buildUpstreamRequestHeaderMutationFilter(filters *ir.DestinationFilters) (*hcmv3.HttpFilter, error) {
+	mutations := make([]*mutation_rulesv3.HeaderMutation, 0, len(filters.AddRequestHeaders)+len(filters.RemoveRequestHeaders))
+	for _, header := range buildXdsAddedHeaders(filters.AddRequestHeaders) {
+		mutations = append(mutations, &mutation_rulesv3.HeaderMutation{
+			Action: &mutation_rulesv3.HeaderMutation_Append{Append: header},
+		})
+	}
+	for _, header := range filters.RemoveRequestHeaders {
+		mutations = append(mutations, &mutation_rulesv3.HeaderMutation{
+			Action: &mutation_rulesv3.HeaderMutation_Remove{Remove: header},
+		})
+	}
+	mutationAny, err := proto.ToAnyWithValidation(&mutationv3.HeaderMutation{
+		Mutations: &mutationv3.Mutations{RequestMutations: mutations},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &hcmv3.HttpFilter{
+		Name: egv1a1.EnvoyFilterHeaderMutation.String(),
+		ConfigType: &hcmv3.HttpFilter_TypedConfig{
+			TypedConfig: mutationAny,
+		},
+	}, nil
 }
 
 func buildUpstreamCodecFilter() (*hcmv3.HttpFilter, error) {

@@ -1,0 +1,1 @@
+Fixed `ConsistentHash` load balancing with `Headers` having no effect on gRPC extAuth backends. The hashed client request headers are now added as gRPC initial metadata on the authorization check request so the cluster hash policy can use them, and removed again by a header mutation filter on the extAuth cluster so the authorization service does not receive them twice.
