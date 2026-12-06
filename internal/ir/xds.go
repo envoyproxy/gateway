@@ -2077,6 +2077,9 @@ type GRPCExtAuthService struct {
 
 	// Authority is the hostname:port of the gRPC External Authorization service.
 	Authority string `json:"authority"`
+
+	// InitialMetadata is the additional gRPC metadata sent with every authorization check request.
+	InitialMetadata []gwapiv1.HTTPHeader `json:"initialMetadata,omitempty"`
 }
 
 // Authorization defines the schema for the authorization.
