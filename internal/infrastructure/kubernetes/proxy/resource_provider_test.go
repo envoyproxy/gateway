@@ -25,6 +25,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/apimachinery/pkg/util/strategicpatch"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 	"sigs.k8s.io/yaml"
 
@@ -3795,21 +3796,70 @@ func TestShutdownManagerNativeSidecarPatchDirectives(t *testing.T) {
 	})
 
 	t.Run("composes setElementOrder across duplicate entries", func(t *testing.T) {
-		for name, entries := range map[string]string{
-			"later entry orders": `{"name":"shutdown-manager","env":[{"name":"A","value":"a"}]},
-				{"name":"shutdown-manager","$setElementOrder/env":[{"name":"B"}],"env":[{"name":"B","value":"b"}]}`,
-			"earlier entry orders": `{"name":"shutdown-manager","$setElementOrder/env":[{"name":"A"}],"env":[{"name":"A","value":"a"}]},
-				{"name":"shutdown-manager","env":[{"name":"B","value":"b"}]}`,
+		for _, tc := range []struct {
+			name        string
+			entry1      string
+			entry2      string
+			firstEnv    string
+			firstValue  string
+			secondEnv   string
+			secondValue string
+		}{
+			{
+				name:        "later entry orders",
+				entry1:      `{"name":"shutdown-manager","env":[{"name":"A","value":"a"}]}`,
+				entry2:      `{"name":"shutdown-manager","$setElementOrder/env":[{"name":"B"}],"env":[{"name":"B","value":"b"}]}`,
+				firstEnv:    "B",
+				firstValue:  "b",
+				secondEnv:   "A",
+				secondValue: "a",
+			},
+			{
+				name:        "earlier entry orders",
+				entry1:      `{"name":"shutdown-manager","$setElementOrder/env":[{"name":"A"}],"env":[{"name":"A","value":"a"}]}`,
+				entry2:      `{"name":"shutdown-manager","env":[{"name":"B","value":"b"}]}`,
+				firstEnv:    "B",
+				firstValue:  "b",
+				secondEnv:   "A",
+				secondValue: "a",
+			},
+			{
+				name:        "GOMEMLIMIT references later LIMIT",
+				entry1:      `{"name":"shutdown-manager","env":[{"name":"GOMEMLIMIT","value":"$(LIMIT)"}]}`,
+				entry2:      `{"name":"shutdown-manager","$setElementOrder/env":[{"name":"LIMIT"}],"env":[{"name":"LIMIT","value":"128MiB"}]}`,
+				firstEnv:    "LIMIT",
+				firstValue:  "128MiB",
+				secondEnv:   "GOMEMLIMIT",
+				secondValue: "$(LIMIT)",
+			},
 		} {
-			t.Run(name, func(t *testing.T) {
+			t.Run(tc.name, func(t *testing.T) {
 				patch := &egv1a1.KubernetesPatchSpec{
 					Type: new(egv1a1.StrategicMerge),
 					Value: apiextensionsv1.JSON{
-						Raw: []byte(`{"spec":{"template":{"spec":{"containers":[` + entries + `]}}}}`),
+						Raw: []byte(`{"spec":{"template":{"spec":{"containers":[` + tc.entry1 + `,` + tc.entry2 + `]}}}}`),
 					},
 				}
 				for _, kind := range []string{"Deployment", "DaemonSet"} {
 					t.Run(kind, func(t *testing.T) {
+						basePod := renderPod(t, kind, nil)
+						var baseShutdown *corev1.Container
+						for i := range basePod.InitContainers {
+							if basePod.InitContainers[i].Name == shutdownManagerContainerName {
+								baseShutdown = &basePod.InitContainers[i]
+							}
+						}
+						require.NotNil(t, baseShutdown)
+
+						seqBytes, err := json.Marshal(*baseShutdown)
+						require.NoError(t, err)
+						for _, rawEntry := range []string{tc.entry1, tc.entry2} {
+							seqBytes, err = strategicpatch.StrategicMergePatch(seqBytes, []byte(rawEntry), corev1.Container{})
+							require.NoError(t, err)
+						}
+						var wantShutdown corev1.Container
+						require.NoError(t, json.Unmarshal(seqBytes, &wantShutdown))
+
 						pod := renderPod(t, kind, patch)
 						var shutdown *corev1.Container
 						for i := range pod.InitContainers {
@@ -3818,12 +3868,14 @@ func TestShutdownManagerNativeSidecarPatchDirectives(t *testing.T) {
 							}
 						}
 						require.NotNil(t, shutdown)
-						idxA := slices.IndexFunc(shutdown.Env, func(e corev1.EnvVar) bool { return e.Name == "A" })
-						idxB := slices.IndexFunc(shutdown.Env, func(e corev1.EnvVar) bool { return e.Name == "B" })
-						require.GreaterOrEqual(t, idxA, 0)
-						require.Greater(t, idxB, idxA)
-						require.Equal(t, "a", shutdown.Env[idxA].Value)
-						require.Equal(t, "b", shutdown.Env[idxB].Value)
+						require.Equal(t, wantShutdown.Env, shutdown.Env)
+
+						idxFirst := slices.IndexFunc(shutdown.Env, func(e corev1.EnvVar) bool { return e.Name == tc.firstEnv })
+						idxSecond := slices.IndexFunc(shutdown.Env, func(e corev1.EnvVar) bool { return e.Name == tc.secondEnv })
+						require.GreaterOrEqual(t, idxFirst, 0)
+						require.Greater(t, idxSecond, idxFirst)
+						require.Equal(t, tc.firstValue, shutdown.Env[idxFirst].Value)
+						require.Equal(t, tc.secondValue, shutdown.Env[idxSecond].Value)
 					})
 				}
 			})
@@ -5108,4 +5160,130 @@ func TestShutdownManagerNativeSidecarPatchDirectives(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestComposeSetElementOrderMatchesSequentialStrategicMerge(t *testing.T) {
+	containers := map[string]corev1.Container{
+		"empty env": {
+			Name: shutdownManagerContainerName,
+		},
+		"default env": {
+			Name: shutdownManagerContainerName,
+			Env:  expectedContainerEnv(nil),
+		},
+	}
+
+	cases := []struct {
+		name      string
+		base      string
+		override  string
+		wantOrder []string // expected leading env var names when non-nil
+	}{
+		{
+			name:      "GOMEMLIMIT before LIMIT with later setElementOrder",
+			base:      `{"name":"shutdown-manager","env":[{"name":"GOMEMLIMIT","value":"$(LIMIT)"}]}`,
+			override:  `{"name":"shutdown-manager","$setElementOrder/env":[{"name":"LIMIT"}],"env":[{"name":"LIMIT","value":"128MiB"}]}`,
+			wantOrder: []string{"LIMIT", "GOMEMLIMIT"},
+		},
+		{
+			name:      "earlier entry orders and later entry adds new env",
+			base:      `{"name":"shutdown-manager","$setElementOrder/env":[{"name":"A"}],"env":[{"name":"A","value":"a"}]}`,
+			override:  `{"name":"shutdown-manager","env":[{"name":"B","value":"b"}]}`,
+			wantOrder: []string{"B", "A"},
+		},
+		{
+			name:      "base-only item stays before shared key named by override",
+			base:      `{"name":"shutdown-manager","env":[{"name":"A","value":"a"},{"name":"B","value":"b1"}]}`,
+			override:  `{"name":"shutdown-manager","$setElementOrder/env":[{"name":"B"}],"env":[{"name":"B","value":"b2"}]}`,
+			wantOrder: []string{"A", "B"},
+		},
+		{
+			name:      "override reorders shared keys while preserving base-only lead",
+			base:      `{"name":"shutdown-manager","env":[{"name":"A","value":"a"},{"name":"B","value":"b"},{"name":"C","value":"c"}]}`,
+			override:  `{"name":"shutdown-manager","$setElementOrder/env":[{"name":"C"},{"name":"B"}]}`,
+			wantOrder: []string{"A", "C", "B"},
+		},
+		{
+			name:      "override reorders shared keys around middle base-only item",
+			base:      `{"name":"shutdown-manager","env":[{"name":"B","value":"b"},{"name":"A","value":"a"},{"name":"C","value":"c"}]}`,
+			override:  `{"name":"shutdown-manager","$setElementOrder/env":[{"name":"C"},{"name":"B"}]}`,
+			wantOrder: []string{"A", "C", "B"},
+		},
+		{
+			name:      "override prepends new key ahead of base-only item before shared key",
+			base:      `{"name":"shutdown-manager","env":[{"name":"A","value":"a"},{"name":"B","value":"b"}]}`,
+			override:  `{"name":"shutdown-manager","$setElementOrder/env":[{"name":"X"},{"name":"B"}],"env":[{"name":"X","value":"x"}]}`,
+			wantOrder: []string{"X", "A", "B"},
+		},
+		{
+			name:      "override inserts new key after shared key and before trailing base-only item",
+			base:      `{"name":"shutdown-manager","env":[{"name":"A","value":"a"},{"name":"B","value":"b"},{"name":"C","value":"c"}]}`,
+			override:  `{"name":"shutdown-manager","$setElementOrder/env":[{"name":"B"},{"name":"X"}],"env":[{"name":"X","value":"x"}]}`,
+			wantOrder: []string{"A", "B", "X", "C"},
+		},
+		{
+			name:      "both entries order against existing server env var",
+			base:      `{"name":"shutdown-manager","$setElementOrder/env":[{"name":"A"},{"name":"ENVOY_POD_NAME"}],"env":[{"name":"A","value":"a"}]}`,
+			override:  `{"name":"shutdown-manager","$setElementOrder/env":[{"name":"C"},{"name":"ENVOY_POD_NAME"}],"env":[{"name":"C","value":"c"}]}`,
+			wantOrder: []string{"C", "A"},
+		},
+		{
+			name:      "base deletes key and adds B, override re-adds key with setElementOrder",
+			base:      `{"name":"shutdown-manager","env":[{"name":"A","$patch":"delete"},{"name":"B","value":"b"}]}`,
+			override:  `{"name":"shutdown-manager","$setElementOrder/env":[{"name":"A"}],"env":[{"name":"A","value":"readded"}]}`,
+			wantOrder: []string{"A", "B"},
+		},
+		{
+			name:      "base orders and override replaces env list",
+			base:      `{"name":"shutdown-manager","$setElementOrder/env":[{"name":"A"}],"env":[{"name":"A","value":"a"}]}`,
+			override:  `{"name":"shutdown-manager","env":[{"$patch":"replace"},{"name":"B","value":"b"}]}`,
+			wantOrder: []string{"B"},
+		},
+		{
+			name:     "order-only directives without env field",
+			base:     `{"name":"shutdown-manager","$setElementOrder/env":[{"name":"ENVOY_SERVICE_ZONE"},{"name":"ENVOY_POD_NAMESPACE"}]}`,
+			override: `{"name":"shutdown-manager","$setElementOrder/env":[{"name":"ENVOY_POD_NAMESPACE"}]}`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var baseMap, overrideMap map[string]any
+			require.NoError(t, json.Unmarshal([]byte(tc.base), &baseMap))
+			require.NoError(t, json.Unmarshal([]byte(tc.override), &overrideMap))
+
+			composed := mergeContainerPatchEntry(baseMap, overrideMap)
+			composedPatch, err := json.Marshal(composed)
+			require.NoError(t, err)
+
+			for targetName, target := range containers {
+				t.Run(targetName, func(t *testing.T) {
+					origJSON, err := json.Marshal(target)
+					require.NoError(t, err)
+
+					seqJSON, err := strategicpatch.StrategicMergePatch(origJSON, []byte(tc.base), corev1.Container{})
+					require.NoError(t, err)
+					seqJSON, err = strategicpatch.StrategicMergePatch(seqJSON, []byte(tc.override), corev1.Container{})
+					require.NoError(t, err)
+
+					compJSON, err := strategicpatch.StrategicMergePatch(origJSON, composedPatch, corev1.Container{})
+					require.NoError(t, err)
+
+					var want, got corev1.Container
+					require.NoError(t, json.Unmarshal(seqJSON, &want))
+					require.NoError(t, json.Unmarshal(compJSON, &got))
+					require.Equal(t, want.Env, got.Env)
+
+					if len(tc.wantOrder) > 0 {
+						require.GreaterOrEqual(t, len(got.Env), len(tc.wantOrder))
+						gotNames := make([]string, len(tc.wantOrder))
+						for i := range tc.wantOrder {
+							gotNames[i] = got.Env[i].Name
+						}
+						require.Equal(t, tc.wantOrder, gotNames)
+					}
+				})
+			}
+		})
+	}
 }

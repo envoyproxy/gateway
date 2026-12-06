@@ -1429,14 +1429,21 @@ func mergeContainerPatchEntry(base, override map[string]any) map[string]any {
 }
 
 // composeSetElementOrder fixes the $setElementOrder/<field> directive of
-// merged, the combination of two raw container patch maps base and override.
-// The strategic merge rejects a patch whose non-deleted list entries are not
-// all named, in the same order, by that field's ordering directive, so an
-// ordering list copied from only one of the entries breaks once the other
-// entry's list items are merged in. Starting from override's ordering list
-// (or base's when override has none), each merged entry it does not name is
-// placed right after the previous merged entry, or before the next one when it
-// leads the list, and the merged entries are then sorted to follow the result.
+// merged, the combination of two raw container patch maps base and override,
+// so that applying merged once yields the same element order as applying base
+// and then override with strategic merge.
+//
+// In k8s.io/apimachinery/pkg/util/strategicpatch, applying a patch with a
+// $setElementOrder list (or a plain keyed list when no directive is present)
+// partitions the merged list into patch items (ordered by the patch's order
+// list) and server-only items (in the prior list's order), then interleaves
+// them with mergeSortedSlice: a server-only item precedes a patch item only
+// when both existed in the prior list and the server-only item came earlier;
+// otherwise the patch item comes first (so new items in override precede items
+// contributed only by base). Running that same merge of base-only keys against
+// override's effective order, with base's effective order as the prior order,
+// reproduces sequential application and keeps merged[field] aligned with
+// merged[orderKey].
 func composeSetElementOrder(base, override, merged map[string]any, field, mergeKey string) {
 	orderKey := "$setElementOrder/" + field
 	baseOrder, baseHas := base[orderKey].([]any)
@@ -1445,20 +1452,33 @@ func composeSetElementOrder(base, override, merged map[string]any, field, mergeK
 		return
 	}
 	listVal, hasList := merged[field]
-	if !hasList {
-		return
+	var list []any
+	if hasList {
+		var ok bool
+		list, ok = listVal.([]any)
+		if !ok {
+			// e.g. field: null deletes the whole list, so no ordering applies.
+			delete(merged, orderKey)
+			return
+		}
 	}
-	list, ok := listVal.([]any)
-	if !ok {
-		// e.g. field: null deletes the whole list, so no ordering applies.
-		delete(merged, orderKey)
+
+	// A list-level $patch (replace or delete) in override discards base's list
+	// and ordering; keep override's directive if it has one, or drop base's.
+	if overrideList, ok := override[field].([]any); ok && hasListLevelPatch(overrideList, mergeKey) {
+		if !overrideHas {
+			delete(merged, orderKey)
+		}
 		return
 	}
 
-	order := slices.Clone(baseOrder)
-	if overrideHas {
-		order = slices.Clone(overrideOrder)
+	// An explicit empty $setElementOrder list in override places no ordering
+	// constraint on override's own entries; leave it as-is so validation still
+	// accepts any keys merged[field] carries.
+	if overrideHas && len(overrideOrder) == 0 {
+		return
 	}
+
 	keyOf := func(item any) (any, bool) {
 		m, ok := item.(map[string]any)
 		if !ok || m["$patch"] == "delete" {
@@ -1470,35 +1490,102 @@ func composeSetElementOrder(base, override, merged map[string]any, field, mergeK
 		}
 		return k, true
 	}
+	extractKeys := func(items []any) []any {
+		var keys []any
+		for _, item := range items {
+			if k, ok := keyOf(item); ok && !slices.Contains(keys, k) {
+				keys = append(keys, k)
+			}
+		}
+		return keys
+	}
+
+	// Effective order base establishes in the list before override runs.
+	var baseKeys []any
+	baseCleared := false
+	if baseVal, exists := base[field]; exists && baseVal == nil {
+		baseCleared = true
+	} else if baseRetain, ok := base["$retainKeys"].([]any); ok && !slices.Contains(baseRetain, any(field)) {
+		baseCleared = true
+	}
+	if !baseCleared {
+		if baseHas && len(baseOrder) > 0 {
+			baseKeys = extractKeys(baseOrder)
+		}
+		if baseList, ok := base[field].([]any); ok {
+			for _, k := range extractKeys(baseList) {
+				if !slices.Contains(baseKeys, k) {
+					baseKeys = append(baseKeys, k)
+				}
+			}
+		}
+	}
+
+	// Effective order override applies: its $setElementOrder list if present,
+	// otherwise the non-deleted keyed entries of override[field].
+	var overrideKeys []any
+	if overrideHas {
+		overrideKeys = extractKeys(overrideOrder)
+	} else if overrideList, ok := override[field].([]any); ok {
+		overrideKeys = extractKeys(overrideList)
+	}
+
+	// Keys explicitly deleted by override (and not re-added in overrideKeys)
+	// do not survive sequential merge as server-only items.
+	var overrideDeleted []any
+	if overrideList, ok := override[field].([]any); ok {
+		for _, item := range overrideList {
+			m, ok := item.(map[string]any)
+			if !ok || m["$patch"] != "delete" {
+				continue
+			}
+			if k, ok := m[mergeKey]; ok && isComparableJSONScalar(k) && !slices.Contains(overrideKeys, k) {
+				overrideDeleted = append(overrideDeleted, k)
+			}
+		}
+	}
+
+	// Server-only items with respect to override: keys base placed that
+	// override neither names nor deletes, kept in base's order.
+	baseOnly := make([]any, 0, len(baseKeys))
+	for _, k := range baseKeys {
+		if !slices.Contains(overrideKeys, k) && !slices.Contains(overrideDeleted, k) {
+			baseOnly = append(baseOnly, k)
+		}
+	}
+
+	// Interleave baseOnly (left) and overrideKeys (right) using strategicpatch's
+	// mergeSortedSlice rule with baseKeys as serverOrder.
+	order := make([]any, 0, len(baseOnly)+len(overrideKeys))
+	i, j := 0, 0
+	for i < len(baseOnly) && j < len(overrideKeys) {
+		li := slices.Index(baseKeys, baseOnly[i])
+		ri := slices.Index(baseKeys, overrideKeys[j])
+		if li >= 0 && ri >= 0 && li < ri {
+			order = append(order, map[string]any{mergeKey: baseOnly[i]})
+			i++
+		} else {
+			order = append(order, map[string]any{mergeKey: overrideKeys[j]})
+			j++
+		}
+	}
+	for ; i < len(baseOnly); i++ {
+		order = append(order, map[string]any{mergeKey: baseOnly[i]})
+	}
+	for ; j < len(overrideKeys); j++ {
+		order = append(order, map[string]any{mergeKey: overrideKeys[j]})
+	}
+
+	merged[orderKey] = order
+	if !hasList {
+		return
+	}
+
 	indexOf := func(k any) int {
 		return slices.IndexFunc(order, func(item any) bool {
 			m, ok := item.(map[string]any)
 			return ok && m[mergeKey] == k
 		})
-	}
-
-	var keys []any
-	for _, item := range list {
-		if k, ok := keyOf(item); ok && !slices.Contains(keys, k) {
-			keys = append(keys, k)
-		}
-	}
-	for i, k := range keys {
-		if indexOf(k) >= 0 {
-			continue
-		}
-		pos := len(order)
-		if i > 0 {
-			pos = indexOf(keys[i-1]) + 1
-		} else {
-			for _, next := range keys[1:] {
-				if idx := indexOf(next); idx >= 0 {
-					pos = idx
-					break
-				}
-			}
-		}
-		order = slices.Insert(order, pos, any(map[string]any{mergeKey: k}))
 	}
 
 	// Reorder only the keyed, non-deleted entries among their own slots so
@@ -1521,7 +1608,6 @@ func composeSetElementOrder(base, override, merged map[string]any, field, mergeK
 		sorted[slot] = entries[i]
 	}
 	merged[field] = sorted
-	merged[orderKey] = order
 }
 
 func mergeRawJSONValue(baseVal, overrideVal any) any {
@@ -1646,15 +1732,22 @@ func replaceAfterDelete(overrideVal any) any {
 	}
 }
 
-func mergeRawJSONListByKey(base, override []any, mergeKey string) []any {
-	for _, item := range override {
+func hasListLevelPatch(list []any, mergeKey string) bool {
+	for _, item := range list {
 		if m, ok := item.(map[string]any); ok {
 			if _, hasKey := m[mergeKey]; !hasKey {
 				if _, hasPatch := m["$patch"]; hasPatch {
-					return override
+					return true
 				}
 			}
 		}
+	}
+	return false
+}
+
+func mergeRawJSONListByKey(base, override []any, mergeKey string) []any {
+	if hasListLevelPatch(override, mergeKey) {
+		return override
 	}
 	result := slices.Clone(base)
 	for _, item := range override {
