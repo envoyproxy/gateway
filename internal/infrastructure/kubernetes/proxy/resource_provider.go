@@ -1418,6 +1418,11 @@ func mergeContainerPatchEntry(base, override map[string]any) map[string]any {
 			merged[k] = overrideVal
 			continue
 		}
+		if baseVal == nil {
+			_, mergeKeyed := containerListMergeKeys[k]
+			merged[k] = replaceAfterDelete(overrideVal, mergeKeyed)
+			continue
+		}
 		if mergeKey, ok := containerListMergeKeys[k]; ok {
 			baseList, baseIsList := baseVal.([]any)
 			overrideList, overrideIsList := overrideVal.([]any)
@@ -1428,7 +1433,7 @@ func mergeContainerPatchEntry(base, override map[string]any) map[string]any {
 		}
 		merged[k] = mergeRawJSONValue(baseVal, overrideVal)
 	}
-	composeRetainKeys(base, override, merged)
+	composeRetainKeys(base, override, merged, containerListMergeKeys)
 	for field, mergeKey := range containerListMergeKeys {
 		composeSetElementOrder(base, override, merged, field, mergeKey)
 	}
@@ -1619,7 +1624,7 @@ func composeSetElementOrder(base, override, merged map[string]any, field, mergeK
 
 func mergeRawJSONValue(baseVal, overrideVal any) any {
 	if baseVal == nil {
-		return replaceAfterDelete(overrideVal)
+		return replaceAfterDelete(overrideVal, false)
 	}
 	baseMap, baseIsMap := baseVal.(map[string]any)
 	overrideMap, overrideIsMap := overrideVal.(map[string]any)
@@ -1638,7 +1643,7 @@ func mergeRawJSONValue(baseVal, overrideVal any) any {
 			merged[k] = v
 		}
 	}
-	composeRetainKeys(baseMap, overrideMap, merged)
+	composeRetainKeys(baseMap, overrideMap, merged, nil)
 	return merged
 }
 
@@ -1650,7 +1655,8 @@ func mergeRawJSONValue(baseVal, overrideVal any) any {
 // lists retain plus the fields override sets; base fields a later override
 // $retainKeys clears are dropped; and override fields that base's $retainKeys
 // had already cleared replace the generated value instead of merging into it.
-func composeRetainKeys(base, override, merged map[string]any) {
+// listMergeKeys names the fields of these maps that are merge-keyed lists.
+func composeRetainKeys(base, override, merged map[string]any, listMergeKeys map[string]string) {
 	baseKeys, baseHas := base["$retainKeys"].([]any)
 	overrideKeys, overrideHas := override["$retainKeys"].([]any)
 	if !baseHas && !overrideHas {
@@ -1668,7 +1674,8 @@ func composeRetainKeys(base, override, merged map[string]any) {
 	if baseHas {
 		for k, v := range override {
 			if _, inBase := base[k]; isField(k) && v != nil && !inBase && !slices.Contains(baseKeys, any(k)) {
-				merged[k] = replaceAfterDelete(v)
+				_, mergeKeyed := listMergeKeys[k]
+				merged[k] = replaceAfterDelete(v, mergeKeyed)
 			}
 		}
 	}
@@ -1706,9 +1713,12 @@ func composeRetainKeys(base, override, merged map[string]any) {
 // followed by overrideVal. Applied one after the other, the null removes the
 // generated value and overrideVal then stands alone; merged into one entry,
 // overrideVal would instead merge into the generated value. A map therefore
-// carries $patch: replace, and a list of maps a {"$patch": "replace"} element,
-// so the composed entry still discards what the null deleted.
-func replaceAfterDelete(overrideVal any) any {
+// carries $patch: replace, and a merge-keyed list of maps a {"$patch": "replace"}
+// element, so the composed entry still discards what the null deleted. Atomic
+// lists are replaced whole by a strategic merge already, and a directive element
+// in one would be applied verbatim as an empty list item, so they are returned
+// unchanged.
+func replaceAfterDelete(overrideVal any, mergeKeyedList bool) any {
 	switch v := overrideVal.(type) {
 	case map[string]any:
 		if _, hasPatch := v["$patch"]; hasPatch {
@@ -1718,7 +1728,7 @@ func replaceAfterDelete(overrideVal any) any {
 		out["$patch"] = "replace"
 		return out
 	case []any:
-		if len(v) == 0 {
+		if !mergeKeyedList || len(v) == 0 {
 			return v
 		}
 		for _, item := range v {

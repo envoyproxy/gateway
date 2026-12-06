@@ -5430,3 +5430,84 @@ func TestMergeContainerPatchEntryPatchDirectives(t *testing.T) {
 		})
 	}
 }
+
+func TestMergeContainerPatchEntryNullThenListMatchesSequentialStrategicMerge(t *testing.T) {
+	target := corev1.Container{
+		Name: shutdownManagerContainerName,
+		Env:  []corev1.EnvVar{{Name: "GENERATED", Value: "1"}},
+		EnvFrom: []corev1.EnvFromSource{{
+			ConfigMapRef: &corev1.ConfigMapEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: "generated-env"}},
+		}},
+		ReadinessProbe: &corev1.Probe{
+			ProbeHandler: corev1.ProbeHandler{
+				HTTPGet: &corev1.HTTPGetAction{
+					Path:        "/readyz",
+					Port:        intstr.FromInt32(19001),
+					HTTPHeaders: []corev1.HTTPHeader{{Name: "X-Generated", Value: "1"}},
+				},
+			},
+		},
+	}
+	origJSON, err := json.Marshal(target)
+	require.NoError(t, err)
+
+	cases := []struct {
+		name     string
+		base     string
+		override string
+		check    func(t *testing.T, composed map[string]any, got corev1.Container)
+	}{
+		{
+			name:     "atomic envFrom list gets no replace directive element",
+			base:     `{"name":"shutdown-manager","envFrom":null}`,
+			override: `{"name":"shutdown-manager","envFrom":[{"configMapRef":{"name":"shutdown-env"}}]}`,
+			check: func(t *testing.T, composed map[string]any, got corev1.Container) {
+				require.Equal(t, []any{map[string]any{"configMapRef": map[string]any{"name": "shutdown-env"}}}, composed["envFrom"])
+				require.Len(t, got.EnvFrom, 1)
+				require.NotNil(t, got.EnvFrom[0].ConfigMapRef)
+				require.Equal(t, "shutdown-env", got.EnvFrom[0].ConfigMapRef.Name)
+			},
+		},
+		{
+			name:     "nested atomic httpHeaders list gets no replace directive element",
+			base:     `{"name":"shutdown-manager","readinessProbe":{"httpGet":{"httpHeaders":null}}}`,
+			override: `{"name":"shutdown-manager","readinessProbe":{"httpGet":{"httpHeaders":[{"name":"X-Custom","value":"2"}]}}}`,
+			check: func(t *testing.T, _ map[string]any, got corev1.Container) {
+				require.Equal(t, []corev1.HTTPHeader{{Name: "X-Custom", Value: "2"}}, got.ReadinessProbe.HTTPGet.HTTPHeaders)
+			},
+		},
+		{
+			name:     "merge-keyed env list still drops generated entries",
+			base:     `{"name":"shutdown-manager","env":null}`,
+			override: `{"name":"shutdown-manager","env":[{"name":"CUSTOM","value":"2"}]}`,
+			check: func(t *testing.T, _ map[string]any, got corev1.Container) {
+				require.Equal(t, []corev1.EnvVar{{Name: "CUSTOM", Value: "2"}}, got.Env)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var baseMap, overrideMap map[string]any
+			require.NoError(t, json.Unmarshal([]byte(tc.base), &baseMap))
+			require.NoError(t, json.Unmarshal([]byte(tc.override), &overrideMap))
+
+			composed := mergeContainerPatchEntry(baseMap, overrideMap)
+			composedPatch, err := json.Marshal(composed)
+			require.NoError(t, err)
+
+			seqJSON, err := strategicpatch.StrategicMergePatch(origJSON, []byte(tc.base), corev1.Container{})
+			require.NoError(t, err)
+			seqJSON, err = strategicpatch.StrategicMergePatch(seqJSON, []byte(tc.override), corev1.Container{})
+			require.NoError(t, err)
+			compJSON, err := strategicpatch.StrategicMergePatch(origJSON, composedPatch, corev1.Container{})
+			require.NoError(t, err)
+
+			var want, got corev1.Container
+			require.NoError(t, json.Unmarshal(seqJSON, &want))
+			require.NoError(t, json.Unmarshal(compJSON, &got))
+			require.Equal(t, want, got)
+			tc.check(t, composed, got)
+		})
+	}
+}
