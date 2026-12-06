@@ -3662,6 +3662,49 @@ func TestShutdownManagerNativeSidecarPatchDirectives(t *testing.T) {
 		}
 	})
 
+	t.Run("replaces an atomic resizePolicy list from a later duplicate entry", func(t *testing.T) {
+		patch := &egv1a1.KubernetesPatchSpec{
+			Type: new(egv1a1.StrategicMerge),
+			Value: apiextensionsv1.JSON{
+				Raw: []byte(`{
+					"spec":{
+						"template":{
+							"spec":{
+								"containers":[
+									{
+										"name":"shutdown-manager",
+										"resizePolicy":[{"resourceName":"cpu","restartPolicy":"RestartContainer"}]
+									},
+									{
+										"name":"shutdown-manager",
+										"resizePolicy":[{"resourceName":"memory","restartPolicy":"NotRequired"}]
+									}
+								]
+							}
+						}
+					}
+				}`),
+			},
+		}
+
+		for _, kind := range []string{"Deployment", "DaemonSet"} {
+			t.Run(kind, func(t *testing.T) {
+				pod := renderPod(t, kind, patch)
+				var shutdown *corev1.Container
+				for i := range pod.InitContainers {
+					if pod.InitContainers[i].Name == shutdownManagerContainerName {
+						shutdown = &pod.InitContainers[i]
+					}
+				}
+				require.NotNil(t, shutdown)
+				require.Equal(t, []corev1.ContainerResizePolicy{{
+					ResourceName:  corev1.ResourceMemory,
+					RestartPolicy: corev1.NotRequired,
+				}}, shutdown.ResizePolicy)
+			})
+		}
+	})
+
 	t.Run("merges when patch targets shutdown-manager in both containers and initContainers", func(t *testing.T) {
 		patch := &egv1a1.KubernetesPatchSpec{
 			Type: new(egv1a1.StrategicMerge),

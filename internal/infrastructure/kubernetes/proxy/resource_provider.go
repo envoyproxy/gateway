@@ -817,11 +817,11 @@ const (
 )
 
 // containerListMergeKeys maps corev1.Container slice fields that use strategic
-// merge by key to their patchMergeKey JSON field name.
+// merge by key to their patchMergeKey JSON field name. Atomic lists such as
+// resizePolicy are left out so a later entry replaces the earlier list.
 var containerListMergeKeys = map[string]string{
 	"env":           "name",
 	"ports":         "containerPort",
-	"resizePolicy":  "resourceName",
 	"volumeDevices": "devicePath",
 	"volumeMounts":  "mountPath",
 }
