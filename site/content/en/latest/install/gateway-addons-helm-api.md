@@ -10,7 +10,7 @@ An Add-ons Helm chart for Envoy Gateway
 
 ## Maintainers
 
-| Name | Email | Url |
+| Name | Email | URL |
 | ---- | ------ | --- |
 | envoy-gateway-steering-committee |  | <https://github.com/envoyproxy/gateway/blob/main/GOVERNANCE.md> |
 | envoy-gateway-maintainers |  | <https://github.com/envoyproxy/gateway/blob/main/CODEOWNERS> |
@@ -664,4 +664,3 @@ An Add-ons Helm chart for Envoy Gateway
 | tempo.enabled | bool | `true` |  |
 | tempo.fullnameOverride | string | `"tempo"` |  |
 | tempo.service.type | string | `"LoadBalancer"` |  |
-
