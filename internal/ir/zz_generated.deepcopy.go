@@ -5835,6 +5835,11 @@ func (in *UDPRoute) DeepCopyInto(out *UDPRoute) {
 		*out = new(DNS)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.CircuitBreaker != nil {
+		in, out := &in.CircuitBreaker, &out.CircuitBreaker
+		*out = new(CircuitBreaker)
+		(*in).DeepCopyInto(*out)
+	}
 	if in.Authorization != nil {
 		in, out := &in.Authorization, &out.Authorization
 		*out = new(Authorization)
@@ -6106,6 +6111,17 @@ func (in *Xds) DeepCopyInto(out *Xds) {
 			if (*in)[i] != nil {
 				in, out := &(*in)[i], &(*out)[i]
 				*out = new(CACertificateEntry)
+				(*in).DeepCopyInto(*out)
+			}
+		}
+	}
+	if in.ClientCertificates != nil {
+		in, out := &in.ClientCertificates, &out.ClientCertificates
+		*out = make([]*TLSCertificate, len(*in))
+		for i := range *in {
+			if (*in)[i] != nil {
+				in, out := &(*in)[i], &(*out)[i]
+				*out = new(TLSCertificate)
 				(*in).DeepCopyInto(*out)
 			}
 		}
