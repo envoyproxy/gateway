@@ -294,6 +294,7 @@ func translateGatewayAPIToIR(resources *resource.Resources, namespace string) (*
 		EndpointRoutingDisabled: true,
 		EnvoyPatchPolicyEnabled: true,
 		BackendEnabled:          true,
+		BootstrapValidator:      bootstrap.Validator{},
 		// Discard logs during translation for egctl command to avoid polluting output
 		Logger: logging.DefaultLogger(io.Discard, egv1a1.LogLevelInfo),
 	}
@@ -325,6 +326,7 @@ func translateGatewayAPIToGatewayAPI(resources *resource.Resources, namespace st
 		EndpointRoutingDisabled: true,
 		EnvoyPatchPolicyEnabled: true,
 		BackendEnabled:          true,
+		BootstrapValidator:      bootstrap.Validator{},
 		Logger:                  logging.DefaultLogger(io.Discard, egv1a1.LogLevelInfo),
 	}
 	gRes, _ := gTranslator.Translate(context.Background(), resources)
@@ -369,6 +371,7 @@ func TranslateGatewayAPIToXds(namespace, dnsDomain, resourceType string, resourc
 		EndpointRoutingDisabled: opts.EndpointRoutingDisabled,
 		EnvoyPatchPolicyEnabled: opts.EnvoyPatchPolicyEnabled,
 		BackendEnabled:          opts.BackendEnabled,
+		BootstrapValidator:      bootstrap.Validator{},
 		Logger:                  logging.DefaultLogger(io.Discard, egv1a1.LogLevelInfo),
 	}
 	gRes, _ := gTranslator.Translate(context.Background(), resources)
