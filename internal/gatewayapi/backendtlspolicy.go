@@ -10,7 +10,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"reflect"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -86,7 +85,6 @@ func (t *Translator) applyBackendTLSSetting(
 	backendRef gwapiv1.BackendObjectReference,
 	backendNamespace string,
 	parent gwapiv1.ParentReference,
-	resources *resource.Resources,
 	gtwCtx *GatewayContext,
 	gwIR *ir.Xds,
 ) (*ir.TLSUpstreamConfig, error) {
@@ -101,7 +99,10 @@ func (t *Translator) applyBackendTLSSetting(
 	)
 
 	// If the backendRef is a Backend resource, we need to check if it has TLS settings.
-	if KindDerefOr(backendRef.Kind, resource.KindService) == egv1a1.KindBackend {
+	// A custom backend resource in another group can also be of kind Backend; it isn't an
+	// Envoy Gateway Backend, so it has no Backend TLS settings to look up.
+	backendKind := KindDerefOr(backendRef.Kind, resource.KindService)
+	if backendKind == egv1a1.KindBackend && !t.isCustomBackendResource(backendRef.Group, backendKind) {
 		backend := t.GetBackend(backendNamespace, string(backendRef.Name))
 		if backend == nil {
 			return nil, fmt.Errorf("backend %s not found", backendRef.Name)
@@ -127,7 +128,7 @@ func (t *Translator) applyBackendTLSSetting(
 	}
 
 	// Get the backend certificate validation settings from BackendTLSPolicy.
-	if btpValidationTLSConfig, err = t.processBackendTLSPolicy(backendRef, backendNamespace, parent, resources, gwIR, gtwCtx); err != nil {
+	if btpValidationTLSConfig, err = t.processBackendTLSPolicy(backendRef, backendNamespace, parent, gwIR, gtwCtx); err != nil {
 		return nil, err
 	}
 
@@ -171,6 +172,7 @@ func (t *Translator) applyBackendTLSSetting(
 	}
 
 	mergedTLSConfig.CACertificate = t.shareCACertificate(gwIR, gtwCtx, mergedTLSConfig.CACertificate)
+	mergedTLSConfig.ClientCertificates = t.shareClientCertificates(gwIR, gtwCtx, mergedTLSConfig.ClientCertificates)
 
 	return mergedTLSConfig, nil
 }
@@ -332,11 +334,10 @@ func (t *Translator) processBackendTLSPolicy(
 	backendRef gwapiv1.BackendObjectReference,
 	backendNamespace string,
 	parent gwapiv1.ParentReference,
-	resources *resource.Resources,
 	gwIR *ir.Xds,
 	gtwCtx *GatewayContext,
 ) (*ir.TLSUpstreamConfig, error) {
-	policy := t.getBackendTLSPolicy(resources.BackendTLSPolicies, backendRef, backendNamespace)
+	policy := t.getBackendTLSPolicy(backendRef, backendNamespace)
 	if policy == nil {
 		return nil, nil
 	}
@@ -471,44 +472,63 @@ func (t *Translator) processClientTLSSettings(
 	return tlsConfig, nil
 }
 
-func backendTLSTargetMatched(policy *gwapiv1.BackendTLSPolicy, target gwapiv1.LocalPolicyTargetReferenceWithSectionName, backendNamespace string, shouldSectionNameMatch bool) bool {
-	for _, currTarget := range policy.Spec.TargetRefs {
-		if target.Group == currTarget.Group &&
-			target.Kind == currTarget.Kind &&
-			backendNamespace == policy.Namespace &&
-			target.Name == currTarget.Name {
-			// if section name is not set, then it targets the entire backend
-			if currTarget.SectionName == nil && target.SectionName != nil {
-				return !shouldSectionNameMatch
-			} else if reflect.DeepEqual(currTarget.SectionName, target.SectionName) {
-				return true
+// backendTLSPolicyKey identifies the backend, and optionally the section of it, that a
+// BackendTLSPolicy targets. An empty SectionName means the policy targets the whole backend.
+type backendTLSPolicyKey struct {
+	Namespace   string
+	Group       gwapiv1.Group
+	Kind        gwapiv1.Kind
+	Name        gwapiv1.ObjectName
+	SectionName gwapiv1.SectionName
+}
+
+// BackendTLSPolicyIndex maps each backend (and section) targeted by a BackendTLSPolicy to the
+// policy that applies to it, so a route's backendRef finds its policy without scanning them all.
+type BackendTLSPolicyIndex map[backendTLSPolicyKey]*gwapiv1.BackendTLSPolicy
+
+// BuildBackendTLSPolicyIndex indexes policies by every target they list. policies must already be
+// in precedence order (oldest first): when several policies target the same backend and section,
+// the first one wins.
+func BuildBackendTLSPolicyIndex(policies []*gwapiv1.BackendTLSPolicy) BackendTLSPolicyIndex {
+	idx := make(BackendTLSPolicyIndex, len(policies))
+	for _, policy := range policies {
+		for _, target := range policy.Spec.TargetRefs {
+			key := backendTLSPolicyKey{
+				Namespace:   policy.Namespace,
+				Group:       target.Group,
+				Kind:        target.Kind,
+				Name:        target.Name,
+				SectionName: ptr.Deref(target.SectionName, ""),
+			}
+			if _, ok := idx[key]; !ok {
+				idx[key] = policy
 			}
 		}
 	}
-	return false
+	return idx
 }
 
 func (t *Translator) getBackendTLSPolicy(
-	policies []*gwapiv1.BackendTLSPolicy,
 	backendRef gwapiv1.BackendObjectReference,
 	backendNamespace string,
 ) *gwapiv1.BackendTLSPolicy {
 	// SectionName is port number for EG Backend object
 	target := t.getTargetBackendReference(backendRef, backendNamespace)
-	if target.SectionName != nil {
-		for _, policy := range policies {
-			if backendTLSTargetMatched(policy, target, backendNamespace, true) {
-				// prefer policies that target this specific section over wildcard matches
-				return policy
-			}
-		}
+	key := backendTLSPolicyKey{
+		Namespace: backendNamespace,
+		Group:     target.Group,
+		Kind:      target.Kind,
+		Name:      target.Name,
 	}
-	for _, policy := range policies {
-		if backendTLSTargetMatched(policy, target, backendNamespace, false) {
+	// prefer policies that target this specific section over ones that target the whole backend
+	if target.SectionName != nil {
+		sectionKey := key
+		sectionKey.SectionName = *target.SectionName
+		if policy, ok := t.BackendTLSPolicyIndex[sectionKey]; ok {
 			return policy
 		}
 	}
-	return nil
+	return t.BackendTLSPolicyIndex[key]
 }
 
 func (t *Translator) buildBTPServerValidationTLSConfig(backendTLSPolicy *gwapiv1.BackendTLSPolicy, gwIR *ir.Xds, gtwCtx *GatewayContext) (*ir.TLSUpstreamConfig, error) {
@@ -782,6 +802,37 @@ func (t *Translator) caEntryFor(gwIR *ir.Xds, gwIRKey string, bundle []byte) *ir
 		gwIR.CACertificates = append(gwIR.CACertificates, entry)
 	}
 	return entry
+}
+
+// shareClientCertificates moves the bytes of certs into gwIR.ClientCertificates, one entry per
+// Secret, and returns name-only references in their place. The EnvoyProxy client certificate
+// applies to every TLS backend, so without this each destination would carry its own copy.
+// SDS and extension certificates carry no bytes and are returned as they are.
+func (t *Translator) shareClientCertificates(gwIR *ir.Xds, gtwCtx *GatewayContext, certs []ir.TLSCertificate) []ir.TLSCertificate {
+	if gwIR == nil || gtwCtx == nil || len(certs) == 0 {
+		return certs
+	}
+	gwIRKey := t.getIRKey(gtwCtx.Gateway)
+	// Build a new slice: certs may belong to a config shared with other destinations.
+	shared := make([]ir.TLSCertificate, len(certs))
+	for i := range certs {
+		cert := certs[i]
+		if cert.SDS != nil || cert.ExtensionRef != nil || len(cert.Certificate) == 0 {
+			shared[i] = cert
+			continue
+		}
+		if t.ClientCertificateMap == nil {
+			t.ClientCertificateMap = make(map[ClientCertificateKey]*ir.TLSCertificate)
+		}
+		key := ClientCertificateKey{GatewayIRKey: gwIRKey, Name: cert.Name}
+		if _, ok := t.ClientCertificateMap[key]; !ok {
+			entry := cert
+			t.ClientCertificateMap[key] = &entry
+			gwIR.ClientCertificates = append(gwIR.ClientCertificates, &entry)
+		}
+		shared[i] = ir.TLSCertificate{Name: cert.Name}
+	}
+	return shared
 }
 
 func getAncestorRefs(policy *gwapiv1.BackendTLSPolicy) []*gwapiv1.ParentReference {

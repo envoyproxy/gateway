@@ -72,6 +72,8 @@ func newFileProviderConfig(paths []string) (*config.Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	// No runners run in this test, so mark them started to let /readyz pass.
+	close(cfg.RunnersReady)
 
 	cfg.EnvoyGateway.Provider = &egv1a1.EnvoyGatewayProvider{
 		Type: egv1a1.ProviderTypeCustom,
