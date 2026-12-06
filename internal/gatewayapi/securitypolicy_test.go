@@ -3377,3 +3377,72 @@ func TestJWTName(t *testing.T) {
 		require.NotEqual(t, name, other)
 	})
 }
+
+func Test_extAuthGRPCHashHeaders(t *testing.T) {
+	headersTraffic := func(names ...string) *ir.TrafficFeatures {
+		headers := make([]*egv1a1.Header, 0, len(names))
+		for _, name := range names {
+			headers = append(headers, &egv1a1.Header{Name: name})
+		}
+		return &ir.TrafficFeatures{ClusterTrafficFeatures: ir.ClusterTrafficFeatures{
+			LoadBalancer: &ir.LoadBalancer{ConsistentHash: &ir.ConsistentHash{Headers: headers}},
+		}}
+	}
+
+	tests := []struct {
+		name    string
+		traffic *ir.TrafficFeatures
+		want    []string
+	}{
+		{name: "nil traffic", traffic: nil, want: nil},
+		{name: "nil load balancer", traffic: &ir.TrafficFeatures{}, want: nil},
+		{
+			name: "nil consistent hash",
+			traffic: &ir.TrafficFeatures{ClusterTrafficFeatures: ir.ClusterTrafficFeatures{
+				LoadBalancer: &ir.LoadBalancer{RoundRobin: &ir.RoundRobin{}},
+			}},
+			want: nil,
+		},
+		{
+			name: "source IP consistent hash",
+			traffic: &ir.TrafficFeatures{ClusterTrafficFeatures: ir.ClusterTrafficFeatures{
+				LoadBalancer: &ir.LoadBalancer{ConsistentHash: &ir.ConsistentHash{SourceIP: new(true)}},
+			}},
+			want: nil,
+		},
+		{name: "header names are lowercased", traffic: headersTraffic("Authorization", "X-User-ID"), want: []string{"authorization", "x-user-id"}},
+		{name: "pseudo-headers are skipped", traffic: headersTraffic(":authority", "x-user-id", ":path"), want: []string{"x-user-id"}},
+		{name: "host is skipped in any case", traffic: headersTraffic("host", "x-user-id", "Host", "HOST"), want: []string{"x-user-id"}},
+		{name: "all headers skipped", traffic: headersTraffic(":authority", "host"), want: nil},
+		{name: "order is preserved", traffic: headersTraffic("x-b", "x-a", "x-c"), want: []string{"x-b", "x-a", "x-c"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, extAuthGRPCHashHeaders(tc.traffic))
+		})
+	}
+}
+
+func Test_hashHeadersInitialMetadata(t *testing.T) {
+	tests := []struct {
+		name  string
+		names []string
+		want  []gwapiv1.HTTPHeader
+	}{
+		{name: "nil", names: nil, want: nil},
+		{name: "empty", names: []string{}, want: nil},
+		{
+			name:  "copies each header from the client request",
+			names: []string{"authorization", "x-user-id"},
+			want: []gwapiv1.HTTPHeader{
+				{Name: "authorization", Value: "%REQ(authorization)%"},
+				{Name: "x-user-id", Value: "%REQ(x-user-id)%"},
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, hashHeadersInitialMetadata(tc.names))
+		})
+	}
+}
