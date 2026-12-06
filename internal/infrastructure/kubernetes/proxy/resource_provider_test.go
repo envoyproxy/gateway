@@ -5287,3 +5287,146 @@ func TestComposeSetElementOrderMatchesSequentialStrategicMerge(t *testing.T) {
 		})
 	}
 }
+
+func TestMergeContainerPatchEntryPatchDirectives(t *testing.T) {
+	target := corev1.Container{
+		Name: shutdownManagerContainerName,
+		ReadinessProbe: &corev1.Probe{
+			ProbeHandler: corev1.ProbeHandler{
+				HTTPGet: &corev1.HTTPGetAction{
+					Path: "/readyz",
+					Port: intstr.FromInt32(19001),
+				},
+			},
+			InitialDelaySeconds: 5,
+		},
+	}
+	origJSON, err := json.Marshal(target)
+	require.NoError(t, err)
+
+	cases := []struct {
+		name          string
+		base          string
+		override      string
+		wantErrSubstr string
+		checkComposed func(t *testing.T, composed map[string]any)
+		checkProbe    func(t *testing.T, probe *corev1.Probe)
+	}{
+		{
+			// k8s.io/apimachinery/pkg/util/strategicpatch only accepts "$patch": "replace"
+			// and "$patch": "delete" on maps (rejecting "$patch": "merge" with
+			// ErrBadPatchType). Keeping earlier fields such as httpGet: null alongside
+			// "$patch": "merge" ensures only replace/delete discard accumulated fields
+			// while matching sequential strategicpatch error behavior.
+			name:          "probe httpGet null followed by $patch merge keeps earlier fields and matches sequential rejection",
+			base:          `{"name":"shutdown-manager","readinessProbe":{"httpGet":null}}`,
+			override:      `{"name":"shutdown-manager","readinessProbe":{"$patch":"merge","tcpSocket":{"port":19002}}}`,
+			wantErrSubstr: "unknown patch type: merge",
+			checkComposed: func(t *testing.T, composed map[string]any) {
+				probe, ok := composed["readinessProbe"].(map[string]any)
+				require.True(t, ok)
+				val, hasHTTPGet := probe["httpGet"]
+				require.True(t, hasHTTPGet)
+				require.Nil(t, val)
+				require.Equal(t, "merge", probe["$patch"])
+				require.Equal(t, map[string]any{"port": float64(19002)}, probe["tcpSocket"])
+			},
+		},
+		{
+			name:     "probe httpGet null followed by plain tcpSocket merge yields tcp-only probe",
+			base:     `{"name":"shutdown-manager","readinessProbe":{"httpGet":null}}`,
+			override: `{"name":"shutdown-manager","readinessProbe":{"tcpSocket":{"port":19002}}}`,
+			checkProbe: func(t *testing.T, probe *corev1.Probe) {
+				require.NotNil(t, probe)
+				require.Nil(t, probe.HTTPGet)
+				require.NotNil(t, probe.TCPSocket)
+				require.Equal(t, intstr.FromInt32(19002), probe.TCPSocket.Port)
+				require.Equal(t, int32(5), probe.InitialDelaySeconds)
+			},
+		},
+		{
+			name:     "probe httpGet null followed by $patch replace still replaces",
+			base:     `{"name":"shutdown-manager","readinessProbe":{"httpGet":null,"timeoutSeconds":7}}`,
+			override: `{"name":"shutdown-manager","readinessProbe":{"$patch":"replace","tcpSocket":{"port":19002}}}`,
+			checkComposed: func(t *testing.T, composed map[string]any) {
+				probe, ok := composed["readinessProbe"].(map[string]any)
+				require.True(t, ok)
+				_, hasHTTPGet := probe["httpGet"]
+				require.False(t, hasHTTPGet)
+				_, hasTimeout := probe["timeoutSeconds"]
+				require.False(t, hasTimeout)
+				require.Equal(t, "replace", probe["$patch"])
+			},
+			checkProbe: func(t *testing.T, probe *corev1.Probe) {
+				require.NotNil(t, probe)
+				require.Nil(t, probe.HTTPGet)
+				require.NotNil(t, probe.TCPSocket)
+				require.Equal(t, intstr.FromInt32(19002), probe.TCPSocket.Port)
+				require.Zero(t, probe.InitialDelaySeconds)
+				require.Zero(t, probe.TimeoutSeconds)
+			},
+		},
+		{
+			name:     "probe httpGet null followed by $patch delete still deletes",
+			base:     `{"name":"shutdown-manager","readinessProbe":{"httpGet":null,"timeoutSeconds":7}}`,
+			override: `{"name":"shutdown-manager","readinessProbe":{"$patch":"delete"}}`,
+			checkProbe: func(t *testing.T, probe *corev1.Probe) {
+				require.Equal(t, &corev1.Probe{}, probe)
+			},
+		},
+		{
+			name:          "container-level $patch merge keeps earlier fields and matches sequential rejection",
+			base:          `{"name":"shutdown-manager","readinessProbe":{"httpGet":null}}`,
+			override:      `{"name":"shutdown-manager","$patch":"merge","image":"custom:v1"}`,
+			wantErrSubstr: "unknown patch type: merge",
+			checkComposed: func(t *testing.T, composed map[string]any) {
+				require.Equal(t, "merge", composed["$patch"])
+				require.Equal(t, "custom:v1", composed["image"])
+				probe, ok := composed["readinessProbe"].(map[string]any)
+				require.True(t, ok)
+				val, hasHTTPGet := probe["httpGet"]
+				require.True(t, hasHTTPGet)
+				require.Nil(t, val)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var baseMap, overrideMap map[string]any
+			require.NoError(t, json.Unmarshal([]byte(tc.base), &baseMap))
+			require.NoError(t, json.Unmarshal([]byte(tc.override), &overrideMap))
+
+			composed := mergeContainerPatchEntry(baseMap, overrideMap)
+			if tc.checkComposed != nil {
+				tc.checkComposed(t, composed)
+			}
+
+			composedPatch, err := json.Marshal(composed)
+			require.NoError(t, err)
+
+			seqJSON, seqErr := strategicpatch.StrategicMergePatch(origJSON, []byte(tc.base), corev1.Container{})
+			require.NoError(t, seqErr)
+			seqJSON, seqErr = strategicpatch.StrategicMergePatch(seqJSON, []byte(tc.override), corev1.Container{})
+
+			compJSON, compErr := strategicpatch.StrategicMergePatch(origJSON, composedPatch, corev1.Container{})
+
+			if tc.wantErrSubstr != "" {
+				require.ErrorContains(t, seqErr, tc.wantErrSubstr)
+				require.ErrorContains(t, compErr, tc.wantErrSubstr)
+				return
+			}
+
+			require.NoError(t, seqErr)
+			require.NoError(t, compErr)
+
+			var want, got corev1.Container
+			require.NoError(t, json.Unmarshal(seqJSON, &want))
+			require.NoError(t, json.Unmarshal(compJSON, &got))
+			require.Equal(t, want, got)
+			if tc.checkProbe != nil {
+				tc.checkProbe(t, got.ReadinessProbe)
+			}
+		})
+	}
+}

@@ -1189,6 +1189,13 @@ func hasReplaceDirective(m map[string]any) bool {
 	return m["$patch"] == "replace"
 }
 
+// hasReplaceOrDeleteDirective reports whether the raw patch map carries a
+// strategic merge "$patch": "replace" or "$patch": "delete" directive.
+func hasReplaceOrDeleteDirective(m map[string]any) bool {
+	directive, _ := m["$patch"].(string)
+	return directive == "replace" || directive == "delete"
+}
+
 func isNamedElementOrderEntry(item any, name string) bool {
 	entry, ok := item.(map[string]any)
 	if !ok {
@@ -1400,7 +1407,7 @@ func jsonMergePatchValue(target, patch any) any {
 // preserving explicit null values and strategic merge directives. On conflict,
 // override takes precedence over base.
 func mergeContainerPatchEntry(base, override map[string]any) map[string]any {
-	if _, hasPatch := override["$patch"]; hasPatch || base["$patch"] == "delete" {
+	if hasReplaceOrDeleteDirective(override) || base["$patch"] == "delete" {
 		return override
 	}
 	merged := make(map[string]any, len(base)+len(override))
@@ -1619,7 +1626,7 @@ func mergeRawJSONValue(baseVal, overrideVal any) any {
 	if !baseIsMap || !overrideIsMap {
 		return overrideVal
 	}
-	if _, hasPatch := overrideMap["$patch"]; hasPatch || baseMap["$patch"] == "delete" {
+	if hasReplaceOrDeleteDirective(overrideMap) || baseMap["$patch"] == "delete" {
 		return overrideMap
 	}
 	merged := make(map[string]any, len(baseMap)+len(overrideMap))
@@ -1736,7 +1743,7 @@ func hasListLevelPatch(list []any, mergeKey string) bool {
 	for _, item := range list {
 		if m, ok := item.(map[string]any); ok {
 			if _, hasKey := m[mergeKey]; !hasKey {
-				if _, hasPatch := m["$patch"]; hasPatch {
+				if hasReplaceOrDeleteDirective(m) {
 					return true
 				}
 			}
@@ -1774,11 +1781,10 @@ func mergeRawJSONListByKey(base, override []any, mergeKey string) []any {
 				break
 			}
 		}
-		_, overrideHasPatch := oMap["$patch"]
 		switch {
 		case idx < 0:
 			result = append(result, item)
-		case !overrideHasPatch && result[idx].(map[string]any)["$patch"] == "delete":
+		case !hasReplaceOrDeleteDirective(oMap) && result[idx].(map[string]any)["$patch"] == "delete":
 			// A keyed delete followed by a re-add of the same key: keep both
 			// entries so the strategic merge removes the generated element
 			// before adding the new one, instead of merging the new fields
