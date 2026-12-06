@@ -1422,7 +1422,106 @@ func mergeContainerPatchEntry(base, override map[string]any) map[string]any {
 		merged[k] = mergeRawJSONValue(baseVal, overrideVal)
 	}
 	composeRetainKeys(base, override, merged)
+	for field, mergeKey := range containerListMergeKeys {
+		composeSetElementOrder(base, override, merged, field, mergeKey)
+	}
 	return merged
+}
+
+// composeSetElementOrder fixes the $setElementOrder/<field> directive of
+// merged, the combination of two raw container patch maps base and override.
+// The strategic merge rejects a patch whose non-deleted list entries are not
+// all named, in the same order, by that field's ordering directive, so an
+// ordering list copied from only one of the entries breaks once the other
+// entry's list items are merged in. Starting from override's ordering list
+// (or base's when override has none), each merged entry it does not name is
+// placed right after the previous merged entry, or before the next one when it
+// leads the list, and the merged entries are then sorted to follow the result.
+func composeSetElementOrder(base, override, merged map[string]any, field, mergeKey string) {
+	orderKey := "$setElementOrder/" + field
+	baseOrder, baseHas := base[orderKey].([]any)
+	overrideOrder, overrideHas := override[orderKey].([]any)
+	if !baseHas && !overrideHas {
+		return
+	}
+	listVal, hasList := merged[field]
+	if !hasList {
+		return
+	}
+	list, ok := listVal.([]any)
+	if !ok {
+		// e.g. field: null deletes the whole list, so no ordering applies.
+		delete(merged, orderKey)
+		return
+	}
+
+	order := slices.Clone(baseOrder)
+	if overrideHas {
+		order = slices.Clone(overrideOrder)
+	}
+	keyOf := func(item any) (any, bool) {
+		m, ok := item.(map[string]any)
+		if !ok || m["$patch"] == "delete" {
+			return nil, false
+		}
+		k, ok := m[mergeKey]
+		if !ok || !isComparableJSONScalar(k) {
+			return nil, false
+		}
+		return k, true
+	}
+	indexOf := func(k any) int {
+		return slices.IndexFunc(order, func(item any) bool {
+			m, ok := item.(map[string]any)
+			return ok && m[mergeKey] == k
+		})
+	}
+
+	var keys []any
+	for _, item := range list {
+		if k, ok := keyOf(item); ok && !slices.Contains(keys, k) {
+			keys = append(keys, k)
+		}
+	}
+	for i, k := range keys {
+		if indexOf(k) >= 0 {
+			continue
+		}
+		pos := len(order)
+		if i > 0 {
+			pos = indexOf(keys[i-1]) + 1
+		} else {
+			for _, next := range keys[1:] {
+				if idx := indexOf(next); idx >= 0 {
+					pos = idx
+					break
+				}
+			}
+		}
+		order = slices.Insert(order, pos, any(map[string]any{mergeKey: k}))
+	}
+
+	// Reorder only the keyed, non-deleted entries among their own slots so
+	// deletions and list-level directives stay where they were.
+	var slots []int
+	var entries []any
+	for i, item := range list {
+		if _, ok := keyOf(item); ok {
+			slots = append(slots, i)
+			entries = append(entries, item)
+		}
+	}
+	slices.SortStableFunc(entries, func(a, b any) int {
+		ka, _ := keyOf(a)
+		kb, _ := keyOf(b)
+		return indexOf(ka) - indexOf(kb)
+	})
+	sorted := slices.Clone(list)
+	for i, slot := range slots {
+		sorted[slot] = entries[i]
+	}
+	merged[field] = sorted
+	merged[orderKey] = order
 }
 
 func mergeRawJSONValue(baseVal, overrideVal any) any {

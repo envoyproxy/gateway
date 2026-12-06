@@ -3794,6 +3794,42 @@ func TestShutdownManagerNativeSidecarPatchDirectives(t *testing.T) {
 		}
 	})
 
+	t.Run("composes setElementOrder across duplicate entries", func(t *testing.T) {
+		for name, entries := range map[string]string{
+			"later entry orders": `{"name":"shutdown-manager","env":[{"name":"A","value":"a"}]},
+				{"name":"shutdown-manager","$setElementOrder/env":[{"name":"B"}],"env":[{"name":"B","value":"b"}]}`,
+			"earlier entry orders": `{"name":"shutdown-manager","$setElementOrder/env":[{"name":"A"}],"env":[{"name":"A","value":"a"}]},
+				{"name":"shutdown-manager","env":[{"name":"B","value":"b"}]}`,
+		} {
+			t.Run(name, func(t *testing.T) {
+				patch := &egv1a1.KubernetesPatchSpec{
+					Type: new(egv1a1.StrategicMerge),
+					Value: apiextensionsv1.JSON{
+						Raw: []byte(`{"spec":{"template":{"spec":{"containers":[` + entries + `]}}}}`),
+					},
+				}
+				for _, kind := range []string{"Deployment", "DaemonSet"} {
+					t.Run(kind, func(t *testing.T) {
+						pod := renderPod(t, kind, patch)
+						var shutdown *corev1.Container
+						for i := range pod.InitContainers {
+							if pod.InitContainers[i].Name == shutdownManagerContainerName {
+								shutdown = &pod.InitContainers[i]
+							}
+						}
+						require.NotNil(t, shutdown)
+						idxA := slices.IndexFunc(shutdown.Env, func(e corev1.EnvVar) bool { return e.Name == "A" })
+						idxB := slices.IndexFunc(shutdown.Env, func(e corev1.EnvVar) bool { return e.Name == "B" })
+						require.GreaterOrEqual(t, idxA, 0)
+						require.Greater(t, idxB, idxA)
+						require.Equal(t, "a", shutdown.Env[idxA].Value)
+						require.Equal(t, "b", shutdown.Env[idxB].Value)
+					})
+				}
+			})
+		}
+	})
+
 	t.Run("merges when patch targets shutdown-manager in both containers and initContainers", func(t *testing.T) {
 		patch := &egv1a1.KubernetesPatchSpec{
 			Type: new(egv1a1.StrategicMerge),
