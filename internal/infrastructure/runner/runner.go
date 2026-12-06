@@ -46,11 +46,18 @@ type Runner struct {
 	// them to exit before closing mgr, which they call into.
 	done sync.WaitGroup
 
-	// mu is held around the proxy infra calls of the subscription handler and
-	// of retryProxyInfra, so a key is never applied by both at once, and
-	// guards failed. Either may wait for a call of the other in flight, which
-	// can last as long as a webhook timeout, whatever key either applies.
+	// mu guards inFlight, cancelRetry and failed. It is never held during a
+	// proxy infra call: the subscription handler waits only for a retry of the
+	// key it applies, and retryProxyInfra never waits for the handler.
 	mu sync.Mutex
+	// inFlight holds the keys whose proxy infra the subscription handler or
+	// retryProxyInfra is applying, so that a key is never applied by both at
+	// once. keyDone, whose L is &mu, is signalled when a key leaves inFlight.
+	inFlight map[string]bool
+	keyDone  sync.Cond
+	// cancelRetry holds, for each key with a retry in flight, the func that
+	// cancels that retry's call: an update of the key supersedes it.
+	cancelRetry map[string]context.CancelFunc
 	// failed holds, for each key whose last CreateOrUpdateProxyInfra failed
 	// with a retryable error, what to retry and when. retries hands the keys
 	// out to retryProxyInfra, backing off per key with backoff.
@@ -79,7 +86,31 @@ func (r *Runner) Name() string {
 }
 
 func New(cfg *Config) *Runner {
-	return &Runner{Config: *cfg}
+	r := &Runner{Config: *cfg, inFlight: make(map[string]bool), cancelRetry: make(map[string]context.CancelFunc)}
+	r.keyDone.L = &r.mu
+	return r
+}
+
+// beginKey waits until key is not being applied and marks it as being
+// applied. r.mu must be held; it is released while waiting.
+func (r *Runner) beginKey(key string) {
+	for r.inFlight[key] {
+		r.keyDone.Wait()
+	}
+	r.inFlight[key] = true
+}
+
+// endKey marks key as no longer being applied. If an Infra IR of key is still
+// to be retried, it queues key again, since retryProxyInfra drops a key that it
+// is handed while the key is being applied. r.mu must not be held.
+func (r *Runner) endKey(key string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.inFlight, key)
+	if f, ok := r.failed[key]; ok {
+		r.retries.AddAfter(key, time.Until(f.due))
+	}
+	r.keyDone.Broadcast()
 }
 
 // Start starts the infrastructure runner
@@ -174,10 +205,17 @@ func (r *Runner) updateProxyInfraFromSubscription(ctx context.Context, sub <-cha
 			)
 
 			r.mu.Lock()
-			defer r.mu.Unlock()
+			// A retry of this key in flight applies an older Infra IR: cancel
+			// it, so that beginKey only waits for it to return.
+			if cancel, ok := r.cancelRetry[update.Key]; ok {
+				cancel()
+			}
+			r.beginKey(update.Key)
 			// This update supersedes the Infra IR of any retry pending for its key.
 			delete(r.failed, update.Key)
 			r.retries.Forget(update.Key)
+			r.mu.Unlock()
+			defer r.endKey(update.Key)
 
 			var val *ir.Infra
 			if update.Value != nil {
@@ -219,7 +257,10 @@ func (r *Runner) updateProxyInfraFromSubscription(ctx context.Context, sub <-cha
 					if isRetryable(ctx, err) {
 						// val is shared with the watchable map, and the Manager
 						// may modify the Infra IR it applies, so retry a copy.
-						r.scheduleRetry(update.Key, &failedInfra{infra: val.DeepCopy(), link: trace.LinkFromContext(traceCtx)})
+						f := &failedInfra{infra: val.DeepCopy(), link: trace.LinkFromContext(traceCtx)}
+						r.mu.Lock()
+						r.scheduleRetry(update.Key, f)
+						r.mu.Unlock()
 					}
 					errChan <- err
 				}
@@ -249,7 +290,7 @@ func (r *Runner) retryProxyInfra(ctx context.Context) {
 }
 
 // scheduleRetry records f as the Infra IR to retry for key, due after the
-// next backoff of key.
+// next backoff of key. r.mu must be held.
 func (r *Runner) scheduleRetry(key string, f *failedInfra) {
 	delay := r.backoff.When(key)
 	f.due = time.Now().Add(delay)
@@ -261,18 +302,38 @@ func (r *Runner) scheduleRetry(key string, f *failedInfra) {
 // superseded it since.
 func (r *Runner) retryKey(ctx context.Context, key string) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	// Leave key to the handler while it applies key: its update or delete
+	// supersedes the Infra IR to retry, and endKey queues key again if a retry
+	// of key is pending when the handler is done.
+	if r.inFlight[key] {
+		r.mu.Unlock()
+		return
+	}
 	f, ok := r.failed[key]
 	if !ok || ctx.Err() != nil {
+		r.mu.Unlock()
 		return
 	}
 	// The queue hands out a key early if it still held the key for an earlier
 	// failure; wait for the backoff of the latest one.
 	if wait := time.Until(f.due); wait > 0 {
 		r.retries.AddAfter(key, wait)
+		r.mu.Unlock()
 		return
 	}
-	traceCtx, span := tracer.Start(ctx, "InfrastructureRunner.retryProxyInfra", trace.WithLinks(f.link))
+	r.inFlight[key] = true
+	// An update of key, which supersedes f, cancels callCtx, and so does ctx,
+	// until retryKey is done with key. A Manager may keep using callCtx after
+	// a call that succeeds, as it may the handler's context, so nothing
+	// cancels callCtx afterwards; unlike the handler's context, not even
+	// shutdown, since that would keep a registration with ctx per retry.
+	callCtx, cancelCall := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, cancelCall)
+	r.cancelRetry[key] = cancelCall
+	r.mu.Unlock()
+	defer r.endKey(key)
+	defer stop()
+	traceCtx, span := tracer.Start(callCtx, "InfrastructureRunner.retryProxyInfra", trace.WithLinks(f.link))
 	defer span.End()
 	span.SetAttributes(attribute.String("infra-ir.key", key))
 	logger := r.Logger.WithTrace(traceCtx)
@@ -280,18 +341,27 @@ func (r *Runner) retryKey(ctx context.Context, key string) {
 		// Like the handler, survive a panic of the Manager, but stop retrying.
 		if p := recover(); p != nil {
 			logger.Error(fmt.Errorf("%+v", p), "observed a panic", "key", key, "stackTrace", string(debug.Stack()))
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			delete(r.cancelRetry, key)
 			delete(r.failed, key)
 			r.retries.Forget(key)
 		}
 	}()
 	err := r.mgr.CreateOrUpdateProxyInfra(traceCtx, f.infra)
+	superseded := callCtx.Err() != nil && ctx.Err() == nil
 	switch {
 	case err == nil:
 		logger.Info("created infra on retry", "key", key, "retries", r.retries.NumRequeues(key))
+	case superseded:
+		logger.Info("stopped a retry that an update superseded", "key", key)
 	case ctx.Err() == nil:
 		logger.Error(err, "failed to retry creating infra", "key", key, "retries", r.retries.NumRequeues(key))
 	}
-	if isRetryable(ctx, err) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.cancelRetry, key)
+	if !superseded && isRetryable(ctx, err) {
 		r.scheduleRetry(key, f)
 	} else {
 		delete(r.failed, key)

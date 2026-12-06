@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -42,6 +43,10 @@ import (
 // CreateOrUpdateProxyInfra call may wait before it is retried.
 const retryWithin = time.Minute
 
+// waitWithin bounds, in real time, how long the tests that run outside a
+// synctest bubble wait for a retry to start or for an update to be applied.
+const waitWithin = 10 * time.Second
+
 // webhookErr is the error reported in
 // https://github.com/envoyproxy/gateway/issues/10000, wrapped as
 // kubernetes.Infra wraps the errors of the resources it applies.
@@ -58,43 +63,48 @@ func wrapApplyErr(err error) error {
 // fakeManager is an infrastructure.Manager that records every
 // CreateOrUpdateProxyInfra and DeleteProxyInfra call. The nth
 // CreateOrUpdateProxyInfra call returns createErr(ctx, infra, n) if createErr
-// is set, and otherwise the first calls fail with createErrs in turn. If lock
-// is set, it also counts the calls made while lock is not held.
+// is set, and otherwise the first calls fail with createErrs in turn. It also
+// records how many calls run at once, in all and per proxy.
 type fakeManager struct {
 	createErr func(ctx context.Context, infra *ir.Infra, n int) error
-	lock      *sync.Mutex
 
-	mu            sync.Mutex
-	createErrs    []error
-	creates       []*ir.Infra
-	createdAt     []time.Time
-	deletes       []*ir.Infra
-	inFlight      int
-	maxInFlight   int
-	unlockedCalls int
+	mu          sync.Mutex
+	createErrs  []error
+	creates     []*ir.Infra
+	createdAt   []time.Time
+	deletes     []*ir.Infra
+	inFlight    int
+	maxInFlight int
+	keyInFlight map[string]int
+	maxPerKey   int
 }
 
-// enter records the start of a proxy infra call, and the func it returns
-// records its end.
-func (m *fakeManager) enter() func() {
+// enter records the start of a proxy infra call for infra, and the func it
+// returns records its end.
+func (m *fakeManager) enter(infra *ir.Infra) func() {
+	var name string
+	if infra != nil && infra.Proxy != nil {
+		name = infra.Proxy.Name
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	// TryLock fails while the runner holds lock, as it must during the call.
-	if m.lock != nil && m.lock.TryLock() {
-		m.lock.Unlock()
-		m.unlockedCalls++
+	if m.keyInFlight == nil {
+		m.keyInFlight = make(map[string]int)
 	}
 	m.inFlight++
 	m.maxInFlight = max(m.maxInFlight, m.inFlight)
+	m.keyInFlight[name]++
+	m.maxPerKey = max(m.maxPerKey, m.keyInFlight[name])
 	return func() {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		m.inFlight--
+		m.keyInFlight[name]--
 	}
 }
 
 func (m *fakeManager) CreateOrUpdateProxyInfra(ctx context.Context, infra *ir.Infra) error {
-	exit := m.enter()
+	exit := m.enter(infra)
 	defer exit()
 
 	m.mu.Lock()
@@ -114,7 +124,7 @@ func (m *fakeManager) CreateOrUpdateProxyInfra(ctx context.Context, infra *ir.In
 }
 
 func (m *fakeManager) DeleteProxyInfra(_ context.Context, infra *ir.Infra) error {
-	exit := m.enter()
+	exit := m.enter(infra)
 	defer exit()
 
 	m.mu.Lock()
@@ -189,17 +199,17 @@ func startTestRunner(t *testing.T, mgr *fakeManager) (*Runner, context.CancelFun
 }
 
 // setManager backs r with mgr. When the test ends, it stops r and checks that
-// mgr was only called with r.mu held, never concurrently.
+// mgr was never called for one proxy twice at once, and at most twice at once
+// in all: by the subscription handler and by retryProxyInfra.
 func setManager(t *testing.T, r *Runner, mgr *fakeManager, cancel context.CancelFunc) {
 	t.Helper()
 	r.mgr = mgr
-	mgr.lock = &r.mu
 	t.Cleanup(func() {
 		stopRunner(t, r, cancel)
 		mgr.mu.Lock()
 		defer mgr.mu.Unlock()
-		require.Zero(t, mgr.unlockedCalls, "the runner called the manager without holding r.mu")
-		require.LessOrEqual(t, mgr.maxInFlight, 1, "the runner called the manager concurrently")
+		require.LessOrEqual(t, mgr.maxPerKey, 1, "the runner applied one proxy twice at once")
+		require.LessOrEqual(t, mgr.maxInFlight, 2, "the runner made more than two proxy infra calls at once")
 	})
 }
 
@@ -223,13 +233,15 @@ func stopRunner(t *testing.T, r *Runner, cancel context.CancelFunc) {
 }
 
 // requireNoRetry asserts that r neither holds an Infra IR to retry for key
-// nor tracks failures of it. It must be called while r is idle, such as after
-// synctest.Wait.
+// nor tracks failures of it, and that no key is being applied or retried. It
+// must be called while r is idle, such as after synctest.Wait.
 func requireNoRetry(t *testing.T, r *Runner, key string) {
 	t.Helper()
 	require.True(t, r.mu.TryLock(), "r.mu is held while the runner should be idle")
 	defer r.mu.Unlock()
 	require.NotContains(t, r.failed, key)
+	require.Empty(t, r.inFlight, "a key is still marked as being applied")
+	require.Empty(t, r.cancelRetry, "a retry is still marked as in flight")
 	require.Zero(t, r.retries.NumRequeues(key))
 }
 
@@ -358,11 +370,11 @@ func TestRetryAppliesOnlyNewestInfraIR(t *testing.T) {
 
 // TestUpdateDuringSlowRetry checks an update stored while a retry is being
 // applied, when each failing call takes as long as a webhook timeout: the
-// update is applied as soon as that retry is done, an older Infra IR is never
-// applied after a newer one, and each retry waits for its backoff after the
-// failure it retries. The retry stores the update itself, as the last thing it
-// does, because under synctest time cannot pass while a goroutine waits for
-// r.mu.
+// update is applied no later than when that retry returns, an older Infra IR
+// is never applied after a newer one, and each retry waits for its backoff
+// after the failure it retries. The retry stores the update itself, as the
+// last thing it does, so that the update is stored at a known instant while
+// that retry is in flight.
 func TestUpdateDuringSlowRetry(t *testing.T) {
 	older := testInfra("default/eg")
 	newer := testInfra("default/eg")
@@ -582,11 +594,8 @@ func TestCancelStopsRetries(t *testing.T) {
 
 // TestRetryKeySkipsCanceledContext checks that the retry worker does not apply
 // a key it is handed once the runner's context is canceled, such as a key that
-// was waiting for the handler to release r.mu when the runner stopped. It calls
-// retryKey directly, because under synctest a goroutine waiting for a
-// sync.Mutex is not durably blocked, so the test cannot hold the worker there.
-// For the same reason, it cannot tell whether the check runs after r.mu is
-// acquired.
+// comes due after the runner stopped but before the retry queue shuts down.
+// It calls retryKey directly, with a context that is canceled or not.
 func TestRetryKeySkipsCanceledContext(t *testing.T) {
 	testCases := []struct {
 		name      string
@@ -615,6 +624,34 @@ func TestRetryKeySkipsCanceledContext(t *testing.T) {
 			require.Len(t, mgr.createCalls(), tc.wantCalls)
 		})
 	}
+}
+
+// TestRetryOfKeyBeingAppliedIsQueuedAgain checks that a retry handed to the
+// retry worker while the handler applies its key, such as the handler's own
+// retry coming due while it reports the failure, is queued again once the
+// handler is done. It calls beginKey, retryKey and endKey directly, as the
+// handler and the retry worker do.
+func TestRetryOfKeyBeingAppliedIsQueuedAgain(t *testing.T) {
+	mgr := &fakeManager{}
+	r := New(&Config{Server: config.Server{Logger: logging.DefaultLogger(t.Output(), egv1a1.LogLevelInfo)}})
+	r.mgr = mgr
+	r.failed = map[string]*failedInfra{"default/eg": {infra: testInfra("default/eg")}}
+	r.backoff = workqueue.NewTypedItemExponentialFailureRateLimiter[string](time.Second, time.Minute)
+	r.retries = workqueue.NewTypedRateLimitingQueue(r.backoff)
+	t.Cleanup(r.retries.ShutDown)
+
+	r.mu.Lock()
+	r.beginKey("default/eg")
+	r.mu.Unlock()
+	r.retryKey(t.Context(), "default/eg")
+	require.Empty(t, mgr.createCalls(), "the retry applied a key that the handler was applying")
+
+	r.endKey("default/eg")
+	require.Equal(t, 1, r.retries.Len(), "the retry of default/eg was not queued again")
+	key, _ := r.retries.Get()
+	r.retryKey(t.Context(), key)
+	r.retries.Done(key)
+	require.Len(t, mgr.createCalls(), 1)
 }
 
 // TestNonRetryableErrorIsNotRetried checks that errors outside the retry
@@ -737,10 +774,9 @@ func TestIsRetryable(t *testing.T) {
 func TestHandlerPanicDoesNotBlockRetries(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
-		failed := false // startTestRunner checks that the manager is never called concurrently
+		var failed atomic.Bool
 		mgr := &fakeManager{createErr: func(_ context.Context, infra *ir.Infra, _ int) error {
-			if infra.Proxy.Name == "default/eg" && !failed {
-				failed = true
+			if infra.Proxy.Name == "default/eg" && failed.CompareAndSwap(false, true) {
 				return webhookErr
 			}
 			return nil
@@ -754,6 +790,7 @@ func TestHandlerPanicDoesNotBlockRetries(t *testing.T) {
 		synctest.Wait()
 		require.Equal(t, seconds(0, 1), mgr.createOffsets(start, "default/eg"))
 		require.Equal(t, seconds(0), mgr.createOffsets(start, "default/b"))
+		requireNoRetry(t, r, "default/bad")
 	})
 }
 
@@ -762,13 +799,17 @@ func TestHandlerPanicDoesNotBlockRetries(t *testing.T) {
 func TestPanicInRetryIsRecovered(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
-		calls := map[string]int{} // startTestRunner checks that the manager is never called concurrently
+		var mu sync.Mutex
+		calls := map[string]int{}
 		mgr := &fakeManager{createErr: func(_ context.Context, infra *ir.Infra, _ int) error {
+			mu.Lock()
 			calls[infra.Proxy.Name]++
+			n := calls[infra.Proxy.Name]
+			mu.Unlock()
 			switch {
-			case infra.Proxy.Name == "default/a" && calls["default/a"] == 2:
+			case infra.Proxy.Name == "default/a" && n == 2:
 				panic("failed to render the HPA")
-			case calls[infra.Proxy.Name] == 1:
+			case n == 1:
 				return webhookErr
 			}
 			return nil
@@ -819,4 +860,231 @@ func TestRetrySpanLinksToFailedUpdate(t *testing.T) {
 	require.False(t, retries[0].Parent().IsValid())
 	require.Len(t, retries[0].Links(), 1)
 	require.Equal(t, update, retries[0].Links()[0].SpanContext)
+}
+
+// TestSlowRetryDoesNotHoldUpOtherKeys checks that an update of another key is
+// applied while a retry is still in flight, which can last as long as a
+// webhook timeout, instead of waiting for that retry, and that it leaves the
+// retry running. It runs in real time rather than under synctest, so that an
+// update that waits for the retry fails the test instead of hanging it.
+func TestSlowRetryDoesNotHoldUpOtherKeys(t *testing.T) {
+	testCases := []struct {
+		name string
+		// existing applies default/b before default/a fails.
+		existing bool
+		// update changes default/b while the retry of default/a is in flight.
+		update  func(m *message.InfraIR)
+		applied func(mgr *fakeManager) bool
+	}{
+		{
+			name: "create",
+			update: func(m *message.InfraIR) {
+				m.Store("default/b", &message.InfraIRWithContext{Infra: testInfra("default/b")})
+			},
+			applied: func(mgr *fakeManager) bool { return len(mgr.createOffsets(time.Time{}, "default/b")) == 1 },
+		},
+		{
+			name:     "delete",
+			existing: true,
+			update:   func(m *message.InfraIR) { m.Delete("default/b") },
+			applied:  func(mgr *fakeManager) bool { return len(mgr.deleteCalls()) == 1 },
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			release := make(chan struct{})
+			releaseRetry := sync.OnceFunc(func() { close(release) })
+			retrying := make(chan struct{}, 1)
+			var calls atomic.Int32
+			mgr := &fakeManager{createErr: func(ctx context.Context, infra *ir.Infra, _ int) error {
+				if infra.Proxy.Name != "default/a" {
+					return nil
+				}
+				if calls.Add(1) > 1 { // a retry: hold it until released
+					select {
+					case retrying <- struct{}{}:
+					default:
+					}
+					select {
+					case <-release:
+					case <-ctx.Done():
+					}
+				}
+				return webhookErr
+			}}
+			r, _ := startTestRunner(t, mgr)
+			defer releaseRetry()
+
+			if tc.existing {
+				r.InfraIR.Store("default/b", &message.InfraIRWithContext{Infra: testInfra("default/b")})
+				require.Eventually(t, func() bool {
+					return len(mgr.createOffsets(time.Time{}, "default/b")) == 1
+				}, waitWithin, 10*time.Millisecond, "default/b was not applied")
+			}
+			r.InfraIR.Store("default/a", &message.InfraIRWithContext{Infra: testInfra("default/a")})
+			select {
+			case <-retrying:
+			case <-time.After(waitWithin):
+				t.Fatal("default/a was not retried")
+			}
+			tc.update(r.InfraIR)
+			require.Eventually(t, func() bool { return tc.applied(mgr) },
+				waitWithin, 10*time.Millisecond, "the update of default/b waited for the retry of default/a")
+			// Once released, the retry of default/a fails again and is retried
+			// once more: the update of default/b did not stop it.
+			releaseRetry()
+			require.Eventually(t, func() bool { return calls.Load() >= 3 },
+				waitWithin, 10*time.Millisecond, "default/a was not retried again after the update of default/b")
+		})
+	}
+}
+
+// TestUpdateCancelsInFlightRetry checks that an update or a delete of a key
+// cancels a retry of that key in flight, since the retry applies an older
+// Infra IR, and is applied as soon as that retry returns instead of waiting
+// for its call to run its course, and that the older Infra IR is not applied
+// again. It runs in real time, like TestSlowRetryDoesNotHoldUpOtherKeys.
+func TestUpdateCancelsInFlightRetry(t *testing.T) {
+	newer := testInfra("default/eg")
+	newer.Proxy.Listeners[0].Ports[0].ServicePort = 8080
+
+	testCases := []struct {
+		name        string
+		update      func(m *message.InfraIR)
+		applied     func(mgr *fakeManager) bool
+		wantCreates int
+	}{
+		{
+			name:   "newer update",
+			update: func(m *message.InfraIR) { m.Store("default/eg", &message.InfraIRWithContext{Infra: newer}) },
+			applied: func(mgr *fakeManager) bool {
+				calls := mgr.createCalls()
+				return len(calls) == 3 && calls[2].Proxy.Listeners[0].Ports[0].ServicePort == 8080
+			},
+			wantCreates: 3,
+		},
+		{
+			name:        "delete",
+			update:      func(m *message.InfraIR) { m.Delete("default/eg") },
+			applied:     func(mgr *fakeManager) bool { return len(mgr.deleteCalls()) == 1 },
+			wantCreates: 2,
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			retrying := make(chan struct{}, 1)
+			mgr := &fakeManager{createErr: func(ctx context.Context, _ *ir.Infra, n int) error {
+				switch n {
+				case 0:
+					return webhookErr
+				case 1: // the retry: hold it until canceled
+					select {
+					case retrying <- struct{}{}:
+					default:
+					}
+					<-ctx.Done()
+					time.Sleep(200 * time.Millisecond) // the canceled request takes a while to unwind
+					// A canceled client-go request fails with a *url.Error,
+					// which isRetryable accepts.
+					return wrapApplyErr(&url.Error{Op: "Patch", URL: "https://10.96.0.1:443/api/v1/namespaces/envoy-gateway-system/services/envoy-default-eg", Err: ctx.Err()})
+				}
+				return nil
+			}}
+			r, _ := startTestRunner(t, mgr)
+
+			r.InfraIR.Store("default/eg", &message.InfraIRWithContext{Infra: testInfra("default/eg")})
+			select {
+			case <-retrying:
+			case <-time.After(waitWithin):
+				t.Fatal("default/eg was not retried")
+			}
+			tc.update(r.InfraIR)
+			require.Eventually(t, func() bool { return tc.applied(mgr) },
+				waitWithin, 10*time.Millisecond, "the update of default/eg waited for its retry")
+			// Wait past the backoff that a retry of the older Infra IR would get.
+			time.Sleep(3 * time.Second)
+			require.Len(t, mgr.createCalls(), tc.wantCreates, "the older Infra IR was applied again after the update")
+		})
+	}
+}
+
+// TestSlowUpdateDoesNotHoldUpRetries checks that the retries of a key run on
+// time while the handler applies an update of another key slowly, also when the
+// retry worker is handed the key being applied meanwhile, and that the update
+// is retried when it then fails. TestRetryOfKeyBeingAppliedIsQueuedAgain checks
+// what the retry worker does with that key. Like
+// TestSlowRetryDoesNotHoldUpOtherKeys, it runs in real time.
+func TestSlowUpdateDoesNotHoldUpRetries(t *testing.T) {
+	newer := testInfra("default/k")
+	newer.Proxy.Listeners[0].Ports[0].ServicePort = 8080
+	release := make(chan struct{})
+	releaseUpdate := sync.OnceFunc(func() { close(release) })
+	var calls, newerCalls atomic.Int32
+	mgr := &fakeManager{createErr: func(ctx context.Context, infra *ir.Infra, _ int) error {
+		switch {
+		case infra.Proxy.Name == "default/a":
+			calls.Add(1)
+		case infra.Proxy.Listeners[0].Ports[0].ServicePort == 8080: // the update of default/k: hold it
+			newerCalls.Add(1)
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		}
+		return webhookErr
+	}}
+	r, _ := startTestRunner(t, mgr)
+	defer releaseUpdate()
+
+	r.InfraIR.Store("default/a", &message.InfraIRWithContext{Infra: testInfra("default/a")})
+	r.InfraIR.Store("default/k", &message.InfraIRWithContext{Infra: testInfra("default/k")})
+	require.Eventually(t, func() bool { return len(mgr.createCalls()) >= 2 },
+		waitWithin, 10*time.Millisecond, "default/a and default/k were not applied")
+	// The update of default/k is held while the retries of default/a, and the
+	// retry of default/k that it superseded, come due.
+	r.InfraIR.Store("default/k", &message.InfraIRWithContext{Infra: newer})
+	require.Eventually(t, func() bool { return calls.Load() >= 3 },
+		waitWithin, 10*time.Millisecond, "the retries of default/a waited for the update of default/k")
+	// Released, the update fails after the retries of default/a, which the
+	// runner recorded meanwhile, and is retried.
+	releaseUpdate()
+	require.Eventually(t, func() bool { return newerCalls.Load() >= 2 },
+		waitWithin, 10*time.Millisecond, "the failed update of default/k was not retried")
+}
+
+// TestSuccessfulRetryContextOutlivesCall checks that the context of a retry
+// that succeeds is not canceled when the call returns, as the context of the
+// handler's call is not, since a Manager may keep using it: host.Infra runs
+// Envoy under it. Unlike the handler's context, shutdown does not cancel it
+// either, since no retry stays registered with the runner's context.
+func TestSuccessfulRetryContextOutlivesCall(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex
+		var ctxs []context.Context
+		mgr := &fakeManager{createErr: func(ctx context.Context, _ *ir.Infra, n int) error {
+			mu.Lock()
+			defer mu.Unlock()
+			ctxs = append(ctxs, ctx)
+			if n == 0 {
+				return webhookErr
+			}
+			return nil
+		}}
+		r, cancel := startTestRunner(t, mgr)
+
+		r.InfraIR.Store("default/eg", &message.InfraIRWithContext{Infra: testInfra("default/eg")})
+		time.Sleep(retryWithin)
+		synctest.Wait()
+		mu.Lock()
+		require.Len(t, ctxs, 2)
+		handlerCtx, retryCtx := ctxs[0], ctxs[1]
+		mu.Unlock()
+		require.NoError(t, handlerCtx.Err(), "the context of the handler's call was canceled")
+		require.NoError(t, retryCtx.Err(), "the context of the retry was canceled when it returned")
+
+		stopRunner(t, r, cancel)
+		synctest.Wait()
+		require.Error(t, handlerCtx.Err(), "shutdown did not cancel the context of the handler's call")
+		require.NoError(t, retryCtx.Err(), "shutdown canceled the context of a retry that had returned")
+	})
 }
