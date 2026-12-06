@@ -24,7 +24,6 @@ import (
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
-	"github.com/envoyproxy/gateway/api/v1alpha1/validation"
 	"github.com/envoyproxy/gateway/internal/deprecation"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/status"
@@ -32,6 +31,7 @@ import (
 	"github.com/envoyproxy/gateway/internal/logging"
 	"github.com/envoyproxy/gateway/internal/traces/phase"
 	"github.com/envoyproxy/gateway/internal/utils"
+	"github.com/envoyproxy/gateway/internal/validation"
 	"github.com/envoyproxy/gateway/internal/wasm"
 	"github.com/envoyproxy/gateway/internal/xds/bootstrap"
 )
@@ -184,6 +184,12 @@ type Translator struct {
 	// store referenced resources in the IR for later use.
 	ExtensionGroupKinds []schema.GroupKind
 
+	// ExtensionBackendGroupKinds stores the group/kind of the resources an Extension registers as
+	// custom backends (ExtensionManager.BackendResources). Only these are dispatched to the
+	// extension as backendRefs: ExtensionGroupKinds also includes ExtensionManager.Resources,
+	// which may name a built-in backend kind for use as an extensionRef filter.
+	ExtensionBackendGroupKinds []schema.GroupKind
+
 	// ExtensionSecretGroupKinds stores the group/kind for resources registered in
 	// ExtensionManager.SecretResources. A listener's tls.certificateRefs may
 	// reference these kinds.
@@ -231,7 +237,7 @@ func newTranslateResult(
 	envoyPatchPolicies []*egv1a1.EnvoyPatchPolicy,
 	extPolicies []unstructured.Unstructured,
 	backends []*egv1a1.Backend,
-	xListenerSets []*gwapiv1.ListenerSet,
+	listenerSets []*gwapiv1.ListenerSet,
 	xdsIR resource.XdsIRMap, infraIR resource.InfraIRMap,
 ) *TranslateResult {
 	translateResult := &TranslateResult{
@@ -251,10 +257,10 @@ func newTranslateResult(
 			translateResult.Gateways[i] = gateway.Gateway
 			// If the EnvoyProxy is from the Gateway itself, add it to the result so that the status can be updated in the provider layer.
 			// If it's inherited from GatewayClass, it should be handled in EnvoyProxyForGatewayClass(L164).
-			if gateway.envoyProxyFromGateway && gateway.envoyProxy != nil {
-				epKey := utils.NamespacedName(gateway.envoyProxy)
+			if gateway.envoyProxyFromGateway && gateway.gatewayEnvoyProxy != nil {
+				epKey := utils.NamespacedName(gateway.gatewayEnvoyProxy)
 				if !epProxiesSet.Has(epKey) {
-					translateResult.EnvoyProxiesForGateways = append(translateResult.EnvoyProxiesForGateways, gateway.envoyProxy)
+					translateResult.EnvoyProxiesForGateways = append(translateResult.EnvoyProxiesForGateways, gateway.gatewayEnvoyProxy)
 					epProxiesSet.Insert(epKey)
 				}
 			}
@@ -320,8 +326,8 @@ func newTranslateResult(
 	if len(backends) > 0 {
 		translateResult.Backends = backends
 	}
-	if len(xListenerSets) > 0 {
-		translateResult.ListenerSets = xListenerSets
+	if len(listenerSets) > 0 {
+		translateResult.ListenerSets = listenerSets
 	}
 
 	return translateResult
@@ -502,6 +508,10 @@ func (t *Translator) Translate(ctx context.Context, resources *resource.Resource
 	t.checkRouteOverlaps(httpRoutes, grpcRoutes, xdsIR)
 	phases.End()
 
+	// Runs after BackendTrafficPolicies too, since their load balancer settings can split a
+	// rule into one cluster per backendRef.
+	t.checkIneffectiveBackendPriority(httpRoutes, grpcRoutes, xdsIR)
+
 	// Process SecurityPolicies
 	phases.Start("GatewayApiTranslator.ProcessSecurityPolicies",
 		attribute.Int("security-policies.count", len(resources.SecurityPolicies)),
@@ -566,12 +576,18 @@ func (t *Translator) GetRelevantGateways(resources *resource.Resources) (
 ) {
 	envoyproxyMap := make(map[types.NamespacedName]*egv1a1.EnvoyProxy, len(resources.EnvoyProxiesForGateways)+1)
 	envoyproxyValidationErrorMap := make(map[types.NamespacedName]error, len(resources.EnvoyProxiesForGateways))
+	// Invalid fields don't reject the EnvoyProxy; they are unset and reported as a warning.
+	envoyproxyInvalidFieldsMap := make(map[types.NamespacedName][]validation.InvalidField, len(resources.EnvoyProxiesForGateways))
 
 	for _, ep := range resources.EnvoyProxiesForGateways {
 		key := utils.NamespacedName(ep)
 		envoyproxyMap[key] = ep
-		if err := validateEnvoyProxy(ep); err != nil {
+		invalidFields, err := validateEnvoyProxy(ep)
+		if err != nil {
 			envoyproxyValidationErrorMap[key] = err
+		}
+		if len(invalidFields) > 0 {
+			envoyproxyInvalidFieldsMap[key] = invalidFields
 		}
 	}
 
@@ -589,7 +605,7 @@ func (t *Translator) GetRelevantGateways(resources *resource.Resources) (
 			}
 		}
 
-		err := validateEnvoyProxy(ep)
+		invalidFields, err := validateEnvoyProxy(ep)
 		if err != nil {
 			envoyproxyValidationErrorMap[utils.NamespacedName(ep)] = err
 			t.Logger.Error(err, "Skipping GatewayClass because EnvoyProxy is invalid",
@@ -601,6 +617,8 @@ func (t *Translator) GetRelevantGateways(resources *resource.Resources) (
 
 			status.UpdateEnvoyProxyStatusAccepted(ep, ancestor,
 				egv1a1.EnvoyProxyReasonInvalidParameters, err.Error())
+			// The EnvoyProxy is not applied at all, so no warning about it applies either.
+			status.SetEnvoyProxyWarnings(ep, ancestor)
 		} else {
 			// TODO: remove this nil check after we update all the testdata.
 			if resources.GatewayClass != nil {
@@ -617,11 +635,11 @@ func (t *Translator) GetRelevantGateways(resources *resource.Resources) (
 
 			status.UpdateEnvoyProxyStatusAccepted(ep, ancestor,
 				egv1a1.EnvoyProxyReasonAccepted, "EnvoyProxy has been accepted.")
-			var patchedFields []string
-			if t.EnvoyProxyPatchDisabled {
-				patchedFields = disabledPatchFieldsUsedInEnvoyProxy(ep)
+			if len(invalidFields) > 0 {
+				t.Logger.Info("Ignoring invalid EnvoyProxy fields",
+					"envoyproxy", ep.Name, "namespace", ep.Namespace, "error", errors.Join(fieldErrors(invalidFields)...).Error())
 			}
-			status.SetEnvoyProxyWarnings(ep, ancestor, deprecatedFieldsUsedInEnvoyProxy(ep), patchedFields)
+			t.setEnvoyProxyWarnings(ep, ancestor, invalidFields)
 		}
 	}
 
@@ -688,22 +706,26 @@ func (t *Translator) GetRelevantGateways(resources *resource.Resources) (
 					fmt.Sprintf("%s: %v", "Invalid parametersRef:", err.Error()))
 
 				if gCtx.envoyProxyFromGateway {
-					status.UpdateEnvoyProxyStatusAccepted(ep, ancestor,
+					status.UpdateEnvoyProxyStatusAccepted(gCtx.gatewayEnvoyProxy, ancestor,
 						egv1a1.EnvoyProxyReasonInvalidParameters, err.Error())
+					// The EnvoyProxy is not applied at all, so no warning about it applies either.
+					status.SetEnvoyProxyWarnings(gCtx.gatewayEnvoyProxy, ancestor)
 				}
 				continue
 			}
 
-			if gCtx.envoyProxyFromGateway {
-				status.UpdateEnvoyProxyStatusAccepted(ep, ancestor,
+			// The status is set on the EnvoyProxy as provided by the user rather than on the
+			// merged and sanitized one, which is only used for translation.
+			if gwEP := gCtx.gatewayEnvoyProxy; gCtx.envoyProxyFromGateway {
+				status.UpdateEnvoyProxyStatusAccepted(gwEP, ancestor,
 					egv1a1.EnvoyProxyReasonAccepted, "EnvoyProxy has been accepted.")
-				// ep may be merged over the GatewayClass EnvoyProxy and the default spec, whose
-				// deprecated fields are reported on their own, so only scan the Gateway's own spec.
-				var patchedFields []string
-				if t.EnvoyProxyPatchDisabled {
-					patchedFields = disabledPatchFieldsUsedInEnvoyProxy(ep)
+				invalidFields := envoyproxyInvalidFieldsMap[utils.NamespacedName(gwEP)]
+				if len(invalidFields) > 0 {
+					t.Logger.Info("Ignoring invalid EnvoyProxy fields", append(logKeysAndValues,
+						"error", errors.Join(fieldErrors(invalidFields)...).Error())...)
 				}
-				status.SetEnvoyProxyWarnings(ep, ancestor, deprecatedFieldsUsedInEnvoyProxy(envoyproxyMap[key]), patchedFields)
+				t.setEnvoyProxyWarnings(gwEP, ancestor, invalidFields,
+					status.UnsupportedFieldsWarning(gatewayUnsupportedFieldsUsedInEnvoyProxy(gwEP, resources.EnvoyProxyForGatewayClass)))
 			}
 		}
 
@@ -722,16 +744,58 @@ func (t *Translator) GetRelevantGateways(resources *resource.Resources) (
 	return acceptedGateways, failedGateways
 }
 
-func validateEnvoyProxy(ep *egv1a1.EnvoyProxy) error {
-	if err := validation.ValidateEnvoyProxy(ep); err != nil {
-		return err
+// setEnvoyProxyWarnings sets the Warning condition on the ancestor status of ep, combining
+// every reason the EnvoyProxy is warned about, including any extra warnings that only apply where
+// it is referenced, or removes it when there is none.
+func (t *Translator) setEnvoyProxyWarnings(ep *egv1a1.EnvoyProxy, ancestor *gwapiv1.ParentReference,
+	invalidFields []validation.InvalidField, extra ...*status.EnvoyProxyWarning,
+) {
+	warnings := []*status.EnvoyProxyWarning{status.DeprecatedFieldsWarning(deprecatedFieldsUsedInEnvoyProxy(ep))}
+	if t.EnvoyProxyPatchDisabled {
+		warnings = append(warnings, status.PatchDisabledWarning(disabledPatchFieldsUsedInEnvoyProxy(ep)))
+	}
+	warnings = append(warnings, status.InvalidFieldsWarning(invalidFields))
+	warnings = append(warnings, extra...)
+	status.SetEnvoyProxyWarnings(ep, ancestor, warnings...)
+}
+
+// gatewayUnsupportedFieldsUsedInEnvoyProxy returns the fields set on the given EnvoyProxy that
+// only take effect on an EnvoyProxy referenced by a GatewayClass, so callers can surface that
+// they were ignored on an EnvoyProxy referenced by a Gateway. It returns nothing when the
+// GatewayClass references the same EnvoyProxy, because the fields do take effect there.
+func gatewayUnsupportedFieldsUsedInEnvoyProxy(ep, classEP *egv1a1.EnvoyProxy) []string {
+	if classEP != nil && utils.NamespacedName(classEP) == utils.NamespacedName(ep) {
+		return nil
+	}
+	var fields []string
+	// MergeGateways is only read from the GatewayClass's EnvoyProxy, see IsMergeGatewaysEnabled.
+	if ep.Spec.MergeGateways != nil {
+		fields = append(fields, "spec.mergeGateways")
+	}
+	return fields
+}
+
+// validateEnvoyProxy returns the fields of ep that are invalid but can be unset, and an error
+// if ep is unusable as a whole.
+func validateEnvoyProxy(ep *egv1a1.EnvoyProxy) ([]validation.InvalidField, error) {
+	invalidFields, err := validation.ValidateEnvoyProxyFields(ep)
+	if err != nil {
+		return invalidFields, err
 	}
 
 	if err := bootstrap.Validate(ep.Spec.Bootstrap); err != nil {
-		return err
+		return invalidFields, err
 	}
 
-	return nil
+	return invalidFields, nil
+}
+
+func fieldErrors(fields []validation.InvalidField) []error {
+	errs := make([]error, 0, len(fields))
+	for _, f := range fields {
+		errs = append(errs, f)
+	}
+	return errs
 }
 
 func deprecatedFieldsUsedInEnvoyProxy(ep *egv1a1.EnvoyProxy) map[string]status.DeprecatedField {

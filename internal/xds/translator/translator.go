@@ -33,6 +33,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/apihelpers"
 	extensionTypes "github.com/envoyproxy/gateway/internal/extension/types"
 	"github.com/envoyproxy/gateway/internal/ir"
 	"github.com/envoyproxy/gateway/internal/logging"
@@ -123,6 +124,9 @@ type Translator struct {
 	ProxyInfraName      string
 	ProxyInfraNamespace string
 
+	// DNSDomain is the DNS domain used by k8s services. Defaults to "cluster.local".
+	DNSDomain string
+
 	// GlobalRateLimit holds the global rate limit settings
 	// required during xds translation.
 	GlobalRateLimit *GlobalRateLimitSettings
@@ -151,6 +155,14 @@ type Translator struct {
 	// xdsIR.CACertificates registry. Rebuilt at the start of every Translate() call.
 	caIndex caCertificateIndex
 
+	// clientCertIndex resolves name-only client certificates against the current Translate()
+	// call's xdsIR.ClientCertificates registry. Rebuilt at the start of every Translate() call.
+	clientCertIndex clientCertificateIndex
+
+	// listenerDrainType is the drain type of the TCP listeners. Rebuilt at the start of every
+	// Translate() call.
+	listenerDrainType listenerv3.Listener_DrainType
+
 	// ExtensionStats accumulates extension hook call counts and durations across a
 	// single Translate() call. Written by processExtension* functions in extension.go;
 	// read after Translate() returns to emit span attributes.
@@ -161,7 +173,7 @@ func (t *Translator) xdsNameSchemeV2() bool {
 	if t.RuntimeFlags == nil {
 		return false
 	}
-	return t.RuntimeFlags.IsEnabled(egv1a1.XDSNameSchemeV2)
+	return apihelpers.IsRuntimeFlagEnabled(t.RuntimeFlags, egv1a1.XDSNameSchemeV2)
 }
 
 // clusterHTTP1Settings returns the http1 settings to seed into backend clusters.
@@ -178,7 +190,7 @@ func (t *Translator) clusterHTTP1Settings(s *ir.HTTP1Settings) *ir.HTTP1Settings
 	if s == nil {
 		return nil
 	}
-	if t.RuntimeFlags != nil && t.RuntimeFlags.IsEnabled(egv1a1.ApplyClientTrafficPolicyHTTP1SettingsToClientsOnly) {
+	if t.RuntimeFlags != nil && apihelpers.IsRuntimeFlagEnabled(t.RuntimeFlags, egv1a1.ApplyClientTrafficPolicyHTTP1SettingsToClientsOnly) {
 		return nil
 	}
 	// Strip listener-only fields; keep only cluster-relevant ones.
@@ -244,9 +256,12 @@ func (t *Translator) Translate(ctx context.Context, xdsIR *ir.Xds) (*types.Resou
 	t.backendIndex = newBackendClusterIndex(xdsIR)
 	t.extensionIndex = newExtensionResourceIndex(xdsIR)
 	t.caIndex = newCACertificateIndex(xdsIR)
+	t.clientCertIndex = newClientCertificateIndex(xdsIR)
+	t.listenerDrainType = buildListenerDrainType(xdsIR.DrainStrategy)
 	t.ExtensionStats = ExtensionHookStats{}
 
 	tCtx := new(types.ResourceVersionTable)
+	tCtx.EnableClusterIndex()
 
 	// xDS translation is done in a best-effort manner, so we collect all errors
 	// and return them at the end.
@@ -341,7 +356,10 @@ func (t *Translator) Translate(ctx context.Context, xdsIR *ir.Xds) (*types.Resou
 		errs = errors.Join(errs, err)
 	}
 
-	// All XDS resources is ready, let's do the patch.
+	// Resource construction is complete. Patches and extension hooks can rename
+	// clusters in place, so subsequent lookups must use the resource slices.
+	tCtx.DisableClusterIndex()
+
 	if err := processJSONPatches(ctx, tCtx, xdsIR.EnvoyPatchPolicies); err != nil {
 		// Since JSONPatch error is user-triggered, we don't fail the entire xDS translation so that the remaining
 		// valid xDS resources can be sent to the proxy.
@@ -684,7 +702,7 @@ func (t *Translator) processHTTPListenerXdsTranslation(
 		// add http route client certs
 		for _, route := range httpListener.Routes {
 			if route.Destination != nil {
-				if err = processClientCertificates(tCtx, route.Destination.Settings); err != nil {
+				if err = processClientCertificates(tCtx, route.Destination.Settings, t.clientCertIndex); err != nil {
 					errs = errors.Join(errs, err)
 				}
 			}
@@ -757,6 +775,7 @@ func (t *Translator) processMergedBackendClusters(tCtx *types.ResourceVersionTab
 		ea := &ExtraArgs{
 			metrics:           xdsIR.Metrics,
 			ipFamily:          determineIPFamily([]*ir.DestinationSetting{bc.Setting}),
+			statName:          bc.StatName,
 			extensionMgr:      t.ExtensionManager,
 			logger:            t.Logger,
 			traffic:           bc.Traffic,
@@ -766,7 +785,7 @@ func (t *Translator) processMergedBackendClusters(tCtx *types.ResourceVersionTab
 		if err := processXdsCluster(tCtx, bc.Name, []*ir.DestinationSetting{bc.Setting}, &BackendClusterTranslator{}, ea, bc.Metadata, t.caIndex); err != nil {
 			errs = errors.Join(errs, err)
 		}
-		if err := processClientCertificates(tCtx, []*ir.DestinationSetting{bc.Setting}); err != nil {
+		if err := processClientCertificates(tCtx, []*ir.DestinationSetting{bc.Setting}, t.clientCertIndex); err != nil {
 			errs = errors.Join(errs, err)
 		}
 	}
@@ -893,24 +912,14 @@ func (t *Translator) addRouteToRouteConfig(
 		vHost.Routes = append(vHost.Routes, xdsRoute)
 
 		if httpRoute.Destination != nil {
-			// Prepare extension resources for hook calls
-			var extensionResources []*unstructured.Unstructured
-			if len(httpRoute.ExtensionRefs) > 0 {
-				extensionResources = make([]*unstructured.Unstructured, len(httpRoute.ExtensionRefs))
-				for refIdx, ref := range httpRoute.ExtensionRefs {
-					extensionResources[refIdx] = resolveUnstructuredRef(ref, t.extensionIndex)
-				}
-			}
-
 			ea := &ExtraArgs{
-				metrics:          metrics,
-				http1Settings:    t.clusterHTTP1Settings(httpListener.HTTP1),
-				ipFamily:         determineIPFamily(httpRoute.Destination.Settings),
-				statName:         httpRoute.Destination.StatName,
-				unstructuredRefs: extensionResources,
-				extensionMgr:     t.ExtensionManager,
-				logger:           t.Logger,
-				healthCheckLog:   healthCheckLog,
+				metrics:        metrics,
+				http1Settings:  t.clusterHTTP1Settings(httpListener.HTTP1),
+				ipFamily:       determineIPFamily(httpRoute.Destination.Settings),
+				statName:       httpRoute.Destination.StatName,
+				extensionMgr:   t.ExtensionManager,
+				logger:         t.Logger,
+				healthCheckLog: healthCheckLog,
 			}
 
 			if httpRoute.Traffic != nil && httpRoute.Traffic.HTTP2 != nil {
@@ -928,6 +937,8 @@ func (t *Translator) addRouteToRouteConfig(
 				// * The rule also has a merged BackendClusterRef, whose weighted route action
 				//   entry always names each Settings entry individually (buildXdsWeightedRouteAction)
 				if !httpRoute.NeedsClusterPerSetting() && len(httpRoute.Destination.BackendClusterRefs) == 0 {
+					ea.unstructuredRefs = clusterExtensionResources(httpRoute.ExtensionRefs,
+						httpRoute.Destination.Settings, httpRoute.Destination.Settings, t.extensionIndex)
 					err = processXdsCluster(
 						tCtx,
 						httpRoute.Destination.Name,
@@ -943,6 +954,8 @@ func (t *Translator) addRouteToRouteConfig(
 				} else {
 					for _, setting := range httpRoute.Destination.Settings {
 						tSettings := []*ir.DestinationSetting{setting}
+						ea.unstructuredRefs = clusterExtensionResources(httpRoute.ExtensionRefs,
+							httpRoute.Destination.Settings, tSettings, t.extensionIndex)
 						err = processXdsCluster(
 							tCtx,
 							setting.Name,
@@ -1178,7 +1191,7 @@ func (t *Translator) processTCPListenerXdsTranslation(
 			} else if route.Destination != nil {
 				// TCPRoute with BackendTLSPolicy
 				// add tcp route client certs
-				if err = processClientCertificates(tCtx, route.Destination.Settings); err != nil {
+				if err = processClientCertificates(tCtx, route.Destination.Settings, t.clientCertIndex); err != nil {
 					errs = errors.Join(errs, err)
 				}
 			}
@@ -1446,18 +1459,10 @@ func findXdsRouteConfig(tCtx *types.ResourceVersionTable, name string) *routev3.
 
 // findXdsCluster finds a xds cluster with the same name, and returns nil if there is no match.
 func findXdsCluster(tCtx *types.ResourceVersionTable, name string) *clusterv3.Cluster {
-	if tCtx == nil || tCtx.XdsResources == nil || tCtx.XdsResources[resourcev3.ClusterType] == nil {
+	if tCtx == nil {
 		return nil
 	}
-
-	for _, r := range tCtx.XdsResources[resourcev3.ClusterType] {
-		cluster, ok := r.(*clusterv3.Cluster)
-		if ok && cluster.Name == name {
-			return cluster
-		}
-	}
-
-	return nil
+	return tCtx.FindCluster(name)
 }
 
 // findXdsEndpoint finds a xds endpoint with the same cluster name, and returns nil if there is no match.
@@ -1579,6 +1584,12 @@ func addXdsCluster(tCtx *types.ResourceVersionTable, args *xdsClusterArgs) error
 	case EndpointTypeDynamicResolver:
 		// Dynamic resolver has no endpoints
 		// This assignment is not necessary, but it is added for clarity.
+		xdsCluster.LoadAssignment = nil
+	case EndpointTypeNone:
+		// Custom backend has no endpoints. Envoy treats an unset load assignment on a STATIC cluster
+		// as empty, so the cluster is valid with no hosts if the extension leaves it as is. Leaving it
+		// unset also means an extension that turns the cluster into e.g. ORIGINAL_DST, which must not
+		// have a load assignment, does not need to clear it.
 		xdsCluster.LoadAssignment = nil
 	}
 
@@ -1763,12 +1774,15 @@ func buildXdsUpstreamTLSSocketWthCert(tlsConfig *ir.TLSUpstreamConfig, requiresA
 	}, nil
 }
 
-func processClientCertificates(tCtx *types.ResourceVersionTable, settings []*ir.DestinationSetting) error {
+// processClientCertificates adds the xDS secret for each client certificate in settings. idx
+// resolves name-only references; it is nil on the policy backend paths (ext auth, JWKS, OIDC,
+// extension backends), whose certificates always carry their own bytes.
+func processClientCertificates(tCtx *types.ResourceVersionTable, settings []*ir.DestinationSetting, idx clientCertificateIndex) error {
 	var errs error
 	for _, st := range settings {
 		if st.TLS != nil {
-			for _, c := range st.TLS.ClientCertificates {
-				secret := buildXdsTLSCertSecret(&c)
+			for i := range st.TLS.ClientCertificates {
+				secret := buildXdsTLSCertSecret(resolveClientCertificate(&st.TLS.ClientCertificates[i], idx))
 				if secret != nil {
 					if err := addXdsSecret(tCtx, secret); err != nil {
 						errs = errors.Join(errs, err)

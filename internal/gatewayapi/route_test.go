@@ -294,6 +294,33 @@ func TestGetIREndpointsFromEndpointSlices(t *testing.T) {
 			},
 			expectedAddrType: ir.IP,
 		},
+		{
+			name: "Keep not-serving but ready endpoints and drain terminating ones",
+			endpointSlices: []*discoveryv1.EndpointSlice{
+				{
+					ObjectMeta:  metav1.ObjectMeta{Name: "slice1"},
+					AddressType: discoveryv1.AddressTypeIPv4,
+					Endpoints: []discoveryv1.Endpoint{
+						{Addresses: []string{"192.0.2.1"}, Conditions: discoveryv1.EndpointConditions{
+							Ready: new(true), Serving: new(false), Terminating: new(false),
+						}},
+						{Addresses: []string{"192.0.2.2"}, Conditions: discoveryv1.EndpointConditions{
+							Ready: new(true), Serving: new(true), Terminating: new(true),
+						}},
+					},
+					Ports: []discoveryv1.EndpointPort{
+						{Name: new("http"), Port: new(int32(80)), Protocol: new(corev1.ProtocolTCP)},
+					},
+				},
+			},
+			portName:     "http",
+			portProtocol: corev1.ProtocolTCP,
+			expectedEndpoints: []*ir.DestinationEndpoint{
+				{Host: "192.0.2.1", Port: 80, Draining: false},
+				{Host: "192.0.2.2", Port: 80, Draining: true},
+			},
+			expectedAddrType: ir.IP,
+		},
 	}
 
 	for _, tt := range tests {
@@ -851,7 +878,7 @@ func TestIsMergeableBackendKind(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			tr := &Translator{ExtensionGroupKinds: tc.extensionGroupKinds}
+			tr := &Translator{ExtensionBackendGroupKinds: tc.extensionGroupKinds}
 			backendMap := map[types.NamespacedName]*egv1a1.Backend{}
 			if tc.backend != nil {
 				backendMap[types.NamespacedName{Namespace: tc.backend.Namespace, Name: tc.backend.Name}] = tc.backend

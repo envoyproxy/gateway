@@ -12,7 +12,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	certificatesv1b1 "k8s.io/api/certificates/v1beta1"
+	certificatesv1 "k8s.io/api/certificates/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -1425,12 +1425,21 @@ func TestValidateServiceImportForReconcile(t *testing.T) {
 	remotePolicy := policy.DeepCopy()
 	remotePolicy.Spec.Backends[0].BackendRef.Namespace = new(gwapiv1.Namespace("other"))
 	route := test.GetHTTPRoute(types.NamespacedName{Name: "app", Namespace: "default"}, "gateway", backendRef, "")
+	securityPolicy := &egv1a1.SecurityPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "ext-auth", Namespace: "default"},
+		Spec: egv1a1.SecurityPolicySpec{ExtAuth: &egv1a1.ExtAuth{
+			GRPC: &egv1a1.GRPCExtAuthService{BackendCluster: egv1a1.BackendCluster{
+				BackendRefs: []egv1a1.BackendRef{{BackendObjectReference: backendRef}},
+			}},
+		}},
+	}
 
 	testCases := []struct {
 		name         string
 		namespace    string
 		configs      []client.Object
 		eepCRDExists bool
+		spCRDExists  bool
 		expect       bool
 	}{
 		{
@@ -1453,23 +1462,87 @@ func TestValidateServiceImportForReconcile(t *testing.T) {
 			name: "route backend without an extension policy", namespace: "default",
 			configs: []client.Object{route}, expect: true,
 		},
+		{
+			name: "security policy ExtAuth backend", namespace: "default",
+			configs: []client.Object{securityPolicy}, spCRDExists: true, expect: true,
+		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			r := gatewayAPIReconciler{
 				log:          logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
 				eepCRDExists: tc.eepCRDExists,
+				spCRDExists:  tc.spCRDExists,
 				client: fakeclient.NewClientBuilder().
 					WithScheme(envoygateway.GetScheme()).
 					WithObjects(tc.configs...).
 					WithIndex(&gwapiv1.HTTPRoute{}, backendHTTPRouteIndex, backendHTTPRouteIndexFunc).
 					WithIndex(&egv1a1.EnvoyExtensionPolicy{}, backendEnvoyExtensionPolicyIndex, backendEnvoyExtensionPolicyIndexFunc).
+					WithIndex(&egv1a1.SecurityPolicy{}, backendSecurityPolicyIndex, backendSecurityPolicyIndexFunc).
 					Build(),
 			}
 			serviceImport := &mcsapiv1a1.ServiceImport{
 				ObjectMeta: metav1.ObjectMeta{Name: "resolver", Namespace: tc.namespace},
 			}
 			require.Equal(t, tc.expect, r.validateServiceImportForReconcile(serviceImport))
+		})
+	}
+}
+
+func TestValidateBackendForReconcileEnvoyProxyTelemetry(t *testing.T) {
+	backendRefs := func(name string) egv1a1.BackendCluster {
+		return egv1a1.BackendCluster{BackendRefs: []egv1a1.BackendRef{{
+			BackendObjectReference: gwapiv1.BackendObjectReference{
+				Group: new(gwapiv1.Group(egv1a1.GroupName)),
+				Kind:  new(gwapiv1.Kind(egv1a1.KindBackend)),
+				Name:  gwapiv1.ObjectName(name),
+				Port:  new(gwapiv1.PortNumber(4317)),
+			},
+		}}}
+	}
+	envoyProxy := &egv1a1.EnvoyProxy{
+		ObjectMeta: metav1.ObjectMeta{Name: "telemetry", Namespace: "default"},
+		Spec: egv1a1.EnvoyProxySpec{
+			Telemetry: &egv1a1.ProxyTelemetry{
+				AccessLog: &egv1a1.ProxyAccessLog{
+					Settings: []egv1a1.ProxyAccessLogSetting{{
+						Sinks: []egv1a1.ProxyAccessLogSink{{
+							Type:          egv1a1.ProxyAccessLogSinkTypeOpenTelemetry,
+							OpenTelemetry: &egv1a1.OpenTelemetryEnvoyProxyAccessLog{BackendCluster: backendRefs("accesslog-collector")},
+						}},
+					}},
+				},
+				Metrics: &egv1a1.ProxyMetrics{
+					Sinks: []egv1a1.ProxyMetricSink{{
+						Type:          egv1a1.MetricSinkTypeOpenTelemetry,
+						OpenTelemetry: &egv1a1.ProxyOpenTelemetrySink{BackendCluster: backendRefs("metrics-collector")},
+					}},
+				},
+				Tracing: &egv1a1.ProxyTracing{
+					Provider: egv1a1.TracingProvider{
+						Type:           egv1a1.TracingProviderTypeOpenTelemetry,
+						BackendCluster: backendRefs("tracing-collector"),
+					},
+				},
+			},
+		},
+	}
+
+	r := gatewayAPIReconciler{
+		log:         logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
+		epCRDExists: true,
+		client: fakeclient.NewClientBuilder().
+			WithScheme(envoygateway.GetScheme()).
+			WithObjects(envoyProxy).
+			WithIndex(&gwapiv1.HTTPRoute{}, backendHTTPRouteIndex, backendHTTPRouteIndexFunc).
+			WithIndex(&egv1a1.EnvoyProxy{}, backendEnvoyProxyTelemetryIndex, backendEnvoyProxyTelemetryIndexFunc).
+			Build(),
+	}
+
+	for _, name := range []string{"accesslog-collector", "metrics-collector", "tracing-collector"} {
+		t.Run(name, func(t *testing.T) {
+			backend := &egv1a1.Backend{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}}
+			require.True(t, r.validateBackendForReconcile(backend))
 		})
 	}
 }
@@ -1797,6 +1870,123 @@ func TestValidateServiceForReconcile(t *testing.T) {
 				},
 			},
 			service: test.GetService(types.NamespacedName{Name: "ext-auth-grpc-service"}, nil, nil),
+			expect:  true,
+		},
+		{
+			name: "service referenced by SecurityPolicy OIDC provider",
+			configs: []client.Object{
+				&egv1a1.SecurityPolicy{
+					ObjectMeta: metav1.ObjectMeta{
+						Name: "oidc",
+					},
+					Spec: egv1a1.SecurityPolicySpec{
+						PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+							TargetRef: &gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Kind: "Gateway",
+									Name: "scheduled-status-test",
+								},
+							},
+						},
+						OIDC: &egv1a1.OIDC{
+							Provider: egv1a1.OIDCProvider{
+								BackendCluster: egv1a1.BackendCluster{
+									BackendRefs: []egv1a1.BackendRef{
+										{
+											BackendObjectReference: gwapiv1.BackendObjectReference{
+												Name:      "oidc-provider-service",
+												Namespace: new(gwapiv1.Namespace("idp")),
+											},
+										},
+									},
+								},
+								Issuer: "https://idp.example.com",
+							},
+						},
+					},
+				},
+			},
+			service: test.GetService(types.NamespacedName{Name: "oidc-provider-service", Namespace: "idp"}, nil, nil),
+			expect:  true,
+		},
+		{
+			name: "service referenced by the second backendRef of a SecurityPolicy ExtAuth HTTP service",
+			configs: []client.Object{
+				&egv1a1.SecurityPolicy{
+					ObjectMeta: metav1.ObjectMeta{
+						Name: "ext-auth-http-multi",
+					},
+					Spec: egv1a1.SecurityPolicySpec{
+						PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+							TargetRef: &gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Kind: "Gateway",
+									Name: "scheduled-status-test",
+								},
+							},
+						},
+						ExtAuth: &egv1a1.ExtAuth{
+							HTTP: &egv1a1.HTTPExtAuthService{
+								BackendCluster: egv1a1.BackendCluster{
+									BackendRefs: []egv1a1.BackendRef{
+										{
+											BackendObjectReference: gwapiv1.BackendObjectReference{
+												Name: "ext-auth-http-service-a",
+											},
+										},
+										{
+											BackendObjectReference: gwapiv1.BackendObjectReference{
+												Name: "ext-auth-http-service-b",
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			service: test.GetService(types.NamespacedName{Name: "ext-auth-http-service-b"}, nil, nil),
+			expect:  true,
+		},
+		{
+			name: "service referenced by the second backendRef of a SecurityPolicy ExtAuth GRPC service",
+			configs: []client.Object{
+				&egv1a1.SecurityPolicy{
+					ObjectMeta: metav1.ObjectMeta{
+						Name: "ext-auth-grpc-multi",
+					},
+					Spec: egv1a1.SecurityPolicySpec{
+						PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+							TargetRef: &gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Kind: "Gateway",
+									Name: "scheduled-status-test",
+								},
+							},
+						},
+						ExtAuth: &egv1a1.ExtAuth{
+							GRPC: &egv1a1.GRPCExtAuthService{
+								BackendCluster: egv1a1.BackendCluster{
+									BackendRefs: []egv1a1.BackendRef{
+										{
+											BackendObjectReference: gwapiv1.BackendObjectReference{
+												Name: "ext-auth-grpc-service-a",
+											},
+										},
+										{
+											BackendObjectReference: gwapiv1.BackendObjectReference{
+												Name: "ext-auth-grpc-service-b",
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			service: test.GetService(types.NamespacedName{Name: "ext-auth-grpc-service-b"}, nil, nil),
 			expect:  true,
 		},
 		{
@@ -2458,7 +2648,7 @@ func TestValidateClusterTrustBundleForReconcile(t *testing.T) {
 		// include BackendTLSPolicy, e.g. OpenShift's Ingress-Operator-managed set.
 		btlsCRDAbsent bool
 		configs       []client.Object
-		ctb           *certificatesv1b1.ClusterTrustBundle
+		ctb           *certificatesv1.ClusterTrustBundle
 		expect        bool
 	}{
 		{
