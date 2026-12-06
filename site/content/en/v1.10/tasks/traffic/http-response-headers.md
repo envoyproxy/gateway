@@ -251,6 +251,10 @@ $ curl -vvv --header "Host: headers.example" "http://${GATEWAY_HOST}/get" -H 'X-
 
 Headers can be removed from a response by simply supplying a list of header names.
 
+If the response has a header whose name is in the list configured by the filter, then that header will be removed, along
+with all of its values, before the response is sent to the downstream client. If the response does not have the header,
+then the filter has no effect on it.
+
 {{< tabpane text=true >}}
 {{% tab header="Apply from stdin" %}}
 
