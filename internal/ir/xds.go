@@ -2335,7 +2335,7 @@ func (r *RouteDestination) ClusterPerSettingReasons() []string {
 		reasons = append(reasons, "only some backends use autoSNI from the endpoint hostname")
 	}
 	if r.HasSharedEndpointsWithDifferentTLS() {
-		reasons = append(reasons, "backends share an endpoint but use different TLS settings")
+		reasons = append(reasons, "backends share an endpoint but use different TLS settings or endpoint hostnames")
 	}
 	return reasons
 }
