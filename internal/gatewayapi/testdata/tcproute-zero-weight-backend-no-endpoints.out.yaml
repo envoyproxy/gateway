@@ -151,6 +151,8 @@ xdsIR:
             name: tcproute/default/tcproute-1/rule/-1/backend/0
             protocol: TCP
             weight: 1
+          - name: tcproute/default/tcproute-1/rule/-1/backend/1
+            weight: 0
         metadata:
           kind: TCPRoute
           name: tcproute-1

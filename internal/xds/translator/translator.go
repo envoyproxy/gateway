@@ -1138,10 +1138,24 @@ func (t *Translator) processTCPListenerXdsTranslation(
 		patchProxyProtocolFilter(xdsListener, tcpListener.ProxyProtocol)
 
 		for _, route := range tcpListener.Routes {
+			// The listener routes to one cluster; each zero-weight setting gets a cluster of its own, kept
+			// warm for a canary rollout (see sharedSettings).
+			shared, zero := sharedSettings(route.Destination)
 			if needsRouteCluster(route.Destination) {
 				if err := processXdsCluster(tCtx,
 					route.Destination.Name,
-					route.Destination.Settings,
+					shared,
+					&TCPRouteTranslator{route},
+					&ExtraArgs{metrics: metrics, healthCheckLog: healthCheckLog},
+					route.Destination.Metadata,
+					t.caIndex); err != nil {
+					errs = errors.Join(errs, err)
+				}
+			}
+			for _, setting := range zero {
+				if err := processXdsCluster(tCtx,
+					setting.Name,
+					[]*ir.DestinationSetting{setting},
 					&TCPRouteTranslator{route},
 					&ExtraArgs{metrics: metrics, healthCheckLog: healthCheckLog},
 					route.Destination.Metadata,
@@ -1267,11 +1281,24 @@ func (t *Translator) processUDPListenerXdsTranslation(
 		// There won't be multiple UDP listeners on the same port since it's already been checked at the gateway api
 		// translator
 		if udpListener.Route != nil {
-			// 1:1 between IR UDPRoute and xDS Cluster
+			// The listener routes to one cluster; each zero-weight setting gets a cluster of its own, kept
+			// warm for a canary rollout (see sharedSettings).
+			shared, zero := sharedSettings(udpListener.Route.Destination)
 			if needsRouteCluster(udpListener.Route.Destination) {
 				if err := processXdsCluster(tCtx,
 					udpListener.Route.Destination.Name,
-					udpListener.Route.Destination.Settings,
+					shared,
+					&UDPRouteTranslator{udpListener.Route},
+					&ExtraArgs{metrics: metrics, healthCheckLog: healthCheckLog},
+					udpListener.Route.Destination.Metadata,
+					t.caIndex); err != nil {
+					errs = errors.Join(errs, err)
+				}
+			}
+			for _, setting := range zero {
+				if err := processXdsCluster(tCtx,
+					setting.Name,
+					[]*ir.DestinationSetting{setting},
 					&UDPRouteTranslator{udpListener.Route},
 					&ExtraArgs{metrics: metrics, healthCheckLog: healthCheckLog},
 					udpListener.Route.Destination.Metadata,

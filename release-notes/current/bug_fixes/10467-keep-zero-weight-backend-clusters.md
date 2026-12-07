@@ -1,1 +1,1 @@
-Fixed zero-weight HTTPRoute and GRPCRoute backendRefs being dropped from xDS, so their clusters now exist (with a zero-weight route entry) before a canary rollout first shifts traffic to them.
+Fixed zero-weight xRoute backendRefs being dropped from xDS, so their clusters now exist before a canary rollout first shifts traffic to them. HTTPRoute and GRPCRoute get a zero-weight route entry; TCPRoute, TLSRoute and UDPRoute keep routing to their single cluster, and a zero-weight backend without ready endpoints does not set ResolvedRefs=False.
