@@ -1046,17 +1046,15 @@ func (r *gatewayAPIReconciler) handleNode(obj client.Object) bool {
 // since their addresses are the node addresses.
 func (r *gatewayAPIReconciler) updateStatusForNodePortGateways(ctx context.Context) {
 	services := new(corev1.ServiceList)
-	if err := r.client.List(ctx, services); err != nil {
-		r.log.Error(err, "unable to list services")
+	if err := r.client.List(ctx, services, &client.ListOptions{
+		FieldSelector: fields.OneTermEqualSelector(nodePortGatewayServiceIndex, string(corev1.ServiceTypeNodePort)),
+	}); err != nil {
+		r.log.Error(err, "unable to list NodePort services for gateways")
 		return
 	}
 
 	for i := range services.Items {
-		svc := &services.Items[i]
-		if svc.Spec.Type != corev1.ServiceTypeNodePort {
-			continue
-		}
-		labels := svc.GetLabels()
+		labels := services.Items[i].GetLabels()
 		if gtw := r.findOwningGateway(ctx, labels); gtw != nil {
 			r.updateGatewayStatus(gtw)
 			continue

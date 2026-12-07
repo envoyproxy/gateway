@@ -2757,6 +2757,9 @@ func (r *gatewayAPIReconciler) watchResources(ctx context.Context, mgr manager.M
 			servicePredicates...)); err != nil {
 		return err
 	}
+	if err := addServiceIndexers(ctx, mgr); err != nil {
+		return err
+	}
 
 	// Watch ServiceImport CRUDs and process affected *Route objects.
 	r.serviceImportCRDExists, err = checkCRD(resource.KindServiceImport, mcsapiv1a1.GroupVersion.String())

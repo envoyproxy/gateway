@@ -8,6 +8,7 @@ package kubernetes
 import (
 	"context"
 
+	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -23,6 +24,7 @@ import (
 )
 
 const (
+	nodePortGatewayServiceIndex      = "nodePortGatewayServiceIndex"
 	classGatewayIndex                = "classGatewayIndex"
 	gatewayTLSRouteIndex             = "gatewayTLSRouteIndex"
 	gatewayHTTPRouteIndex            = "gatewayHTTPRouteIndex"
@@ -97,6 +99,31 @@ func getReferenceGrantIndexerFunc(rawObj client.Object) []string {
 // fromNamespace to resources of toKind.
 func refGrantFromNamespaceToKey(fromNamespace, toKind string) string {
 	return fromNamespace + "/" + toKind
+}
+
+// addServiceIndexers adds indexing on Service.
+//   - For the NodePort Services that expose a Gateway.
+//     This helps in querying for the Gateways that are affected by a node address change.
+func addServiceIndexers(ctx context.Context, mgr manager.Manager) error {
+	if err := mgr.GetFieldIndexer().IndexField(ctx, &corev1.Service{}, nodePortGatewayServiceIndex, nodePortGatewayServiceIndexFunc); err != nil {
+		return err
+	}
+	return nil
+}
+
+// nodePortGatewayServiceIndexFunc indexes the NodePort Services that have the owning Gateway
+// or GatewayClass labels under a single key, so they can be listed without a scan of every Service.
+func nodePortGatewayServiceIndexFunc(rawObj client.Object) []string {
+	svc := rawObj.(*corev1.Service)
+	if svc.Spec.Type != corev1.ServiceTypeNodePort {
+		return nil
+	}
+	labels := svc.GetLabels()
+	if labels[gatewayapi.OwningGatewayClassLabel] != "" ||
+		(labels[gatewayapi.OwningGatewayNamespaceLabel] != "" && labels[gatewayapi.OwningGatewayNameLabel] != "") {
+		return []string{string(corev1.ServiceTypeNodePort)}
+	}
+	return nil
 }
 
 func addEndpointSliceIndexers(ctx context.Context, mgr manager.Manager) error {

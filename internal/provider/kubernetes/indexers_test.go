@@ -9,13 +9,68 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 	mcsapiv1a1 "sigs.k8s.io/mcs-api/pkg/apis/v1alpha1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/gatewayapi"
 )
+
+func TestNodePortGatewayServiceIndexFunc(t *testing.T) {
+	testCases := []struct {
+		name        string
+		serviceType corev1.ServiceType
+		labels      map[string]string
+		expected    []string
+	}{
+		{
+			name:        "nodeport service of a gateway",
+			serviceType: corev1.ServiceTypeNodePort,
+			labels:      gatewayapi.GatewayOwnerLabels("default", "gateway"),
+			expected:    []string{string(corev1.ServiceTypeNodePort)},
+		},
+		{
+			name:        "nodeport service of merged gateways",
+			serviceType: corev1.ServiceTypeNodePort,
+			labels:      gatewayapi.GatewayClassOwnerLabel("gatewayclass"),
+			expected:    []string{string(corev1.ServiceTypeNodePort)},
+		},
+		{
+			name:        "loadbalancer service of a gateway",
+			serviceType: corev1.ServiceTypeLoadBalancer,
+			labels:      gatewayapi.GatewayOwnerLabels("default", "gateway"),
+		},
+		{
+			name:        "nodeport service without the owning gateway name",
+			serviceType: corev1.ServiceTypeNodePort,
+			labels: map[string]string{
+				gatewayapi.OwningGatewayNamespaceLabel: "default",
+			},
+		},
+		{
+			name:        "unlabeled nodeport service",
+			serviceType: corev1.ServiceTypeNodePort,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &corev1.Service{
+				ObjectMeta: metav1.ObjectMeta{
+					Labels: tc.labels,
+				},
+				Spec: corev1.ServiceSpec{
+					Type: tc.serviceType,
+				},
+			}
+
+			require.Equal(t, tc.expected, nodePortGatewayServiceIndexFunc(svc))
+		})
+	}
+}
 
 func TestEndpointSliceIndexFuncs(t *testing.T) {
 	testCases := []struct {

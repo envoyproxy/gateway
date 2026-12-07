@@ -2865,6 +2865,7 @@ func TestHandleNode(t *testing.T) {
 			builder := fakeclient.NewClientBuilder().
 				WithScheme(envoygateway.GetScheme()).
 				WithObjects(objs...).
+				WithIndex(&corev1.Service{}, nodePortGatewayServiceIndex, nodePortGatewayServiceIndexFunc).
 				WithIndex(&gwapiv1.Gateway{}, classGatewayIndex, gatewayIndexFunc)
 
 			if tc.listErr != nil {
