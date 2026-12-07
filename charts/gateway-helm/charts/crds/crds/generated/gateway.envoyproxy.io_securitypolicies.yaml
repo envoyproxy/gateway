@@ -641,8 +641,9 @@ spec:
                 description: |-
                   Connection defines security settings checked at the connection level:
                   TCP, TLS, HTTP and HTTPS listeners, TCPRoute and TLSRoute. It is ignored for
-                  other targets. On HTTP and HTTPS listeners it is checked before Authorization,
-                  and a request must pass both. HTTP/3 is not supported yet but may be added later.
+                  other targets. On HTTP and HTTPS listeners, it checks each connection, and
+                  Authorization then checks each request on an allowed connection.
+                  HTTP/3 is not supported yet but may be added later.
                 properties:
                   authorization:
                     description: |-
