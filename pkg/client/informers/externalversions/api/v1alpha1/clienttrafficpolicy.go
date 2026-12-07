@@ -23,11 +23,39 @@ import (
 )
 
 // ClientTrafficPolicyInformer provides access to a shared informer and lister for
-// ClientTrafficPolicies.
+// ClientTrafficPolicies. Prefer using the type-safe variant (see [TypedClientTrafficPolicyInformer]).
 type ClientTrafficPolicyInformer interface {
 	Informer() cache.SharedIndexInformer
 	Lister() apiv1alpha1.ClientTrafficPolicyLister
 }
+
+// TypedClientTrafficPolicyInformer provides access to a shared informer and lister for
+// ClientTrafficPolicies, including the type-safe TypedInformer variant.
+// It is a superset of ClientTrafficPolicyInformer.
+type TypedClientTrafficPolicyInformer interface {
+	Informer() cache.SharedIndexInformer
+	TypedInformer() ClientTrafficPolicyIndexInformer
+	Lister() apiv1alpha1.ClientTrafficPolicyLister
+}
+
+// ClientTrafficPolicyIndexInformer is a wrapper around the underlying [cache.SharedIndexInformer]
+// with type-safe variants of several methods.
+type ClientTrafficPolicyIndexInformer cache.TypedSharedIndexInformer[*gatewayapiv1alpha1.ClientTrafficPolicy]
+
+// ClientTrafficPolicyHandlerFuncs is a specialization of [cache.TypedResourceEventHandlerFuncs] for ClientTrafficPolicy.
+type ClientTrafficPolicyHandlerFuncs = cache.TypedResourceEventHandlerFuncs[*gatewayapiv1alpha1.ClientTrafficPolicy]
+
+// ClientTrafficPolicyDetailedHandlerFuncs is a specialization of [cache.TypedResourceEventHandlerDetailedFuncs] for ClientTrafficPolicy.
+type ClientTrafficPolicyDetailedHandlerFuncs = cache.TypedResourceEventHandlerDetailedFuncs[*gatewayapiv1alpha1.ClientTrafficPolicy]
+
+// ClientTrafficPolicyFilteringHandler is a specialization of [cache.TypedFilteringResourceEventHandler] for ClientTrafficPolicy.
+type ClientTrafficPolicyFilteringHandler = cache.TypedFilteringResourceEventHandler[*gatewayapiv1alpha1.ClientTrafficPolicy]
+
+// ClientTrafficPolicyIndexers is a specialization of [cache.TypedIndexers] for ClientTrafficPolicy.
+type ClientTrafficPolicyIndexers = cache.TypedIndexers[*gatewayapiv1alpha1.ClientTrafficPolicy]
+
+// DeletedClientTrafficPolicy is a specialization of [cache.DeletedObject] for ClientTrafficPolicy.
+type DeletedClientTrafficPolicy = cache.DeletedObject[*gatewayapiv1alpha1.ClientTrafficPolicy]
 
 type clientTrafficPolicyInformer struct {
 	factory          internalinterfaces.SharedInformerFactory
@@ -38,25 +66,49 @@ type clientTrafficPolicyInformer struct {
 // NewClientTrafficPolicyInformer constructs a new informer for ClientTrafficPolicy type.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedClientTrafficPolicyInformer]).
 func NewClientTrafficPolicyInformer(client versioned.Interface, namespace string, resyncPeriod time.Duration, indexers cache.Indexers) cache.SharedIndexInformer {
 	return NewClientTrafficPolicyInformerWithOptions(client, namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers})
+}
+
+// NewTypedClientTrafficPolicyInformer constructs a new informer for ClientTrafficPolicy type.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedClientTrafficPolicyInformer(client versioned.Interface, namespace string, resyncPeriod time.Duration, indexers ClientTrafficPolicyIndexers) ClientTrafficPolicyIndexInformer {
+	return NewTypedClientTrafficPolicyInformerWithOptions(client, namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.TypedIndexersToIndexers(indexers)})
 }
 
 // NewFilteredClientTrafficPolicyInformer constructs a new informer for ClientTrafficPolicy type.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedFilteredClientTrafficPolicyInformer]).
 func NewFilteredClientTrafficPolicyInformer(client versioned.Interface, namespace string, resyncPeriod time.Duration, indexers cache.Indexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) cache.SharedIndexInformer {
-	return NewClientTrafficPolicyInformerWithOptions(client, namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers, TweakListOptions: tweakListOptions})
+	return NewTypedClientTrafficPolicyInformerWithOptions(client, namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers, TweakListOptions: tweakListOptions})
+}
+
+// NewTypedFilteredClientTrafficPolicyInformer constructs a new informer for ClientTrafficPolicy type.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedFilteredClientTrafficPolicyInformer(client versioned.Interface, namespace string, resyncPeriod time.Duration, indexers ClientTrafficPolicyIndexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) ClientTrafficPolicyIndexInformer {
+	return NewTypedClientTrafficPolicyInformerWithOptions(client, namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.TypedIndexersToIndexers(indexers), TweakListOptions: tweakListOptions})
 }
 
 // NewClientTrafficPolicyInformerWithOptions constructs a new informer for ClientTrafficPolicy type with additional options.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedClientTrafficPolicyInformerWithOptions]).
 func NewClientTrafficPolicyInformerWithOptions(client versioned.Interface, namespace string, options internalinterfaces.InformerOptions) cache.SharedIndexInformer {
+	return NewTypedClientTrafficPolicyInformerWithOptions(client, namespace, options)
+}
+
+// NewTypedClientTrafficPolicyInformerWithOptions constructs a new informer for ClientTrafficPolicy type with additional options.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedClientTrafficPolicyInformerWithOptions(client versioned.Interface, namespace string, options internalinterfaces.InformerOptions) ClientTrafficPolicyIndexInformer {
 	gvr := schema.GroupVersionResource{Group: "gateway.envoyproxy.io", Version: "v1alpha1", Resource: "clienttrafficpolicys"}
 	identifier := options.InformerName.WithResource(gvr)
 	tweakListOptions := options.TweakListOptions
-	return cache.NewSharedIndexInformerWithOptions(
+	return cache.NewTypedSharedIndexInformer[*gatewayapiv1alpha1.ClientTrafficPolicy](cache.NewSharedIndexInformerWithOptions(
 		cache.ToListWatcherWithWatchListSemantics(&cache.ListWatch{
 			ListFunc: func(opts v1.ListOptions) (runtime.Object, error) {
 				if tweakListOptions != nil {
@@ -89,17 +141,57 @@ func NewClientTrafficPolicyInformerWithOptions(client versioned.Interface, names
 			Indexers:     options.Indexers,
 			Identifier:   identifier,
 		},
-	)
+	))
 }
 
 func (f *clientTrafficPolicyInformer) defaultInformer(client versioned.Interface, resyncPeriod time.Duration) cache.SharedIndexInformer {
-	return NewClientTrafficPolicyInformerWithOptions(client, f.namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, InformerName: f.factory.InformerName(), TweakListOptions: f.tweakListOptions})
+	return NewTypedClientTrafficPolicyInformerWithOptions(client, f.namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, InformerName: f.factory.InformerName(), TweakListOptions: f.tweakListOptions})
 }
 
 func (f *clientTrafficPolicyInformer) Informer() cache.SharedIndexInformer {
-	return f.factory.InformerFor(&gatewayapiv1alpha1.ClientTrafficPolicy{}, f.defaultInformer)
+	return f.TypedInformer()
+}
+
+func (f *clientTrafficPolicyInformer) TypedInformer() ClientTrafficPolicyIndexInformer {
+	return cache.NewTypedSharedIndexInformer[*gatewayapiv1alpha1.ClientTrafficPolicy](f.factory.InformerFor(&gatewayapiv1alpha1.ClientTrafficPolicy{}, f.defaultInformer))
 }
 
 func (f *clientTrafficPolicyInformer) Lister() apiv1alpha1.ClientTrafficPolicyLister {
 	return apiv1alpha1.NewClientTrafficPolicyLister(f.Informer().GetIndexer())
+}
+
+// ToTypedClientTrafficPolicyInformer converts an untyped informer into a TypedClientTrafficPolicyInformer.
+//
+// WARNING: this conversion is only safe if the informer handles objects of type
+// *ClientTrafficPolicy. If that is not the case, calling type-safe methods of the returned
+// TypedClientTrafficPolicyInformer leads to runtime panics. A safer alternative is to pass
+// around a TypedClientTrafficPolicyInformer instances that was obtained from a
+// SharedInformerFactory.
+func ToTypedClientTrafficPolicyInformer(informer ClientTrafficPolicyInformer) TypedClientTrafficPolicyInformer {
+	if informer, ok := informer.(TypedClientTrafficPolicyInformer); ok {
+		return informer
+	}
+	return &clientTrafficPolicyTypedInformerAdapter{informer}
+}
+
+type clientTrafficPolicyTypedInformerAdapter struct {
+	ClientTrafficPolicyInformer
+}
+
+func (a *clientTrafficPolicyTypedInformerAdapter) TypedInformer() ClientTrafficPolicyIndexInformer {
+	return cache.NewTypedSharedIndexInformer[*gatewayapiv1alpha1.ClientTrafficPolicy](a.Informer())
+}
+
+// ToClientTrafficPolicyIndexInformer converts an untyped informer into a ClientTrafficPolicyIndexInformer.
+//
+// WARNING: this conversion is only safe if the informer handles objects of type
+// *ClientTrafficPolicy. If that is not the case, calling type-safe methods of the returned
+// ClientTrafficPolicyIndexInformer leads to runtime panics. A safer alternative is to pass
+// around a ClientTrafficPolicyIndexInformer instances that was obtained from a
+// SharedInformerFactory.
+func ToClientTrafficPolicyIndexInformer(informer cache.SharedIndexInformer) ClientTrafficPolicyIndexInformer {
+	if informer, ok := informer.(ClientTrafficPolicyIndexInformer); ok {
+		return informer
+	}
+	return cache.NewTypedSharedIndexInformer[*gatewayapiv1alpha1.ClientTrafficPolicy](informer)
 }
