@@ -1383,14 +1383,14 @@ _Appears in:_
 
 
 
-ConnectionSecuritySettings defines security settings checked once per connection.
+ConnectionSecuritySettings defines security settings checked at the connection level.
 
 _Appears in:_
 - [SecurityPolicySpec](#securitypolicyspec)
 
 | Field | Type | Required | Default | Description |
 | ---   | ---  | ---      | ---     | ---         |
-| `authorization` | _[ConnectionAuthorization](#connectionauthorization)_ |  false  |  | Authorization defines the authorization configuration for connections.<br />When set, it replaces the policy's top-level Authorization for TCP traffic. |
+| `authorization` | _[ConnectionAuthorization](#connectionauthorization)_ |  false  |  | Authorization defines the authorization configuration for connections.<br />On TCP and TLS listeners and routes, it replaces the policy's top-level<br />Authorization when set. On HTTP and HTTPS listeners, it runs in addition to it. |
 
 
 #### ConsistentHash

@@ -118,9 +118,10 @@ type SecurityPolicySpec struct {
 	// +optional
 	Authorization *Authorization `json:"authorization,omitempty"`
 
-	// Connection defines security settings checked once per connection:
-	// TCP and TLS listeners, TCPRoute and TLSRoute. It is ignored for other targets.
-	// HTTP and HTTPS listeners, including HTTP/3, are not supported yet but may be added later.
+	// Connection defines security settings checked at the connection level:
+	// TCP, TLS, HTTP and HTTPS listeners, TCPRoute and TLSRoute. It is ignored for
+	// other targets. On HTTP and HTTPS listeners it is checked before Authorization,
+	// and a request must pass both. HTTP/3 is not supported yet but may be added later.
 	// HTTPRoute and GRPCRoute policies cannot change it, because requests for
 	// many routes share one connection.
 	//
