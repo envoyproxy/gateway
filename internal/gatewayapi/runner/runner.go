@@ -41,6 +41,7 @@ import (
 	"github.com/envoyproxy/gateway/internal/message"
 	"github.com/envoyproxy/gateway/internal/utils"
 	"github.com/envoyproxy/gateway/internal/wasm"
+	"github.com/envoyproxy/gateway/internal/xds/bootstrap"
 )
 
 const (
@@ -53,6 +54,10 @@ const (
 	hmacSecretKey  = "hmac-secret"
 
 	gatewayClassConcurrency = 2
+
+	// bootstrapValidationCacheSize counts distinct bootstraps, not EnvoyProxies.
+	// An entry takes a few hundred bytes.
+	bootstrapValidationCacheSize = 512
 )
 
 var tracer = otel.Tracer("envoy-gateway/gateway-api")
@@ -72,6 +77,8 @@ type Runner struct {
 
 	// Key tracking for mark and sweep - avoids expensive LoadAll operations
 	keyCache *KeyCache
+
+	bootstrapValidator *bootstrap.ValidationCache
 
 	// Goroutine synchronization
 	done sync.WaitGroup
@@ -158,8 +165,9 @@ func mergeEnvoyProxyStatus(aggregated, incoming *egv1a1.EnvoyProxyStatus) *egv1a
 
 func New(cfg *Config) *Runner {
 	return &Runner{
-		Config:   *cfg,
-		keyCache: newKeyCache(),
+		Config:             *cfg,
+		keyCache:           newKeyCache(),
+		bootstrapValidator: bootstrap.NewValidationCache(bootstrapValidationCacheSize),
 	}
 }
 
@@ -217,7 +225,7 @@ func (r *Runner) startWasmCache(ctx context.Context) {
 			Salt:      salt,
 			TLSConfig: tlsConfig,
 		},
-		cacheOption, r.ControllerNamespace, r.Logger)
+		cacheOption, r.ControllerNamespace, r.DNSDomain, r.Logger)
 	r.wasmCache.Start(ctx)
 }
 
@@ -340,6 +348,7 @@ func (r *Runner) subscribeAndTranslate(sub <-chan watchable.Snapshot[string, *re
 					MergeBackends:                   gatewayapi.ResolveMergeBackendsConfig(resources),
 					PerResourceSystemCASecret:       apihelpers.IsRuntimeFlagEnabled(r.EnvoyGateway.RuntimeFlags, egv1a1.PerResourceSystemCASecret),
 					WasmCache:                       r.wasmCache,
+					BootstrapValidator:              r.bootstrapValidator,
 					RunningOnHost:                   r.EnvoyGateway.Provider != nil && apihelpers.IsRunningOnHost(r.EnvoyGateway.Provider),
 					InfraRemotelyManaged:            r.EnvoyGateway.Provider != nil && apihelpers.IsInfraManagedRemotely(r.EnvoyGateway.Provider),
 					Logger:                          traceLogger,
