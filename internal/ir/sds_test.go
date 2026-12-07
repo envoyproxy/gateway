@@ -248,6 +248,31 @@ func TestCollectSDSReferencesPrefersOlderSecretForConflictingClientCertificateAc
 	require.Equal(t, sdsTLSSettingsB, configs[sdsExternalURL].TLS, "the older Secret (ROOTCA) must win over the newer one (default) despite being encountered second")
 }
 
+func TestCollectSDSReferencesPrefersOlderSecretForConflictingClientCertificateAcrossExtProcDestinations(t *testing.T) {
+	destinationWithClientCert := func(secretName string, tlsSettings *SDSTLSSettings, createdAt time.Time) RouteDestination {
+		return RouteDestination{Settings: []*DestinationSetting{{
+			TLS: &TLSUpstreamConfig{TLSConfig: TLSConfig{
+				ClientCertificates: []TLSCertificate{{SDS: sdsRefWithTLS(secretName, tlsSettings, createdAt)}},
+			}},
+		}}}
+	}
+	xds := &Xds{
+		HTTP: []*HTTPListener{{
+			Routes: []*HTTPRoute{
+				{EnvoyExtensions: &EnvoyExtensionFeatures{ExtProcs: []ExtProc{
+					{Destination: destinationWithClientCert("default", sdsTLSSettingsA, sdsCreatedSecond)},
+					{Destination: destinationWithClientCert("ROOTCA", sdsTLSSettingsB, sdsCreatedFirst)},
+				}}},
+			},
+		}},
+	}
+
+	configs := CollectSDSReferences(xds)
+
+	require.Len(t, configs, 1)
+	require.Equal(t, sdsTLSSettingsB, configs[sdsExternalURL].TLS, "the older Secret (ROOTCA) must win over the newer one (default) despite being encountered second")
+}
+
 func TestCollectSDSReferencesPrefersOlderSecretForConflictingTLSSettingsOnTCPRouteTerminate(t *testing.T) {
 	xds := &Xds{
 		TCP: []*TCPListener{{

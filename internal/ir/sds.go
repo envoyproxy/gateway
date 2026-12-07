@@ -120,6 +120,11 @@ func CollectSDSReferences(xds *Xds) map[string]*SDSConfig {
 					collectSDSFromDestinations(mirror.Destination.Settings)
 				}
 			}
+			if route.EnvoyExtensions != nil {
+				for _, extProc := range route.EnvoyExtensions.ExtProcs {
+					collectSDSFromDestinations(extProc.Destination.Settings)
+				}
+			}
 		}
 	}
 
