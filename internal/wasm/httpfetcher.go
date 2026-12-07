@@ -131,7 +131,9 @@ func (f *HTTPFetcher) Fetch(ctx context.Context, url string, allowInsecure bool,
 				// If there is context timeout, exit this loop.
 				return nil, fmt.Errorf("wasm module download failed after %v attempts, last error: %w", attempts, lastError)
 			}
-			time.Sleep(b.NextBackOff())
+			if waitBackoff(ctx, b.NextBackOff()) != nil {
+				return nil, fmt.Errorf("wasm module download failed after %v attempts, last error: %w", attempts, lastError)
+			}
 			continue
 		}
 		if resp.StatusCode == http.StatusOK {
@@ -161,7 +163,9 @@ func (f *HTTPFetcher) Fetch(ctx context.Context, url string, allowInsecure bool,
 			if err != nil {
 				f.logger.Info("wasm server connection is not closed", "error", err)
 			}
-			time.Sleep(b.NextBackOff())
+			if waitBackoff(ctx, b.NextBackOff()) != nil {
+				return nil, fmt.Errorf("wasm module download failed after %v attempts, last error: %w", attempts, lastError)
+			}
 			continue
 		}
 		err = resp.Body.Close()
@@ -171,6 +175,18 @@ func (f *HTTPFetcher) Fetch(ctx context.Context, url string, allowInsecure bool,
 		break
 	}
 	return nil, fmt.Errorf("wasm module download failed after %v attempts, last error: %w", attempts, lastError)
+}
+
+// waitBackoff waits for d, and returns early with the context's error when ctx is done.
+func waitBackoff(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 func retryable(code int) bool {
