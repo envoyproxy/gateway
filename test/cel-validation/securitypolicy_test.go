@@ -3899,11 +3899,11 @@ func TestSecurityPolicyL4Authorization(t *testing.T) {
 			}},
 		}
 	}
-	tcpAuthz := &egv1a1.TCPAuthorization{
+	connAuthz := &egv1a1.ConnectionAuthorization{
 		DefaultAction: new(egv1a1.AuthorizationActionDeny),
-		Rules: []egv1a1.TCPAuthorizationRule{{
+		Rules: []egv1a1.ConnectionAuthorizationRule{{
 			Action:    egv1a1.AuthorizationActionAllow,
-			Principal: egv1a1.TCPPrincipal{ClientCIDRs: []egv1a1.CIDR{"10.0.0.0/8"}},
+			Principal: egv1a1.ConnectionPrincipal{ClientCIDRs: []egv1a1.CIDR{"10.0.0.0/8"}},
 		}},
 	}
 	udpAuthz := &egv1a1.UDPAuthorization{
@@ -3920,42 +3920,42 @@ func TestSecurityPolicyL4Authorization(t *testing.T) {
 		wantErrors []string
 	}{
 		{
-			desc: "tcp and udp authorization on Gateway",
-			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRef("Gateway"), TCP: &egv1a1.TCPSecuritySettings{Authorization: tcpAuthz}, UDP: &egv1a1.UDPSecuritySettings{Authorization: udpAuthz}},
+			desc: "connection and udp authorization on Gateway",
+			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRef("Gateway"), Connection: &egv1a1.ConnectionSecuritySettings{Authorization: connAuthz}, UDP: &egv1a1.UDPSecuritySettings{Authorization: udpAuthz}},
 		},
 		{
-			desc: "tcp and udp authorization on ListenerSet",
-			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRef("ListenerSet"), TCP: &egv1a1.TCPSecuritySettings{Authorization: tcpAuthz}, UDP: &egv1a1.UDPSecuritySettings{Authorization: udpAuthz}},
+			desc: "connection and udp authorization on ListenerSet",
+			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRef("ListenerSet"), Connection: &egv1a1.ConnectionSecuritySettings{Authorization: connAuthz}, UDP: &egv1a1.UDPSecuritySettings{Authorization: udpAuthz}},
 		},
 		{
-			desc: "tcp authorization on TCPRoute",
-			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRef("TCPRoute"), TCP: &egv1a1.TCPSecuritySettings{Authorization: tcpAuthz}},
+			desc: "connection authorization on TCPRoute",
+			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRef("TCPRoute"), Connection: &egv1a1.ConnectionSecuritySettings{Authorization: connAuthz}},
 		},
 		{
 			desc: "udp authorization on UDPRoute",
 			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRef("UDPRoute"), UDP: &egv1a1.UDPSecuritySettings{Authorization: udpAuthz}},
 		},
 		{
-			desc: "empty tcp authorization",
-			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRef("TCPRoute"), TCP: &egv1a1.TCPSecuritySettings{Authorization: &egv1a1.TCPAuthorization{}}},
+			desc: "empty connection authorization",
+			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRef("TCPRoute"), Connection: &egv1a1.ConnectionSecuritySettings{Authorization: &egv1a1.ConnectionAuthorization{}}},
 		},
 		{
-			desc: "tcp and udp authorization on mixed TCPRoute and UDPRoute targetRefs",
-			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRefs("TCPRoute", "UDPRoute"), TCP: &egv1a1.TCPSecuritySettings{Authorization: tcpAuthz}, UDP: &egv1a1.UDPSecuritySettings{Authorization: udpAuthz}},
+			desc: "connection and udp authorization on mixed TCPRoute and UDPRoute targetRefs",
+			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRefs("TCPRoute", "UDPRoute"), Connection: &egv1a1.ConnectionSecuritySettings{Authorization: connAuthz}, UDP: &egv1a1.UDPSecuritySettings{Authorization: udpAuthz}},
 		},
 		{
-			desc: "tcp authorization on mixed HTTPRoute and TCPRoute targetRefs",
-			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRefs("HTTPRoute", "TCPRoute"), TCP: &egv1a1.TCPSecuritySettings{Authorization: tcpAuthz}},
+			desc: "connection authorization on mixed HTTPRoute and TCPRoute targetRefs",
+			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRefs("HTTPRoute", "TCPRoute"), Connection: &egv1a1.ConnectionSecuritySettings{Authorization: connAuthz}},
 		},
 		{
 			desc: "udp authorization on GRPCRoute targetSelector is ignored",
 			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetSelector("GRPCRoute"), UDP: &egv1a1.UDPSecuritySettings{Authorization: udpAuthz}},
 		},
 		{
-			desc: "tcp rule without client CIDRs",
+			desc: "connection rule without client CIDRs",
 			spec: egv1a1.SecurityPolicySpec{
 				PolicyTargetReferences: targetRef("TCPRoute"),
-				TCP: &egv1a1.TCPSecuritySettings{Authorization: &egv1a1.TCPAuthorization{Rules: []egv1a1.TCPAuthorizationRule{{
+				Connection: &egv1a1.ConnectionSecuritySettings{Authorization: &egv1a1.ConnectionAuthorization{Rules: []egv1a1.ConnectionAuthorizationRule{{
 					Action: egv1a1.AuthorizationActionAllow,
 				}}}},
 			},
