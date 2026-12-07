@@ -234,6 +234,8 @@ spec:
                           description: |-
                             Name is a user-friendly name for the rule.
                             If not specified, Envoy Gateway will generate a unique name for the rule.
+                            The name is reported as the matched policy in access logs and RBAC metadata,
+                            so it should be unique within the policy. "default" is reported when no rule matches.
                           maxLength: 253
                           minLength: 1
                           type: string
@@ -1098,9 +1100,9 @@ spec:
                             properties:
                               maxConnections:
                                 default: 1024
-                                description: The maximum number of connections that
-                                  Envoy will establish to the referenced backend defined
-                                  within a xRoute rule.
+                                description: |-
+                                  The maximum number of connections that Envoy will establish to the referenced backend defined within a xRoute rule.
+                                  For a UDPRoute, this limits the number of concurrent UDP sessions. The other circuit breaker thresholds are ignored.
                                 format: int64
                                 maximum: 4294967295
                                 minimum: 0
@@ -2769,9 +2771,9 @@ spec:
                             properties:
                               maxConnections:
                                 default: 1024
-                                description: The maximum number of connections that
-                                  Envoy will establish to the referenced backend defined
-                                  within a xRoute rule.
+                                description: |-
+                                  The maximum number of connections that Envoy will establish to the referenced backend defined within a xRoute rule.
+                                  For a UDPRoute, this limits the number of concurrent UDP sessions. The other circuit breaker thresholds are ignored.
                                 format: int64
                                 maximum: 4294967295
                                 minimum: 0
@@ -4755,9 +4757,9 @@ spec:
                                   properties:
                                     maxConnections:
                                       default: 1024
-                                      description: The maximum number of connections
-                                        that Envoy will establish to the referenced
-                                        backend defined within a xRoute rule.
+                                      description: |-
+                                        The maximum number of connections that Envoy will establish to the referenced backend defined within a xRoute rule.
+                                        For a UDPRoute, this limits the number of concurrent UDP sessions. The other circuit breaker thresholds are ignored.
                                       format: int64
                                       maximum: 4294967295
                                       minimum: 0
@@ -6915,9 +6917,9 @@ spec:
                             properties:
                               maxConnections:
                                 default: 1024
-                                description: The maximum number of connections that
-                                  Envoy will establish to the referenced backend defined
-                                  within a xRoute rule.
+                                description: |-
+                                  The maximum number of connections that Envoy will establish to the referenced backend defined within a xRoute rule.
+                                  For a UDPRoute, this limits the number of concurrent UDP sessions. The other circuit breaker thresholds are ignored.
                                 format: int64
                                 maximum: 4294967295
                                 minimum: 0
@@ -8686,23 +8688,30 @@ spec:
             - message: this policy can only have a targetRef.group of gateway.networking.k8s.io
               rule: 'has(self.targetRef) ? self.targetRef.group == ''gateway.networking.k8s.io''
                 : true'
-            - message: this policy can only have a targetRef.kind of Gateway/ListenerSet/HTTPRoute/GRPCRoute/TCPRoute/UDPRoute
+            - message: this policy can only have a targetRef.kind of Gateway/ListenerSet/HTTPRoute/GRPCRoute/TCPRoute/TLSRoute/UDPRoute
               rule: 'has(self.targetRef) ? self.targetRef.kind in [''Gateway'', ''ListenerSet'',
-                ''HTTPRoute'', ''GRPCRoute'', ''TCPRoute'', ''UDPRoute''] : true'
+                ''HTTPRoute'', ''GRPCRoute'', ''TCPRoute'', ''TLSRoute'', ''UDPRoute'']
+                : true'
             - message: this policy can only have a targetRefs[*].group of gateway.networking.k8s.io
               rule: 'has(self.targetRefs) ? self.targetRefs.all(ref, ref.group ==
                 ''gateway.networking.k8s.io'') : true '
-            - message: this policy can only have a targetRefs[*].kind of Gateway/ListenerSet/HTTPRoute/GRPCRoute/TCPRoute/UDPRoute
+            - message: this policy can only have a targetRefs[*].kind of Gateway/ListenerSet/HTTPRoute/GRPCRoute/TCPRoute/TLSRoute/UDPRoute
               rule: 'has(self.targetRefs) ? self.targetRefs.all(ref, ref.kind in [''Gateway'',
-                ''ListenerSet'', ''HTTPRoute'', ''GRPCRoute'', ''TCPRoute'', ''UDPRoute''])
-                : true '
+                ''ListenerSet'', ''HTTPRoute'', ''GRPCRoute'', ''TCPRoute'', ''TLSRoute'',
+                ''UDPRoute'']) : true '
             - message: mergeType can only be used with xRoute targets
               rule: '!has(self.mergeType) || ((!has(self.targetRef) || self.targetRef.kind
-                in [''HTTPRoute'', ''GRPCRoute'', ''TCPRoute'', ''UDPRoute'']) &&
-                (!has(self.targetRefs) || self.targetRefs.all(ref, ref.kind in [''HTTPRoute'',
-                ''GRPCRoute'', ''TCPRoute'', ''UDPRoute''])) && (!has(self.targetSelectors)
-                || self.targetSelectors.all(sel, sel.kind in [''HTTPRoute'', ''GRPCRoute'',
-                ''TCPRoute'', ''UDPRoute''])))'
+                in [''HTTPRoute'', ''GRPCRoute'', ''TCPRoute'', ''TLSRoute'', ''UDPRoute''])
+                && (!has(self.targetRefs) || self.targetRefs.all(ref, ref.kind in
+                [''HTTPRoute'', ''GRPCRoute'', ''TCPRoute'', ''TLSRoute'', ''UDPRoute'']))
+                && (!has(self.targetSelectors) || self.targetSelectors.all(sel, sel.kind
+                in [''HTTPRoute'', ''GRPCRoute'', ''TCPRoute'', ''TLSRoute'', ''UDPRoute''])))'
+            - message: sectionName is not supported for TCPRoute/TLSRoute targets
+              rule: 'has(self.targetRef) ? !(self.targetRef.kind in [''TCPRoute'',
+                ''TLSRoute''] && has(self.targetRef.sectionName)) : true'
+            - message: sectionName is not supported for TCPRoute/TLSRoute targets
+              rule: 'has(self.targetRefs) ? self.targetRefs.all(ref, !(ref.kind in
+                [''TCPRoute'', ''TLSRoute''] && has(ref.sectionName))) : true'
             - message: if authorization.rules.principal.jwt is used, jwt must be defined,
                 unless mergeType is set and the jwt providers are inherited from the
                 parent policy
