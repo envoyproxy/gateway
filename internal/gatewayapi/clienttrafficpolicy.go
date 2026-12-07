@@ -712,11 +712,10 @@ func shouldDisableHTTP3ForClientValidation(policy *egv1a1.ClientTrafficPolicy, h
 	if policy.Spec.HTTP3 == nil {
 		return false
 	}
-	// Client validation may already be configured by Gateway.spec.tls.frontend.
-	if httpIR.TLS.ClientValidationEnabled || httpIR.TLS.CACertificate != nil || httpIR.TLS.RequireClientCertificate {
-		return true
+	if policy.Spec.TLS == nil || policy.Spec.TLS.ClientValidation == nil {
+		return false
 	}
-	return policy.Spec.TLS != nil && policy.Spec.TLS.ClientValidation != nil
+	return true
 }
 
 func disabledHTTP3WarningMessage(listenerNames []string) string {

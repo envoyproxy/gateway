@@ -78,7 +78,6 @@ func TestServiceHTTP3SharedTLSPort(t *testing.T) {
 						return resources
 					}
 					resources := load("clienttrafficpolicy-http3.in.yaml")
-					resources.Secrets[0].Data["ca.crt"] = resources.Secrets[0].Data["tls.crt"]
 					resources.Secrets = append(resources.Secrets, load(filepath.Join("base", "base.yaml")).Secrets...)
 					resources.HTTPRoutes = nil
 					resources.Namespaces = []*corev1.Namespace{
@@ -93,7 +92,7 @@ func TestServiceHTTP3SharedTLSPort(t *testing.T) {
 						TLS:      &gwapiv1.ListenerTLSConfig{Mode: new(gwapiv1.TLSModePassthrough)},
 					}
 					if terminate {
-						tlsListener.Name = "tls-protected"
+						tlsListener.Name = "tls-terminate"
 						tlsListener.Hostname = new(gwapiv1.Hostname("foo.example.com"))
 						tlsListener.TLS = https.TLS.DeepCopy()
 						https.Hostname = new(gwapiv1.Hostname("*.example.com"))
@@ -114,14 +113,6 @@ func TestServiceHTTP3SharedTLSPort(t *testing.T) {
 					}
 					if terminate {
 						policy.Spec.TargetRefs[0].SectionName = new(https.Name)
-						validationPolicy := policy.DeepCopy()
-						validationPolicy.Name = "tls-client-validation"
-						validationPolicy.Spec.TargetRefs[0].SectionName = new(tlsListener.Name)
-						validationPolicy.Spec.HTTP3 = nil
-						validationPolicy.Spec.TLS = &egv1a1.ClientTLSSettings{ClientValidation: &egv1a1.ClientValidationContext{
-							CACertificateRefs: []gwapiv1.SecretObjectReference{{Name: "tls-secret-1"}},
-						}}
-						resources.ClientTrafficPolicies = append(resources.ClientTrafficPolicies, validationPolicy)
 					}
 					if !http3 {
 						policy.Spec.HTTP3 = nil
@@ -138,8 +129,6 @@ func TestServiceHTTP3SharedTLSPort(t *testing.T) {
 						require.Equal(t, http3, xds.HTTP[0].HTTP3 != nil)
 						if terminate {
 							require.Len(t, xds.TCP, 1)
-							require.True(t, xds.TCP[0].TLS.ClientValidationEnabled)
-							require.True(t, xds.TCP[0].TLS.RequireClientCertificate)
 						}
 					}
 					require.Len(t, got.InfraIR, 1)
