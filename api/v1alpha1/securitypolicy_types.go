@@ -120,7 +120,7 @@ type SecurityPolicySpec struct {
 
 	// Connection defines security settings checked once per connection:
 	// TCP and TLS listeners, TCPRoute and TLSRoute. It is ignored for other targets.
-	// Support for HTTP and HTTPS listeners, including HTTP/3, is planned.
+	// HTTP and HTTPS listeners, including HTTP/3, are not supported yet but will be added later.
 	// HTTPRoute and GRPCRoute policies cannot change it, because requests for
 	// many routes share one connection.
 	//
