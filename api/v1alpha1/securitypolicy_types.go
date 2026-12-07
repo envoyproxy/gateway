@@ -122,8 +122,6 @@ type SecurityPolicySpec struct {
 	// TCP, TLS, HTTP and HTTPS listeners, TCPRoute and TLSRoute. It is ignored for
 	// other targets. On HTTP and HTTPS listeners it is checked before Authorization,
 	// and a request must pass both. HTTP/3 is not supported yet but may be added later.
-	// HTTPRoute and GRPCRoute policies cannot change it, because requests for
-	// many routes share one connection.
 	//
 	// +optional
 	// +notImplementedHide
