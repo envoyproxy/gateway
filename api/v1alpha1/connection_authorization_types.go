@@ -5,25 +5,25 @@
 
 package v1alpha1
 
-// TCPSecuritySettings defines the security configuration for TCP traffic.
-type TCPSecuritySettings struct {
-	// Authorization defines the authorization configuration for TCP traffic.
+// ConnectionSecuritySettings defines the security configuration for client connections.
+type ConnectionSecuritySettings struct {
+	// Authorization defines the authorization configuration for client connections.
 	// When set, it replaces the policy's top-level Authorization for TCP traffic.
 	//
 	// +optional
-	Authorization *TCPAuthorization `json:"authorization,omitempty"`
+	Authorization *ConnectionAuthorization `json:"authorization,omitempty"`
 }
 
-// TCPAuthorization defines the authorization configuration for TCP traffic.
+// ConnectionAuthorization defines the authorization configuration for client connections.
 //
 // Note: if neither `Rules` nor `DefaultAction` is specified, the default action is to deny all connections.
-type TCPAuthorization struct {
+type ConnectionAuthorization struct {
 	// Rules defines a list of authorization rules.
 	// These rules are evaluated in order, the first matching rule will be applied,
 	// and the rest will be skipped.
 	//
 	// +optional
-	Rules []TCPAuthorizationRule `json:"rules,omitempty"`
+	Rules []ConnectionAuthorizationRule `json:"rules,omitempty"`
 
 	// DefaultAction defines the default action to be taken if no rules match.
 	// If not specified, the default action is Deny.
@@ -32,8 +32,8 @@ type TCPAuthorization struct {
 	DefaultAction *AuthorizationAction `json:"defaultAction,omitempty"`
 }
 
-// TCPAuthorizationRule defines a single authorization rule for TCP traffic.
-type TCPAuthorizationRule struct {
+// ConnectionAuthorizationRule defines a single authorization rule for client connections.
+type ConnectionAuthorizationRule struct {
 	// Name is a user-friendly name for the rule.
 	// If not specified, Envoy Gateway will generate a unique name for the rule.
 	//
@@ -46,14 +46,14 @@ type TCPAuthorizationRule struct {
 	Action AuthorizationAction `json:"action"`
 
 	// Principal specifies the client identity of a connection.
-	Principal TCPPrincipal `json:"principal"`
+	Principal ConnectionPrincipal `json:"principal"`
 }
 
-// TCPPrincipal specifies the client identity of a TCP connection.
+// ConnectionPrincipal specifies the client identity of a connection.
 // If there are multiple principal types, all principals must match for the rule to match.
 //
 // +kubebuilder:validation:XValidation:rule="has(self.clientCIDRs)",message="clientCIDRs must be specified"
-type TCPPrincipal struct {
+type ConnectionPrincipal struct {
 	// ClientCIDRs are the IP CIDR ranges of the client.
 	// Valid examples are "192.168.1.0/24" or "2001:db8::/64"
 	//

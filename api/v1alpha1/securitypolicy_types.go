@@ -39,10 +39,10 @@ type SecurityPolicy struct {
 //
 // NOTE: SecurityPolicy can target Gateway, ListenerSet, HTTPRoute, GRPCRoute, TCPRoute,
 // TLSRoute, and UDPRoute.
-// When a SecurityPolicy targets a TCPRoute, TLSRoute, or UDPRoute, only TCP.Authorization or
+// When a SecurityPolicy targets a TCPRoute, TLSRoute, or UDPRoute, only Connection.Authorization or
 // UDP.Authorization applies. Using Authorization for TCPRoute, TLSRoute, or UDPRoute targets is
 // deprecated and will be removed in a future release; until then it still applies when
-// the matching TCP.Authorization or UDP.Authorization is not set. Other authentication/
+// the matching Connection.Authorization or UDP.Authorization is not set. Other authentication/
 // authorization features such as JWT, API Key, Basic Auth, OIDC, External Authorization,
 // or GeoIP based authorization are not applicable to TCPRoute, TLSRoute, or UDPRoute targets.
 //
@@ -111,19 +111,19 @@ type SecurityPolicySpec struct {
 	// HTTP, HTTPS and GRPC listeners, HTTPRoute and GRPCRoute.
 	//
 	// Using Authorization for TCP and UDP traffic is deprecated and will be removed
-	// in a future release: use TCP.Authorization and UDP.Authorization instead. Until
+	// in a future release: use Connection.Authorization and UDP.Authorization instead. Until
 	// they are set, Authorization still applies to TCP and UDP listeners and to
 	// TCPRoute, TLSRoute and UDPRoute targets, as it did before.
 	//
 	// +optional
 	Authorization *Authorization `json:"authorization,omitempty"`
 
-	// TCP defines the security configuration for TCP traffic:
+	// Connection defines the security configuration for client connections:
 	// TCP and TLS listeners, TCPRoute and TLSRoute. It is ignored for other targets.
 	//
 	// +optional
 	// +notImplementedHide
-	TCP *TCPSecuritySettings `json:"tcp,omitempty"`
+	Connection *ConnectionSecuritySettings `json:"connection,omitempty"`
 
 	// UDP defines the security configuration for UDP traffic:
 	// UDP listeners and UDPRoute. It is ignored for other targets.

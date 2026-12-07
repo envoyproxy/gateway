@@ -274,8 +274,8 @@ AuthorizationAction defines the action to be taken if a rule matches.
 _Appears in:_
 - [Authorization](#authorization)
 - [AuthorizationRule](#authorizationrule)
-- [TCPAuthorization](#tcpauthorization)
-- [TCPAuthorizationRule](#tcpauthorizationrule)
+- [ConnectionAuthorization](#connectionauthorization)
+- [ConnectionAuthorizationRule](#connectionauthorizationrule)
 - [UDPAuthorization](#udpauthorization)
 - [UDPAuthorizationRule](#udpauthorizationrule)
 
@@ -942,8 +942,8 @@ CIDR defines a CIDR Address range.
 A CIDR can be an IPv4 address range such as "192.168.1.0/24" or an IPv6 address range such as "2001:0db8:11a3:09d7::/64".
 
 _Appears in:_
+- [ConnectionPrincipal](#connectionprincipal)
 - [Principal](#principal)
-- [TCPPrincipal](#tcpprincipal)
 - [UDPPrincipal](#udpprincipal)
 - [XForwardedForSettings](#xforwardedforsettings)
 
@@ -1312,6 +1312,39 @@ _Appears in:_
 | `terminate` | _boolean_ |  false  |  | Terminate the CONNECT request, and forwards the payload as raw TCP data. |
 
 
+#### ConnectionAuthorization
+
+
+
+ConnectionAuthorization defines the authorization configuration for client connections.
+
+Note: if neither `Rules` nor `DefaultAction` is specified, the default action is to deny all connections.
+
+_Appears in:_
+- [ConnectionSecuritySettings](#connectionsecuritysettings)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `rules` | _[ConnectionAuthorizationRule](#connectionauthorizationrule) array_ |  false  |  | Rules defines a list of authorization rules.<br />These rules are evaluated in order, the first matching rule will be applied,<br />and the rest will be skipped. |
+| `defaultAction` | _[AuthorizationAction](#authorizationaction)_ |  false  |  | DefaultAction defines the default action to be taken if no rules match.<br />If not specified, the default action is Deny. |
+
+
+#### ConnectionAuthorizationRule
+
+
+
+ConnectionAuthorizationRule defines a single authorization rule for client connections.
+
+_Appears in:_
+- [ConnectionAuthorization](#connectionauthorization)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `name` | _string_ |  false  |  | Name is a user-friendly name for the rule.<br />If not specified, Envoy Gateway will generate a unique name for the rule. |
+| `action` | _[AuthorizationAction](#authorizationaction)_ |  true  |  | Action defines the action to be taken if the rule matches. |
+| `principal` | _[ConnectionPrincipal](#connectionprincipal)_ |  true  |  | Principal specifies the client identity of a connection. |
+
+
 #### ConnectionLimit
 
 
@@ -1329,6 +1362,35 @@ _Appears in:_
 | `maxConnectionDurationJitter` | _integer_ |  false  |  | MaxConnectionDurationJitter adds a random extra amount of time to each connection's<br />MaxConnectionDuration, up to this percentage of that duration. This keeps connections<br />opened together from expiring at the same moment. Requires MaxConnectionDuration.<br />If not specified, no jitter is added. |
 | `maxRequestsPerConnection` | _integer_ |  false  |  | MaxRequestsPerConnection defines the maximum number of requests allowed over a single connection.<br />If not specified, there is no limit. Setting this parameter to 1 will effectively disable keep alive. |
 | `maxStreamDuration` | _[Duration](https://gateway-api.sigs.k8s.io/reference/api-spec/1.5/spec/#duration)_ |  false  |  | MaxStreamDuration is the maximum amount of time to keep alive an http stream. When the limit is reached<br />the stream will be reset independent of any other timeouts. If not specified, no value is set. |
+
+
+#### ConnectionPrincipal
+
+
+
+ConnectionPrincipal specifies the client identity of a connection.
+If there are multiple principal types, all principals must match for the rule to match.
+
+_Appears in:_
+- [ConnectionAuthorizationRule](#connectionauthorizationrule)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `clientCIDRs` | _[CIDR](#cidr) array_ |  false  |  | ClientCIDRs are the IP CIDR ranges of the client.<br />Valid examples are "192.168.1.0/24" or "2001:db8::/64"<br />If multiple CIDR ranges are specified, one of the CIDR ranges must match<br />the client IP for the rule to match.<br />The client IP is the peer address of the TCP connection, or the address<br />carried by the PROXY protocol when it is enabled on the listener with<br />`ClientTrafficPolicy`. |
+
+
+#### ConnectionSecuritySettings
+
+
+
+ConnectionSecuritySettings defines the security configuration for client connections.
+
+_Appears in:_
+- [SecurityPolicySpec](#securitypolicyspec)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `authorization` | _[ConnectionAuthorization](#connectionauthorization)_ |  false  |  | Authorization defines the authorization configuration for client connections.<br />When set, it replaces the policy's top-level Authorization for TCP traffic. |
 
 
 #### ConsistentHash
@@ -6725,10 +6787,10 @@ SecurityPolicySpec defines the desired state of SecurityPolicy.
 
 NOTE: SecurityPolicy can target Gateway, ListenerSet, HTTPRoute, GRPCRoute, TCPRoute,
 TLSRoute, and UDPRoute.
-When a SecurityPolicy targets a TCPRoute, TLSRoute, or UDPRoute, only TCP.Authorization or
+When a SecurityPolicy targets a TCPRoute, TLSRoute, or UDPRoute, only Connection.Authorization or
 UDP.Authorization applies. Using Authorization for TCPRoute, TLSRoute, or UDPRoute targets is
 deprecated and will be removed in a future release; until then it still applies when
-the matching TCP.Authorization or UDP.Authorization is not set. Other authentication/
+the matching Connection.Authorization or UDP.Authorization is not set. Other authentication/
 authorization features such as JWT, API Key, Basic Auth, OIDC, External Authorization,
 or GeoIP based authorization are not applicable to TCPRoute, TLSRoute, or UDPRoute targets.
 
@@ -6748,7 +6810,7 @@ _Appears in:_
 | `jwt` | _[JWT](#jwt)_ |  false  |  | JWT defines the configuration for JSON Web Token (JWT) authentication. |
 | `oidc` | _[OIDC](#oidc)_ |  false  |  | OIDC defines the configuration for the OpenID Connect (OIDC) authentication. |
 | `extAuth` | _[ExtAuth](#extauth)_ |  false  |  | ExtAuth defines the configuration for External Authorization. |
-| `authorization` | _[Authorization](#authorization)_ |  false  |  | Authorization defines the authorization configuration for HTTP traffic:<br />HTTP, HTTPS and GRPC listeners, HTTPRoute and GRPCRoute.<br />Using Authorization for TCP and UDP traffic is deprecated and will be removed<br />in a future release: use TCP.Authorization and UDP.Authorization instead. Until<br />they are set, Authorization still applies to TCP and UDP listeners and to<br />TCPRoute, TLSRoute and UDPRoute targets, as it did before. |
+| `authorization` | _[Authorization](#authorization)_ |  false  |  | Authorization defines the authorization configuration for HTTP traffic:<br />HTTP, HTTPS and GRPC listeners, HTTPRoute and GRPCRoute.<br />Using Authorization for TCP and UDP traffic is deprecated and will be removed<br />in a future release: use Connection.Authorization and UDP.Authorization instead. Until<br />they are set, Authorization still applies to TCP and UDP listeners and to<br />TCPRoute, TLSRoute and UDPRoute targets, as it did before. |
 
 
 #### ServiceExternalTrafficPolicy
@@ -7062,39 +7124,6 @@ _Appears in:_
 | `receive` | _[ActiveHealthCheckPayload](#activehealthcheckpayload)_ |  false  |  | Receive defines the expected response payload. |
 
 
-#### TCPAuthorization
-
-
-
-TCPAuthorization defines the authorization configuration for TCP traffic.
-
-Note: if neither `Rules` nor `DefaultAction` is specified, the default action is to deny all connections.
-
-_Appears in:_
-- [TCPSecuritySettings](#tcpsecuritysettings)
-
-| Field | Type | Required | Default | Description |
-| ---   | ---  | ---      | ---     | ---         |
-| `rules` | _[TCPAuthorizationRule](#tcpauthorizationrule) array_ |  false  |  | Rules defines a list of authorization rules.<br />These rules are evaluated in order, the first matching rule will be applied,<br />and the rest will be skipped. |
-| `defaultAction` | _[AuthorizationAction](#authorizationaction)_ |  false  |  | DefaultAction defines the default action to be taken if no rules match.<br />If not specified, the default action is Deny. |
-
-
-#### TCPAuthorizationRule
-
-
-
-TCPAuthorizationRule defines a single authorization rule for TCP traffic.
-
-_Appears in:_
-- [TCPAuthorization](#tcpauthorization)
-
-| Field | Type | Required | Default | Description |
-| ---   | ---  | ---      | ---     | ---         |
-| `name` | _string_ |  false  |  | Name is a user-friendly name for the rule.<br />If not specified, Envoy Gateway will generate a unique name for the rule. |
-| `action` | _[AuthorizationAction](#authorizationaction)_ |  true  |  | Action defines the action to be taken if the rule matches. |
-| `principal` | _[TCPPrincipal](#tcpprincipal)_ |  true  |  | Principal specifies the client identity of a connection. |
-
-
 #### TCPClientTimeout
 
 
@@ -7128,35 +7157,6 @@ _Appears in:_
 | `probes` | _integer_ |  false  |  | The total number of unacknowledged probes to send before deciding<br />the connection is dead.<br />Defaults to 9. |
 | `idleTime` | _[Duration](https://gateway-api.sigs.k8s.io/reference/api-spec/1.5/spec/#duration)_ |  false  |  | The duration a connection needs to be idle before keep-alive<br />probes start being sent.<br />The duration format is<br />Defaults to `7200s`. |
 | `interval` | _[Duration](https://gateway-api.sigs.k8s.io/reference/api-spec/1.5/spec/#duration)_ |  false  |  | The duration between keep-alive probes.<br />Defaults to `75s`. |
-
-
-#### TCPPrincipal
-
-
-
-TCPPrincipal specifies the client identity of a TCP connection.
-If there are multiple principal types, all principals must match for the rule to match.
-
-_Appears in:_
-- [TCPAuthorizationRule](#tcpauthorizationrule)
-
-| Field | Type | Required | Default | Description |
-| ---   | ---  | ---      | ---     | ---         |
-| `clientCIDRs` | _[CIDR](#cidr) array_ |  false  |  | ClientCIDRs are the IP CIDR ranges of the client.<br />Valid examples are "192.168.1.0/24" or "2001:db8::/64"<br />If multiple CIDR ranges are specified, one of the CIDR ranges must match<br />the client IP for the rule to match.<br />The client IP is the peer address of the TCP connection, or the address<br />carried by the PROXY protocol when it is enabled on the listener with<br />`ClientTrafficPolicy`. |
-
-
-#### TCPSecuritySettings
-
-
-
-TCPSecuritySettings defines the security configuration for TCP traffic.
-
-_Appears in:_
-- [SecurityPolicySpec](#securitypolicyspec)
-
-| Field | Type | Required | Default | Description |
-| ---   | ---  | ---      | ---     | ---         |
-| `authorization` | _[TCPAuthorization](#tcpauthorization)_ |  false  |  | Authorization defines the authorization configuration for TCP traffic.<br />When set, it replaces the policy's top-level Authorization for TCP traffic. |
 
 
 #### TCPTimeout
