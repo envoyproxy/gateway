@@ -639,12 +639,13 @@ spec:
                 type: object
               connection:
                 description: |-
-                  Connection defines the security configuration for client connections:
+                  Connection defines security settings checked once per connection:
                   TCP and TLS listeners, TCPRoute and TLSRoute. It is ignored for other targets.
+                  Support for HTTP and HTTPS listeners, including HTTP/3, is planned.
                 properties:
                   authorization:
                     description: |-
-                      Authorization defines the authorization configuration for client connections.
+                      Authorization defines the authorization configuration for connections.
                       When set, it replaces the policy's top-level Authorization for TCP traffic.
                     properties:
                       defaultAction:
@@ -662,7 +663,7 @@ spec:
                           and the rest will be skipped.
                         items:
                           description: ConnectionAuthorizationRule defines a single
-                            authorization rule for client connections.
+                            authorization rule for connections.
                           properties:
                             action:
                               description: Action defines the action to be taken if
