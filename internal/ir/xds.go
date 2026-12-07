@@ -740,9 +740,11 @@ func NewSDSConfig(s *corev1.Secret) (cfg *SDSConfig, downgradedFromHTTPS bool, e
 		return cfg, true, nil
 	}
 
-	// For an http SDS server, Envoy's connection is unencrypted regardless of what tlsSettings
-	// the secret supplies, so it's ignored entirely.
-	if hasTLSSettings && scheme != "http" {
+	// tlsSettings only secures a network-reachable https SDS server's connection: an http server
+	// is unencrypted regardless, and a unix domain socket isn't a TLS connection at all, so any
+	// tlsSettings on either is ignored rather than installing a TLS transport socket that would
+	// break the plaintext Workload API/SDS socket.
+	if hasTLSSettings && scheme == "https" {
 		var tls SDSTLSSettings
 		if err := json.Unmarshal(tlsSettingsBytes, &tls); err != nil {
 			return nil, false, fmt.Errorf("invalid tlsSettings in SDS reference secret %s/%s: %w", s.Namespace, s.Name, err)

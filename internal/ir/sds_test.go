@@ -102,6 +102,15 @@ func TestNewSDSConfigHTTPIgnoresTLSSettingsEvenIfSupplied(t *testing.T) {
 	require.Nil(t, cfg.TLS)
 }
 
+func TestNewSDSConfigUnixIgnoresTLSSettingsEvenIfSupplied(t *testing.T) {
+	cfg, downgraded, err := NewSDSConfig(sdsSecret("unix:///var/run/secrets/workload-spiffe-uds/socket", `{"certificatePath":"/certs/sds/tls.crt","privateKeyPath":"/certs/sds/tls.key"}`))
+
+	require.NoError(t, err)
+	require.False(t, downgraded)
+	require.Equal(t, "unix", cfg.Scheme)
+	require.Nil(t, cfg.TLS, "tlsSettings must never install a TLS transport socket on a Unix domain socket cluster")
+}
+
 func TestNewSDSConfigHTTPSWithoutTLSSettingsFallsBackToHTTP(t *testing.T) {
 	cfg, downgraded, err := NewSDSConfig(sdsSecret("https://external-sds.example.com:8234", ""))
 
