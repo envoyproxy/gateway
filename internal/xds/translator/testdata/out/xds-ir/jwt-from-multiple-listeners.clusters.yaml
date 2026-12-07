@@ -73,6 +73,10 @@
         tlsParams:
           tlsMaximumProtocolVersion: TLSv1_3
         validationContext:
+          matchTypedSubjectAltNames:
+          - matcher:
+              exact: www.googleapis.com
+            sanType: DNS
           trustedCa:
             filename: /etc/ssl/certs/ca-certificates.crt
       sni: www.googleapis.com

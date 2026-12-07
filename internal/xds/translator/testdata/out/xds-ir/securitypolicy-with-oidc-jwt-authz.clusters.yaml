@@ -66,6 +66,10 @@
         tlsParams:
           tlsMaximumProtocolVersion: TLSv1_3
         validationContext:
+          matchTypedSubjectAltNames:
+          - matcher:
+              exact: oidc.example.com
+            sanType: DNS
           trustedCa:
             filename: /etc/ssl/certs/ca-certificates.crt
       sni: oidc.example.com

@@ -135,6 +135,10 @@
         tlsParams:
           tlsMaximumProtocolVersion: TLSv1_3
         validationContext:
+          matchTypedSubjectAltNames:
+          - matcher:
+              exact: modules.example.com
+            sanType: DNS
           trustedCa:
             filename: /etc/ssl/certs/ca-certificates.crt
       sni: modules.example.com

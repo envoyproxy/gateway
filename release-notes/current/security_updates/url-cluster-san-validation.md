@@ -1,0 +1,1 @@
+Fixed upstream TLS for remote JWKS, OIDC token endpoint and remote dynamic module URLs accepting any certificate signed by a system-trusted CA: Envoy now also requires the certificate to carry the URL host as a DNS or IP address SAN.
