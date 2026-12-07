@@ -39,6 +39,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -411,4 +412,25 @@ func TestWasmHTTPFetchCompressedOrTarFile(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWasmHTTPFetchStopsBackoffWhenContextIsDone(t *testing.T) {
+	var numRequest atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		numRequest.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer ts.Close()
+	fetcher := NewHTTPFetcher(DefaultHTTPRequestTimeout, DefaultHTTPRequestMaxRetries, logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo))
+	// The first backoff after the 500 is at least 250ms (500ms with 50% jitter), far longer than the context deadline.
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	_, err := fetcher.Fetch(ctx, ts.URL, false, nil)
+	elapsed := time.Since(start)
+
+	require.Error(t, err)
+	assert.Less(t, elapsed, 240*time.Millisecond, "Fetch must return when the context is done, not after the backoff")
+	assert.Equal(t, int32(1), numRequest.Load())
 }
