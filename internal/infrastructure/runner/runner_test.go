@@ -210,8 +210,8 @@ func TestDedicatedRateLimitStaleRetry(t *testing.T) {
 	deleted := make(chan error, 1)
 	go func() { deleted <- r.handleDedicatedRateLimitDelete(ctx, "team-a/gw", nil) }()
 	select {
-	case <-deleted:
-		t.Fatal("the deletion must not run while the retry of an older value provisions")
+	case err := <-deleted:
+		t.Fatalf("the deletion must not run while the retry of an older value provisions (returned %v)", err)
 	case <-time.After(50 * time.Millisecond):
 	}
 	close(release)
