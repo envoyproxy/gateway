@@ -13,6 +13,7 @@ import (
 	endpointv3 "github.com/envoyproxy/go-control-plane/envoy/config/endpoint/v3"
 	resourcev3 "github.com/envoyproxy/go-control-plane/pkg/resource/v3"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/sets"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/endpoint"
@@ -24,7 +25,7 @@ import (
 
 var (
 	endpointRefreshSkipped = metrics.NewCounter("xds_endpoint_refresh_skipped_total",
-		"Newer endpoint updates not applied to a cluster, by path (fast or full) and reason: empty_transition or address_type.")
+		"Newer endpoint updates not applied to a cluster, by path (fast or full) and reason: empty_transition, address_type or port_change.")
 	endpointSkipReason = metrics.NewLabel("reason")
 	endpointSkipPath   = metrics.NewLabel("path")
 )
@@ -170,6 +171,11 @@ func applyNewerEndpoints(path string, contexts types.EndpointContexts, clusters 
 			// or makes the backend invalid; leave it to full translation.
 			case candidate.AddressType != nil && *candidate.AddressType != ir.IP:
 				reason = "address_type"
+			// The fast path looks endpoints up by the port name from the last full
+			// translation. If the name now points at other target ports, it may belong
+			// to another Service port; let full translation resolve it from the Service.
+			case path == pathFast && !sameEndpointPorts(have.Endpoints, candidate.Endpoints):
+				reason = "port_change"
 			}
 			if reason != "" {
 				endpointRefreshSkipped.With(endpointSkipPath.Value(path), endpointSkipReason.Value(reason)).Increment()
@@ -202,4 +208,16 @@ func applyNewerEndpoints(path string, contexts types.EndpointContexts, clusters 
 		return contexts, changed, nil
 	}
 	return updatedContexts, changed, nil
+}
+
+// sameEndpointPorts reports whether both endpoint lists use the same set of ports.
+func sameEndpointPorts(a, b []*ir.DestinationEndpoint) bool {
+	ports := func(endpoints []*ir.DestinationEndpoint) sets.Set[uint32] {
+		set := sets.New[uint32]()
+		for _, ep := range endpoints {
+			set.Insert(ep.Port)
+		}
+		return set
+	}
+	return ports(a).Equal(ports(b))
 }

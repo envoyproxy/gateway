@@ -55,6 +55,8 @@ type testFileConfig struct {
 	errMsg                    string
 	runtimeFlags              *egv1a1.RuntimeFlags
 	endpointContexts          []string
+	// endpointUpdateSkipped expects the test's fast endpoint update to change nothing.
+	endpointUpdateSkipped bool
 }
 
 type rateLimitOutput struct {
@@ -73,6 +75,11 @@ func TestTranslateXds(t *testing.T) {
 		},
 		"endpoint-fast-path-patch-unchanged": {
 			runtimeFlags: &egv1a1.RuntimeFlags{Enabled: []egv1a1.RuntimeFlag{egv1a1.EndpointFastPath}},
+		},
+		"endpoint-fast-path-port-change": {
+			runtimeFlags:          &egv1a1.RuntimeFlags{Enabled: []egv1a1.RuntimeFlag{egv1a1.EndpointFastPath}},
+			endpointContexts:      []string{"orders"},
+			endpointUpdateSkipped: true,
 		},
 		"endpoint-fast-path-cluster-patched": {
 			runtimeFlags:     &egv1a1.RuntimeFlags{Enabled: []egv1a1.RuntimeFlag{egv1a1.EndpointFastPath}},
@@ -206,6 +213,9 @@ func TestTranslateXds(t *testing.T) {
 				}
 				_, replacements, err := ApplyEndpointUpdates(tCtx.EndpointContexts, maps.Keys(tCtx.EndpointContexts), updates)
 				require.NoError(t, err)
+				if cfg.endpointUpdateSkipped {
+					require.Empty(t, replacements)
+				}
 				for i, value := range tCtx.XdsResources[resourcev3.EndpointType] {
 					name := value.(*endpointv3.ClusterLoadAssignment).ClusterName
 					if replacement := replacements[name]; replacement != nil {

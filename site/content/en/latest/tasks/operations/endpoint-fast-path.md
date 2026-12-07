@@ -52,6 +52,8 @@ The following cases use full reconciliation:
 
 - A backend changes between zero and nonzero endpoints.
 - The endpoint address type changes, such as from IP to DNS.
+- The target ports behind a Service port name change, for example when a port is
+  renamed and its old name is given to another port.
 - An extension server registers the Endpoints hook. The fast path is then turned off
   for all clusters, since fast updates would rebuild endpoints without calling the hook.
 - An EnvoyPatchPolicy patches a cluster's endpoint assignment. Only that cluster
@@ -91,7 +93,7 @@ The control-plane metrics include:
 | --- | --- |
 | `xds_snapshot_publications_total` | Snapshots published to the xDS cache, labeled `path=full`, `fast`, or `delete`, and `status=success` or `failure`. |
 | `xds_endpoint_refresh_duration_seconds` | Time to apply a batch of fast endpoint updates to one xDS snapshot and publish it. Updates the cluster already has are counted too. |
-| `xds_endpoint_refresh_skipped_total` | Newer endpoint updates not applied to a cluster, by `path` (`fast` or `full`) and `reason`: `empty_transition` (the Service went to or from zero endpoints) or `address_type` (the endpoints aren't all IP addresses). Both are left to full translation. |
+| `xds_endpoint_refresh_skipped_total` | Newer endpoint updates not applied to a cluster, by `path` (`fast` or `full`) and `reason`: `empty_transition` (the Service went to or from zero endpoints), `address_type` (the endpoints aren't all IP addresses), or `port_change` (a fast update's endpoints use different target ports than the published ones, which can mean the port name now belongs to another Service port). All are left to full translation. |
 
 Publication counters describe control-plane commits, not Envoy acknowledgements.
 Use the existing xDS NACK metrics and traffic checks to verify data-plane behavior.
