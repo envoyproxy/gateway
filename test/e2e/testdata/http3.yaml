@@ -60,13 +60,6 @@ metadata:
 spec:
   gatewayClassName: "{GATEWAY_CLASS_NAME}"
   listeners:
-    # Retain a TLS port in infraIR before HTTPS enables its shared UDP port.
-    - name: tls-passthrough
-      protocol: TLS
-      port: 443
-      hostname: passthrough.example.net
-      tls:
-        mode: Passthrough
     - name: https-foo
       protocol: HTTPS
       port: 443
