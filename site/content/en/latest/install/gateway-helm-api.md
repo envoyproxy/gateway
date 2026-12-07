@@ -10,7 +10,7 @@ The Helm chart for Envoy Gateway
 
 ## Maintainers
 
-| Name | Email | Url |
+| Name | Email | URL |
 | ---- | ------ | --- |
 | envoy-gateway-steering-committee |  | <https://github.com/envoyproxy/gateway/blob/main/GOVERNANCE.md> |
 | envoy-gateway-maintainers |  | <https://github.com/envoyproxy/gateway/blob/main/CODEOWNERS> |
@@ -127,4 +127,3 @@ The Helm chart for Envoy Gateway
 | serviceAccount.annotations | object | `{}` | Annotations to add to the envoy-gateway ServiceAccount, e.g. to bind it to a cloud identity (Azure Workload Identity, EKS IRSA, GKE Workload Identity). |
 | topologyInjector.annotations | object | `{}` |  |
 | topologyInjector.enabled | bool | `true` |  |
-
