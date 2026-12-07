@@ -118,8 +118,9 @@ type SecurityPolicySpec struct {
 	// +optional
 	Authorization *Authorization `json:"authorization,omitempty"`
 
-	// Connection defines the security configuration for client connections:
+	// Connection defines security settings checked once per connection:
 	// TCP and TLS listeners, TCPRoute and TLSRoute. It is ignored for other targets.
+	// Support for HTTP and HTTPS listeners, including HTTP/3, is planned.
 	//
 	// +optional
 	// +notImplementedHide
