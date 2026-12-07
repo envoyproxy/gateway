@@ -121,8 +121,8 @@ func CollectSDSReferences(xds *Xds) map[string]*SDSConfig {
 				}
 			}
 			if route.EnvoyExtensions != nil {
-				for _, extProc := range route.EnvoyExtensions.ExtProcs {
-					collectSDSFromDestinations(extProc.Destination.Settings)
+				for i := range route.EnvoyExtensions.ExtProcs {
+					collectSDSFromDestinations(route.EnvoyExtensions.ExtProcs[i].Destination.Settings)
 				}
 			}
 		}
