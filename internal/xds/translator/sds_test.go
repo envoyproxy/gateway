@@ -342,7 +342,7 @@ func TestProcessSDSClustersSNIOverrideAppliesForIPAddress(t *testing.T) {
 	}, caValidationContext(t, tlsCtx).GetMatchTypedSubjectAltNames())
 }
 
-func TestProcessSDSClustersOmitsSNIForIPAddressWithoutOverride(t *testing.T) {
+func TestProcessSDSClustersOmitsSNIButDefaultsSANToIPAddressWithoutOverride(t *testing.T) {
 	tCtx := &types.ResourceVersionTable{}
 	xdsIR := &ir.Xds{
 		HTTP: []*ir.HTTPListener{{
@@ -373,8 +373,10 @@ func TestProcessSDSClustersOmitsSNIForIPAddressWithoutOverride(t *testing.T) {
 	tlsCtx := &tlsv3.UpstreamTlsContext{}
 	require.NoError(t, c.GetTransportSocket().GetTypedConfig().UnmarshalTo(tlsCtx))
 
-	require.Empty(t, tlsCtx.GetSni())
-	require.Empty(t, caValidationContext(t, tlsCtx).GetMatchTypedSubjectAltNames())
+	require.Empty(t, tlsCtx.GetSni(), "an IP literal is never a valid SNI value")
+	require.Equal(t, []*tlsv3.SubjectAltNameMatcher{
+		{SanType: tlsv3.SubjectAltNameMatcher_IP_ADDRESS, Matcher: &matcherv3.StringMatcher{MatchPattern: &matcherv3.StringMatcher_Exact{Exact: "10.0.0.1"}}},
+	}, caValidationContext(t, tlsCtx).GetMatchTypedSubjectAltNames(), "without an SNI/SAN override, the IP address itself must still be verified against the certificate's SAN, otherwise any certificate signed by the configured CA would be trusted regardless of which host presented it")
 }
 
 func TestProcessSDSClustersResolvesConflictingTLSSettingsOnSameURL(t *testing.T) {

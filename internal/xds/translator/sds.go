@@ -65,10 +65,14 @@ func buildSDSCluster(sds *ir.SDSConfig) (*cluster.Cluster, []*tlsv3.Secret, erro
 
 	discoveryType := cluster.Cluster_STATIC
 	var address *corev3.Address
-	// addressSNI is the default TLS SNI/SAN hostname derived from sds.Address. It's only
+	// addressSNI is the default TLS ClientHello SNI derived from sds.Address. It's only
 	// meaningful for a DNS hostname; an IP literal isn't a valid SNI value, so addressSNI stays
-	// empty and SNI/SAN verification is skipped unless tlsSettings.SNI overrides it explicitly.
-	var addressSNI string
+	// empty for an IP address, falling back to no SNI unless tlsSettings.SNI overrides it
+	// explicitly. addressHost is the parsed host regardless of its kind (DNS hostname or IP
+	// literal), used only to default the peer identity verified against the certificate's SAN
+	// (never as the SNI value) so an IP-addressed SDS server still gets verified against its own
+	// IP SAN instead of silently skipping identity verification.
+	var addressSNI, addressHost string
 	if sds.Scheme == "unix" {
 		address = &corev3.Address{
 			Address: &corev3.Address_Pipe{
@@ -84,6 +88,7 @@ func buildSDSCluster(sds *ir.SDSConfig) (*cluster.Cluster, []*tlsv3.Secret, erro
 		if err != nil {
 			return nil, nil, fmt.Errorf("invalid external SDS server port %q: %w", portStr, err)
 		}
+		addressHost = host
 		if net.ParseIP(host) == nil {
 			discoveryType = cluster.Cluster_STRICT_DNS
 			addressSNI = host
@@ -128,10 +133,12 @@ func buildSDSCluster(sds *ir.SDSConfig) (*cluster.Cluster, []*tlsv3.Secret, erro
 	var secrets []*tlsv3.Secret
 	if sds.TLS != nil {
 		sni := addressSNI
+		defaultSAN := addressHost
 		if sds.TLS.SNI != "" {
 			sni = sds.TLS.SNI
+			defaultSAN = sds.TLS.SNI
 		}
-		socket, s, err := buildSDSUpstreamTLSSocket(clusterName, sds.TLS, sni)
+		socket, s, err := buildSDSUpstreamTLSSocket(clusterName, sds.TLS, sni, defaultSAN)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -159,13 +166,19 @@ func buildSDSCluster(sds *ir.SDSConfig) (*cluster.Cluster, []*tlsv3.Secret, erro
 // to pick up rotations, regardless of whether the secret itself arrived over ADS or a
 // PathConfigSource.
 //
-// sni is used as the TLS ClientHello SNI, and, when tlsSettings.SubjectAltNames is empty, as the
-// sole name verified against the presented certificate's Subject Alternative Names. Without SAN
-// verification, Envoy trusts any certificate signed by the configured CA regardless of which host
-// presented it. The caller derives sni from tlsSettings.SNI if set, falling back to the external
-// SDS server's hostname; it's empty for a Unix domain socket SDS server or an IP-addressed one
-// with no SNI override, neither of which has a hostname to verify.
-func buildSDSUpstreamTLSSocket(clusterName string, tlsSettings *ir.SDSTLSSettings, sni string) (*corev3.TransportSocket, []*tlsv3.Secret, error) {
+// sni is used as the TLS ClientHello SNI; it's empty for a Unix domain socket SDS server or an
+// IP-addressed one with no SNI override, neither of which has a hostname to present.
+//
+// defaultSAN, when tlsSettings.SubjectAltNames is empty, is the sole name verified against the
+// presented certificate's Subject Alternative Names, so it's never left empty for a network-
+// reachable SDS server even when sni is (the IP-addressed case): without SAN verification, Envoy
+// trusts any certificate signed by the configured CA regardless of which host presented it,
+// letting an on-path attacker impersonate the SDS server with any other certificate from that
+// same CA. The caller derives both sni and defaultSAN from tlsSettings.SNI if set; otherwise sni
+// falls back to the external SDS server's DNS hostname (empty for an IP literal, which isn't a
+// valid SNI value) while defaultSAN falls back to the literal host address, DNS hostname or IP,
+// either of which is a valid SAN to verify.
+func buildSDSUpstreamTLSSocket(clusterName string, tlsSettings *ir.SDSTLSSettings, sni, defaultSAN string) (*corev3.TransportSocket, []*tlsv3.Secret, error) {
 	var secrets []*tlsv3.Secret
 	tlsCtx := &tlsv3.UpstreamTlsContext{
 		CommonTlsContext: &tlsv3.CommonTlsContext{},
@@ -177,8 +190,8 @@ func buildSDSUpstreamTLSSocket(clusterName string, tlsSettings *ir.SDSTLSSetting
 		defaultValidationContext := &tlsv3.CertificateValidationContext{}
 
 		subjectAltNames := tlsSettings.SubjectAltNames
-		if len(subjectAltNames) == 0 && sni != "" {
-			subjectAltNames = []string{sni}
+		if len(subjectAltNames) == 0 && defaultSAN != "" {
+			subjectAltNames = []string{defaultSAN}
 		}
 		for _, san := range subjectAltNames {
 			sanType := tlsv3.SubjectAltNameMatcher_DNS
