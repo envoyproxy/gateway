@@ -1316,7 +1316,7 @@ _Appears in:_
 
 
 
-ConnectionAuthorization defines the authorization configuration for client connections.
+ConnectionAuthorization defines the authorization configuration for connections.
 
 Note: if neither `Rules` nor `DefaultAction` is specified, the default action is to deny all connections.
 
@@ -1333,7 +1333,7 @@ _Appears in:_
 
 
 
-ConnectionAuthorizationRule defines a single authorization rule for client connections.
+ConnectionAuthorizationRule defines a single authorization rule for connections.
 
 _Appears in:_
 - [ConnectionAuthorization](#connectionauthorization)
@@ -1383,14 +1383,14 @@ _Appears in:_
 
 
 
-ConnectionSecuritySettings defines the security configuration for client connections.
+ConnectionSecuritySettings defines security settings checked once per connection.
 
 _Appears in:_
 - [SecurityPolicySpec](#securitypolicyspec)
 
 | Field | Type | Required | Default | Description |
 | ---   | ---  | ---      | ---     | ---         |
-| `authorization` | _[ConnectionAuthorization](#connectionauthorization)_ |  false  |  | Authorization defines the authorization configuration for client connections.<br />When set, it replaces the policy's top-level Authorization for TCP traffic. |
+| `authorization` | _[ConnectionAuthorization](#connectionauthorization)_ |  false  |  | Authorization defines the authorization configuration for connections.<br />When set, it replaces the policy's top-level Authorization for TCP traffic. |
 
 
 #### ConsistentHash

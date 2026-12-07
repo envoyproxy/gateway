@@ -5,16 +5,16 @@
 
 package v1alpha1
 
-// ConnectionSecuritySettings defines the security configuration for client connections.
+// ConnectionSecuritySettings defines security settings checked once per connection.
 type ConnectionSecuritySettings struct {
-	// Authorization defines the authorization configuration for client connections.
+	// Authorization defines the authorization configuration for connections.
 	// When set, it replaces the policy's top-level Authorization for TCP traffic.
 	//
 	// +optional
 	Authorization *ConnectionAuthorization `json:"authorization,omitempty"`
 }
 
-// ConnectionAuthorization defines the authorization configuration for client connections.
+// ConnectionAuthorization defines the authorization configuration for connections.
 //
 // Note: if neither `Rules` nor `DefaultAction` is specified, the default action is to deny all connections.
 type ConnectionAuthorization struct {
@@ -32,7 +32,7 @@ type ConnectionAuthorization struct {
 	DefaultAction *AuthorizationAction `json:"defaultAction,omitempty"`
 }
 
-// ConnectionAuthorizationRule defines a single authorization rule for client connections.
+// ConnectionAuthorizationRule defines a single authorization rule for connections.
 type ConnectionAuthorizationRule struct {
 	// Name is a user-friendly name for the rule.
 	// If not specified, Envoy Gateway will generate a unique name for the rule.
