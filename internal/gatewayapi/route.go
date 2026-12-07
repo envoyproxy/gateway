@@ -1605,6 +1605,14 @@ func (t *Translator) processGRPCRouteRules(grpcRoute *GRPCRouteContext, parentRe
 
 			routeBackendDestinations = append(routeBackendDestinations, backendDest)
 		}
+		// Unlike HTTPRoute, GRPCRoute doesn't reject a dynamic resolver mixed with other backendRefs. Drop
+		// the zero-weight ones so the dynamic resolver stays the only setting, which is how
+		// IsDynamicResolverRoute recognizes the route and adds the loopback-deny RBAC.
+		if hasDynamicResolver {
+			routeBackendDestinations = slices.DeleteFunc(routeBackendDestinations, func(bd routeBackendRefDestination) bool {
+				return isZeroWeight(bd.ds)
+			})
+		}
 
 		switch {
 		// return 500 if any filter processing error occurred
