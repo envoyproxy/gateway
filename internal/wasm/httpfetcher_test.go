@@ -431,6 +431,7 @@ func TestWasmHTTPFetchStopsBackoffWhenContextIsDone(t *testing.T) {
 	elapsed := time.Since(start)
 
 	require.Error(t, err)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
 	assert.Less(t, elapsed, 240*time.Millisecond, "Fetch must return when the context is done, not after the backoff")
 	assert.Equal(t, int32(1), numRequest.Load())
 }

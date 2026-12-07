@@ -131,8 +131,8 @@ func (f *HTTPFetcher) Fetch(ctx context.Context, url string, allowInsecure bool,
 				// If there is context timeout, exit this loop.
 				return nil, fmt.Errorf("wasm module download failed after %v attempts, last error: %w", attempts, lastError)
 			}
-			if waitBackoff(ctx, b.NextBackOff()) != nil {
-				return nil, fmt.Errorf("wasm module download failed after %v attempts, last error: %w", attempts, lastError)
+			if err := waitBackoff(ctx, b.NextBackOff()); err != nil {
+				return nil, fmt.Errorf("wasm module download failed after %v attempts: %w, last error: %w", attempts, err, lastError)
 			}
 			continue
 		}
@@ -163,8 +163,8 @@ func (f *HTTPFetcher) Fetch(ctx context.Context, url string, allowInsecure bool,
 			if err != nil {
 				f.logger.Info("wasm server connection is not closed", "error", err)
 			}
-			if waitBackoff(ctx, b.NextBackOff()) != nil {
-				return nil, fmt.Errorf("wasm module download failed after %v attempts, last error: %w", attempts, lastError)
+			if err := waitBackoff(ctx, b.NextBackOff()); err != nil {
+				return nil, fmt.Errorf("wasm module download failed after %v attempts: %w, last error: %w", attempts, err, lastError)
 			}
 			continue
 		}
