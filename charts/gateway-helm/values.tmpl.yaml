@@ -50,6 +50,10 @@ podDisruptionBudget:
   # maxUnavailable: 1
   # unhealthyPodEvictionPolicy: IfHealthyBudget
 
+serviceAccount:
+  # -- Annotations to add to the envoy-gateway ServiceAccount, e.g. to bind it to a cloud identity (Azure Workload Identity, EKS IRSA, GKE Workload Identity).
+  annotations: {}
+
 deployment:
   annotations: {}
   envoyGateway:
