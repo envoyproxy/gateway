@@ -5,10 +5,11 @@
 
 package v1alpha1
 
-// ConnectionSecuritySettings defines security settings checked once per connection.
+// ConnectionSecuritySettings defines security settings checked at the connection level.
 type ConnectionSecuritySettings struct {
 	// Authorization defines the authorization configuration for connections.
-	// When set, it replaces the policy's top-level Authorization for TCP traffic.
+	// On TCP and TLS listeners and routes, it replaces the policy's top-level
+	// Authorization when set. On HTTP and HTTPS listeners, it runs in addition to it.
 	//
 	// +optional
 	Authorization *ConnectionAuthorization `json:"authorization,omitempty"`
