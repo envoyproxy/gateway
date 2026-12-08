@@ -1,0 +1,38 @@
+date: December 8, 2026
+
+# Changes that are expected to cause an incompatibility with previous versions, such as deletions or modifications to existing APIs.
+breaking changes: |
+
+# Updates addressing vulnerabilities, security flaws, or compliance requirements.
+security updates: |
+  Fixed Secret references in SecurityPolicy (OIDC, API key and basic auth) and HTTPRouteFilter credential injection resolving to a Secret when the reference set `kind: ConfigMap`, which let a ReferenceGrant for ConfigMaps grant access to a same-named Secret in another namespace.
+  Bumped `golang.org/x/net` to `v0.63.0` to address CVE-2026-78661 and CVE-2026-97045.
+  Bumped ratelimit to `a7a61514`, which is built with Go 1.27.4 and includes the fix for CVE-2026-97054 (HTTP/1 server crash in `net/http`).
+
+# New features or capabilities added in this release.
+new features: |
+
+bug fixes: |
+  Fixed the Wasm module serving URL and the Wasm HTTP service cluster hardcoding `cluster.local`; they now use the configured Kubernetes cluster DNS domain (`kubernetesClusterDomain`).
+  Fixed the default rate-limit response-time histogram to convert milliseconds to seconds. Historical observations retain the previous units.
+  Fixed endpoint changes of Services referenced only by the second or later backendRefs of a SecurityPolicy's ExtAuth service not being reconciled, which left Envoy sending authorization requests to a stale endpoint IP.
+  Fixed changes to a Backend referenced by EnvoyProxy access log, metrics, or tracing backendRefs not being reconciled, which left Envoy with a missing or stale telemetry backend until an unrelated reconcile.
+  Fixed changes to a ServiceImport referenced by a SecurityPolicy's ExtAuth backendRefs not being reconciled, which left the SecurityPolicy unresolved or Envoy using stale ports until an unrelated reconcile.
+  Fixed OIDC login looping when `redirectURL` has a query string: the redirect path matcher now uses the path of `redirectURL` without its query and fragment, the part Envoy matches against.
+  Fixed `egctl x translate --add-missing-resources` panicking on a backendRef with `kind: Service` in a non-core group and no port, and synthesizing a dummy core Service for such references; only core Service references now get a dummy Service.
+  Fixed the Envoy Gateway readiness probe reporting ready as soon as the provider cache synced, before the xDS server and other runners had started.
+  Fixed Envoy Gateway failing to start when the rate limit Redis URL uses an IP address, such as `10.0.0.1:6379`.
+  Fixed BackendTrafficPolicy `connection` settings (buffer limit and preconnect) being ignored for TCPRoute and TLSRoute backends when the policy targets a Gateway or listener, and for merged TCP clusters. They now apply as they already did for route-level policies.
+  Fixed a route with a concrete hostname, such as `test.dev.example.com`, being programmed on both a wildcard listener (`*.example.com`) and a more specific wildcard listener on the same port (`*.dev.example.com`). A hostname is now programmed only on the most specific listener that matches it: an exact hostname ranks above any wildcard, and a longer wildcard suffix above a shorter one. A route that references the less specific listener through `sectionName` stays `Accepted: True` and counted in that listener's `attachedRoutes` when a more specific sibling listener owns all of its hostnames, including a route whose only hostname is the sibling listener's own hostname, which was previously rejected with `NoMatchingListenerHostname`.
+  Fixed a Backend FQDN endpoint with a trailing dot, such as `example.com.`, passing admission but failing IR validation, which left Envoy serving the previous configuration. The address is published to Envoy as written, and the trailing dot is trimmed from the hostnames inferred from it (the HTTP authority, SNI and endpoint hostname).
+  Fixed the Wasm cache panels (`Cache Entries`, `Cache Lookups` and `Cache Remote Fetches`) of the Envoy Gateway Global Grafana dashboard in the `gateway-addons-helm` chart using a hardcoded Prometheus datasource UID instead of `$datasource`, which left them empty in Grafana instances whose datasource has a different UID.
+
+# Enhancements that improve performance.
+performance improvements: |
+
+# Deprecated features or APIs.
+deprecations: |
+
+# Other notable changes not covered by the above sections.
+Other changes: |
+  Updated Go dependencies and the Envoy Gateway container base image.
