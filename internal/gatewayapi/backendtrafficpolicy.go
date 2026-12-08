@@ -1884,6 +1884,7 @@ func (t *Translator) applyTrafficFeatureToRoute(route RouteContext,
 				// specific policy
 				setIfNil(&r.LoadBalancer, tf.LoadBalancer)
 				setIfNil(&r.DNS, tf.DNS)
+				setIfNil(&r.CircuitBreaker, tf.CircuitBreaker.UDPOnly())
 			}
 		}
 	}
@@ -2237,6 +2238,7 @@ func (t *Translator) translateBackendTrafficPolicyForListeners(
 			setIfNil(&r.CircuitBreaker, tf.CircuitBreaker)
 			setIfNil(&r.TCPKeepalive, tf.TCPKeepalive)
 			setIfNil(&r.Timeout, tf.Timeout)
+			setIfNil(&r.BackendConnection, tf.BackendConnection)
 			setIfNil(&r.DNS, tf.DNS)
 			setIfNil(&r.StatName, buildRouteStatName(routeStatName, r.Metadata))
 			appendTrafficPolicyMetadata(r.Metadata, policy)
@@ -2258,6 +2260,7 @@ func (t *Translator) translateBackendTrafficPolicyForListeners(
 		// specific policy
 		setIfNil(&route.LoadBalancer, tf.LoadBalancer)
 		setIfNil(&route.DNS, tf.DNS)
+		setIfNil(&route.CircuitBreaker, tf.CircuitBreaker.UDPOnly())
 	}
 
 	routesWithDirectResponse := sets.New[string]()
@@ -2435,7 +2438,8 @@ func applyRouteHTTP3(r *ir.HTTPRoute, warnings http3Warnings) {
 //
 // Without MergeBackends a TCP/UDP backend's cluster is built from ir.TCPRoute / ir.UDPRoute, which
 // carry a deliberately narrower feature set than an HTTP route's - ir.UDPRoute, for instance, only
-// has LoadBalancer and DNS, so a health check can never reach the cluster udp_proxy routes to.
+// has LoadBalancer, DNS and the UDP subset of CircuitBreaker, so a health check can never reach the
+// cluster udp_proxy routes to.
 // Deduplicating clusters must not change that, so the subsets below mirror exactly what the TCP
 // and UDP loops in translateBackendTrafficPolicyForListeners set on their routes; keep them in
 // sync with those loops.
@@ -2451,8 +2455,9 @@ func applyGatewayPolicyToMergedCluster(bc *ir.BackendCluster, cf *ir.ClusterTraf
 	switch bc.Protocol() {
 	case ir.UDP:
 		bc.Traffic = &ir.ClusterTrafficFeatures{
-			LoadBalancer: cf.LoadBalancer.DeepCopy(),
-			DNS:          cf.DNS.DeepCopy(),
+			LoadBalancer:   cf.LoadBalancer.DeepCopy(),
+			DNS:            cf.DNS.DeepCopy(),
+			CircuitBreaker: cf.CircuitBreaker.UDPOnly(),
 		}
 	case ir.TCP:
 		bc.Traffic = &ir.ClusterTrafficFeatures{
@@ -2463,8 +2468,9 @@ func applyGatewayPolicyToMergedCluster(bc *ir.BackendCluster, cf *ir.ClusterTraf
 			TCPKeepalive:   cf.TCPKeepalive.DeepCopy(),
 			// Drop the route-scoped timeout members, exactly as TCPRouteTranslator does when it
 			// builds the same cluster from an ir.TCPRoute.
-			Timeout: cf.Timeout.ClusterOnly().AsTimeout(),
-			DNS:     cf.DNS.DeepCopy(),
+			Timeout:           cf.Timeout.ClusterOnly().AsTimeout(),
+			BackendConnection: cf.BackendConnection.DeepCopy(),
+			DNS:               cf.DNS.DeepCopy(),
 		}
 	default:
 		bc.Traffic = cf.DeepCopy()

@@ -16,6 +16,7 @@ import (
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/apihelpers"
 	"github.com/envoyproxy/gateway/internal/deprecation"
 	"github.com/envoyproxy/gateway/internal/logging"
 	"github.com/envoyproxy/gateway/internal/utils/env"
@@ -59,6 +60,9 @@ type Server struct {
 	Elected chan struct{}
 	// ProviderReady is closed once the Kubernetes provider cache is synced and the cached client is ready for consumers.
 	ProviderReady chan struct{}
+	// RunnersReady is closed once every runner has started. The readiness probe waits on it
+	// because a synced provider cache does not mean the xDS server is up yet.
+	RunnersReady chan struct{}
 	// Stdout is the writer for standard output.
 	Stdout io.Writer
 	// Stderr is the writer for error output.
@@ -113,7 +117,7 @@ func (h *KubernetesClientHolder) GetAPIReader() client.Reader {
 // New returns a Server with default parameters.
 func New(stdout, stderr io.Writer) (*Server, error) {
 	return &Server{
-		EnvoyGateway:                 egv1a1.DefaultEnvoyGateway(),
+		EnvoyGateway:                 apihelpers.DefaultEnvoyGateway(),
 		ControllerNamespace:          env.Lookup("ENVOY_GATEWAY_NAMESPACE", DefaultNamespace),
 		ControllerName:               EnvoyGatewayServiceName,
 		ControllerFullName:           env.Lookup("ENVOY_GATEWAY_FULLNAME", EnvoyGatewayServiceName),
@@ -124,6 +128,7 @@ func New(stdout, stderr io.Writer) (*Server, error) {
 		Stderr:                       stderr,
 		Elected:                      make(chan struct{}),
 		ProviderReady:                make(chan struct{}),
+		RunnersReady:                 make(chan struct{}),
 		KubernetesClient:             NewKubernetesClientHolder(),
 	}, nil
 }
@@ -249,4 +254,14 @@ func validateNonZeroDuration(fldPath *field.Path, d *gwapiv1.Duration) field.Err
 		return field.ErrorList{field.Invalid(fldPath, *d, "must be greater than zero")}
 	}
 	return nil
+}
+
+// RunnersStarted returns an error until every runner has started.
+func (s *Server) RunnersStarted() error {
+	select {
+	case <-s.RunnersReady:
+		return nil
+	default:
+		return errors.New("runners not started yet")
+	}
 }

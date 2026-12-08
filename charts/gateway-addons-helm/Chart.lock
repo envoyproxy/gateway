@@ -19,6 +19,6 @@ dependencies:
   version: 1.3.1
 - name: opentelemetry-collector
   repository: https://open-telemetry.github.io/opentelemetry-helm-charts
-  version: 0.183.2
-digest: sha256:ecc64e839b8f0efd7c384415fe9a79770674590ecf97d2d060087abdcc272f92
-generated: "2026-11-25T04:13:55.714633835Z"
+  version: 0.184.3
+digest: sha256:a7ed70bd7a4ac74e98a57f53f99b368c751abf2e9c7e013ce99a2a6b0375c5a3
+generated: "2026-12-05T10:54:38.414443385Z"
