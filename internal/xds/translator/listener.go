@@ -370,7 +370,6 @@ func (t *Translator) addHCMToXDSListener(
 	http3Listener bool,
 	connection *ir.ClientConnection,
 	certResolutions map[string]*tlsv3.SdsSecretConfig,
-	grpcWebInHCM bool,
 ) error {
 	al, err := buildXdsAccessLog(accesslog, ir.ProxyAccessLogTypeRoute)
 	if err != nil {
@@ -495,9 +494,6 @@ func (t *Translator) addHCMToXDSListener(
 	patchProxyProtocolFilter(xdsListener, irListener.ProxyProtocol)
 
 	// Add gRPC specific filters if needed
-	if grpcWebInHCM {
-		mgr.HttpFilters = append(mgr.HttpFilters, xdsfilters.GRPCWeb)
-	}
 	if irListener.GRPC != nil && ptr.Deref(irListener.GRPC.EnableGRPCStats, false) {
 		mgr.HttpFilters = append(mgr.HttpFilters, xdsfilters.GRPCStats)
 	}
@@ -674,7 +670,7 @@ func addServerNamesMatch(xdsListener *listenerv3.Listener, filterChain *listener
 		xdsListener.GetAddress().GetSocketAddress() != nil &&
 		xdsListener.GetAddress().GetSocketAddress().GetProtocol() == corev3.SocketAddress_UDP
 
-	// Envoy’s QUIC stack parses SNI itself, so filter_chain_match.server_names works without TLS Inspector.
+	// Envoy's QUIC stack parses SNI itself, so filter_chain_match.server_names works without TLS Inspector.
 	// TLS Inspector is only needed for TCP/TLS listeners.
 	if len(fingerprints) > 0 || (hasSNIs && !isQUICListener) {
 		if err := addXdsTLSInspectorFilter(xdsListener, fingerprints); err != nil {

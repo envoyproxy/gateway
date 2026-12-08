@@ -532,7 +532,6 @@ func (t *Translator) processHTTPListenerXdsTranslation(
 	// errors and return them at the end.
 	var (
 		http3EnabledListeners = make(map[listenerKey]struct{}) // Set to track HTTP3 enablement by listener address and port
-		plaintextGRPCWeb      = make(map[listenerKey]bool)
 		errs                  error
 	)
 
@@ -541,10 +540,6 @@ func (t *Translator) processHTTPListenerXdsTranslation(
 		key := listenerKey{Address: httpListener.Address, Port: httpListener.Port}
 		if httpListener.HTTP3 != nil {
 			http3EnabledListeners[key] = struct{}{}
-		}
-		// Plaintext listeners on the same socket share the default HCM.
-		if httpListener.TLS == nil && !plaintextGRPCWeb[key] && grpcWebEnabled(httpListener) {
-			plaintextGRPCWeb[key] = true
 		}
 	}
 
@@ -579,10 +574,6 @@ func (t *Translator) processHTTPListenerXdsTranslation(
 
 		key := listenerKey{Address: httpListener.Address, Port: httpListener.Port}
 		_, http3Enabled = http3EnabledListeners[key]
-		grpcWebInHCM := plaintextGRPCWeb[key]
-		if httpListener.TLS != nil {
-			grpcWebInHCM = grpcWebEnabled(httpListener)
-		}
 
 		// Search for an existing TCP listener on the same address + port combination.
 		// Right now, the address is always 0.0.0.0/::, and we need to revisit the logic in the method if we want to support
@@ -656,12 +647,12 @@ func (t *Translator) processHTTPListenerXdsTranslation(
 		}
 
 		if addHCM {
-			if err = t.addHCMToXDSListener(tcpXDSListener, httpListener, accessLog, tracing, false, httpListener.Connection, certResolutions, grpcWebInHCM); err != nil {
+			if err = t.addHCMToXDSListener(tcpXDSListener, httpListener, accessLog, tracing, false, httpListener.Connection, certResolutions); err != nil {
 				errs = errors.Join(errs, err)
 				continue
 			}
 			if http3Enabled {
-				if err = t.addHCMToXDSListener(quicXDSListener, httpListener, accessLog, tracing, true, httpListener.Connection, certResolutions, grpcWebInHCM); err != nil {
+				if err = t.addHCMToXDSListener(quicXDSListener, httpListener, accessLog, tracing, true, httpListener.Connection, certResolutions); err != nil {
 					errs = errors.Join(errs, err)
 					continue
 				}
@@ -746,7 +737,7 @@ func (t *Translator) processHTTPListenerXdsTranslation(
 
 		// Generate xDS virtual hosts and routes for the given HTTPListener,
 		// and add them to the xDS route config.
-		if err = t.addRouteToRouteConfig(tCtx, xdsRouteCfg, httpListener, metrics, healthCheckLog, http3Enabled, grpcWebInHCM); err != nil {
+		if err = t.addRouteToRouteConfig(tCtx, xdsRouteCfg, httpListener, metrics, healthCheckLog, http3Enabled); err != nil {
 			errs = errors.Join(errs, err)
 		}
 
@@ -815,7 +806,6 @@ func (t *Translator) addRouteToRouteConfig(
 	metrics *ir.Metrics,
 	healthCheckLog *ir.ProxyHealthCheckLog,
 	downstreamHTTP3Enabled bool,
-	grpcWebInHCM bool,
 ) error {
 	var (
 		vHosts    = map[string]*routev3.VirtualHost{} // store virtual hosts by domain
@@ -833,10 +823,6 @@ func (t *Translator) addRouteToRouteConfig(
 
 	// Compute listener-wide GeoIP header removals once for all routes.
 	geoIPHeaders := geoIPHeadersToRemove(httpListener)
-	var enableGRPCWeb *bool
-	if httpListener.GRPC != nil {
-		enableGRPCWeb = httpListener.GRPC.EnableGRPCWeb
-	}
 
 	// Check if an extension is loaded that wants to modify xDS Routes after they have been generated
 	for _, httpRoute := range httpListener.Routes {
@@ -891,13 +877,6 @@ func (t *Translator) addRouteToRouteConfig(
 			// skip this route if failed to build xds route
 			errs = errors.Join(errs, err)
 			continue
-		}
-
-		if grpcWebInHCM && !ptr.Deref(enableGRPCWeb, isGRPCRoute(httpRoute)) {
-			if err := disableGRPCWebForRoute(xdsRoute); err != nil {
-				errs = errors.Join(errs, err)
-				continue
-			}
 		}
 
 		// Check if an extension want to modify the route we just generated
