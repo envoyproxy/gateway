@@ -7,6 +7,7 @@ package validation
 
 import (
 	"fmt"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/apihelpers"
 )
 
 // ValidateEnvoyGateway validates the provided EnvoyGateway.
@@ -261,6 +263,11 @@ func ValidateRedisURL(redisURL string) error {
 		return fmt.Errorf("ratelimit redis url is empty")
 	}
 	for _, host := range strings.Split(redisURL, ",") {
+		// url.Parse rejects an IP:port such as 10.0.0.1:6379, since a URL scheme
+		// can't start with a digit, so check for an IP and a valid port first.
+		if ap, err := netip.ParseAddrPort(host); err == nil && ap.Port() != 0 {
+			continue
+		}
 		if _, err := url.Parse(host); err != nil {
 			return fmt.Errorf("unknown ratelimit redis url format: %w", err)
 		}
@@ -411,7 +418,7 @@ func validateEnvoyGatewayDebounce(debounce *egv1a1.Debounce) error {
 		return nil
 	}
 
-	after, maxHold, err := debounce.ResolveDurations()
+	after, maxHold, err := apihelpers.ResolveDebounceDurations(debounce)
 	if err != nil {
 		return err
 	}

@@ -65,8 +65,9 @@ func TestRunnerGoroutineRace(t *testing.T) {
 
 	// Wait briefly to see if server completes or if goroutines are still running
 	select {
-	case <-errCh:
+	case err := <-errCh:
 		// Server finished cleanly
+		require.NoError(t, err)
 	case <-time.After(20 * time.Millisecond):
 		// Server still running - this is fine with os.Stdout (no race)
 	}
