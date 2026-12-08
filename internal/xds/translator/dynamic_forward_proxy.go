@@ -125,13 +125,14 @@ func buildDFPLoopbackRBAC() (*hcmv3.HttpFilter, error) {
 
 func buildDFPLoopbackRBACPerRoute(irRoute *ir.HTTPRoute) (*rbacv3.RBACPerRoute, error) {
 	loopbackPatterns := []string{
-		`^127\.0\.0\.1(?::\d+)?$`,
-		`^localhost(?::\d+)?$`,
-		`^localhost\.localdomain(?::\d+)?$`,
-		`^ip6-localhost(?::\d+)?$`,
-		`^ip6-loopback(?::\d+)?$`,
-		`^\[::1\](?::\d+)?$`,
-		`^::1(?::\d+)?$`,
+		`^127\.0\.0\.1\.?(?::\d+)?$`,
+		// RFC 6761 reserves localhost and all names beneath .localhost for loopback.
+		`(?i)^(?:.*\.)?localhost\.?(?::\d+)?$`,
+		`(?i)^localhost\.localdomain\.?(?::\d+)?$`,
+		`(?i)^ip6-localhost\.?(?::\d+)?$`,
+		`(?i)^ip6-loopback\.?(?::\d+)?$`,
+		`^\[::1\]\.?(?::\d+)?$`,
+		`^::1\.?(?::\d+)?$`,
 	}
 
 	denyAction, err := proto.ToAnyWithValidation(&rbacconfigv3.Action{

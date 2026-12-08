@@ -55,7 +55,7 @@
                           valueMatch:
                             safeRegex:
                               googleRe2: {}
-                              regex: ^127\.0\.0\.1(?::\d+)?$
+                              regex: ^127\.0\.0\.1\.?(?::\d+)?$
                       - singlePredicate:
                           input:
                             name: http_header
@@ -65,7 +65,7 @@
                           valueMatch:
                             safeRegex:
                               googleRe2: {}
-                              regex: ^localhost(?::\d+)?$
+                              regex: (?i)^(?:.*\.)?localhost\.?(?::\d+)?$
                       - singlePredicate:
                           input:
                             name: http_header
@@ -75,7 +75,7 @@
                           valueMatch:
                             safeRegex:
                               googleRe2: {}
-                              regex: ^localhost\.localdomain(?::\d+)?$
+                              regex: (?i)^localhost\.localdomain\.?(?::\d+)?$
                       - singlePredicate:
                           input:
                             name: http_header
@@ -85,7 +85,7 @@
                           valueMatch:
                             safeRegex:
                               googleRe2: {}
-                              regex: ^ip6-localhost(?::\d+)?$
+                              regex: (?i)^ip6-localhost\.?(?::\d+)?$
                       - singlePredicate:
                           input:
                             name: http_header
@@ -95,7 +95,7 @@
                           valueMatch:
                             safeRegex:
                               googleRe2: {}
-                              regex: ^ip6-loopback(?::\d+)?$
+                              regex: (?i)^ip6-loopback\.?(?::\d+)?$
                       - singlePredicate:
                           input:
                             name: http_header
@@ -105,7 +105,7 @@
                           valueMatch:
                             safeRegex:
                               googleRe2: {}
-                              regex: ^\[::1\](?::\d+)?$
+                              regex: ^\[::1\]\.?(?::\d+)?$
                       - singlePredicate:
                           input:
                             name: http_header
@@ -115,7 +115,7 @@
                           valueMatch:
                             safeRegex:
                               googleRe2: {}
-                              regex: ^::1(?::\d+)?$
+                              regex: ^::1\.?(?::\d+)?$
               onNoMatch:
                 action:
                   name: default
@@ -164,7 +164,7 @@
                           valueMatch:
                             safeRegex:
                               googleRe2: {}
-                              regex: ^127\.0\.0\.1(?::\d+)?$
+                              regex: ^127\.0\.0\.1\.?(?::\d+)?$
                       - singlePredicate:
                           input:
                             name: http_header
@@ -174,7 +174,7 @@
                           valueMatch:
                             safeRegex:
                               googleRe2: {}
-                              regex: ^localhost(?::\d+)?$
+                              regex: (?i)^(?:.*\.)?localhost\.?(?::\d+)?$
                       - singlePredicate:
                           input:
                             name: http_header
@@ -184,7 +184,7 @@
                           valueMatch:
                             safeRegex:
                               googleRe2: {}
-                              regex: ^localhost\.localdomain(?::\d+)?$
+                              regex: (?i)^localhost\.localdomain\.?(?::\d+)?$
                       - singlePredicate:
                           input:
                             name: http_header
@@ -194,7 +194,7 @@
                           valueMatch:
                             safeRegex:
                               googleRe2: {}
-                              regex: ^ip6-localhost(?::\d+)?$
+                              regex: (?i)^ip6-localhost\.?(?::\d+)?$
                       - singlePredicate:
                           input:
                             name: http_header
@@ -204,7 +204,7 @@
                           valueMatch:
                             safeRegex:
                               googleRe2: {}
-                              regex: ^ip6-loopback(?::\d+)?$
+                              regex: (?i)^ip6-loopback\.?(?::\d+)?$
                       - singlePredicate:
                           input:
                             name: http_header
@@ -214,7 +214,7 @@
                           valueMatch:
                             safeRegex:
                               googleRe2: {}
-                              regex: ^\[::1\](?::\d+)?$
+                              regex: ^\[::1\]\.?(?::\d+)?$
                       - singlePredicate:
                           input:
                             name: http_header
@@ -224,7 +224,7 @@
                           valueMatch:
                             safeRegex:
                               googleRe2: {}
-                              regex: ^::1(?::\d+)?$
+                              regex: ^::1\.?(?::\d+)?$
               onNoMatch:
                 action:
                   name: default
@@ -301,7 +301,7 @@
                           valueMatch:
                             safeRegex:
                               googleRe2: {}
-                              regex: ^127\.0\.0\.1(?::\d+)?$
+                              regex: ^127\.0\.0\.1\.?(?::\d+)?$
                       - singlePredicate:
                           input:
                             name: http_header
@@ -311,7 +311,7 @@
                           valueMatch:
                             safeRegex:
                               googleRe2: {}
-                              regex: ^localhost(?::\d+)?$
+                              regex: (?i)^(?:.*\.)?localhost\.?(?::\d+)?$
                       - singlePredicate:
                           input:
                             name: http_header
@@ -321,7 +321,7 @@
                           valueMatch:
                             safeRegex:
                               googleRe2: {}
-                              regex: ^localhost\.localdomain(?::\d+)?$
+                              regex: (?i)^localhost\.localdomain\.?(?::\d+)?$
                       - singlePredicate:
                           input:
                             name: http_header
@@ -331,7 +331,7 @@
                           valueMatch:
                             safeRegex:
                               googleRe2: {}
-                              regex: ^ip6-localhost(?::\d+)?$
+                              regex: (?i)^ip6-localhost\.?(?::\d+)?$
                       - singlePredicate:
                           input:
                             name: http_header
@@ -341,7 +341,7 @@
                           valueMatch:
                             safeRegex:
                               googleRe2: {}
-                              regex: ^ip6-loopback(?::\d+)?$
+                              regex: (?i)^ip6-loopback\.?(?::\d+)?$
                       - singlePredicate:
                           input:
                             name: http_header
@@ -351,7 +351,7 @@
                           valueMatch:
                             safeRegex:
                               googleRe2: {}
-                              regex: ^\[::1\](?::\d+)?$
+                              regex: ^\[::1\]\.?(?::\d+)?$
                       - singlePredicate:
                           input:
                             name: http_header
@@ -361,7 +361,7 @@
                           valueMatch:
                             safeRegex:
                               googleRe2: {}
-                              regex: ^::1(?::\d+)?$
+                              regex: ^::1\.?(?::\d+)?$
               onNoMatch:
                 action:
                   name: default

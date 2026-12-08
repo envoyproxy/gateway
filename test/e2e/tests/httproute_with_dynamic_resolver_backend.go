@@ -225,6 +225,43 @@ var DynamicResolverBackendTest = suite.ConformanceTest{
 
 			http.MakeRequestAndExpectEventuallyConsistentResponse(t, suite.RoundTripper, suite.TimeoutConfig, gwAddr, expectedResponse)
 		})
+		for _, target := range []struct {
+			name   string
+			path   string
+			header string
+		}{
+			{name: "authority", path: "/"},
+			{name: "default DNS cache rewrite", path: "/host-rewrite-default-dns-cache", header: "x-dynamic-host-header-1"},
+			{name: "custom DNS cache rewrite", path: "/host-rewrite-custom-dns-cache", header: "x-dynamic-host-header-2"},
+		} {
+			t.Run(target.name, func(t *testing.T) {
+				for _, host := range []string{
+					"LOCALHOST",
+					"localhost.",
+					"localhost.:19000",
+					"LoCaLhOsT.:19000",
+					"probe.localhost",
+					"probe.localhost.",
+					"probe.localhost:19000",
+					"probe.localhost.:19000",
+					"nested.probe.LoCaLhOsT.:19000",
+				} {
+					t.Run(host, func(t *testing.T) {
+						request := http.Request{Host: host, Path: target.path}
+						if target.header != "" {
+							request.Host = "non-existent-host"
+							request.Headers = map[string]string{target.header: host}
+						}
+						expectedResponse := http.ExpectedResponse{
+							Request:   request,
+							Response:  http.Response{StatusCodes: []int{403}},
+							Namespace: ConformanceInfraNamespace,
+						}
+						http.MakeRequestAndExpectEventuallyConsistentResponse(t, suite.RoundTripper, suite.TimeoutConfig, gwAddr, expectedResponse)
+					})
+				}
+			})
+		}
 	},
 }
 
