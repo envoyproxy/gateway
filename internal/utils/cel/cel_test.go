@@ -55,10 +55,10 @@ func evalParsedProto(t *testing.T, parsed *expr.ParsedExpr, origExpr string, var
 
 	expProg, err := envoyLikeEnv.Program(checkedAST)
 	require.NoError(t, err)
-	expVal, _, err := expProg.Eval(vars)
+	expandedVal, _, err := expProg.Eval(vars)
 	require.NoError(t, err)
 
-	return origVal.Value(), expVal.Value()
+	return origVal.Value(), expandedVal.Value()
 }
 
 func slicesCloneEnvOpts(in []cel.EnvOption) []cel.EnvOption {
@@ -217,13 +217,13 @@ cel.bind(jwt, metadata.filter_metadata['envoy.filters.http.jwt_authn']['fromOidc
 			expected: true,
 		},
 		{
-			name: "erroring initializer with logical OR matches cel.bind non-strict semantics",
-			expr: `cel.bind(jwt, metadata.filter_metadata['missing']['fromOidc'], jwt.sub == 'alice' || request.path.startsWith('/api'))`,
+			name:     "erroring initializer with logical OR matches cel.bind non-strict semantics",
+			expr:     `cel.bind(jwt, metadata.filter_metadata['missing']['fromOidc'], jwt.sub == 'alice' || request.path.startsWith('/api'))`,
 			expected: true,
 		},
 		{
-			name: "erroring initializer skipped by ternary branch matches cel.bind semantics",
-			expr: `cel.bind(jwt, metadata.filter_metadata['missing']['fromOidc'], request.path.startsWith('/api') ? true : jwt.sub == 'alice')`,
+			name:     "erroring initializer skipped by ternary branch matches cel.bind semantics",
+			expr:     `cel.bind(jwt, metadata.filter_metadata['missing']['fromOidc'], request.path.startsWith('/api') ? true : jwt.sub == 'alice')`,
 			expected: true,
 		},
 		{
@@ -239,9 +239,9 @@ cel.bind(jwt, metadata.filter_metadata['envoy.filters.http.jwt_authn']['fromOidc
 			require.NoError(t, err)
 			assertUniqueIDs(t, parsed, !tc.allowComprehensions)
 
-			origVal, expVal := evalParsedProto(t, parsed, tc.expr, baseVars, tc.allowComprehensions)
+			origVal, expandedVal := evalParsedProto(t, parsed, tc.expr, baseVars, tc.allowComprehensions)
 			require.Equal(t, tc.expected, origVal)
-			require.Equal(t, origVal, expVal)
+			require.Equal(t, origVal, expandedVal)
 		})
 	}
 }
