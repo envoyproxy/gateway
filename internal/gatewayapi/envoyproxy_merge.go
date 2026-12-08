@@ -8,6 +8,8 @@ package gatewayapi
 import (
 	"fmt"
 
+	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
+
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/utils"
 )
@@ -90,9 +92,55 @@ func mergeEnvoyProxies(
 		return override, nil
 	}
 
-	merged, err := utils.Merge(*base, *override, mergeType)
+	merged, err := utils.Merge(*withLocalTelemetryNamespaces(base), *withLocalTelemetryNamespaces(override), mergeType)
 	if err != nil {
 		return nil, err
 	}
 	return &merged, nil
+}
+
+// withLocalTelemetryNamespaces returns a copy of ep in which telemetry backendRefs without a
+// namespace point to ep's own namespace. The merged EnvoyProxy takes its metadata from the
+// override, so an inherited reference would otherwise resolve against the override's namespace
+// instead of the namespace of the EnvoyProxy that declared it.
+func withLocalTelemetryNamespaces(ep *egv1a1.EnvoyProxy) *egv1a1.EnvoyProxy {
+	if ep.Namespace == "" || ep.Spec.Telemetry == nil {
+		return ep
+	}
+
+	out := ep.DeepCopy()
+	ns := gwapiv1.Namespace(out.Namespace)
+	setNamespace := func(refs []egv1a1.BackendRef) {
+		for i := range refs {
+			if refs[i].Namespace == nil {
+				refs[i].Namespace = new(ns)
+			}
+		}
+	}
+
+	telemetry := out.Spec.Telemetry
+	if telemetry.AccessLog != nil {
+		for i := range telemetry.AccessLog.Settings {
+			for j := range telemetry.AccessLog.Settings[i].Sinks {
+				sink := &telemetry.AccessLog.Settings[i].Sinks[j]
+				if sink.ALS != nil {
+					setNamespace(sink.ALS.BackendRefs)
+				}
+				if sink.OpenTelemetry != nil {
+					setNamespace(sink.OpenTelemetry.BackendRefs)
+				}
+			}
+		}
+	}
+	if telemetry.Metrics != nil {
+		for i := range telemetry.Metrics.Sinks {
+			if sink := telemetry.Metrics.Sinks[i].OpenTelemetry; sink != nil {
+				setNamespace(sink.BackendRefs)
+			}
+		}
+	}
+	if telemetry.Tracing != nil {
+		setNamespace(telemetry.Tracing.Provider.BackendRefs)
+	}
+	return out
 }
