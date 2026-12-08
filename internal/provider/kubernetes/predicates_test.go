@@ -1405,6 +1405,62 @@ func TestValidateBackendForReconcileEnvoyProxyTelemetry(t *testing.T) {
 	}
 }
 
+func TestValidateServiceImportForReconcile(t *testing.T) {
+	backendRef := test.GetServiceImportBackendRef(types.NamespacedName{Name: "resolver"}, 8080)
+	route := test.GetHTTPRoute(types.NamespacedName{Name: "app", Namespace: "default"}, "gateway", backendRef, "")
+	securityPolicy := &egv1a1.SecurityPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "ext-auth", Namespace: "default"},
+		Spec: egv1a1.SecurityPolicySpec{ExtAuth: &egv1a1.ExtAuth{
+			GRPC: &egv1a1.GRPCExtAuthService{BackendCluster: egv1a1.BackendCluster{
+				BackendRefs: []egv1a1.BackendRef{{BackendObjectReference: backendRef}},
+			}},
+		}},
+	}
+
+	testCases := []struct {
+		name        string
+		namespace   string
+		configs     []client.Object
+		spCRDExists bool
+		expect      bool
+	}{
+		{
+			name: "route backend", namespace: "default",
+			configs: []client.Object{route}, expect: true,
+		},
+		{
+			name: "security policy ExtAuth backend", namespace: "default",
+			configs: []client.Object{securityPolicy}, spCRDExists: true, expect: true,
+		},
+		{
+			name: "security policy ExtAuth backend in an unrelated namespace", namespace: "other",
+			configs: []client.Object{securityPolicy}, spCRDExists: true,
+		},
+		{
+			name: "security policy CRD absent", namespace: "default",
+			configs: []client.Object{securityPolicy},
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := gatewayAPIReconciler{
+				log:         logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
+				spCRDExists: tc.spCRDExists,
+				client: fakeclient.NewClientBuilder().
+					WithScheme(envoygateway.GetScheme()).
+					WithObjects(tc.configs...).
+					WithIndex(&gwapiv1.HTTPRoute{}, backendHTTPRouteIndex, backendHTTPRouteIndexFunc).
+					WithIndex(&egv1a1.SecurityPolicy{}, backendSecurityPolicyIndex, backendSecurityPolicyIndexFunc).
+					Build(),
+			}
+			serviceImport := &mcsapiv1a1.ServiceImport{
+				ObjectMeta: metav1.ObjectMeta{Name: "resolver", Namespace: tc.namespace},
+			}
+			require.Equal(t, tc.expect, r.validateServiceImportForReconcile(serviceImport))
+		})
+	}
+}
+
 // TestValidateServiceForReconcile tests the validateServiceForReconcile
 // predicate function.
 func TestValidateServiceForReconcile(t *testing.T) {

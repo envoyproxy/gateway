@@ -1196,9 +1196,6 @@ func useLocalOIDCDiscovery(t *testing.T) {
 	t.Cleanup(func() {
 		newOIDCDiscoveryHTTPClient = original
 	})
-
-	// Successful discovery results are retained process-wide; isolate them per test.
-	useFreshOIDCDiscoveryFallbackCache(t)
 }
 
 func TestTranslatorFetchEndpointsFromIssuerCache(t *testing.T) {
