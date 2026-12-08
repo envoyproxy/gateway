@@ -43,6 +43,7 @@ import (
 	"github.com/envoyproxy/gateway/internal/utils/file"
 	"github.com/envoyproxy/gateway/internal/utils/test"
 	"github.com/envoyproxy/gateway/internal/wasm"
+	"github.com/envoyproxy/gateway/internal/xds/bootstrap"
 )
 
 func mustUnmarshal(t *testing.T, val []byte, out any) {
@@ -50,6 +51,8 @@ func mustUnmarshal(t *testing.T, val []byte, out any) {
 }
 
 func TestTranslate(t *testing.T) {
+	useLocalOIDCDiscovery(t)
+
 	testCasesConfig := []struct {
 		name                            string
 		EnvoyPatchPolicyEnabled         bool
@@ -255,6 +258,7 @@ func TestTranslate(t *testing.T) {
 			}
 
 			translator := &Translator{
+				BootstrapValidator:              bootstrap.Validator{},
 				GatewayControllerName:           egv1a1.GatewayControllerName,
 				GatewayClassName:                "envoy-gateway-class",
 				GlobalRateLimitEnabled:          true,
@@ -655,6 +659,7 @@ func TestTranslateWithExtensionKinds(t *testing.T) {
 			mustUnmarshal(t, input, resources)
 
 			translator := &Translator{
+				BootstrapValidator:     bootstrap.Validator{},
 				GatewayControllerName:  egv1a1.GatewayControllerName,
 				GatewayClassName:       "envoy-gateway-class",
 				GlobalRateLimitEnabled: true,
@@ -1303,6 +1308,7 @@ func xdsWithoutEqual(a *ir.Xds) any {
 		Tracing                 *ir.Tracing
 		Metrics                 *ir.Metrics
 		HealthCheckLog          *ir.ProxyHealthCheckLog
+		DrainStrategy           egv1a1.DrainStrategy
 		HTTP                    []*ir.HTTPListener
 		TCP                     []*ir.TCPListener
 		UDP                     []*ir.UDPListener
@@ -1314,12 +1320,14 @@ func xdsWithoutEqual(a *ir.Xds) any {
 		BackendClusters         []*ir.BackendCluster
 		ExtensionBackends       []*ir.ExtensionBackend
 		CACertificates          []*ir.CACertificateEntry
+		ClientCertificates      []*ir.TLSCertificate
 	}{
 		ReadyListener:           a.ReadyListener,
 		AccessLog:               a.AccessLog,
 		Tracing:                 a.Tracing,
 		Metrics:                 a.Metrics,
 		HealthCheckLog:          a.HealthCheckLog,
+		DrainStrategy:           a.DrainStrategy,
 		HTTP:                    a.HTTP,
 		TCP:                     a.TCP,
 		UDP:                     a.UDP,
@@ -1331,6 +1339,7 @@ func xdsWithoutEqual(a *ir.Xds) any {
 		BackendClusters:         a.BackendClusters,
 		ExtensionBackends:       a.ExtensionBackends,
 		CACertificates:          a.CACertificates,
+		ClientCertificates:      a.ClientCertificates,
 	}
 
 	// Ensure we didn't drop an exported field.
@@ -1383,8 +1392,9 @@ func TestGetRelevantGatewaysClearsStaleEnvoyProxyWarning(t *testing.T) {
 	}
 
 	translator := &Translator{
-		GatewayClassName: "eg",
-		Logger:           logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
+		GatewayClassName:   "eg",
+		BootstrapValidator: bootstrap.Validator{},
+		Logger:             logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
 	}
 
 	t.Run("GatewayClass", func(t *testing.T) {

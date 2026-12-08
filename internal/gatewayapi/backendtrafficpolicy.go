@@ -26,7 +26,6 @@ import (
 	gwapiv1b1 "sigs.k8s.io/gateway-api/apis/v1beta1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
-	egv1a1validation "github.com/envoyproxy/gateway/api/v1alpha1/validation"
 	"github.com/envoyproxy/gateway/internal/deprecation"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/status"
@@ -34,6 +33,7 @@ import (
 	"github.com/envoyproxy/gateway/internal/utils"
 	"github.com/envoyproxy/gateway/internal/utils/ratelimit"
 	"github.com/envoyproxy/gateway/internal/utils/regex"
+	egv1a1validation "github.com/envoyproxy/gateway/internal/validation"
 )
 
 const (
@@ -1900,6 +1900,7 @@ func (t *Translator) applyTrafficFeatureToRoute(route RouteContext,
 				// specific policy
 				setIfNil(&r.LoadBalancer, tf.LoadBalancer)
 				setIfNil(&r.DNS, tf.DNS)
+				setIfNil(&r.CircuitBreaker, tf.CircuitBreaker.UDPOnly())
 			}
 		}
 	}
@@ -2253,6 +2254,7 @@ func (t *Translator) translateBackendTrafficPolicyForListeners(
 			setIfNil(&r.CircuitBreaker, tf.CircuitBreaker)
 			setIfNil(&r.TCPKeepalive, tf.TCPKeepalive)
 			setIfNil(&r.Timeout, tf.Timeout)
+			setIfNil(&r.BackendConnection, tf.BackendConnection)
 			setIfNil(&r.DNS, tf.DNS)
 			setIfNil(&r.StatName, buildRouteStatName(routeStatName, r.Metadata))
 			appendTrafficPolicyMetadata(r.Metadata, policy)
@@ -2274,6 +2276,7 @@ func (t *Translator) translateBackendTrafficPolicyForListeners(
 		// specific policy
 		setIfNil(&route.LoadBalancer, tf.LoadBalancer)
 		setIfNil(&route.DNS, tf.DNS)
+		setIfNil(&route.CircuitBreaker, tf.CircuitBreaker.UDPOnly())
 	}
 
 	routesWithDirectResponse := sets.New[string]()
@@ -2451,7 +2454,8 @@ func applyRouteHTTP3(r *ir.HTTPRoute, warnings http3Warnings) {
 //
 // Without MergeBackends a TCP/UDP backend's cluster is built from ir.TCPRoute / ir.UDPRoute, which
 // carry a deliberately narrower feature set than an HTTP route's - ir.UDPRoute, for instance, only
-// has LoadBalancer and DNS, so a health check can never reach the cluster udp_proxy routes to.
+// has LoadBalancer, DNS and the UDP subset of CircuitBreaker, so a health check can never reach the
+// cluster udp_proxy routes to.
 // Deduplicating clusters must not change that, so the subsets below mirror exactly what the TCP
 // and UDP loops in translateBackendTrafficPolicyForListeners set on their routes; keep them in
 // sync with those loops.
@@ -2467,8 +2471,9 @@ func applyGatewayPolicyToMergedCluster(bc *ir.BackendCluster, cf *ir.ClusterTraf
 	switch bc.Protocol() {
 	case ir.UDP:
 		bc.Traffic = &ir.ClusterTrafficFeatures{
-			LoadBalancer: cf.LoadBalancer.DeepCopy(),
-			DNS:          cf.DNS.DeepCopy(),
+			LoadBalancer:   cf.LoadBalancer.DeepCopy(),
+			DNS:            cf.DNS.DeepCopy(),
+			CircuitBreaker: cf.CircuitBreaker.UDPOnly(),
 		}
 	case ir.TCP:
 		bc.Traffic = &ir.ClusterTrafficFeatures{
@@ -2479,8 +2484,9 @@ func applyGatewayPolicyToMergedCluster(bc *ir.BackendCluster, cf *ir.ClusterTraf
 			TCPKeepalive:   cf.TCPKeepalive.DeepCopy(),
 			// Drop the route-scoped timeout members, exactly as TCPRouteTranslator does when it
 			// builds the same cluster from an ir.TCPRoute.
-			Timeout: cf.Timeout.ClusterOnly().AsTimeout(),
-			DNS:     cf.DNS.DeepCopy(),
+			Timeout:           cf.Timeout.ClusterOnly().AsTimeout(),
+			BackendConnection: cf.BackendConnection.DeepCopy(),
+			DNS:               cf.DNS.DeepCopy(),
 		}
 	default:
 		bc.Traffic = cf.DeepCopy()
@@ -2870,7 +2876,10 @@ func buildRateLimitRule(rule *egv1a1.RateLimitRule) (*ir.RateLimitRule, error) {
 		if cost.Request != nil {
 			irRule.RequestCost = translateRateLimitCost(cost.Request)
 		}
-		if cost.Response != nil {
+		if ptr.Deref(cost.RefundOnResponse, false) && cost.Request != nil {
+			irRule.ResponseCost = translateRateLimitCost(cost.Request)
+			irRule.ResponseCost.Negative = true
+		} else if cost.Response != nil {
 			irRule.ResponseCost = translateRateLimitCost(cost.Response)
 		}
 	}

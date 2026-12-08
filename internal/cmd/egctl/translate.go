@@ -25,12 +25,12 @@ import (
 	"sigs.k8s.io/yaml"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
-	"github.com/envoyproxy/gateway/api/v1alpha1/validation"
 	"github.com/envoyproxy/gateway/internal/gatewayapi"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/status"
 	"github.com/envoyproxy/gateway/internal/infrastructure/kubernetes/ratelimit"
 	"github.com/envoyproxy/gateway/internal/logging"
+	"github.com/envoyproxy/gateway/internal/validation"
 	"github.com/envoyproxy/gateway/internal/xds/bootstrap"
 	"github.com/envoyproxy/gateway/internal/xds/translator"
 	xds_types "github.com/envoyproxy/gateway/internal/xds/types"
@@ -244,7 +244,7 @@ func translate(w io.Writer, inFile, inType string, outTypes []string, output, re
 		for _, outType := range outTypes {
 			// Translate
 			if outType == gatewayAPIType {
-				result.Resources, err = translateGatewayAPIToGatewayAPI(resources)
+				result.Resources, err = translateGatewayAPIToGatewayAPI(resources, namespace)
 				if err != nil {
 					return err
 				}
@@ -264,7 +264,7 @@ func translate(w io.Writer, inFile, inType string, outTypes []string, output, re
 				result.Xds = res
 			}
 			if outType == irType {
-				res, err := translateGatewayAPIToIR(resources)
+				res, err := translateGatewayAPIToIR(resources, namespace)
 				if err != nil {
 					return err
 				}
@@ -283,7 +283,7 @@ func translate(w io.Writer, inFile, inType string, outTypes []string, output, re
 	return fmt.Errorf("unable to find translate from input type %s to output type %s", inType, outTypes)
 }
 
-func translateGatewayAPIToIR(resources *resource.Resources) (*gatewayapi.TranslateResult, error) {
+func translateGatewayAPIToIR(resources *resource.Resources, namespace string) (*gatewayapi.TranslateResult, error) {
 	if resources.GatewayClass == nil {
 		return nil, fmt.Errorf("the GatewayClass resource is required")
 	}
@@ -291,11 +291,13 @@ func translateGatewayAPIToIR(resources *resource.Resources) (*gatewayapi.Transla
 	t := &gatewayapi.Translator{
 		GatewayControllerName:    string(resources.GatewayClass.Spec.ControllerName),
 		GatewayClassName:         gwapiv1.ObjectName(resources.GatewayClass.Name),
+		ControllerNamespace:      namespace,
 		GlobalRateLimitEnabled:   true,
 		EndpointRoutingDisabled:  true,
 		EnvoyPatchPolicyEnabled:  true,
 		BackendEnabled:           true,
 		ExtensionBackendsEnabled: true,
+		BootstrapValidator:       bootstrap.Validator{},
 		// Discard logs during translation for egctl command to avoid polluting output
 		Logger: logging.DefaultLogger(io.Discard, egv1a1.LogLevelInfo),
 	}
@@ -313,7 +315,7 @@ func translateGatewayAPIToIR(resources *resource.Resources) (*gatewayapi.Transla
 	return result, nil
 }
 
-func translateGatewayAPIToGatewayAPI(resources *resource.Resources) (resource.Resources, error) {
+func translateGatewayAPIToGatewayAPI(resources *resource.Resources, namespace string) (resource.Resources, error) {
 	if resources.GatewayClass == nil {
 		return resource.Resources{}, fmt.Errorf("the GatewayClass resource is required")
 	}
@@ -322,11 +324,13 @@ func translateGatewayAPIToGatewayAPI(resources *resource.Resources) (resource.Re
 	gTranslator := &gatewayapi.Translator{
 		GatewayControllerName:    string(resources.GatewayClass.Spec.ControllerName),
 		GatewayClassName:         gwapiv1.ObjectName(resources.GatewayClass.Name),
+		ControllerNamespace:      namespace,
 		GlobalRateLimitEnabled:   true,
 		EndpointRoutingDisabled:  true,
 		EnvoyPatchPolicyEnabled:  true,
 		BackendEnabled:           true,
 		ExtensionBackendsEnabled: true,
+		BootstrapValidator:       bootstrap.Validator{},
 		Logger:                   logging.DefaultLogger(io.Discard, egv1a1.LogLevelInfo),
 	}
 	gRes, _ := gTranslator.Translate(context.Background(), resources)
@@ -368,11 +372,13 @@ func TranslateGatewayAPIToXds(namespace, dnsDomain, resourceType string, resourc
 	gTranslator := &gatewayapi.Translator{
 		GatewayControllerName:    string(resources.GatewayClass.Spec.ControllerName),
 		GatewayClassName:         gwapiv1.ObjectName(resources.GatewayClass.Name),
+		ControllerNamespace:      namespace,
 		GlobalRateLimitEnabled:   opts.GlobalRateLimitEnabled,
 		EndpointRoutingDisabled:  opts.EndpointRoutingDisabled,
 		EnvoyPatchPolicyEnabled:  opts.EnvoyPatchPolicyEnabled,
 		BackendEnabled:           opts.BackendEnabled,
 		ExtensionBackendsEnabled: opts.ExtensionBackendsEnabled,
+		BootstrapValidator:       bootstrap.Validator{},
 		Logger:                   logging.DefaultLogger(io.Discard, egv1a1.LogLevelInfo),
 	}
 	gRes, _ := gTranslator.Translate(context.Background(), resources)
@@ -389,6 +395,8 @@ func TranslateGatewayAPIToXds(namespace, dnsDomain, resourceType string, resourc
 	for _, key := range keys {
 		val := gRes.XdsIR[key]
 		xTranslator := &translator.Translator{
+			ControllerNamespace: namespace,
+			DNSDomain:           dnsDomain,
 			// Set some default settings for translation
 			GlobalRateLimit: &translator.GlobalRateLimitSettings{
 				ServiceURL: ratelimit.GetServiceURL(namespace, dnsDomain),

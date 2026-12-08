@@ -24,7 +24,6 @@ import (
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
-	"github.com/envoyproxy/gateway/api/v1alpha1/validation"
 	"github.com/envoyproxy/gateway/internal/deprecation"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/status"
@@ -32,8 +31,8 @@ import (
 	"github.com/envoyproxy/gateway/internal/logging"
 	"github.com/envoyproxy/gateway/internal/traces/phase"
 	"github.com/envoyproxy/gateway/internal/utils"
+	"github.com/envoyproxy/gateway/internal/validation"
 	"github.com/envoyproxy/gateway/internal/wasm"
-	"github.com/envoyproxy/gateway/internal/xds/bootstrap"
 )
 
 const (
@@ -201,6 +200,9 @@ type Translator struct {
 	// WasmCache is the cache for Wasm modules.
 	WasmCache wasm.Cache
 
+	// BootstrapValidator validates EnvoyProxy bootstrap configuration.
+	BootstrapValidator BootstrapValidator
+
 	// RunningOnHost indicates whether Envoy Gateway is running locally on the host machine.
 	RunningOnHost bool
 
@@ -212,6 +214,11 @@ type Translator struct {
 
 	// Logger is the logger used by the translator.
 	Logger logging.Logger
+}
+
+// BootstrapValidator validates the bootstrap configuration of an EnvoyProxy.
+type BootstrapValidator interface {
+	Validate(*egv1a1.ProxyBootstrap) error
 }
 
 type TranslateResult struct {
@@ -237,7 +244,7 @@ func newTranslateResult(
 	envoyPatchPolicies []*egv1a1.EnvoyPatchPolicy,
 	extPolicies []unstructured.Unstructured,
 	backends []*egv1a1.Backend,
-	xListenerSets []*gwapiv1.ListenerSet,
+	listenerSets []*gwapiv1.ListenerSet,
 	xdsIR resource.XdsIRMap, infraIR resource.InfraIRMap,
 ) *TranslateResult {
 	translateResult := &TranslateResult{
@@ -326,8 +333,8 @@ func newTranslateResult(
 	if len(backends) > 0 {
 		translateResult.Backends = backends
 	}
-	if len(xListenerSets) > 0 {
-		translateResult.ListenerSets = xListenerSets
+	if len(listenerSets) > 0 {
+		translateResult.ListenerSets = listenerSets
 	}
 
 	return translateResult
@@ -582,7 +589,7 @@ func (t *Translator) GetRelevantGateways(resources *resource.Resources) (
 	for _, ep := range resources.EnvoyProxiesForGateways {
 		key := utils.NamespacedName(ep)
 		envoyproxyMap[key] = ep
-		invalidFields, err := validateEnvoyProxy(ep)
+		invalidFields, err := t.validateEnvoyProxy(ep)
 		if err != nil {
 			envoyproxyValidationErrorMap[key] = err
 		}
@@ -605,7 +612,7 @@ func (t *Translator) GetRelevantGateways(resources *resource.Resources) (
 			}
 		}
 
-		invalidFields, err := validateEnvoyProxy(ep)
+		invalidFields, err := t.validateEnvoyProxy(ep)
 		if err != nil {
 			envoyproxyValidationErrorMap[utils.NamespacedName(ep)] = err
 			t.Logger.Error(err, "Skipping GatewayClass because EnvoyProxy is invalid",
@@ -724,7 +731,8 @@ func (t *Translator) GetRelevantGateways(resources *resource.Resources) (
 					t.Logger.Info("Ignoring invalid EnvoyProxy fields", append(logKeysAndValues,
 						"error", errors.Join(fieldErrors(invalidFields)...).Error())...)
 				}
-				t.setEnvoyProxyWarnings(gwEP, ancestor, invalidFields)
+				t.setEnvoyProxyWarnings(gwEP, ancestor, invalidFields,
+					status.UnsupportedFieldsWarning(gatewayUnsupportedFieldsUsedInEnvoyProxy(gwEP, resources.EnvoyProxyForGatewayClass)))
 			}
 		}
 
@@ -744,25 +752,45 @@ func (t *Translator) GetRelevantGateways(resources *resource.Resources) (
 }
 
 // setEnvoyProxyWarnings sets the Warning condition on the ancestor status of ep, combining
-// every reason the EnvoyProxy is warned about, or removes it when there is none.
-func (t *Translator) setEnvoyProxyWarnings(ep *egv1a1.EnvoyProxy, ancestor *gwapiv1.ParentReference, invalidFields []validation.InvalidField) {
+// every reason the EnvoyProxy is warned about, including any extra warnings that only apply where
+// it is referenced, or removes it when there is none.
+func (t *Translator) setEnvoyProxyWarnings(ep *egv1a1.EnvoyProxy, ancestor *gwapiv1.ParentReference,
+	invalidFields []validation.InvalidField, extra ...*status.EnvoyProxyWarning,
+) {
 	warnings := []*status.EnvoyProxyWarning{status.DeprecatedFieldsWarning(deprecatedFieldsUsedInEnvoyProxy(ep))}
 	if t.EnvoyProxyPatchDisabled {
 		warnings = append(warnings, status.PatchDisabledWarning(disabledPatchFieldsUsedInEnvoyProxy(ep)))
 	}
 	warnings = append(warnings, status.InvalidFieldsWarning(invalidFields))
+	warnings = append(warnings, extra...)
 	status.SetEnvoyProxyWarnings(ep, ancestor, warnings...)
+}
+
+// gatewayUnsupportedFieldsUsedInEnvoyProxy returns the fields set on the given EnvoyProxy that
+// only take effect on an EnvoyProxy referenced by a GatewayClass, so callers can surface that
+// they were ignored on an EnvoyProxy referenced by a Gateway. It returns nothing when the
+// GatewayClass references the same EnvoyProxy, because the fields do take effect there.
+func gatewayUnsupportedFieldsUsedInEnvoyProxy(ep, classEP *egv1a1.EnvoyProxy) []string {
+	if classEP != nil && utils.NamespacedName(classEP) == utils.NamespacedName(ep) {
+		return nil
+	}
+	var fields []string
+	// MergeGateways is only read from the GatewayClass's EnvoyProxy, see IsMergeGatewaysEnabled.
+	if ep.Spec.MergeGateways != nil {
+		fields = append(fields, "spec.mergeGateways")
+	}
+	return fields
 }
 
 // validateEnvoyProxy returns the fields of ep that are invalid but can be unset, and an error
 // if ep is unusable as a whole.
-func validateEnvoyProxy(ep *egv1a1.EnvoyProxy) ([]validation.InvalidField, error) {
+func (t *Translator) validateEnvoyProxy(ep *egv1a1.EnvoyProxy) ([]validation.InvalidField, error) {
 	invalidFields, err := validation.ValidateEnvoyProxyFields(ep)
 	if err != nil {
 		return invalidFields, err
 	}
 
-	if err := bootstrap.Validate(ep.Spec.Bootstrap); err != nil {
+	if err := t.BootstrapValidator.Validate(ep.Spec.Bootstrap); err != nil {
 		return invalidFields, err
 	}
 
