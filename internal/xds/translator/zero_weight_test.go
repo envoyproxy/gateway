@@ -88,3 +88,45 @@ func TestZeroWeightKeepsPriorityBackendsInOneCluster(t *testing.T) {
 		zeroWeightTestSetting(2, 0, ""))
 	require.Equal(t, map[string]uint32{"route-dest": 100, "route-dest/backend/2": 0}, routed)
 }
+
+// A zero-weight IPv6 Service must not make the traffic-bearing FQDN cluster resolve IPv6 only.
+func TestZeroWeightSettingDoesNotSetTrafficIPFamily(t *testing.T) {
+	in := `
+http:
+- name: listener
+  address: "::"
+  port: 10080
+  hostnames: ["*"]
+  routes:
+  - name: route
+    hostname: "*"
+    destination:
+      name: route-dest
+      settings:
+      - name: route-dest/backend/0
+        weight: 100
+        addressType: FQDN
+        endpoints:
+        - host: "backend.example.com"
+          port: 8080
+      - name: route-dest/backend/1
+        weight: 0
+        addressType: IP
+        ipFamily: IPv6
+        endpoints:
+        - host: "2001:db8::1"
+          port: 8080`
+	x := &ir.Xds{}
+	require.NoError(t, yaml.Unmarshal([]byte(in), x, yaml.DisallowUnknownFields))
+	tCtx, err := (&Translator{ControllerNamespace: "envoy-gateway-system"}).Translate(t.Context(), x)
+	require.NoError(t, err)
+
+	found := false
+	for _, r := range tCtx.XdsResources[resourcev3.ClusterType] {
+		if c := r.(*clusterv3.Cluster); c.Name == "route-dest" {
+			found = true
+			require.NotEqual(t, clusterv3.Cluster_V6_ONLY, c.DnsLookupFamily)
+		}
+	}
+	require.True(t, found, "cluster route-dest not found")
+}

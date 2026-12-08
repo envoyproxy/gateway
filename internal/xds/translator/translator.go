@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -912,10 +913,13 @@ func (t *Translator) addRouteToRouteConfig(
 		vHost.Routes = append(vHost.Routes, xdsRoute)
 
 		if httpRoute.Destination != nil {
+			shared, zeroWeight := sharedSettings(httpRoute.Destination)
+			// A zero-weight setting takes no traffic, so it must not change the DNS family of the traffic clusters.
+			trafficIPFamily := determineIPFamily(shared)
 			ea := &ExtraArgs{
 				metrics:        metrics,
 				http1Settings:  t.clusterHTTP1Settings(httpListener.HTTP1),
-				ipFamily:       determineIPFamily(httpRoute.Destination.Settings),
+				ipFamily:       trafficIPFamily,
 				statName:       httpRoute.Destination.StatName,
 				extensionMgr:   t.ExtensionManager,
 				logger:         t.Logger,
@@ -939,8 +943,7 @@ func (t *Translator) addRouteToRouteConfig(
 				// * A setting has weight 0: only that setting gets its own cluster (see sharedSettings)
 				ownClusterSettings := httpRoute.Destination.Settings
 				if !httpRoute.NeedsClusterPerSetting() && len(httpRoute.Destination.BackendClusterRefs) == 0 {
-					var shared []*ir.DestinationSetting
-					shared, ownClusterSettings = sharedSettings(httpRoute.Destination)
+					ownClusterSettings = zeroWeight
 					ea.unstructuredRefs = clusterExtensionResources(httpRoute.ExtensionRefs,
 						httpRoute.Destination.Settings, shared, t.extensionIndex)
 					err = processXdsCluster(
@@ -958,6 +961,10 @@ func (t *Translator) addRouteToRouteConfig(
 				}
 				for _, setting := range ownClusterSettings {
 					tSettings := []*ir.DestinationSetting{setting}
+					ea.ipFamily = trafficIPFamily
+					if slices.Contains(zeroWeight, setting) {
+						ea.ipFamily = setting.IPFamily
+					}
 					ea.unstructuredRefs = clusterExtensionResources(httpRoute.ExtensionRefs,
 						httpRoute.Destination.Settings, tSettings, t.extensionIndex)
 					err = processXdsCluster(

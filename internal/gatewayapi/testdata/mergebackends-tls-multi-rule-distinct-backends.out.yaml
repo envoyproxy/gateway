@@ -175,7 +175,7 @@ xdsIR:
               name: service-2
               namespace: default
               sectionName: "8080"
-            name: tlsroute/default/tlsroute-1/rule/-1/backend/0
+            name: tlsroute/default/tlsroute-1/rule/-1/backend/1
             protocol: TCP
             weight: 1
         metadata:

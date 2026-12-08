@@ -2508,14 +2508,18 @@ func (t *Translator) processTLSRouteParentRefs(tlsRoute *TLSRouteContext, resour
 		}
 
 		// compute backends
+		// Every rule shares destName, so number backends across rules to keep setting names unique:
+		// a zero-weight setting's name is its cluster name.
+		backendIdx := -1
 		for _, rule := range tlsRoute.Spec.Rules {
 			btpRoutingType := t.resolveBTPRoutingType(gatewayCtx, tlsRoute, parentRef, rule.Name)
 
 			for i := range rule.BackendRefs {
+				backendIdx++
 				backendRefCtx := DirectBackendRef{BackendRef: &rule.BackendRefs[i]}
 
 				// backendDest.ds will never be nil here because processDestination returns an empty DestinationSetting for invalid backendRefs.
-				backendDest, _, err := t.processBackendRef(destName, i, backendRefCtx, parentRef, tlsRoute, resources, gatewayCtx, btpRoutingType, xdsIR, mergeIncompatible)
+				backendDest, _, err := t.processBackendRef(destName, backendIdx, backendRefCtx, parentRef, tlsRoute, resources, gatewayCtx, btpRoutingType, xdsIR, mergeIncompatible)
 				if err != nil && !keepZeroWeightBackend(backendDest, err) {
 					// Gateway API conformance: When backendRef Service exists but has no endpoints,
 					// the ResolvedRefs condition should NOT be set to False.
