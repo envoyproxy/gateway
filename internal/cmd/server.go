@@ -199,6 +199,9 @@ func startRunners(ctx context.Context, cfg *config.Server, runnerErrors *message
 	// ProviderReady is used to block consumers of the provider's cached client until the provider has
 	// synced its cache.
 	cfg.ProviderReady = make(chan struct{})
+	// RunnersReady keeps the readiness probe failing until every runner's Start below has returned.
+	// Leader-only work, such as infra reconciliation, may still be waiting for election after that.
+	cfg.RunnersReady = make(chan struct{})
 
 	// Setup the Extension Manager
 	var extMgr types.Manager
@@ -335,6 +338,7 @@ func startRunners(ctx context.Context, cfg *config.Server, runnerErrors *message
 		}
 		started = append(started, r.runner)
 	}
+	close(cfg.RunnersReady)
 
 	// Wait until done
 	<-ctx.Done()

@@ -14,6 +14,9 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 	"sigs.k8s.io/yaml"
 
 	"github.com/envoyproxy/gateway/internal/utils/file"
@@ -85,4 +88,45 @@ func TestLoadAllSupportedResourcesFromYAMLBytes(t *testing.T) {
 
 func mustUnmarshal(t *testing.T, val []byte, out interface{}) {
 	require.NoError(t, yaml.UnmarshalStrict(val, out, yaml.DisallowUnknownFields))
+}
+
+func TestAddMissingServicesOnlySynthesizesCoreServices(t *testing.T) {
+	route := &gwapiv1.HTTPRoute{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "default"},
+		Spec: gwapiv1.HTTPRouteSpec{
+			Rules: []gwapiv1.HTTPRouteRule{{
+				BackendRefs: []gwapiv1.HTTPBackendRef{
+					// Non-core group without a port: valid per the Gateway API schema.
+					{BackendRef: gwapiv1.BackendRef{BackendObjectReference: gwapiv1.BackendObjectReference{
+						Group: new(gwapiv1.Group("example.com")),
+						Kind:  new(gwapiv1.Kind(KindService)),
+						Name:  "non-core-no-port",
+					}}},
+					// Non-core group with a port.
+					{BackendRef: gwapiv1.BackendRef{BackendObjectReference: gwapiv1.BackendObjectReference{
+						Group: new(gwapiv1.Group("example.com")),
+						Kind:  new(gwapiv1.Kind(KindService)),
+						Name:  "non-core",
+						Port:  new(gwapiv1.PortNumber(9090)),
+					}}},
+					// Core Service with an explicit empty group.
+					{BackendRef: gwapiv1.BackendRef{BackendObjectReference: gwapiv1.BackendObjectReference{
+						Group: new(gwapiv1.Group("")),
+						Kind:  new(gwapiv1.Kind(KindService)),
+						Name:  "valid",
+						Port:  new(gwapiv1.PortNumber(8080)),
+					}}},
+				},
+			}},
+		},
+	}
+	services := map[string]*corev1.Service{}
+
+	require.NotPanics(t, func() { addMissingServices(services, route) })
+
+	require.Len(t, services, 1)
+	svc, ok := services["default/valid"]
+	require.True(t, ok)
+	require.Len(t, svc.Spec.Ports, 1)
+	require.Equal(t, int32(8080), svc.Spec.Ports[0].Port)
 }

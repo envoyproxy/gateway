@@ -32,7 +32,6 @@ import (
 	"github.com/envoyproxy/gateway/internal/traces/phase"
 	"github.com/envoyproxy/gateway/internal/utils"
 	"github.com/envoyproxy/gateway/internal/wasm"
-	"github.com/envoyproxy/gateway/internal/xds/bootstrap"
 )
 
 const (
@@ -172,6 +171,9 @@ type Translator struct {
 	// WasmCache is the cache for Wasm modules.
 	WasmCache wasm.Cache
 
+	// BootstrapValidator validates EnvoyProxy bootstrap configuration.
+	BootstrapValidator BootstrapValidator
+
 	// RunningOnHost indicates whether Envoy Gateway is running locally on the host machine.
 	RunningOnHost bool
 
@@ -183,6 +185,11 @@ type Translator struct {
 
 	// Logger is the logger used by the translator.
 	Logger logging.Logger
+}
+
+// BootstrapValidator validates the bootstrap configuration of an EnvoyProxy.
+type BootstrapValidator interface {
+	Validate(*egv1a1.ProxyBootstrap) error
 }
 
 type TranslateResult struct {
@@ -543,7 +550,7 @@ func (t *Translator) GetRelevantGateways(resources *resource.Resources) (
 	for _, ep := range resources.EnvoyProxiesForGateways {
 		key := utils.NamespacedName(ep)
 		envoyproxyMap[key] = ep
-		if err := validateEnvoyProxy(ep); err != nil {
+		if err := t.validateEnvoyProxy(ep); err != nil {
 			envoyproxyValidationErrorMap[key] = err
 		}
 	}
@@ -562,7 +569,7 @@ func (t *Translator) GetRelevantGateways(resources *resource.Resources) (
 			}
 		}
 
-		err := validateEnvoyProxy(ep)
+		err := t.validateEnvoyProxy(ep)
 		if err != nil {
 			envoyproxyValidationErrorMap[utils.NamespacedName(ep)] = err
 			t.Logger.Error(err, "Skipping GatewayClass because EnvoyProxy is invalid",
@@ -689,12 +696,12 @@ func (t *Translator) GetRelevantGateways(resources *resource.Resources) (
 	return acceptedGateways, failedGateways
 }
 
-func validateEnvoyProxy(ep *egv1a1.EnvoyProxy) error {
+func (t *Translator) validateEnvoyProxy(ep *egv1a1.EnvoyProxy) error {
 	if err := validation.ValidateEnvoyProxy(ep); err != nil {
 		return err
 	}
 
-	if err := bootstrap.Validate(ep.Spec.Bootstrap); err != nil {
+	if err := t.BootstrapValidator.Validate(ep.Spec.Bootstrap); err != nil {
 		return err
 	}
 
