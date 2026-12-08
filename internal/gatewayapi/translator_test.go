@@ -54,18 +54,19 @@ func TestTranslate(t *testing.T) {
 	useLocalOIDCDiscovery(t)
 
 	testCasesConfig := []struct {
-		name                            string
-		EnvoyPatchPolicyEnabled         bool
-		BackendEnabled                  bool
-		GatewayNamespaceMode            bool
-		RunningOnHost                   bool
-		LuaEnvoyExtensionPolicyDisabled bool
-		SDSEnabled                      bool
-		PerResourceSystemCASecret       bool
-		RateLimitClusterSettings        *egv1a1.ClusterSettings
-		EnvoyProxyPatchDisabled         bool
-		CTPHTTP1ClientScopeOnly         bool
-		OIDCTokenCookieChunkingDisabled bool
+		name                              string
+		EnvoyPatchPolicyEnabled           bool
+		BackendEnabled                    bool
+		GatewayNamespaceMode              bool
+		RunningOnHost                     bool
+		LuaEnvoyExtensionPolicyDisabled   bool
+		SDSEnabled                        bool
+		PerResourceSystemCASecret         bool
+		RateLimitClusterSettings          *egv1a1.ClusterSettings
+		EnvoyProxyPatchDisabled           bool
+		CTPHTTP1ClientScopeOnly           bool
+		OIDCTokenCookieChunkingDisabled   bool
+		PermissiveTelemetryReferenceGrant bool
 	}{
 		{
 			name:                    "envoypatchpolicy-invalid-feature-disabled",
@@ -204,6 +205,10 @@ func TestTranslate(t *testing.T) {
 			name:                            "securitypolicy-with-oidc-token-cookie-chunking-disabled",
 			OIDCTokenCookieChunkingDisabled: true,
 		},
+		{
+			name:                              "envoyproxy-telemetry-backend-no-referencegrant-permissive",
+			PermissiveTelemetryReferenceGrant: true,
+		},
 	}
 
 	inputFiles, err := filepath.Glob(filepath.Join("testdata", "*.in.yaml"))
@@ -234,6 +239,7 @@ func TestTranslate(t *testing.T) {
 			envoyProxyPatchDisabled := false
 			ctpHTTP1ClientScopeOnly := false
 			oidcTokenCookieChunkingDisabled := false
+			permissiveTelemetryReferenceGrant := false
 
 			for _, config := range testCasesConfig {
 				if config.name == strings.Split(filepath.Base(inputFile), ".")[0] {
@@ -248,6 +254,7 @@ func TestTranslate(t *testing.T) {
 					envoyProxyPatchDisabled = config.EnvoyProxyPatchDisabled
 					ctpHTTP1ClientScopeOnly = config.CTPHTTP1ClientScopeOnly
 					oidcTokenCookieChunkingDisabled = config.OIDCTokenCookieChunkingDisabled
+					permissiveTelemetryReferenceGrant = config.PermissiveTelemetryReferenceGrant
 				}
 			}
 			// The config loader applies the schema defaults before settings reach the translator.
@@ -258,27 +265,28 @@ func TestTranslate(t *testing.T) {
 			}
 
 			translator := &Translator{
-				BootstrapValidator:              bootstrap.Validator{},
-				GatewayControllerName:           egv1a1.GatewayControllerName,
-				GatewayClassName:                "envoy-gateway-class",
-				GlobalRateLimitEnabled:          true,
-				RateLimitClusterSettings:        rateLimitClusterSettings,
-				EnvoyPatchPolicyEnabled:         envoyPatchPolicyEnabled,
-				BackendEnabled:                  backendEnabled,
-				ExtensionBackendsEnabled:        true,
-				SDSSecretRefEnabled:             sdsEnabled,
-				PerResourceSystemCASecret:       perResourceSystemCASecret,
-				ControllerNamespace:             "envoy-gateway-system",
-				MergeGateways:                   IsMergeGatewaysEnabled(resources),
-				MergeBackends:                   ResolveMergeBackendsConfig(resources),
-				GatewayNamespaceMode:            gatewayNamespaceMode,
-				WasmCache:                       &mockWasmCache{},
-				RunningOnHost:                   runningOnHost,
-				LuaEnvoyExtensionPolicyDisabled: luaEnvoyExtensionPolicyDisabled,
-				EnvoyProxyPatchDisabled:         envoyProxyPatchDisabled,
-				CTPHTTP1ClientScopeOnly:         ctpHTTP1ClientScopeOnly,
-				OIDCTokenCookieChunkingDisabled: oidcTokenCookieChunkingDisabled,
-				Logger:                          logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
+				BootstrapValidator:                bootstrap.Validator{},
+				GatewayControllerName:             egv1a1.GatewayControllerName,
+				GatewayClassName:                  "envoy-gateway-class",
+				GlobalRateLimitEnabled:            true,
+				RateLimitClusterSettings:          rateLimitClusterSettings,
+				EnvoyPatchPolicyEnabled:           envoyPatchPolicyEnabled,
+				BackendEnabled:                    backendEnabled,
+				ExtensionBackendsEnabled:          true,
+				SDSSecretRefEnabled:               sdsEnabled,
+				PerResourceSystemCASecret:         perResourceSystemCASecret,
+				ControllerNamespace:               "envoy-gateway-system",
+				MergeGateways:                     IsMergeGatewaysEnabled(resources),
+				MergeBackends:                     ResolveMergeBackendsConfig(resources),
+				GatewayNamespaceMode:              gatewayNamespaceMode,
+				WasmCache:                         &mockWasmCache{},
+				RunningOnHost:                     runningOnHost,
+				LuaEnvoyExtensionPolicyDisabled:   luaEnvoyExtensionPolicyDisabled,
+				EnvoyProxyPatchDisabled:           envoyProxyPatchDisabled,
+				CTPHTTP1ClientScopeOnly:           ctpHTTP1ClientScopeOnly,
+				OIDCTokenCookieChunkingDisabled:   oidcTokenCookieChunkingDisabled,
+				PermissiveTelemetryReferenceGrant: permissiveTelemetryReferenceGrant,
+				Logger:                            logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
 			}
 
 			// Add common test fixtures

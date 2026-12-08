@@ -190,6 +190,7 @@ var defaultRuntimeFlags = map[egv1a1.RuntimeFlag]bool{
 	egv1a1.OIDCTokenCookieChunking:           true,
 	egv1a1.DynamicResolverProtection:         true,
 	egv1a1.DynamicResolverInternalProtection: false,
+	egv1a1.PermissiveTelemetryReferenceGrant: true,
 }
 
 // IsGatewayAPIEnabled checks if an experimental Gateway API is enabled in the EnvoyGateway configuration.

@@ -145,6 +145,11 @@ type Translator struct {
 	// sharing a single system_ca_certificates secret. Disabled by default (shared secret used).
 	PerResourceSystemCASecret bool
 
+	// PermissiveTelemetryReferenceGrant allows a cross-namespace EnvoyProxy Telemetry (accessLog/
+	// tracing/metrics) backendRef to be used even when no ReferenceGrant permits it, logging a
+	// warning instead of rejecting the Gateway. Disabled by default (the reference is rejected).
+	PermissiveTelemetryReferenceGrant bool
+
 	// GatewayNamespaceMode is true if controller uses gateway namespace mode for infra deployments.
 	GatewayNamespaceMode bool
 

@@ -170,7 +170,7 @@ type GatewayAPISettings struct {
 // RuntimeFlag defines a runtime flag used to guard breaking changes or risky experimental features in new Envoy Gateway releases.
 // A runtime flag may be enabled or disabled by default and can be toggled through the EnvoyGateway resource.
 // +enum
-// +kubebuilder:validation:Enum=XDSNameSchemeV2;EndpointSliceIndex;PerResourceSystemCASecret;EnvoyProxyPatch;ApplyClientTrafficPolicyHTTP1SettingsToClientsOnly;OIDCTokenCookieChunking;DynamicResolverProtection;DynamicResolverInternalProtection
+// +kubebuilder:validation:Enum=XDSNameSchemeV2;EndpointSliceIndex;PerResourceSystemCASecret;EnvoyProxyPatch;ApplyClientTrafficPolicyHTTP1SettingsToClientsOnly;OIDCTokenCookieChunking;DynamicResolverProtection;DynamicResolverInternalProtection;PermissiveTelemetryReferenceGrant
 type RuntimeFlag string
 
 const (
@@ -233,6 +233,13 @@ const (
 	// This flag is disabled by default because routing to in-cluster services is a common
 	// use-case of DynamicResolver; enabling it restricts that to external destinations only.
 	DynamicResolverInternalProtection RuntimeFlag = "DynamicResolverInternalProtection"
+
+	// PermissiveTelemetryReferenceGrant allows a cross-namespace EnvoyProxy Telemetry (accessLog/tracing/
+	// metrics) backendRef to be used even when no ReferenceGrant permits it, logging a warning instead of
+	// rejecting the Gateway. It is enabled by default in patch releases to preserve pre-existing
+	// behavior. Disable this flag to reject such references, matching every other cross-namespace
+	// backendRef in Envoy Gateway (GHSA-w8pq-w3vf-3w7r).
+	PermissiveTelemetryReferenceGrant RuntimeFlag = "PermissiveTelemetryReferenceGrant"
 )
 
 // RuntimeFlags provide a mechanism to guard breaking changes or risky experimental features in new Envoy Gateway releases.
