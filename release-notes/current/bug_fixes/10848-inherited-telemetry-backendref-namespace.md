@@ -1,0 +1,1 @@
+Fixed telemetry `backendRefs` without a namespace in a GatewayClass-level EnvoyProxy (access log, tracing and metrics sinks) being resolved in the namespace of the Gateway-level EnvoyProxy when it uses `mergeType: StrategicMerge` or `JSONMerge`. They now resolve in the namespace of the EnvoyProxy that declares them, matching the Services the Kubernetes provider loads.
