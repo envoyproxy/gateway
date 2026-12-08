@@ -26,11 +26,30 @@ permissions:
 
 jobs:
   scan-scheduled:
-    if: ${{ github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    if: ${{ (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && !startsWith(github.ref, 'refs/heads/release/') }}
     uses: "google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@d3c1414ded37de590f207572e37a7d180f1d0ef7"  # main, pending release > v2.3.8 (incl. osv-scanner-action#130)
     with:
       scan-args: |-
         --config tools/osv-scanner/vulnerability-scan-config.toml
+        --recursive
+        ./
+    permissions:
+      actions: read
+      contents: read
+      # Require writing security events to upload SARIF file to security tab
+      security-events: write
+
+  # Same scan for a push to a release branch, or a manual run on one. examples/
+  # and site/ are not part of any release artifact and are not kept up to date
+  # on release branches, so their dependencies should not fail the branch.
+  scan-release-push:
+    if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && startsWith(github.ref, 'refs/heads/release/') }}
+    uses: "google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@d3c1414ded37de590f207572e37a7d180f1d0ef7"  # main, pending release > v2.3.8 (incl. osv-scanner-action#130)
+    with:
+      scan-args: |-
+        --config tools/osv-scanner/vulnerability-scan-config.toml
+        --x-exclude=examples
+        --x-exclude=site
         --recursive
         ./
     permissions:
