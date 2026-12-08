@@ -356,6 +356,8 @@ Loopback hostnames/addresses (for example `localhost`, `127.0.0.1`, `::1`) are d
 route to the proxy's own loopback interface. Add explicit allow/deny rules for other destinations with [SecurityPolicy][]
 authorization when you want tighter controls.
 
+> **Note:** The host-rewrite header must be sent exactly once per request. If the header appears more than once, Envoy Gateway denies the request with a 403 regardless of the header values.
+
 Example: rewrite from a custom header and deny rewrites to `forbidden.com`.
 
 ```yaml

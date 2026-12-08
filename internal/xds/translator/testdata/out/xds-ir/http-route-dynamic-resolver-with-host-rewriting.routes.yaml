@@ -116,6 +116,16 @@
                             safeRegex:
                               googleRe2: {}
                               regex: ^::1\.?(?::\d+)?$
+                      - singlePredicate:
+                          input:
+                            name: http_header
+                            typedConfig:
+                              '@type': type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput
+                              headerName: x-dynamic-host-header-1
+                          valueMatch:
+                            safeRegex:
+                              googleRe2: {}
+                              regex: .*,.*
               onNoMatch:
                 action:
                   name: default
@@ -225,6 +235,16 @@
                             safeRegex:
                               googleRe2: {}
                               regex: ^::1\.?(?::\d+)?$
+                      - singlePredicate:
+                          input:
+                            name: http_header
+                            typedConfig:
+                              '@type': type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput
+                              headerName: x-dynamic-host-header-2
+                          valueMatch:
+                            safeRegex:
+                              googleRe2: {}
+                              regex: .*,.*
               onNoMatch:
                 action:
                   name: default
@@ -362,6 +382,16 @@
                             safeRegex:
                               googleRe2: {}
                               regex: ^::1\.?(?::\d+)?$
+                      - singlePredicate:
+                          input:
+                            name: http_header
+                            typedConfig:
+                              '@type': type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput
+                              headerName: x-dynamic-host-header-3
+                          valueMatch:
+                            safeRegex:
+                              googleRe2: {}
+                              regex: .*,.*
               onNoMatch:
                 action:
                   name: default

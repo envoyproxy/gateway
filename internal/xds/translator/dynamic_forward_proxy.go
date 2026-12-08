@@ -124,7 +124,10 @@ func buildDFPLoopbackRBAC() (*hcmv3.HttpFilter, error) {
 }
 
 func buildDFPLoopbackRBACPerRoute(irRoute *ir.HTTPRoute) (*rbacv3.RBACPerRoute, error) {
-	loopbackPatterns := []string{
+	// The last pattern denies any comma-containing value: Envoy joins multi-valued headers
+	// with a comma, so the RBAC input sees the joined string while host-rewrite reads only
+	// the first value.
+	allPatterns := []string{
 		`^127\.0\.0\.1\.?(?::\d+)?$`,
 		// RFC 6761 reserves localhost and all names beneath .localhost for loopback.
 		`(?i)^(?:.*\.)?localhost\.?(?::\d+)?$`,
@@ -133,6 +136,7 @@ func buildDFPLoopbackRBACPerRoute(irRoute *ir.HTTPRoute) (*rbacv3.RBACPerRoute, 
 		`(?i)^ip6-loopback\.?(?::\d+)?$`,
 		`^\[::1\]\.?(?::\d+)?$`,
 		`^::1\.?(?::\d+)?$`,
+		`.*,.*`,
 	}
 
 	denyAction, err := proto.ToAnyWithValidation(&rbacconfigv3.Action{
@@ -156,7 +160,7 @@ func buildDFPLoopbackRBACPerRoute(irRoute *ir.HTTPRoute) (*rbacv3.RBACPerRoute, 
 		headerToCheck = *irRoute.URLRewrite.Host.Header
 	}
 
-	predicates := make([]*matcherv3.Matcher_MatcherList_Predicate, 0, len(loopbackPatterns))
+	predicates := make([]*matcherv3.Matcher_MatcherList_Predicate, 0, len(allPatterns))
 
 	headerInput, err := proto.ToAnyWithValidation(&envoymatcherv3.HttpRequestHeaderMatchInput{
 		HeaderName: headerToCheck,
@@ -165,7 +169,7 @@ func buildDFPLoopbackRBACPerRoute(irRoute *ir.HTTPRoute) (*rbacv3.RBACPerRoute, 
 		return nil, err
 	}
 
-	for _, pattern := range loopbackPatterns {
+	for _, pattern := range allPatterns {
 		predicates = append(predicates, &matcherv3.Matcher_MatcherList_Predicate{
 			MatchType: &matcherv3.Matcher_MatcherList_Predicate_SinglePredicate_{
 				SinglePredicate: &matcherv3.Matcher_MatcherList_Predicate_SinglePredicate{

@@ -114,6 +114,16 @@
                             safeRegex:
                               googleRe2: {}
                               regex: ^::1\.?(?::\d+)?$
+                      - singlePredicate:
+                          input:
+                            name: http_header
+                            typedConfig:
+                              '@type': type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput
+                              headerName: :authority
+                          valueMatch:
+                            safeRegex:
+                              googleRe2: {}
+                              regex: .*,.*
               onNoMatch:
                 action:
                   name: default

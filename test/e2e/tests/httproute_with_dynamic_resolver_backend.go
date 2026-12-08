@@ -8,12 +8,16 @@
 package tests
 
 import (
+	"net/url"
 	"testing"
+	"time"
 
+	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/types"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 	"sigs.k8s.io/gateway-api/conformance/utils/http"
 	"sigs.k8s.io/gateway-api/conformance/utils/kubernetes"
+	"sigs.k8s.io/gateway-api/conformance/utils/roundtripper"
 	"sigs.k8s.io/gateway-api/conformance/utils/suite"
 	"sigs.k8s.io/gateway-api/pkg/features"
 )
@@ -262,6 +266,52 @@ var DynamicResolverBackendTest = suite.ConformanceTest{
 				}
 			})
 		}
+		t.Run("host rewrite header sent twice with loopback value should be blocked", func(t *testing.T) {
+			reqURL := url.URL{
+				Scheme: "http",
+				Host:   http.CalculateHost(t, gwAddr, "http"),
+				Path:   "/host-rewrite-default-dns-cache",
+			}
+			req := roundtripper.Request{
+				T:      t,
+				URL:    reqURL,
+				Host:   "non-existent-host",
+				Method: "GET",
+				Headers: map[string][]string{
+					"x-dynamic-host-header-1": {"127.0.0.1:19000", "127.0.0.1:19000"},
+				},
+			}
+			require.Eventually(t, func() bool {
+				_, cRes, err := suite.RoundTripper.CaptureRoundTrip(req)
+				if err != nil {
+					return false
+				}
+				return cRes.StatusCode == 403
+			}, suite.TimeoutConfig.MaxTimeToConsistency, time.Second)
+		})
+		t.Run("host rewrite header sent twice with localhost value should be blocked", func(t *testing.T) {
+			reqURL := url.URL{
+				Scheme: "http",
+				Host:   http.CalculateHost(t, gwAddr, "http"),
+				Path:   "/host-rewrite-default-dns-cache",
+			}
+			req := roundtripper.Request{
+				T:      t,
+				URL:    reqURL,
+				Host:   "non-existent-host",
+				Method: "GET",
+				Headers: map[string][]string{
+					"x-dynamic-host-header-1": {"localhost", "localhost"},
+				},
+			}
+			require.Eventually(t, func() bool {
+				_, cRes, err := suite.RoundTripper.CaptureRoundTrip(req)
+				if err != nil {
+					return false
+				}
+				return cRes.StatusCode == 403
+			}, suite.TimeoutConfig.MaxTimeToConsistency, time.Second)
+		})
 	},
 }
 
