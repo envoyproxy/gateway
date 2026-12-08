@@ -1,0 +1,132 @@
+envoyProxyForGatewayClass:
+  apiVersion: gateway.envoyproxy.io/v1alpha1
+  kind: EnvoyProxy
+  metadata:
+    namespace: envoy-gateway-system
+    name: class-ep
+  spec:
+    telemetry:
+      # backendRefs without a namespace must resolve to envoy-gateway-system, where they are
+      # declared, even though the merged EnvoyProxy takes its metadata from tenant-a/gw-ep.
+      accessLog:
+        settings:
+        - sinks:
+          - type: OpenTelemetry
+            openTelemetry:
+              backendRefs:
+              - name: otel-collector
+                port: 4317
+      tracing:
+        provider:
+          type: OpenTelemetry
+          backendRefs:
+          - name: otel-collector
+            port: 4317
+      metrics:
+        sinks:
+        - type: OpenTelemetry
+          openTelemetry:
+            backendRefs:
+            - name: otel-collector
+              port: 4317
+envoyProxiesForGateways:
+- apiVersion: gateway.envoyproxy.io/v1alpha1
+  kind: EnvoyProxy
+  metadata:
+    namespace: tenant-a
+    name: gw-ep
+  spec:
+    mergeType: StrategicMerge
+    concurrency: 2
+gateways:
+- apiVersion: gateway.networking.k8s.io/v1
+  kind: Gateway
+  metadata:
+    namespace: tenant-a
+    name: gateway-1
+  spec:
+    gatewayClassName: envoy-gateway-class
+    infrastructure:
+      parametersRef:
+        group: gateway.envoyproxy.io
+        kind: EnvoyProxy
+        name: gw-ep
+    listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+      allowedRoutes:
+        namespaces:
+          from: All
+httpRoutes:
+- apiVersion: gateway.networking.k8s.io/v1
+  kind: HTTPRoute
+  metadata:
+    namespace: default
+    name: httproute-1
+  spec:
+    parentRefs:
+    - namespace: tenant-a
+      name: gateway-1
+    rules:
+    - backendRefs:
+      - name: service-1
+        port: 8080
+services:
+- apiVersion: v1
+  kind: Service
+  metadata:
+    namespace: envoy-gateway-system
+    name: otel-collector
+  spec:
+    clusterIP: 10.0.0.10
+    ports:
+    - name: grpc
+      port: 4317
+      protocol: TCP
+- apiVersion: v1
+  kind: Service
+  metadata:
+    namespace: tenant-a
+    name: otel-collector
+  spec:
+    clusterIP: 10.9.9.9
+    ports:
+    - name: grpc
+      port: 4317
+      protocol: TCP
+endpointSlices:
+- apiVersion: discovery.k8s.io/v1
+  kind: EndpointSlice
+  metadata:
+    namespace: envoy-gateway-system
+    name: otel-collector
+    labels:
+      kubernetes.io/service-name: otel-collector
+  addressType: IPv4
+  ports:
+  - name: grpc
+    port: 4317
+    protocol: TCP
+  endpoints:
+  - addresses:
+    - 10.0.0.10
+    conditions:
+      ready: true
+- apiVersion: discovery.k8s.io/v1
+  kind: EndpointSlice
+  metadata:
+    namespace: tenant-a
+    name: otel-collector
+    labels:
+      kubernetes.io/service-name: otel-collector
+  addressType: IPv4
+  ports:
+  - name: grpc
+    port: 4317
+    protocol: TCP
+  endpoints:
+  - addresses:
+    - 10.9.9.9
+    conditions:
+      ready: true
