@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -2319,8 +2320,12 @@ func (r *RouteDestination) NeedsClusterPerSetting() bool {
 }
 
 // ClusterPerSettingReasons returns why each of RouteDestination's settings needs its own cluster, or nil when
-// they can share one.
+// they can share one. Zero-weight settings get a cluster of their own anyway (see HasZeroWeightSettings), so
+// only the settings that take traffic decide.
 func (r *RouteDestination) ClusterPerSettingReasons() []string {
+	r = &RouteDestination{Settings: slices.DeleteFunc(slices.Clone(r.Settings), func(s *DestinationSetting) bool {
+		return s.Weight != nil && *s.Weight == 0
+	})}
 	var reasons []string
 	if r.HasMixedEndpoints() {
 		reasons = append(reasons, "FQDN endpoints are mixed with IP or UDS endpoints")

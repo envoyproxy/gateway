@@ -1,0 +1,38 @@
+# A zero-weight FQDN setting next to IP settings with priorities gets its own cluster, while the
+# IP primary and fallback share one cluster so priority failover between them keeps working.
+http:
+- name: "first-listener"
+  address: "::"
+  port: 10080
+  hostnames:
+  - "*"
+  path:
+    mergeSlashes: true
+    escapedSlashesAction: UnescapeAndRedirect
+  routes:
+  - name: "first-route"
+    hostname: "*"
+    pathMatch:
+      prefix: "/"
+    destination:
+      name: "first-route-dest"
+      settings:
+      - addressType: IP
+        endpoints:
+        - host: "1.1.1.1"
+          port: 50001
+        weight: 1
+        name: "first-route-dest/backend/0"
+      - addressType: IP
+        endpoints:
+        - host: "2.2.2.2"
+          port: 50002
+        priority: 1
+        weight: 1
+        name: "first-route-dest/backend/1"
+      - addressType: FQDN
+        endpoints:
+        - host: "canary.example.com"
+          port: 50003
+        weight: 0
+        name: "first-route-dest/backend/2"
