@@ -25458,9 +25458,10 @@ spec:
                           Expressed as a percentage of the connections required by active streams
                           (e.g. 100 = 1.0 (no preconnect), 105 = 1.05× connections across the cluster, 200 = 2.00×).
 
-                          Minimum allowed value is 100. When both PerEndpointPercent and PredictivePercent are
+                          Allowed value range is between 100-300. When both PerEndpointPercent and PredictivePercent are
                           set Envoy ensures both are satisfied per host (max of the two).
                         format: int32
+                        maximum: 300
                         minimum: 100
                         type: integer
                     type: object
@@ -25526,7 +25527,7 @@ spec:
                         description: StatusCode specifies the HTTP status code to
                           be returned
                         format: int32
-                        maximum: 600
+                        maximum: 599
                         minimum: 200
                         type: integer
                       percentage:
@@ -25549,6 +25550,9 @@ spec:
                         description: FixedDelay specifies the fixed delay duration
                         pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                         type: string
+                        x-kubernetes-validations:
+                        - message: fixedDelay must be greater than 0
+                          rule: duration(self) > duration('0s')
                       percentage:
                         default: 100
                         description: Percentage specifies the percentage of requests
@@ -28708,6 +28712,9 @@ spec:
                           Default: 10 seconds.
                         pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                         type: string
+                        x-kubernetes-validations:
+                        - message: connectTimeout must be greater than 0
+                          rule: duration(self) > duration('0s')
                     type: object
                 type: object
               useClientProtocol:
@@ -32076,9 +32083,10 @@ spec:
                                     Expressed as a percentage of the connections required by active streams
                                     (e.g. 100 = 1.0 (no preconnect), 105 = 1.05× connections across the cluster, 200 = 2.00×).
 
-                                    Minimum allowed value is 100. When both PerEndpointPercent and PredictivePercent are
+                                    Allowed value range is between 100-300. When both PerEndpointPercent and PredictivePercent are
                                     set Envoy ensures both are satisfied per host (max of the two).
                                   format: int32
+                                  maximum: 300
                                   minimum: 100
                                   type: integer
                               type: object
@@ -33263,6 +33271,9 @@ spec:
                                     Default: 10 seconds.
                                   pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                   type: string
+                                  x-kubernetes-validations:
+                                  - message: connectTimeout must be greater than 0
+                                    rule: duration(self) > duration('0s')
                               type: object
                           type: object
                       type: object
@@ -33695,9 +33706,10 @@ spec:
                                     Expressed as a percentage of the connections required by active streams
                                     (e.g. 100 = 1.0 (no preconnect), 105 = 1.05× connections across the cluster, 200 = 2.00×).
 
-                                    Minimum allowed value is 100. When both PerEndpointPercent and PredictivePercent are
+                                    Allowed value range is between 100-300. When both PerEndpointPercent and PredictivePercent are
                                     set Envoy ensures both are satisfied per host (max of the two).
                                   format: int32
+                                  maximum: 300
                                   minimum: 100
                                   type: integer
                               type: object
@@ -34969,6 +34981,9 @@ spec:
                                     Default: 10 seconds.
                                   pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                   type: string
+                                  x-kubernetes-validations:
+                                  - message: connectTimeout must be greater than 0
+                                    rule: duration(self) > duration('0s')
                               type: object
                           type: object
                       type: object
@@ -34999,6 +35014,9 @@ spec:
                         Default: 200ms
                       pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                       type: string
+                      x-kubernetes-validations:
+                      - message: messageTimeout must not exceed 1h
+                        rule: duration(self) <= duration('1h')
                     metadata:
                       description: |-
                         Metadata defines options related to the sending and receiving of dynamic metadata.
@@ -48893,9 +48911,10 @@ spec:
                                                       Expressed as a percentage of the connections required by active streams
                                                       (e.g. 100 = 1.0 (no preconnect), 105 = 1.05× connections across the cluster, 200 = 2.00×).
 
-                                                      Minimum allowed value is 100. When both PerEndpointPercent and PredictivePercent are
+                                                      Allowed value range is between 100-300. When both PerEndpointPercent and PredictivePercent are
                                                       set Envoy ensures both are satisfied per host (max of the two).
                                                     format: int32
+                                                    maximum: 300
                                                     minimum: 100
                                                     type: integer
                                                 type: object
@@ -50270,6 +50289,10 @@ spec:
                                                       Default: 10 seconds.
                                                     pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                                     type: string
+                                                    x-kubernetes-validations:
+                                                    - message: connectTimeout must
+                                                        be greater than 0
+                                                      rule: duration(self) > duration('0s')
                                                 type: object
                                             type: object
                                         type: object
@@ -50708,9 +50731,10 @@ spec:
                                                       Expressed as a percentage of the connections required by active streams
                                                       (e.g. 100 = 1.0 (no preconnect), 105 = 1.05× connections across the cluster, 200 = 2.00×).
 
-                                                      Minimum allowed value is 100. When both PerEndpointPercent and PredictivePercent are
+                                                      Allowed value range is between 100-300. When both PerEndpointPercent and PredictivePercent are
                                                       set Envoy ensures both are satisfied per host (max of the two).
                                                     format: int32
+                                                    maximum: 300
                                                     minimum: 100
                                                     type: integer
                                                 type: object
@@ -52085,6 +52109,10 @@ spec:
                                                       Default: 10 seconds.
                                                     pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                                     type: string
+                                                    x-kubernetes-validations:
+                                                    - message: connectTimeout must
+                                                        be greater than 0
+                                                      rule: duration(self) > duration('0s')
                                                 type: object
                                             type: object
                                         type: object
@@ -52948,9 +52976,10 @@ spec:
                                                 Expressed as a percentage of the connections required by active streams
                                                 (e.g. 100 = 1.0 (no preconnect), 105 = 1.05× connections across the cluster, 200 = 2.00×).
 
-                                                Minimum allowed value is 100. When both PerEndpointPercent and PredictivePercent are
+                                                Allowed value range is between 100-300. When both PerEndpointPercent and PredictivePercent are
                                                 set Envoy ensures both are satisfied per host (max of the two).
                                               format: int32
+                                              maximum: 300
                                               minimum: 100
                                               type: integer
                                           type: object
@@ -54279,6 +54308,10 @@ spec:
                                                 Default: 10 seconds.
                                               pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                               type: string
+                                              x-kubernetes-validations:
+                                              - message: connectTimeout must be greater
+                                                  than 0
+                                                rule: duration(self) > duration('0s')
                                           type: object
                                       type: object
                                   type: object
@@ -54884,9 +54917,10 @@ spec:
                                           Expressed as a percentage of the connections required by active streams
                                           (e.g. 100 = 1.0 (no preconnect), 105 = 1.05× connections across the cluster, 200 = 2.00×).
 
-                                          Minimum allowed value is 100. When both PerEndpointPercent and PredictivePercent are
+                                          Allowed value range is between 100-300. When both PerEndpointPercent and PredictivePercent are
                                           set Envoy ensures both are satisfied per host (max of the two).
                                         format: int32
+                                        maximum: 300
                                         minimum: 100
                                         type: integer
                                     type: object
@@ -56191,6 +56225,10 @@ spec:
                                           Default: 10 seconds.
                                         pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                         type: string
+                                        x-kubernetes-validations:
+                                        - message: connectTimeout must be greater
+                                            than 0
+                                          rule: duration(self) > duration('0s')
                                     type: object
                                 type: object
                             type: object
@@ -57128,6 +57166,8 @@ spec:
                       If unset, defaults to 200.
                       Note: when this filter is referenced from a GRPCRoute, a 2xx status code
                       (including the default 200) is rejected; a non-2xx status code must be set.
+                    maximum: 599
+                    minimum: 200
                     type: integer
                 type: object
               grpcJSONTranscoder:
@@ -58693,9 +58733,10 @@ spec:
                                       Expressed as a percentage of the connections required by active streams
                                       (e.g. 100 = 1.0 (no preconnect), 105 = 1.05× connections across the cluster, 200 = 2.00×).
 
-                                      Minimum allowed value is 100. When both PerEndpointPercent and PredictivePercent are
+                                      Allowed value range is between 100-300. When both PerEndpointPercent and PredictivePercent are
                                       set Envoy ensures both are satisfied per host (max of the two).
                                     format: int32
+                                    maximum: 300
                                     minimum: 100
                                     type: integer
                                 type: object
@@ -59977,6 +60018,10 @@ spec:
                                       Default: 10 seconds.
                                     pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                     type: string
+                                    x-kubernetes-validations:
+                                    - message: connectTimeout must be greater than
+                                        0
+                                      rule: duration(self) > duration('0s')
                                 type: object
                             type: object
                         type: object
@@ -60364,9 +60409,10 @@ spec:
                                       Expressed as a percentage of the connections required by active streams
                                       (e.g. 100 = 1.0 (no preconnect), 105 = 1.05× connections across the cluster, 200 = 2.00×).
 
-                                      Minimum allowed value is 100. When both PerEndpointPercent and PredictivePercent are
+                                      Allowed value range is between 100-300. When both PerEndpointPercent and PredictivePercent are
                                       set Envoy ensures both are satisfied per host (max of the two).
                                     format: int32
+                                    maximum: 300
                                     minimum: 100
                                     type: integer
                                 type: object
@@ -61648,6 +61694,10 @@ spec:
                                       Default: 10 seconds.
                                     pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                     type: string
+                                    x-kubernetes-validations:
+                                    - message: connectTimeout must be greater than
+                                        0
+                                      rule: duration(self) > duration('0s')
                                 type: object
                             type: object
                         type: object
@@ -62352,9 +62402,10 @@ spec:
                                             Expressed as a percentage of the connections required by active streams
                                             (e.g. 100 = 1.0 (no preconnect), 105 = 1.05× connections across the cluster, 200 = 2.00×).
 
-                                            Minimum allowed value is 100. When both PerEndpointPercent and PredictivePercent are
+                                            Allowed value range is between 100-300. When both PerEndpointPercent and PredictivePercent are
                                             set Envoy ensures both are satisfied per host (max of the two).
                                           format: int32
+                                          maximum: 300
                                           minimum: 100
                                           type: integer
                                       type: object
@@ -63668,6 +63719,10 @@ spec:
                                             Default: 10 seconds.
                                           pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                           type: string
+                                          x-kubernetes-validations:
+                                          - message: connectTimeout must be greater
+                                              than 0
+                                            rule: duration(self) > duration('0s')
                                       type: object
                                   type: object
                               type: object
@@ -63688,6 +63743,9 @@ spec:
                                 in GEP-2257, a strict subset of the syntax parsed by Golang time.ParseDuration.
                               pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                               type: string
+                              x-kubernetes-validations:
+                              - message: cacheDuration must be greater than 0
+                                rule: duration(self) > duration('0s')
                             failedRefetchDuration:
                               description: |-
                                 FailedRefetchDuration is the duration Envoy waits before re-fetching the JWKS
@@ -64510,9 +64568,10 @@ spec:
                                       Expressed as a percentage of the connections required by active streams
                                       (e.g. 100 = 1.0 (no preconnect), 105 = 1.05× connections across the cluster, 200 = 2.00×).
 
-                                      Minimum allowed value is 100. When both PerEndpointPercent and PredictivePercent are
+                                      Allowed value range is between 100-300. When both PerEndpointPercent and PredictivePercent are
                                       set Envoy ensures both are satisfied per host (max of the two).
                                     format: int32
+                                    maximum: 300
                                     minimum: 100
                                     type: integer
                                 type: object
@@ -65794,6 +65853,10 @@ spec:
                                       Default: 10 seconds.
                                     pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                     type: string
+                                    x-kubernetes-validations:
+                                    - message: connectTimeout must be greater than
+                                        0
+                                      rule: duration(self) > duration('0s')
                                 type: object
                             type: object
                         type: object

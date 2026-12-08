@@ -291,9 +291,10 @@ spec:
                                     Expressed as a percentage of the connections required by active streams
                                     (e.g. 100 = 1.0 (no preconnect), 105 = 1.05× connections across the cluster, 200 = 2.00×).
 
-                                    Minimum allowed value is 100. When both PerEndpointPercent and PredictivePercent are
+                                    Allowed value range is between 100-300. When both PerEndpointPercent and PredictivePercent are
                                     set Envoy ensures both are satisfied per host (max of the two).
                                   format: int32
+                                  maximum: 300
                                   minimum: 100
                                   type: integer
                               type: object
@@ -1478,6 +1479,9 @@ spec:
                                     Default: 10 seconds.
                                   pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                   type: string
+                                  x-kubernetes-validations:
+                                  - message: connectTimeout must be greater than 0
+                                    rule: duration(self) > duration('0s')
                               type: object
                           type: object
                       type: object
@@ -1910,9 +1914,10 @@ spec:
                                     Expressed as a percentage of the connections required by active streams
                                     (e.g. 100 = 1.0 (no preconnect), 105 = 1.05× connections across the cluster, 200 = 2.00×).
 
-                                    Minimum allowed value is 100. When both PerEndpointPercent and PredictivePercent are
+                                    Allowed value range is between 100-300. When both PerEndpointPercent and PredictivePercent are
                                     set Envoy ensures both are satisfied per host (max of the two).
                                   format: int32
+                                  maximum: 300
                                   minimum: 100
                                   type: integer
                               type: object
@@ -3184,6 +3189,9 @@ spec:
                                     Default: 10 seconds.
                                   pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                   type: string
+                                  x-kubernetes-validations:
+                                  - message: connectTimeout must be greater than 0
+                                    rule: duration(self) > duration('0s')
                               type: object
                           type: object
                       type: object
@@ -3214,6 +3222,9 @@ spec:
                         Default: 200ms
                       pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                       type: string
+                      x-kubernetes-validations:
+                      - message: messageTimeout must not exceed 1h
+                        rule: duration(self) <= duration('1h')
                     metadata:
                       description: |-
                         Metadata defines options related to the sending and receiving of dynamic metadata.

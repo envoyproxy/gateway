@@ -133,6 +133,8 @@ type HTTPDirectResponseFilter struct {
 	// If unset, defaults to 200.
 	// Note: when this filter is referenced from a GRPCRoute, a 2xx status code
 	// (including the default 200) is rejected; a non-2xx status code must be set.
+	// +kubebuilder:validation:Minimum=200
+	// +kubebuilder:validation:Maximum=599
 	// +optional
 	StatusCode *int `json:"statusCode,omitempty"`
 

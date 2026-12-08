@@ -361,6 +361,32 @@ func TestHTTPRouteFilter(t *testing.T) {
 			},
 		},
 		{
+			desc: "Invalid DirectResponse with statusCode below 200",
+			mutate: func(httproutefilter *egv1a1.HTTPRouteFilter) {
+				httproutefilter.Spec = egv1a1.HTTPRouteFilterSpec{
+					DirectResponse: &egv1a1.HTTPDirectResponseFilter{
+						StatusCode: new(199),
+					},
+				}
+			},
+			wantErrors: []string{
+				"spec.directResponse.statusCode: Invalid value: 199: spec.directResponse.statusCode in body should be greater than or equal to 200",
+			},
+		},
+		{
+			desc: "Invalid DirectResponse with statusCode above 599",
+			mutate: func(httproutefilter *egv1a1.HTTPRouteFilter) {
+				httproutefilter.Spec = egv1a1.HTTPRouteFilterSpec{
+					DirectResponse: &egv1a1.HTTPDirectResponseFilter{
+						StatusCode: new(600),
+					},
+				}
+			},
+			wantErrors: []string{
+				"spec.directResponse.statusCode: Invalid value: 600: spec.directResponse.statusCode in body should be less than or equal to 599",
+			},
+		},
+		{
 			desc: "Valid BackendPriority with highest priority",
 			mutate: func(httproutefilter *egv1a1.HTTPRouteFilter) {
 				httproutefilter.Spec = egv1a1.HTTPRouteFilterSpec{
