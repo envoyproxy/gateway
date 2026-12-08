@@ -141,8 +141,12 @@ func (e *ExtensionStatuses) Close() {
 }
 
 type XdsIRWithContext struct {
-	XdsIR   *ir.Xds
-	Context context.Context
+	XdsIR *ir.Xds
+	// ServiceAccount is the service account of the proxy fleet the XdsIR is
+	// served to. In gateway namespace mode the xDS server only serves a
+	// snapshot to the service account it was published for.
+	ServiceAccount types.NamespacedName
+	Context        context.Context
 	// StoredAt is when this value was Store()'d into the watchable map. Subscribers use it
 	// to record how long the value sat buffered in the map's internal queue before being
 	// dequeued; see RecordQueueWait.
@@ -182,9 +186,10 @@ func (x *XdsIRWithContext) DeepCopy() *XdsIRWithContext {
 		xdsIRCopy = copyXdsIR(x.XdsIR)
 	}
 	return &XdsIRWithContext{
-		XdsIR:    xdsIRCopy,
-		Context:  x.Context,
-		StoredAt: x.StoredAt,
+		XdsIR:          xdsIRCopy,
+		ServiceAccount: x.ServiceAccount,
+		Context:        x.Context,
+		StoredAt:       x.StoredAt,
 	}
 }
 
@@ -193,6 +198,9 @@ func (x *XdsIRWithContext) Equal(other *XdsIRWithContext) bool {
 		return true
 	}
 	if x == nil || other == nil {
+		return false
+	}
+	if x.ServiceAccount != other.ServiceAccount {
 		return false
 	}
 	if x.XdsIR == nil && other.XdsIR == nil {

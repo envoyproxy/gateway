@@ -1436,3 +1436,31 @@ func TestGetRelevantGatewaysClearsStaleEnvoyProxyWarning(t *testing.T) {
 		require.Equal(t, []string{string(egv1a1.EnvoyProxyConditionAccepted)}, conditionTypes(ep))
 	})
 }
+
+func TestInitIRsFailedGatewayKeepsEnvoyProxyConfig(t *testing.T) {
+	gwCtx := &GatewayContext{Gateway: &gwapiv1.Gateway{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "gateway-1"},
+	}}
+	gwCtx.envoyProxy = &egv1a1.EnvoyProxy{
+		Spec: egv1a1.EnvoyProxySpec{
+			Provider: &egv1a1.EnvoyProxyProvider{
+				Type: egv1a1.EnvoyProxyProviderTypeKubernetes,
+				Kubernetes: &egv1a1.EnvoyProxyKubernetesProvider{
+					EnvoyServiceAccount: &egv1a1.KubernetesServiceAccountSpec{Name: func() *string { s := "custom-sa"; return &s }()},
+				},
+			},
+		},
+	}
+
+	translator := &Translator{
+		GatewayClassName:     "eg",
+		ControllerNamespace:  "envoy-gateway-system",
+		GatewayNamespaceMode: true,
+	}
+	_, infraIR := translator.InitIRs(nil, []*GatewayContext{gwCtx})
+	require.Equal(t, gwCtx.envoyProxy, infraIR["tenant-a/gateway-1"].Proxy.Config)
+
+	translator.GatewayNamespaceMode = false
+	_, infraIR = translator.InitIRs(nil, []*GatewayContext{gwCtx})
+	require.Nil(t, infraIR["tenant-a/gateway-1"].Proxy.Config)
+}

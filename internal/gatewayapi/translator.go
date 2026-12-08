@@ -856,6 +856,12 @@ func (t *Translator) InitIRs(acceptedGateways, failedGateways []*GatewayContext)
 	// which will cause the deletion of infra resources managed by the failed gateways.
 	for _, gtw := range failedGateways {
 		irKey, gwXdsIR, gwInfraIR := t.buildIR(gtw)
+		// Carry the EnvoyProxy config so the xDS server keeps authorizing the
+		// custom service account of workloads surviving a failed translation;
+		// ProcessListeners only populates it for accepted gateways.
+		if t.GatewayNamespaceMode {
+			gwInfraIR.Proxy.Config = gtw.envoyProxy
+		}
 		// save the IR references in the map before the translation starts
 		xdsIR[irKey] = gwXdsIR
 		infraIR[irKey] = gwInfraIR
