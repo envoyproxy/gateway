@@ -1239,6 +1239,56 @@ func TestProcessEnvoyExtensionPolicyObjectRefs(t *testing.T) {
 			},
 			shouldBeAdded: true,
 		},
+		{
+			name: "wasm configRef to an existing configmap",
+			envoyExtensionPolicy: &egv1a1.EnvoyExtensionPolicy{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: "ns-1",
+					Name:      "test-policy",
+				},
+				Spec: egv1a1.EnvoyExtensionPolicySpec{
+					Wasm: []egv1a1.Wasm{
+						{
+							Name: new("wasm-filter"),
+							ConfigRef: &gwapiv1.LocalObjectReference{
+								Kind:  gwapiv1.Kind(resource.KindConfigMap),
+								Name:  "wasm-config",
+								Group: gwapiv1.Group("v1"),
+							},
+						},
+					},
+				},
+			},
+			configMap: &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: "ns-1",
+					Name:      "wasm-config",
+				},
+			},
+			shouldBeAdded: true,
+		},
+		{
+			name: "wasm configRef to a missing configmap",
+			envoyExtensionPolicy: &egv1a1.EnvoyExtensionPolicy{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: "ns-1",
+					Name:      "test-policy",
+				},
+				Spec: egv1a1.EnvoyExtensionPolicySpec{
+					Wasm: []egv1a1.Wasm{
+						{
+							Name: new("wasm-filter"),
+							ConfigRef: &gwapiv1.LocalObjectReference{
+								Kind:  gwapiv1.Kind(resource.KindConfigMap),
+								Name:  "missing-wasm-config",
+								Group: gwapiv1.Group("v1"),
+							},
+						},
+					},
+				},
+			},
+			shouldBeAdded: false,
+		},
 	}
 
 	for i := range testCases {
@@ -1297,6 +1347,55 @@ func TestProcessEnvoyExtensionPolicyObjectRefs(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestProcessEnvoyExtensionPolicyObjectRefsTransientError verifies that a transient
+// error while fetching a Wasm configRef ConfigMap is returned to trigger a retry.
+func TestProcessEnvoyExtensionPolicyObjectRefsTransientError(t *testing.T) {
+	eep := &egv1a1.EnvoyExtensionPolicy{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "ns-1",
+			Name:      "test-policy",
+		},
+		Spec: egv1a1.EnvoyExtensionPolicySpec{
+			Wasm: []egv1a1.Wasm{
+				{
+					Name: new("wasm-filter"),
+					ConfigRef: &gwapiv1.LocalObjectReference{
+						Kind:  gwapiv1.Kind(resource.KindConfigMap),
+						Name:  "wasm-config",
+						Group: gwapiv1.Group("v1"),
+					},
+				},
+			},
+		},
+	}
+
+	transientGet := interceptor.Funcs{
+		Get: func(ctx context.Context, cli client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*corev1.ConfigMap); ok {
+				return kerrors.NewServiceUnavailable("apiserver unavailable")
+			}
+			return cli.Get(ctx, key, obj, opts...)
+		},
+	}
+
+	r := &gatewayAPIReconciler{
+		log: logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
+		client: fakeclient.NewClientBuilder().
+			WithScheme(envoygateway.GetScheme()).
+			WithObjects(eep).
+			WithInterceptorFuncs(transientGet).
+			Build(),
+	}
+
+	resourceTree := resource.NewResources()
+	resourceTree.EnvoyExtensionPolicies = append(resourceTree.EnvoyExtensionPolicies, eep)
+	resourceMap := newResourceMapping()
+
+	err := r.processEnvoyExtensionPolicyObjectRefs(t.Context(), resourceTree, resourceMap)
+	require.Error(t, err)
+	require.True(t, kerrors.IsServiceUnavailable(err))
 }
 
 func TestProcessSecurityPolicyObjectRefs(t *testing.T) {

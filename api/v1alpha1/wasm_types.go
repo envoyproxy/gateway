@@ -66,8 +66,21 @@ type Wasm struct {
 
 	// Config is the configuration for the Wasm extension.
 	// This configuration will be passed as a JSON string to the Wasm extension.
+	// Only one of Config or ConfigRef can be set.
 	// +optional
 	Config *apiextensionsv1.JSON `json:"config,omitempty"`
+
+	// ConfigRef references a ConfigMap holding the configuration for the Wasm extension.
+	// Only a reference to ConfigMap is supported.
+	// The value of key `config` in the ConfigMap will be used.
+	// If the key is not found and the ConfigMap holds a single key, the value of that key will be used.
+	// The value must be valid JSON and will be passed as a JSON string to the Wasm extension.
+	// Changes to the referenced ConfigMap are applied without updating the EnvoyExtensionPolicy.
+	// Only one of Config or ConfigRef can be set.
+	//
+	// +kubebuilder:validation:XValidation:rule="self.kind == 'ConfigMap' && (self.group == 'v1' || self.group == '')",message="Only a reference to an object of kind ConfigMap belonging to default v1 API group is supported."
+	// +optional
+	ConfigRef *gwapiv1.LocalObjectReference `json:"configRef,omitempty"`
 
 	// FailOpen is a switch used to control the behavior when a fatal error occurs
 	// during the initialization or the execution of the Wasm extension.
