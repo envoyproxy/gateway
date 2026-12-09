@@ -32462,6 +32462,26 @@ spec:
                 x-kubernetes-list-map-keys:
                 - name
                 x-kubernetes-list-type: map
+              xds:
+                description: XDS configures the xDS resources generated for this proxy.
+                properties:
+                  metadata:
+                    description: Metadata configures the metadata included in xDS
+                      resources.
+                    properties:
+                      endpoint:
+                        description: Endpoint configures metadata included on individual
+                          load balancing endpoints.
+                        properties:
+                          pod:
+                            description: |-
+                              Pod configures Pod metadata for Pod-backed upstream endpoints.
+                              Enabling this increases the size of xDS endpoint resources.
+                              When omitted, Pod metadata is disabled.
+                            type: object
+                        type: object
+                    type: object
+                type: object
             type: object
             x-kubernetes-validations:
             - message: only one of luaValidation or lua may be set
