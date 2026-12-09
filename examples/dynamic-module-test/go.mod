@@ -1,5 +1,5 @@
 module github.com/envoyproxy/gateway/examples/dynamic-module-test
 
-go 1.26.11
+go 1.26.12
 
 require github.com/envoyproxy/envoy/source/extensions/dynamic_modules v0.0.0-20261027015543-8893f913fc5b
