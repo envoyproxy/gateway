@@ -367,14 +367,15 @@ func (t *Translator) processHTTPRouteRules(httpRoute *HTTPRouteContext, parentRe
 				}
 			}
 
-			// skip backendRefs with weight 0 as they do not affect the traffic distribution
-			if backendDest.ds.Weight != nil && *backendDest.ds.Weight == 0 {
+			// A zero-weight backendRef gets no traffic but is kept, so its cluster already exists when a
+			// canary rollout raises its weight. A dynamic resolver has no cluster to warm, and keeping it
+			// would reject the rule for mixing a dynamic resolver with other backendRefs.
+			if backendDest.ds.IsDynamicResolver && backendDest.ds.Weight != nil && *backendDest.ds.Weight == 0 {
 				continue
 			}
 
-			// only add the custom backend resource after the weight check, so a weight-0 custom
-			// backend never reaches the extension hooks: it has no cluster of its own, and its
-			// resource would otherwise be passed to the cluster of every other backendRef in the rule.
+			// only add the custom backend resource after the skip above, so a skipped (dynamic resolver)
+			// backendRef's custom resource is not passed to the cluster of every other backendRef in the rule.
 			if unstructuredRef != nil {
 				backendCustomRefs = append(backendCustomRefs, unstructuredRef)
 			}
@@ -808,10 +809,6 @@ func (t *Translator) processBackendRef(
 
 	// An invalid backendRef never contributes traffic.
 	if err != nil {
-		return routeBackendRefDestination{ds: ds}, unstructuredRef, err
-	}
-	// An explicitly zero-weight backendRef never contributes traffic either.
-	if ds.Weight != nil && *ds.Weight == 0 {
 		return routeBackendRefDestination{ds: ds}, unstructuredRef, err
 	}
 	// Without a resolved gateway IR there's nowhere to eventually register a shared BackendCluster.
@@ -1597,8 +1594,10 @@ func (t *Translator) processGRPCRouteRules(grpcRoute *GRPCRouteContext, parentRe
 				}
 			}
 
-			// skip backendRefs with weight 0 as they do not affect the traffic distribution
-			if backendDest.ds.Weight != nil && *backendDest.ds.Weight == 0 {
+			// A zero-weight backendRef gets no traffic but is kept, so its cluster already exists when a
+			// canary rollout raises its weight. A dynamic resolver has no cluster to warm, and keeping it
+			// would reject the rule for mixing a dynamic resolver with other backendRefs.
+			if backendDest.ds.IsDynamicResolver && backendDest.ds.Weight != nil && *backendDest.ds.Weight == 0 {
 				continue
 			}
 
@@ -1611,6 +1610,14 @@ func (t *Translator) processGRPCRouteRules(grpcRoute *GRPCRouteContext, parentRe
 			backendWeights.AddWeighted(backendDest.ds, backendDest.ds.Weight)
 
 			routeBackendDestinations = append(routeBackendDestinations, backendDest)
+		}
+		// Unlike HTTPRoute, GRPCRoute doesn't reject a dynamic resolver mixed with other backendRefs. Drop
+		// the zero-weight ones so the dynamic resolver stays the only setting, which is how
+		// IsDynamicResolverRoute recognizes the route and adds the loopback-deny RBAC.
+		if hasDynamicResolver {
+			routeBackendDestinations = slices.DeleteFunc(routeBackendDestinations, func(bd routeBackendRefDestination) bool {
+				return isZeroWeight(bd.ds)
+			})
 		}
 
 		switch {
@@ -2501,15 +2508,19 @@ func (t *Translator) processTLSRouteParentRefs(tlsRoute *TLSRouteContext, resour
 		}
 
 		// compute backends
+		// Every rule shares destName, so number backends across rules to keep setting names unique:
+		// a zero-weight setting's name is its cluster name.
+		backendIdx := -1
 		for _, rule := range tlsRoute.Spec.Rules {
 			btpRoutingType := t.resolveBTPRoutingType(gatewayCtx, tlsRoute, parentRef, rule.Name)
 
 			for i := range rule.BackendRefs {
+				backendIdx++
 				backendRefCtx := DirectBackendRef{BackendRef: &rule.BackendRefs[i]}
 
 				// backendDest.ds will never be nil here because processDestination returns an empty DestinationSetting for invalid backendRefs.
-				backendDest, _, err := t.processBackendRef(destName, i, backendRefCtx, parentRef, tlsRoute, resources, gatewayCtx, btpRoutingType, xdsIR, mergeIncompatible)
-				if err != nil {
+				backendDest, _, err := t.processBackendRef(destName, backendIdx, backendRefCtx, parentRef, tlsRoute, resources, gatewayCtx, btpRoutingType, xdsIR, mergeIncompatible)
+				if err != nil && !keepZeroWeightBackend(backendDest, err) {
 					// Gateway API conformance: When backendRef Service exists but has no endpoints,
 					// the ResolvedRefs condition should NOT be set to False.
 					if err.Reason() == status.RouteReasonEndpointsNotFound {
@@ -2519,9 +2530,7 @@ func (t *Translator) processTLSRouteParentRefs(tlsRoute *TLSRouteContext, resour
 					}
 					continue
 				}
-
-				// skip backendRefs with weight 0 as they do not affect the traffic distribution
-				if backendDest.ds.Weight != nil && *backendDest.ds.Weight > 0 {
+				if keepsClusterForWeight(backendDest) {
 					routeBackendDestinations = append(routeBackendDestinations, backendDest)
 				}
 			}
@@ -2543,6 +2552,13 @@ func (t *Translator) processTLSRouteParentRefs(tlsRoute *TLSRouteContext, resour
 				hasDynamicResolver = true
 				break
 			}
+		}
+		// Zero-weight backends are kept only to warm their clusters, so drop them rather than
+		// reject a dynamic resolver route over backends that get no traffic.
+		if hasDynamicResolver {
+			routeBackendDestinations = slices.DeleteFunc(routeBackendDestinations, func(bd routeBackendRefDestination) bool {
+				return isZeroWeight(bd.ds)
+			})
 		}
 		if hasDynamicResolver && len(routeBackendDestinations) > 1 {
 			resolveErrs.Add(status.NewRouteStatusError(
@@ -2764,7 +2780,7 @@ func (t *Translator) processUDPRouteParentRefs(udpRoute *UDPRouteContext, resour
 
 			// backendDest.ds will never be nil here because processDestination returns an empty DestinationSetting for invalid backendRefs.
 			backendDest, _, err := t.processBackendRef(destName, i, backendRefCtx, parentRef, udpRoute, resources, gatewayCtx, btpRoutingType, xdsIR, mergeIncompatible)
-			if err != nil {
+			if err != nil && !keepZeroWeightBackend(backendDest, err) {
 				// Gateway API conformance: When backendRef Service exists but has no endpoints,
 				// the ResolvedRefs condition should NOT be set to False.
 				if err.Reason() == status.RouteReasonEndpointsNotFound {
@@ -2774,9 +2790,7 @@ func (t *Translator) processUDPRouteParentRefs(udpRoute *UDPRouteContext, resour
 				}
 				continue
 			}
-
-			// skip backendRefs with weight 0 as they do not affect the traffic distribution
-			if backendDest.ds.Weight != nil && *backendDest.ds.Weight > 0 {
+			if keepsClusterForWeight(backendDest) {
 				routeBackendDestinations = append(routeBackendDestinations, backendDest)
 			}
 		}
@@ -2944,7 +2958,7 @@ func (t *Translator) processTCPRouteParentRefs(tcpRoute *TCPRouteContext, resour
 			backendRefCtx := DirectBackendRef{BackendRef: &tcpRoute.Spec.Rules[0].BackendRefs[i]}
 			backendDest, _, err := t.processBackendRef(destName, i, backendRefCtx, parentRef, tcpRoute, resources, gatewayCtx, btpRoutingType, xdsIR, mergeIncompatible)
 			// skip adding the route and provide the reason via route status.
-			if err != nil {
+			if err != nil && !keepZeroWeightBackend(backendDest, err) {
 				// Gateway API conformance: When backendRef Service exists but has no endpoints,
 				// the ResolvedRefs condition should NOT be set to False.
 				if err.Reason() == status.RouteReasonEndpointsNotFound {
@@ -2954,9 +2968,7 @@ func (t *Translator) processTCPRouteParentRefs(tcpRoute *TCPRouteContext, resour
 				}
 				continue
 			}
-
-			// skip backendRefs with weight 0 as they do not affect the traffic distribution
-			if backendDest.ds.Weight != nil && *backendDest.ds.Weight > 0 {
+			if keepsClusterForWeight(backendDest) {
 				routeBackendDestinations = append(routeBackendDestinations, backendDest)
 			}
 		}
@@ -3068,6 +3080,24 @@ func (t *Translator) processTCPRouteParentRefs(tcpRoute *TCPRouteContext, resour
 	}
 }
 
+func isZeroWeight(ds *ir.DestinationSetting) bool {
+	return ds.Weight != nil && *ds.Weight == 0
+}
+
+// keepZeroWeightBackend reports whether a TCP/TLS/UDP backendRef that failed with err is kept anyway:
+// a zero-weight backend gets no traffic, so its missing endpoints don't fail the route.
+func keepZeroWeightBackend(bd routeBackendRefDestination, err status.Error) bool {
+	return isZeroWeight(bd.ds) && err.Reason() == status.RouteReasonEndpointsNotFound
+}
+
+// keepsClusterForWeight reports whether a TCP/TLS/UDP route keeps bd. As on HTTP and GRPC routes, a
+// zero-weight backend is kept so its cluster already exists when a canary rollout raises its weight,
+// except a dynamic resolver, which has no cluster to warm, and a merged backend, which would become
+// the route's single cluster.
+func keepsClusterForWeight(bd routeBackendRefDestination) bool {
+	return !isZeroWeight(bd.ds) || (!bd.ds.IsDynamicResolver && bd.backendClusterKey == nil)
+}
+
 // processDestination translates a backendRef into a destination settings.
 // If an error occurs during this conversion, an error is returned, and the associated routes are expected to become inactive.
 // This will result in a direct 500 response for HTTP-based requests.
@@ -3106,11 +3136,6 @@ func (t *Translator) processDestination(name string, backendRefContext BackendRe
 		if err = t.validateBackendNamespace(backendRef, route, resources, routeType); err != nil {
 			return emptyDS, nil, err
 		}
-	}
-
-	// Skip processing backends with 0 weight
-	if weight == 0 {
-		return emptyDS, nil, nil
 	}
 
 	var envoyProxy *egv1a1.EnvoyProxy

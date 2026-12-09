@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -912,10 +913,13 @@ func (t *Translator) addRouteToRouteConfig(
 		vHost.Routes = append(vHost.Routes, xdsRoute)
 
 		if httpRoute.Destination != nil {
+			shared, zeroWeight := sharedSettings(httpRoute.Destination)
+			// A zero-weight setting takes no traffic, so it must not change the DNS family of the traffic clusters.
+			trafficIPFamily := determineIPFamily(shared)
 			ea := &ExtraArgs{
 				metrics:        metrics,
 				http1Settings:  t.clusterHTTP1Settings(httpListener.HTTP1),
-				ipFamily:       determineIPFamily(httpRoute.Destination.Settings),
+				ipFamily:       trafficIPFamily,
 				statName:       httpRoute.Destination.StatName,
 				extensionMgr:   t.ExtensionManager,
 				logger:         t.Logger,
@@ -936,13 +940,16 @@ func (t *Translator) addRouteToRouteConfig(
 				// * There are invalid/empty settings in the destination settings
 				// * The rule also has a merged BackendClusterRef, whose weighted route action
 				//   entry always names each Settings entry individually (buildXdsWeightedRouteAction)
+				// * A setting has weight 0: only that setting gets its own cluster (see sharedSettings)
+				ownClusterSettings := httpRoute.Destination.Settings
 				if !httpRoute.NeedsClusterPerSetting() && len(httpRoute.Destination.BackendClusterRefs) == 0 {
+					ownClusterSettings = zeroWeight
 					ea.unstructuredRefs = clusterExtensionResources(httpRoute.ExtensionRefs,
-						httpRoute.Destination.Settings, httpRoute.Destination.Settings, t.extensionIndex)
+						httpRoute.Destination.Settings, shared, t.extensionIndex)
 					err = processXdsCluster(
 						tCtx,
 						httpRoute.Destination.Name,
-						httpRoute.Destination.Settings,
+						shared,
 						&HTTPRouteTranslator{httpRoute},
 						ea,
 						httpRoute.Destination.Metadata,
@@ -951,22 +958,25 @@ func (t *Translator) addRouteToRouteConfig(
 					if err != nil {
 						errs = errors.Join(errs, err)
 					}
-				} else {
-					for _, setting := range httpRoute.Destination.Settings {
-						tSettings := []*ir.DestinationSetting{setting}
-						ea.unstructuredRefs = clusterExtensionResources(httpRoute.ExtensionRefs,
-							httpRoute.Destination.Settings, tSettings, t.extensionIndex)
-						err = processXdsCluster(
-							tCtx,
-							setting.Name,
-							tSettings,
-							&HTTPRouteTranslator{httpRoute},
-							ea,
-							httpRoute.Destination.Metadata,
-							t.caIndex)
-						if err != nil {
-							errs = errors.Join(errs, err)
-						}
+				}
+				for _, setting := range ownClusterSettings {
+					tSettings := []*ir.DestinationSetting{setting}
+					ea.ipFamily = trafficIPFamily
+					if slices.Contains(zeroWeight, setting) {
+						ea.ipFamily = setting.IPFamily
+					}
+					ea.unstructuredRefs = clusterExtensionResources(httpRoute.ExtensionRefs,
+						httpRoute.Destination.Settings, tSettings, t.extensionIndex)
+					err = processXdsCluster(
+						tCtx,
+						setting.Name,
+						tSettings,
+						&HTTPRouteTranslator{httpRoute},
+						ea,
+						httpRoute.Destination.Metadata,
+						t.caIndex)
+					if err != nil {
+						errs = errors.Join(errs, err)
 					}
 				}
 			}
@@ -1150,10 +1160,24 @@ func (t *Translator) processTCPListenerXdsTranslation(
 		patchProxyProtocolFilter(xdsListener, tcpListener.ProxyProtocol)
 
 		for _, route := range tcpListener.Routes {
+			// The listener routes to one cluster; each zero-weight setting gets a cluster of its own, kept
+			// warm for a canary rollout (see sharedSettings).
+			shared, zero := sharedSettings(route.Destination)
 			if needsRouteCluster(route.Destination) {
 				if err := processXdsCluster(tCtx,
 					route.Destination.Name,
-					route.Destination.Settings,
+					shared,
+					&TCPRouteTranslator{route},
+					&ExtraArgs{metrics: metrics, healthCheckLog: healthCheckLog},
+					route.Destination.Metadata,
+					t.caIndex); err != nil {
+					errs = errors.Join(errs, err)
+				}
+			}
+			for _, setting := range zero {
+				if err := processXdsCluster(tCtx,
+					setting.Name,
+					[]*ir.DestinationSetting{setting},
 					&TCPRouteTranslator{route},
 					&ExtraArgs{metrics: metrics, healthCheckLog: healthCheckLog},
 					route.Destination.Metadata,
@@ -1279,11 +1303,24 @@ func (t *Translator) processUDPListenerXdsTranslation(
 		// There won't be multiple UDP listeners on the same port since it's already been checked at the gateway api
 		// translator
 		if udpListener.Route != nil {
-			// 1:1 between IR UDPRoute and xDS Cluster
+			// The listener routes to one cluster; each zero-weight setting gets a cluster of its own, kept
+			// warm for a canary rollout (see sharedSettings).
+			shared, zero := sharedSettings(udpListener.Route.Destination)
 			if needsRouteCluster(udpListener.Route.Destination) {
 				if err := processXdsCluster(tCtx,
 					udpListener.Route.Destination.Name,
-					udpListener.Route.Destination.Settings,
+					shared,
+					&UDPRouteTranslator{udpListener.Route},
+					&ExtraArgs{metrics: metrics, healthCheckLog: healthCheckLog},
+					udpListener.Route.Destination.Metadata,
+					t.caIndex); err != nil {
+					errs = errors.Join(errs, err)
+				}
+			}
+			for _, setting := range zero {
+				if err := processXdsCluster(tCtx,
+					setting.Name,
+					[]*ir.DestinationSetting{setting},
 					&UDPRouteTranslator{udpListener.Route},
 					&ExtraArgs{metrics: metrics, healthCheckLog: healthCheckLog},
 					udpListener.Route.Destination.Metadata,

@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -2319,8 +2320,12 @@ func (r *RouteDestination) NeedsClusterPerSetting() bool {
 }
 
 // ClusterPerSettingReasons returns why each of RouteDestination's settings needs its own cluster, or nil when
-// they can share one.
+// they can share one. Zero-weight settings get a cluster of their own anyway (see HasZeroWeightSettings), so
+// only the settings that take traffic decide.
 func (r *RouteDestination) ClusterPerSettingReasons() []string {
+	r = &RouteDestination{Settings: slices.DeleteFunc(slices.Clone(r.Settings), func(s *DestinationSetting) bool {
+		return s.Weight != nil && *s.Weight == 0
+	})}
 	var reasons []string
 	if r.HasMixedEndpoints() {
 		reasons = append(reasons, "FQDN endpoints are mixed with IP or UDS endpoints")
@@ -2355,6 +2360,20 @@ func (r *RouteDestination) HasPriorityFailover() bool {
 		priorities.Insert(ptr.Deref(s.Priority, 0))
 	}
 	return priorities.Len() > 1
+}
+
+// HasZeroWeightSettings returns true if any setting has an explicit zero weight. A zero locality
+// weight is invalid in a shared cluster, so such a setting gets its own cluster and a zero-weight
+// weighted_clusters entry, while the other settings keep sharing the destination's cluster: raising
+// the weight later then only moves the setting into a cluster that already exists, and priority
+// failover between the other settings keeps working.
+func (r *RouteDestination) HasZeroWeightSettings() bool {
+	for _, s := range r.Settings {
+		if s.Weight != nil && *s.Weight == 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // HasMixedEndpoints returns true if the RouteDestination has endpoints of multiple types
