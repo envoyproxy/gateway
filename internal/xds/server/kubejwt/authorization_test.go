@@ -535,7 +535,7 @@ func TestAuthorizedSnapshotIsolation(t *testing.T) {
 		require.NoError(t, stream.RecvMsg(req))
 		streamID := int64(index + 1)
 		require.NoError(t, snapshots.OnStreamOpen(ctx, streamID, typeURL))
-		require.NoError(t, snapshots.OnStreamRequest(streamID, req))
+		require.NoError(t, snapshots.OnStreamRequest(ctx, streamID, req))
 		snapshot, err := snapshots.GetSnapshot(req.Node.Id)
 		require.NoError(t, err)
 		require.Len(t, snapshot.GetResources(typeURL), 1)
