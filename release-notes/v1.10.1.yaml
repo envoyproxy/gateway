@@ -1,0 +1,47 @@
+date: December 9, 2026
+
+# Changes that are expected to cause an incompatibility with previous versions, such as deletions or modifications to existing APIs.
+breaking changes: |
+
+# Updates addressing vulnerabilities, security flaws, or compliance requirements.
+security updates: |
+  Fixed Secret references in SecurityPolicy (OIDC, API key and basic auth) and HTTPRouteFilter credential injection resolving to a Secret when the reference set `kind: ConfigMap`, which let a ReferenceGrant for ConfigMaps grant access to a same-named Secret in another namespace.
+
+# New features or capabilities added in this release.
+new features: |
+
+bug fixes: |
+  Fixed the shutdown manager failing to return an HTTP response when the shutdown readiness wait exceeds the server write timeout.
+  Fixed `egctl x translate` and the file provider (standalone mode) silently ignoring ListenerSets in YAML input, which also dropped every route attached to them. ListenerSets loaded from files are now translated and programmed as in Kubernetes.
+  Fixed `egctl x translate` failing every OIDC SecurityPolicy with `HMAC secret /envoy-oidc-hmac not found`, which also replaced the targeted routes with a 500 direct response. egctl now looks up the HMAC Secret in the namespace given by `--namespace` (default `envoy-gateway-system`).
+  Fixed `egctl x translate --add-missing-resources` panicking on a backendRef with `kind: Service` in a non-core group and no port, and synthesizing a dummy core Service for such references; only core Service references now get a dummy Service.
+  Fixed ClusterTrustBundle references failing on Kubernetes 1.37+, where only `certificates.k8s.io/v1` is served. Envoy Gateway now prefers `certificates.k8s.io/v1` and falls back to `certificates.k8s.io/v1beta1` on older clusters. Updates to a referenced ClusterTrustBundle's `trustBundle`, such as CA rotation, now trigger a reconcile.
+  Fixed the status updater skipping a status write as unchanged when its cache had not yet seen its own previous write, which could leave a resource with an outdated status, for example a GatewayClass keeping the observedGeneration of its previous generation.
+  Fixed the Envoy Gateway readiness probe reporting ready as soon as the provider cache synced, before the xDS server and other runners had started.
+  Fixed Envoy Gateway failing to start when the rate limit Redis URL uses an IP address, such as `10.0.0.1:6379`.
+  Fixed endpoint changes of Services referenced only by a SecurityPolicy's OIDC provider backendRefs not being reconciled, which left Envoy calling a stale token endpoint IP.
+  Fixed endpoint changes of Services referenced only by the second or later backendRefs of a SecurityPolicy's ExtAuth service not being reconciled, which left Envoy sending authorization requests to a stale endpoint IP.
+  Fixed changes to a ServiceImport referenced by a SecurityPolicy's ExtAuth backendRefs not being reconciled, which left the SecurityPolicy unresolved or Envoy using stale ports until an unrelated reconcile.
+  Fixed changes to a Backend referenced by EnvoyProxy access log, metrics, or tracing backendRefs not being reconciled, which left Envoy with a missing or stale telemetry backend until an unrelated reconcile.
+  Fixed a route with a concrete hostname attaching to a less specific wildcard listener when a nested wildcard listener on the same port already owned that hostname, so both listeners served the route. A hostname is now programmed only on the most specific sibling listener that matches it. A route whose only hostname is a sibling listener's own hostname is now accepted instead of being rejected with `NoMatchingListenerHostname`.
+  Fixed Backend FQDN endpoints with a trailing dot, such as `backend.example.com.`, failing IR validation and leaving Envoy on the previous configuration.
+  Fixed OIDC login looping when `redirectURL` has a query string: the redirect path matcher now uses the path of `redirectURL` without its query and fragment, the part Envoy matches against.
+  Fixed the Wasm module serving URL and the Wasm HTTP service cluster hardcoding `cluster.local`; they now use the configured Kubernetes cluster DNS domain (`kubernetesClusterDomain`).
+  Fixed BackendTrafficPolicy `connection` settings (buffer limit and preconnect) being ignored for TCPRoute and TLSRoute backends when the policy targets a Gateway or listener, and for merged TCP clusters. They now apply as they already did for route-level policies.
+  Fixed the default rate-limit response-time histogram to convert milliseconds to seconds. Historical observations retain the previous units.
+  Fixed the Wasm cache panels in the Envoy Gateway global Grafana dashboard using a hardcoded Prometheus datasource UID instead of the selected `$datasource`.
+
+# Enhancements that improve performance.
+performance improvements: |
+  Cached EnvoyProxy bootstrap validation, so the default bootstrap is rendered once and identical bootstraps are not validated again on every translation.
+
+# Deprecated features or APIs.
+deprecations: |
+
+# Other notable changes not covered by the above sections.
+Other changes: |
+  When Gateways are not merged, an EnvoyProxy referenced by a Gateway now gets a `Warning` condition with reason `UnsupportedField` when it sets `mergeGateways`, which only takes effect on the EnvoyProxy referenced by the GatewayClass and was previously ignored silently. No warning is added when the GatewayClass references the same EnvoyProxy.
+  Increased the maximum number of loadBalancerSourceRanges entries in EnvoyProxy envoyService from 64 to 512.
+  Bumped ratelimit to `a7a61514`.
+  Bumped Go from 1.27.3 to 1.27.4.
+  Updated Go dependencies and the Envoy Gateway container base images.
