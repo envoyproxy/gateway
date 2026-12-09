@@ -6,16 +6,22 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
@@ -79,6 +85,10 @@ type ResourceRender struct {
 
 	ShutdownManager *egv1a1.ShutdownManager
 
+	// KubernetesVersion is the discovered API server git version.
+	// Empty selects the legacy shutdown-manager container layout.
+	KubernetesVersion string
+
 	TopologyInjectorDisabled bool
 
 	// EnvoyProxyPatchDisabled disables applying the Kubernetes resource `patch`
@@ -103,6 +113,10 @@ type KubernetesInfraProvider interface {
 	GetEnvoyGateway() *egv1a1.EnvoyGateway
 	GetOwnerReferenceUID(ctx context.Context, infra *ir.Infra) (map[string]types.UID, error)
 	GetResourceNamespace(ir *ir.Infra) string
+	// GetKubernetesVersion returns the discovered API server git version.
+	// An empty string means the version is unavailable and shutdown-manager stays
+	// a regular container.
+	GetKubernetesVersion(ctx context.Context) string
 }
 
 func NewResourceRender(ctx context.Context, kubeInfra KubernetesInfraProvider, infra *ir.Infra) (*ResourceRender, error) {
@@ -120,6 +134,7 @@ func NewResourceRender(ctx context.Context, kubeInfra KubernetesInfraProvider, i
 		DNSDomain:                kubeInfra.GetDNSDomain(),
 		infra:                    infra.GetProxyInfra(),
 		ShutdownManager:          apihelpers.GetEnvoyGatewayKubeProvider(apihelpers.GetEnvoyGatewayProvider(kubeInfra.GetEnvoyGateway())).ShutdownManager,
+		KubernetesVersion:        kubeInfra.GetKubernetesVersion(ctx),
 		TopologyInjectorDisabled: apihelpers.TopologyInjectorDisabled(kubeInfra.GetEnvoyGateway()),
 		EnvoyProxyPatchDisabled:  !apihelpers.IsRuntimeFlagEnabled(kubeInfra.GetEnvoyGateway().RuntimeFlags, egv1a1.EnvoyProxyPatch),
 		GatewayNamespaceMode:     apihelpers.GatewayNamespaceMode(kubeInfra.GetEnvoyGateway()),
@@ -516,7 +531,7 @@ func (r *ResourceRender) Deployment() (*appsv1.Deployment, error) {
 	}
 
 	// Get expected bootstrap configurations rendered ProxyContainers
-	containers, err := expectedProxyContainers(r.infra, deploymentConfig.Container, proxyConfig.Spec.Shutdown, r.ShutdownManager, r.TopologyInjectorDisabled, r.ControllerNamespace(), r.DNSDomain, r.GatewayNamespaceMode)
+	containers, sidecarInit, err := expectedProxyContainers(r.infra, deploymentConfig.Container, proxyConfig.Spec.Shutdown, r.ShutdownManager, r.TopologyInjectorDisabled, r.ControllerNamespace(), r.DNSDomain, r.GatewayNamespaceMode, r.KubernetesVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -563,7 +578,7 @@ func (r *ResourceRender) Deployment() (*appsv1.Deployment, error) {
 				Spec: corev1.PodSpec{
 					AutomountServiceAccountToken:  new(false),
 					Containers:                    containers,
-					InitContainers:                deploymentConfig.InitContainers,
+					InitContainers:                mergeInitContainers(deploymentConfig.InitContainers, sidecarInit),
 					ServiceAccountName:            r.serviceAccountName(),
 					TerminationGracePeriodSeconds: expectedTerminationGracePeriodSeconds(proxyConfig.Spec.Shutdown),
 					DNSPolicy:                     corev1.DNSClusterFirst,
@@ -591,8 +606,16 @@ func (r *ResourceRender) Deployment() (*appsv1.Deployment, error) {
 		deployment.Name = r.Name()
 	}
 
+	// Redirect legacy patch entries targeting containers[name=shutdown-manager]
+	// to initContainers before MergeWithPatch so they apply directly to the
+	// native sidecar instead of creating a duplicate regular container.
+	patch, err := r.redirectShutdownManagerPatch(deploymentConfig.Patch, &deployment.Spec.Template.Spec)
+	if err != nil {
+		return nil, err
+	}
+
 	// apply merge patch to deployment
-	if deployment, err = utils.MergeWithPatch(deployment, deploymentConfig.Patch, r.EnvoyProxyPatchDisabled); err != nil {
+	if deployment, err = utils.MergeWithPatch(deployment, patch, r.EnvoyProxyPatchDisabled); err != nil {
 		return nil, err
 	}
 
@@ -624,7 +647,7 @@ func (r *ResourceRender) DaemonSet() (*appsv1.DaemonSet, error) {
 	}
 
 	// Get expected bootstrap configurations rendered ProxyContainers
-	containers, err := expectedProxyContainers(r.infra, daemonSetConfig.Container, proxyConfig.Spec.Shutdown, r.ShutdownManager, r.TopologyInjectorDisabled, r.ControllerNamespace(), r.DNSDomain, r.GatewayNamespaceMode)
+	containers, sidecarInit, err := expectedProxyContainers(r.infra, daemonSetConfig.Container, proxyConfig.Spec.Shutdown, r.ShutdownManager, r.TopologyInjectorDisabled, r.ControllerNamespace(), r.DNSDomain, r.GatewayNamespaceMode, r.KubernetesVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -658,7 +681,7 @@ func (r *ResourceRender) DaemonSet() (*appsv1.DaemonSet, error) {
 					Labels:      r.getPodLabels(daemonSetConfig.Pod),
 					Annotations: podAnnotations,
 				},
-				Spec: r.getPodSpec(containers, nil, daemonSetConfig.Pod, proxyConfig),
+				Spec: r.getPodSpec(containers, mergeInitContainers(nil, sidecarInit), daemonSetConfig.Pod, proxyConfig),
 			},
 		},
 	}
@@ -670,8 +693,16 @@ func (r *ResourceRender) DaemonSet() (*appsv1.DaemonSet, error) {
 		daemonSet.Name = r.Name()
 	}
 
+	// Redirect legacy patch entries targeting containers[name=shutdown-manager]
+	// to initContainers before MergeWithPatch so they apply directly to the
+	// native sidecar instead of creating a duplicate regular container.
+	patch, err := r.redirectShutdownManagerPatch(daemonSetConfig.Patch, &daemonSet.Spec.Template.Spec)
+	if err != nil {
+		return nil, err
+	}
+
 	// apply merge patch to DaemonSet
-	if daemonSet, err = utils.MergeWithPatch(daemonSet, daemonSetConfig.Patch, r.EnvoyProxyPatchDisabled); err != nil {
+	if daemonSet, err = utils.MergeWithPatch(daemonSet, patch, r.EnvoyProxyPatchDisabled); err != nil {
 		return nil, err
 	}
 
@@ -766,6 +797,1023 @@ func (r *ResourceRender) HorizontalPodAutoscaler() (*autoscalingv2.HorizontalPod
 	}
 
 	return hpa, nil
+}
+
+// mergeInitContainers appends extra init containers after user-configured ones.
+// The shutdown-manager native sidecar is extra, so regular init containers still
+// run to completion before it starts. A nil extra leaves the user slice untouched.
+func mergeInitContainers(user, extra []corev1.Container) []corev1.Container {
+	if len(extra) == 0 {
+		return user
+	}
+	merged := make([]corev1.Container, 0, len(user)+len(extra))
+	merged = append(merged, user...)
+	merged = append(merged, extra...)
+	return merged
+}
+
+const (
+	setElementOrderContainersKey     = "$setElementOrder/containers"
+	setElementOrderInitContainersKey = "$setElementOrder/initContainers"
+)
+
+// containerListMergeKeys maps corev1.Container slice fields that use strategic
+// merge by key to their patchMergeKey JSON field name. Atomic lists such as
+// resizePolicy are left out so a later entry replaces the earlier list.
+var containerListMergeKeys = map[string]string{
+	"env":           "name",
+	"ports":         "containerPort",
+	"volumeDevices": "devicePath",
+	"volumeMounts":  "mountPath",
+}
+
+// redirectShutdownManagerPatch rewrites a raw StrategicMerge or JSONMerge patch
+// before MergeWithPatch runs, moving any spec.template.spec.containers entries
+// named shutdown-manager into spec.template.spec.initContainers when Kubernetes
+// 1.33+ runs shutdown-manager as a native sidecar init container.
+//
+// Patches written for the legacy layout target containers[name=shutdown-manager].
+// On Kubernetes 1.33+ that name only exists as an init container, so applying
+// such a patch directly would add a duplicate regular container and the API
+// server would reject the pod template. Rewriting the raw patch JSON instead of
+// merging after unmarshaling preserves explicit strategic merge deletion
+// directives (such as httpGet: null, $patch: delete, and $retainKeys) that are
+// lost once unmarshaled into a typed corev1.Container. For patches that replace
+// spec.template.spec.containers wholesale (JSONMerge patches, or StrategicMerge
+// patches carrying a list-level {"$patch": "replace"} entry in containers), the
+// shutdown-manager entry is removed from the replacement list and carried into
+// initContainers with replacement semantics so no generated defaults are
+// inherited; only the fields a native sidecar requires (restartPolicy Always)
+// are added, and the list-level replace directive stays on the remaining
+// regular containers list. StrategicMerge patches carrying a $patch: replace
+// directive on an ancestor of the containers list are left untouched, since the
+// replacement already drops the generated sidecar.
+func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPatchSpec, pod *corev1.PodSpec) (*egv1a1.KubernetesPatchSpec, error) {
+	if patch == nil || r.EnvoyProxyPatchDisabled || !supportsNativeSidecar(r.KubernetesVersion) {
+		return patch, nil
+	}
+	mergeType := egv1a1.StrategicMerge
+	if patch.Type != nil {
+		mergeType = *patch.Type
+	}
+	if mergeType != egv1a1.StrategicMerge && mergeType != egv1a1.JSONMerge {
+		return patch, nil
+	}
+	shutdownIdx := slices.IndexFunc(pod.InitContainers, func(c corev1.Container) bool {
+		return c.Name == shutdownManagerContainerName
+	})
+	if shutdownIdx < 0 {
+		return patch, nil
+	}
+	if len(patch.Value.Raw) == 0 {
+		return patch, nil
+	}
+
+	var doc map[string]any
+	dec := json.NewDecoder(bytes.NewReader(patch.Value.Raw))
+	dec.UseNumber()
+	if err := dec.Decode(&doc); err != nil {
+		// Let MergeWithPatch surface invalid JSON errors consistently.
+		return patch, nil
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return patch, nil
+	}
+
+	spec, ok := doc["spec"].(map[string]any)
+	if !ok {
+		return patch, nil
+	}
+	template, ok := spec["template"].(map[string]any)
+	if !ok {
+		return patch, nil
+	}
+	podSpec, ok := template["spec"].(map[string]any)
+	if !ok {
+		return patch, nil
+	}
+
+	// A $patch: replace directive on an ancestor of the containers list
+	// (doc, spec, template, or podSpec) makes the strategic merge replace
+	// that whole object, which discards the rendered native sidecar init
+	// container. Leave such patches untouched so the containers entry stays
+	// where the user put it.
+	if mergeType == egv1a1.StrategicMerge &&
+		(hasReplaceDirective(doc) || hasReplaceDirective(spec) ||
+			hasReplaceDirective(template) || hasReplaceDirective(podSpec)) {
+		return patch, nil
+	}
+
+	// A JSONMerge patch that sets initContainers (to null or to a list without
+	// shutdown-manager) replaces the rendered init containers and drops the
+	// native sidecar, e.g. a patch that only adds a setup init container. Keep
+	// the generated shutdown-manager as a regular container, as it was before it
+	// moved to initContainers; a containers list in the same patch still
+	// replaces it.
+	if mergeType == egv1a1.JSONMerge {
+		if initVal, has := podSpec["initContainers"]; has && !hasNamedEntry(initVal, shutdownManagerContainerName) {
+			restoreLegacyShutdownManagerContainer(pod, shutdownIdx)
+		}
+	}
+
+	// The same holds for a StrategicMerge patch that removes the native sidecar
+	// (initContainers: null, a list-level $patch: replace, a named
+	// shutdown-manager $patch: delete, or a PodSpec $retainKeys without
+	// initContainers), including one that also merges keyed containers entries
+	// such as containers[name=envoy]. Only a patch that replaces or deletes the
+	// whole containers list removed the legacy container, so skip those.
+	if mergeType == egv1a1.StrategicMerge && !strategicPatchReplacesContainers(podSpec) &&
+		strategicPatchDropsNativeSidecar(podSpec) {
+		restoreLegacyShutdownManagerContainer(pod, shutdownIdx)
+	}
+
+	containers, ok := podSpec["containers"].([]any)
+	if !ok {
+		return patch, nil
+	}
+
+	var moved []map[string]any
+	remaining := make([]any, 0, len(containers))
+	containersListReplace := false
+	for _, item := range containers {
+		if entry, ok := item.(map[string]any); ok {
+			name, hasName := entry["name"].(string)
+			if hasName && name == shutdownManagerContainerName {
+				moved = append(moved, entry)
+				continue
+			}
+			if !hasName && hasReplaceDirective(entry) {
+				containersListReplace = true
+			}
+		}
+		remaining = append(remaining, item)
+	}
+	if len(moved) == 0 {
+		// A wholesale containers replacement (any JSONMerge containers list, or a
+		// StrategicMerge list-level $patch: replace) that omits shutdown-manager
+		// removed it before it moved to initContainers. Drop the generated native
+		// sidecar too, unless the patch keeps it by naming it in initContainers.
+		if mergeType == egv1a1.JSONMerge || containersListReplace {
+			if !hasNamedEntry(podSpec["initContainers"], shutdownManagerContainerName) {
+				pod.InitContainers = slices.Delete(slices.Clone(pod.InitContainers), shutdownIdx, shutdownIdx+1)
+			}
+		}
+		return patch, nil
+	}
+
+	if mergeType == egv1a1.JSONMerge {
+		modified, err := redirectShutdownManagerJSONMerge(podSpec, pod.InitContainers, shutdownIdx, moved, remaining)
+		if err != nil {
+			return nil, err
+		}
+		if !modified {
+			return patch, nil
+		}
+	} else {
+		var movedEntry map[string]any
+		if containersListReplace {
+			movedEntry = nativeSidecarContainer(moved)
+		} else {
+			movedEntry = moved[0]
+			for _, extra := range moved[1:] {
+				movedEntry = mergeContainerPatchEntry(movedEntry, extra)
+			}
+		}
+
+		if retainKeys, ok := podSpec["$retainKeys"].([]any); ok && !slices.Contains(retainKeys, any("initContainers")) {
+			// A PodSpec-level $retainKeys list without initContainers clears all init
+			// containers (including the native sidecar) and rejects an added
+			// initContainers field, so treat it like initContainers: null.
+			if !containersListReplace {
+				restoreLegacyShutdownManagerContainer(pod, shutdownIdx)
+			}
+			return patch, nil
+		}
+
+		initVal, hasInitContainers := podSpec["initContainers"]
+		if !hasInitContainers {
+			podSpec["initContainers"] = []any{protectNativeSidecarRestartPolicy(movedEntry)}
+		} else {
+			initContainers, ok := initVal.([]any)
+			if !ok {
+				// e.g. initContainers: null deletes all init containers (including the
+				// native sidecar), so leave the patch untouched and keep the generated
+				// defaults in the regular containers list the legacy entry merges into.
+				if !containersListReplace {
+					restoreLegacyShutdownManagerContainer(pod, shutdownIdx)
+				}
+				return patch, nil
+			}
+
+			existingIdx := -1
+			listReplace := false
+			for i, item := range initContainers {
+				entry, ok := item.(map[string]any)
+				if !ok {
+					continue
+				}
+				name, hasName := entry["name"].(string)
+				if hasName && name == shutdownManagerContainerName {
+					if entry["$patch"] == "delete" {
+						// The patch explicitly removes the native sidecar init container;
+						// leave the patch untouched and keep the generated defaults in
+						// the regular containers list the legacy entry merges into.
+						if !containersListReplace {
+							restoreLegacyShutdownManagerContainer(pod, shutdownIdx)
+						}
+						return patch, nil
+					}
+					if existingIdx < 0 {
+						existingIdx = i
+					}
+					continue
+				}
+				if !hasName {
+					if directive, ok := entry["$patch"].(string); ok {
+						switch directive {
+						case "delete":
+							// List-level delete removes all init containers, including
+							// the native sidecar.
+							return patch, nil
+						case "replace":
+							listReplace = true
+						}
+					}
+				}
+			}
+
+			switch {
+			case existingIdx >= 0:
+				existingEntry := initContainers[existingIdx].(map[string]any)
+				// Explicit initContainers fields take precedence over legacy containers fields.
+				initContainers[existingIdx] = protectNativeSidecarRestartPolicy(mergeContainerPatchEntry(movedEntry, existingEntry))
+			case listReplace:
+				// List-level replace without shutdown-manager removes the native sidecar.
+				if !containersListReplace {
+					restoreLegacyShutdownManagerContainer(pod, shutdownIdx)
+				}
+				return patch, nil
+			default:
+				orderList, _ := podSpec[setElementOrderInitContainersKey].([]any)
+				initContainers = insertInitContainerForOrder(initContainers, protectNativeSidecarRestartPolicy(movedEntry), orderList)
+			}
+			podSpec["initContainers"] = initContainers
+		}
+
+		ensureInSetElementOrder(podSpec, setElementOrderInitContainersKey, shutdownManagerContainerName)
+
+		if containersListReplace {
+			// Clear the rendered shutdown-manager init container to a stub with only
+			// its merge key so StrategicMergePatch applies the moved entry without
+			// inheriting generated defaults (such as the httpGet readinessProbe),
+			// while keeping its position after any regular init containers.
+			pod.InitContainers = slices.Clone(pod.InitContainers)
+			pod.InitContainers[shutdownIdx] = corev1.Container{Name: shutdownManagerContainerName}
+		}
+
+		if len(remaining) == 0 {
+			delete(podSpec, "containers")
+			delete(podSpec, setElementOrderContainersKey)
+		} else {
+			podSpec["containers"] = remaining
+			removeFromSetElementOrder(podSpec, setElementOrderContainersKey, shutdownManagerContainerName)
+		}
+	}
+
+	rewritten, err := json.Marshal(doc)
+	if err != nil {
+		return nil, fmt.Errorf("error marshaling rewritten shutdown-manager patch: %w", err)
+	}
+
+	return &egv1a1.KubernetesPatchSpec{
+		Type:  patch.Type,
+		Value: apiextensionsv1.JSON{Raw: rewritten},
+	}, nil
+}
+
+// restoreLegacyShutdownManagerContainer adds the rendered shutdown-manager, as a
+// regular container, to pod.Containers. It is used when a strategic merge patch
+// removes the native sidecar init container (initContainers: null, a
+// list-level $patch: replace, a named $patch: delete, or a PodSpec
+// $retainKeys without initContainers), with or without a
+// containers[name=shutdown-manager] entry, or when a JSONMerge patch replaces
+// initContainers with a list that has no shutdown-manager. The unchanged patch then merges the legacy
+// entry into the generated defaults, as it did before shutdown-manager moved to
+// initContainers, instead of creating a partial container with no image.
+func restoreLegacyShutdownManagerContainer(pod *corev1.PodSpec, shutdownIdx int) {
+	if slices.ContainsFunc(pod.Containers, func(c corev1.Container) bool {
+		return c.Name == shutdownManagerContainerName
+	}) {
+		return
+	}
+	legacy := *pod.InitContainers[shutdownIdx].DeepCopy()
+	legacy.RestartPolicy = nil
+	pod.Containers = append(slices.Clone(pod.Containers), legacy)
+}
+
+// strategicPatchDropsNativeSidecar reports whether a raw StrategicMerge PodSpec
+// patch removes the shutdown-manager native sidecar init container.
+func strategicPatchDropsNativeSidecar(podSpec map[string]any) bool {
+	if retainKeys, ok := podSpec["$retainKeys"].([]any); ok && !slices.Contains(retainKeys, any("initContainers")) {
+		return true
+	}
+	initVal, has := podSpec["initContainers"]
+	if !has {
+		return false
+	}
+	initContainers, ok := initVal.([]any)
+	if !ok {
+		return true
+	}
+	hasShutdownManager, listReplace := false, false
+	for _, item := range initContainers {
+		entry, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		directive, _ := entry["$patch"].(string)
+		if name, hasName := entry["name"].(string); hasName {
+			if name == shutdownManagerContainerName {
+				if directive == "delete" {
+					return true
+				}
+				hasShutdownManager = true
+			}
+			continue
+		}
+		if directive == "replace" {
+			listReplace = true
+		}
+	}
+	return listReplace && !hasShutdownManager
+}
+
+// strategicPatchReplacesContainers reports whether a raw StrategicMerge PodSpec
+// patch replaces or deletes the whole containers list (containers: null, or a
+// list-level $patch: replace or delete entry), which also removed a legacy
+// shutdown-manager regular container.
+func strategicPatchReplacesContainers(podSpec map[string]any) bool {
+	val, has := podSpec["containers"]
+	if !has {
+		return false
+	}
+	containers, ok := val.([]any)
+	if !ok {
+		return true
+	}
+	return slices.ContainsFunc(containers, func(item any) bool {
+		entry, ok := item.(map[string]any)
+		if !ok {
+			return false
+		}
+		if _, hasName := entry["name"]; hasName {
+			return false
+		}
+		directive, _ := entry["$patch"].(string)
+		return directive == "replace" || directive == "delete"
+	})
+}
+
+// hasNamedEntry reports whether list is a raw patch list holding an entry
+// with the given name.
+func hasNamedEntry(list any, name string) bool {
+	items, ok := list.([]any)
+	return ok && slices.ContainsFunc(items, func(item any) bool {
+		return isNamedElementOrderEntry(item, name)
+	})
+}
+
+// hasReplaceDirective reports whether the raw patch map carries a strategic
+// merge "$patch": "replace" directive.
+func hasReplaceDirective(m map[string]any) bool {
+	return m["$patch"] == "replace"
+}
+
+// hasReplaceOrDeleteDirective reports whether the raw patch map carries a
+// strategic merge "$patch": "replace" or "$patch": "delete" directive.
+func hasReplaceOrDeleteDirective(m map[string]any) bool {
+	directive, _ := m["$patch"].(string)
+	return directive == "replace" || directive == "delete"
+}
+
+func isNamedElementOrderEntry(item any, name string) bool {
+	entry, ok := item.(map[string]any)
+	if !ok {
+		return false
+	}
+	entryName, ok := entry["name"].(string)
+	return ok && entryName == name
+}
+
+func findInSetElementOrder(orderList []any, name string) int {
+	return slices.IndexFunc(orderList, func(item any) bool {
+		return isNamedElementOrderEntry(item, name)
+	})
+}
+
+// insertInitContainerForOrder appends movedEntry to initContainers unless
+// orderList already places shutdown-manager ahead of an entry in initContainers,
+// in which case movedEntry is inserted before the first such entry so the patch
+// list stays consistent with $setElementOrder/initContainers.
+func insertInitContainerForOrder(initContainers []any, movedEntry map[string]any, orderList []any) []any {
+	targetIdx := findInSetElementOrder(orderList, shutdownManagerContainerName)
+	if targetIdx >= 0 {
+		for i, item := range initContainers {
+			entry, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			name, ok := entry["name"].(string)
+			if !ok {
+				continue
+			}
+			if idx := findInSetElementOrder(orderList, name); idx > targetIdx {
+				return slices.Insert(initContainers, i, any(movedEntry))
+			}
+		}
+	}
+	return append(initContainers, movedEntry)
+}
+
+// ensureInSetElementOrder appends {"name": name} to podSpec[key] when key holds
+// a non-empty $setElementOrder list that does not already reference name.
+func ensureInSetElementOrder(podSpec map[string]any, key, name string) {
+	orderList, ok := podSpec[key].([]any)
+	if !ok || len(orderList) == 0 {
+		return
+	}
+	if findInSetElementOrder(orderList, name) >= 0 {
+		return
+	}
+	podSpec[key] = append(orderList, map[string]any{"name": name})
+}
+
+// removeFromSetElementOrder removes any entries matching name from podSpec[key]
+// when key holds a $setElementOrder list, dropping the key if the list becomes empty.
+func removeFromSetElementOrder(podSpec map[string]any, key, name string) {
+	orderList, ok := podSpec[key].([]any)
+	if !ok {
+		return
+	}
+	filtered := make([]any, 0, len(orderList))
+	for _, item := range orderList {
+		if isNamedElementOrderEntry(item, name) {
+			continue
+		}
+		filtered = append(filtered, item)
+	}
+	if len(filtered) == len(orderList) {
+		return
+	}
+	if len(filtered) == 0 {
+		delete(podSpec, key)
+		return
+	}
+	podSpec[key] = filtered
+}
+
+// redirectShutdownManagerJSONMerge rewrites a JSONMerge podSpec patch in place,
+// removing shutdown-manager entries from the replacement containers list and
+// carrying them into initContainers as a native sidecar. It returns false when
+// the patch should be left unchanged.
+func redirectShutdownManagerJSONMerge(
+	podSpec map[string]any,
+	renderedInitContainers []corev1.Container,
+	shutdownIdx int,
+	moved []map[string]any,
+	remaining []any,
+) (bool, error) {
+	initVal, hasInitContainers := podSpec["initContainers"]
+	if !hasInitContainers {
+		renderedListVal, err := decodeJSONValue(renderedInitContainers)
+		if err != nil {
+			return false, fmt.Errorf("error encoding rendered initContainers: %w", err)
+		}
+		renderedList, ok := renderedListVal.([]any)
+		if !ok || shutdownIdx >= len(renderedList) {
+			return false, fmt.Errorf("unexpected rendered initContainers JSON representation")
+		}
+
+		renderedList[shutdownIdx] = nativeSidecarContainer(moved)
+
+		podSpec["initContainers"] = renderedList
+		podSpec["containers"] = remaining
+		return true, nil
+	}
+
+	initContainers, ok := initVal.([]any)
+	if !ok {
+		// e.g. initContainers: null or non-list: leave the patch unchanged.
+		return false, nil
+	}
+
+	if hasNamedEntry(initContainers, shutdownManagerContainerName) {
+		// Keep the user's initContainers entry and drop the containers one.
+		podSpec["containers"] = remaining
+		return true, nil
+	}
+
+	podSpec["initContainers"] = append(initContainers, nativeSidecarContainer(moved))
+	podSpec["containers"] = remaining
+	return true, nil
+}
+
+// nativeSidecarContainer builds the native sidecar init container entry from
+// the shutdown-manager entries of a replacement containers list (JSONMerge or
+// StrategicMerge with a list-level $patch: replace directive). The list
+// replaces its entries outright, so the user's container is kept as given
+// instead of being merged over the rendered defaults; only the fields a native
+// sidecar requires (restartPolicy Always) are added on top.
+func nativeSidecarContainer(moved []map[string]any) map[string]any {
+	merged := make(map[string]any)
+	for _, entry := range moved {
+		merged = jsonMergePatchObject(merged, entry)
+	}
+	merged["restartPolicy"] = string(corev1.ContainerRestartPolicyAlways)
+	return merged
+}
+
+// protectNativeSidecarRestartPolicy keeps the restartPolicy Always that the
+// native sidecar requires on a shutdown-manager entry redirected by an ordinary
+// strategic merge patch. A legacy containers entry may carry restartPolicy: null
+// or a container-level $retainKeys list that omits restartPolicy; either would
+// strip the policy from the rendered init container while its lifecycle hook and
+// probes remain, which the API server rejects for a regular init container. An
+// entry with $patch: delete is returned unchanged so explicit removal still works.
+func protectNativeSidecarRestartPolicy(entry map[string]any) map[string]any {
+	if entry["$patch"] == "delete" {
+		return entry
+	}
+	out := maps.Clone(entry)
+	out["restartPolicy"] = string(corev1.ContainerRestartPolicyAlways)
+	if keys, ok := out["$retainKeys"].([]any); ok {
+		retained := false
+		for _, k := range keys {
+			if name, ok := k.(string); ok && name == "restartPolicy" {
+				retained = true
+				break
+			}
+		}
+		if !retained {
+			out["$retainKeys"] = append(slices.Clone(keys), "restartPolicy")
+		}
+	}
+	return out
+}
+
+// decodeJSONValue marshals v to JSON and decodes it into generic Go values
+// using json.Number so integer fields preserve exact formatting.
+func decodeJSONValue(v any) (any, error) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	var out any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// jsonMergePatchObject applies an RFC 7386 JSON Merge Patch to target without
+// mutating either input map.
+func jsonMergePatchObject(target, patch map[string]any) map[string]any {
+	merged := maps.Clone(target)
+	if merged == nil {
+		merged = make(map[string]any, len(patch))
+	}
+	for k, patchVal := range patch {
+		if patchVal == nil {
+			delete(merged, k)
+			continue
+		}
+		merged[k] = jsonMergePatchValue(merged[k], patchVal)
+	}
+	return merged
+}
+
+func jsonMergePatchValue(target, patch any) any {
+	patchMap, ok := patch.(map[string]any)
+	if !ok {
+		return patch
+	}
+	targetMap, _ := target.(map[string]any)
+	return jsonMergePatchObject(targetMap, patchMap)
+}
+
+// mergeContainerPatchEntry merges two raw JSON container patch maps while
+// preserving explicit null values and strategic merge directives. On conflict,
+// override takes precedence over base.
+func mergeContainerPatchEntry(base, override map[string]any) map[string]any {
+	if hasReplaceOrDeleteDirective(override) || base["$patch"] == "delete" {
+		return override
+	}
+	merged := make(map[string]any, len(base)+len(override))
+	maps.Copy(merged, base)
+	for k, overrideVal := range override {
+		baseVal, exists := merged[k]
+		if !exists {
+			merged[k] = overrideVal
+			continue
+		}
+		if baseVal == nil {
+			_, mergeKeyed := containerListMergeKeys[k]
+			merged[k] = replaceAfterDelete(overrideVal, mergeKeyed)
+			continue
+		}
+		if mergeKey, ok := containerListMergeKeys[k]; ok {
+			baseList, baseIsList := baseVal.([]any)
+			overrideList, overrideIsList := overrideVal.([]any)
+			if baseIsList && overrideIsList {
+				merged[k] = mergeRawJSONListByKey(baseList, overrideList, mergeKey)
+				continue
+			}
+		}
+		merged[k] = mergeRawJSONValue(baseVal, overrideVal)
+	}
+	composeRetainKeys(base, override, merged, containerListMergeKeys)
+	for field, mergeKey := range containerListMergeKeys {
+		composeSetElementOrder(base, override, merged, field, mergeKey)
+	}
+	return merged
+}
+
+// composeSetElementOrder fixes the $setElementOrder/<field> directive of
+// merged, the combination of two raw container patch maps base and override,
+// so that applying merged once yields the same element order as applying base
+// and then override with strategic merge.
+//
+// In k8s.io/apimachinery/pkg/util/strategicpatch, applying a patch with a
+// $setElementOrder list (or a plain keyed list when no directive is present)
+// partitions the merged list into patch items (ordered by the patch's order
+// list) and server-only items (in the prior list's order), then interleaves
+// them with mergeSortedSlice: a server-only item precedes a patch item only
+// when both existed in the prior list and the server-only item came earlier;
+// otherwise the patch item comes first (so new items in override precede items
+// contributed only by base). Running that same merge of base-only keys against
+// override's effective order, with base's effective order as the prior order,
+// reproduces sequential application and keeps merged[field] aligned with
+// merged[orderKey].
+func composeSetElementOrder(base, override, merged map[string]any, field, mergeKey string) {
+	orderKey := "$setElementOrder/" + field
+	baseOrder, baseHas := base[orderKey].([]any)
+	overrideOrder, overrideHas := override[orderKey].([]any)
+	if !baseHas && !overrideHas {
+		return
+	}
+	listVal, hasList := merged[field]
+	var list []any
+	if hasList {
+		var ok bool
+		list, ok = listVal.([]any)
+		if !ok {
+			// e.g. field: null deletes the whole list, so no ordering applies.
+			delete(merged, orderKey)
+			return
+		}
+	}
+
+	// A list-level $patch (replace or delete) in override discards base's list
+	// and ordering; keep override's directive if it has one, or drop base's.
+	if overrideList, ok := override[field].([]any); ok && hasListLevelPatch(overrideList, mergeKey) {
+		if !overrideHas {
+			delete(merged, orderKey)
+		}
+		return
+	}
+
+	// An explicit empty $setElementOrder list in override places no ordering
+	// constraint on override's own entries; leave it as-is so validation still
+	// accepts any keys merged[field] carries.
+	if overrideHas && len(overrideOrder) == 0 {
+		return
+	}
+
+	keyOf := func(item any) (any, bool) {
+		m, ok := item.(map[string]any)
+		if !ok || m["$patch"] == "delete" {
+			return nil, false
+		}
+		k, ok := m[mergeKey]
+		if !ok || !isComparableJSONScalar(k) {
+			return nil, false
+		}
+		return k, true
+	}
+	extractKeys := func(items []any) []any {
+		var keys []any
+		for _, item := range items {
+			if k, ok := keyOf(item); ok && !slices.Contains(keys, k) {
+				keys = append(keys, k)
+			}
+		}
+		return keys
+	}
+
+	// Effective order base establishes in the list before override runs.
+	var baseKeys []any
+	baseCleared := false
+	if baseVal, exists := base[field]; exists && baseVal == nil {
+		baseCleared = true
+	} else if baseRetain, ok := base["$retainKeys"].([]any); ok && !slices.Contains(baseRetain, any(field)) {
+		baseCleared = true
+	}
+	if !baseCleared {
+		if baseHas && len(baseOrder) > 0 {
+			baseKeys = extractKeys(baseOrder)
+		}
+		if baseList, ok := base[field].([]any); ok {
+			for _, k := range extractKeys(baseList) {
+				if !slices.Contains(baseKeys, k) {
+					baseKeys = append(baseKeys, k)
+				}
+			}
+		}
+	}
+
+	// Effective order override applies: its $setElementOrder list if present,
+	// otherwise the non-deleted keyed entries of override[field].
+	var overrideKeys []any
+	if overrideHas {
+		overrideKeys = extractKeys(overrideOrder)
+	} else if overrideList, ok := override[field].([]any); ok {
+		overrideKeys = extractKeys(overrideList)
+	}
+
+	// Keys explicitly deleted by override (and not re-added in overrideKeys)
+	// do not survive sequential merge as server-only items.
+	var overrideDeleted []any
+	if overrideList, ok := override[field].([]any); ok {
+		for _, item := range overrideList {
+			m, ok := item.(map[string]any)
+			if !ok || m["$patch"] != "delete" {
+				continue
+			}
+			if k, ok := m[mergeKey]; ok && isComparableJSONScalar(k) && !slices.Contains(overrideKeys, k) {
+				overrideDeleted = append(overrideDeleted, k)
+			}
+		}
+	}
+
+	// Server-only items with respect to override: keys base placed that
+	// override neither names nor deletes, kept in base's order.
+	baseOnly := make([]any, 0, len(baseKeys))
+	for _, k := range baseKeys {
+		if !slices.Contains(overrideKeys, k) && !slices.Contains(overrideDeleted, k) {
+			baseOnly = append(baseOnly, k)
+		}
+	}
+
+	// Interleave baseOnly (left) and overrideKeys (right) using strategicpatch's
+	// mergeSortedSlice rule with baseKeys as serverOrder.
+	order := make([]any, 0, len(baseOnly)+len(overrideKeys))
+	i, j := 0, 0
+	for i < len(baseOnly) && j < len(overrideKeys) {
+		li := slices.Index(baseKeys, baseOnly[i])
+		ri := slices.Index(baseKeys, overrideKeys[j])
+		if li >= 0 && ri >= 0 && li < ri {
+			order = append(order, map[string]any{mergeKey: baseOnly[i]})
+			i++
+		} else {
+			order = append(order, map[string]any{mergeKey: overrideKeys[j]})
+			j++
+		}
+	}
+	for ; i < len(baseOnly); i++ {
+		order = append(order, map[string]any{mergeKey: baseOnly[i]})
+	}
+	for ; j < len(overrideKeys); j++ {
+		order = append(order, map[string]any{mergeKey: overrideKeys[j]})
+	}
+
+	merged[orderKey] = order
+	if !hasList {
+		return
+	}
+
+	indexOf := func(k any) int {
+		return slices.IndexFunc(order, func(item any) bool {
+			m, ok := item.(map[string]any)
+			return ok && m[mergeKey] == k
+		})
+	}
+
+	// Reorder only the keyed, non-deleted entries among their own slots so
+	// deletions and list-level directives stay where they were.
+	var slots []int
+	var entries []any
+	for i, item := range list {
+		if _, ok := keyOf(item); ok {
+			slots = append(slots, i)
+			entries = append(entries, item)
+		}
+	}
+	slices.SortStableFunc(entries, func(a, b any) int {
+		ka, _ := keyOf(a)
+		kb, _ := keyOf(b)
+		return indexOf(ka) - indexOf(kb)
+	})
+	sorted := slices.Clone(list)
+	for i, slot := range slots {
+		sorted[slot] = entries[i]
+	}
+	merged[field] = sorted
+}
+
+func mergeRawJSONValue(baseVal, overrideVal any) any {
+	if baseVal == nil {
+		return replaceAfterDelete(overrideVal, false)
+	}
+	baseMap, baseIsMap := baseVal.(map[string]any)
+	overrideMap, overrideIsMap := overrideVal.(map[string]any)
+	if !baseIsMap || !overrideIsMap {
+		return overrideVal
+	}
+	if hasReplaceOrDeleteDirective(overrideMap) || baseMap["$patch"] == "delete" {
+		return overrideMap
+	}
+	merged := make(map[string]any, len(baseMap)+len(overrideMap))
+	maps.Copy(merged, baseMap)
+	for k, v := range overrideMap {
+		if existing, exists := merged[k]; exists {
+			merged[k] = mergeRawJSONValue(existing, v)
+		} else {
+			merged[k] = v
+		}
+	}
+	composeRetainKeys(baseMap, overrideMap, merged, nil)
+	return merged
+}
+
+// composeRetainKeys fixes the $retainKeys directive of merged, the combination
+// of two raw patch maps base and override, so that applying merged once matches
+// applying base and then override. A $retainKeys list clears every field it
+// does not name, and the API server rejects a patch map that sets a field its
+// own $retainKeys list leaves out. So the composed list keeps the keys both
+// lists retain plus the fields override sets; base fields a later override
+// $retainKeys clears are dropped; and override fields that base's $retainKeys
+// had already cleared replace the generated value instead of merging into it.
+// listMergeKeys names the fields of these maps that are merge-keyed lists.
+func composeRetainKeys(base, override, merged map[string]any, listMergeKeys map[string]string) {
+	baseKeys, baseHas := base["$retainKeys"].([]any)
+	overrideKeys, overrideHas := override["$retainKeys"].([]any)
+	if !baseHas && !overrideHas {
+		return
+	}
+	isField := func(k string) bool { return !strings.HasPrefix(k, "$") }
+
+	if overrideHas {
+		for k := range base {
+			if _, inOverride := override[k]; isField(k) && !inOverride && !slices.Contains(overrideKeys, any(k)) {
+				delete(merged, k)
+			}
+		}
+	}
+	if baseHas {
+		for k, v := range override {
+			if _, inBase := base[k]; isField(k) && v != nil && !inBase && !slices.Contains(baseKeys, any(k)) {
+				_, mergeKeyed := listMergeKeys[k]
+				merged[k] = replaceAfterDelete(v, mergeKeyed)
+			}
+		}
+	}
+
+	var composed []any
+	switch {
+	case baseHas && overrideHas:
+		for _, k := range baseKeys {
+			if slices.Contains(overrideKeys, k) {
+				composed = append(composed, k)
+			}
+		}
+	case baseHas:
+		composed = slices.Clone(baseKeys)
+	default:
+		composed = slices.Clone(overrideKeys)
+	}
+	fields := make([]string, 0, len(override))
+	for k, v := range override {
+		if isField(k) && v != nil && !slices.Contains(composed, any(k)) {
+			fields = append(fields, k)
+		}
+	}
+	slices.Sort(fields)
+	for _, k := range fields {
+		composed = append(composed, k)
+	}
+	if composed == nil {
+		composed = []any{}
+	}
+	merged["$retainKeys"] = composed
+}
+
+// replaceAfterDelete composes an explicit null (a strategic merge delete)
+// followed by overrideVal. Applied one after the other, the null removes the
+// generated value and overrideVal then stands alone; merged into one entry,
+// overrideVal would instead merge into the generated value. A map therefore
+// carries $patch: replace, and a merge-keyed list of maps a {"$patch": "replace"}
+// element, so the composed entry still discards what the null deleted. Atomic
+// lists are replaced whole by a strategic merge already, and a directive element
+// in one would be applied verbatim as an empty list item, so they are returned
+// unchanged.
+func replaceAfterDelete(overrideVal any, mergeKeyedList bool) any {
+	switch v := overrideVal.(type) {
+	case map[string]any:
+		if _, hasPatch := v["$patch"]; hasPatch {
+			return v
+		}
+		out := maps.Clone(v)
+		out["$patch"] = "replace"
+		return out
+	case []any:
+		if !mergeKeyedList || len(v) == 0 {
+			return v
+		}
+		for _, item := range v {
+			m, ok := item.(map[string]any)
+			if !ok {
+				// A list of scalars is replaced whole by a strategic merge anyway.
+				return v
+			}
+			if _, hasPatch := m["$patch"]; hasPatch {
+				if _, hasName := m["name"]; !hasName {
+					return v
+				}
+			}
+		}
+		return append([]any{map[string]any{"$patch": "replace"}}, v...)
+	default:
+		return overrideVal
+	}
+}
+
+func hasListLevelPatch(list []any, mergeKey string) bool {
+	for _, item := range list {
+		if m, ok := item.(map[string]any); ok {
+			if _, hasKey := m[mergeKey]; !hasKey {
+				if hasReplaceOrDeleteDirective(m) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func mergeRawJSONListByKey(base, override []any, mergeKey string) []any {
+	if hasListLevelPatch(override, mergeKey) {
+		return override
+	}
+	result := slices.Clone(base)
+	for _, item := range override {
+		oMap, ok := item.(map[string]any)
+		if !ok {
+			result = append(result, item)
+			continue
+		}
+		oKey, hasKey := oMap[mergeKey]
+		if !hasKey || !isComparableJSONScalar(oKey) {
+			result = append(result, item)
+			continue
+		}
+		// Match the last entry with this key: after a delete and a re-add,
+		// later entries apply to the re-added element.
+		idx := -1
+		for i := len(result) - 1; i >= 0; i-- {
+			bMap, ok := result[i].(map[string]any)
+			if !ok {
+				continue
+			}
+			if bKey, ok := bMap[mergeKey]; ok && isComparableJSONScalar(bKey) && bKey == oKey {
+				idx = i
+				break
+			}
+		}
+		switch {
+		case idx < 0:
+			result = append(result, item)
+		case !hasReplaceOrDeleteDirective(oMap) && result[idx].(map[string]any)["$patch"] == "delete":
+			// A keyed delete followed by a re-add of the same key: keep both
+			// entries so the strategic merge removes the generated element
+			// before adding the new one, instead of merging the new fields
+			// into the generated element.
+			result = append(result, item)
+		default:
+			result[idx] = mergeRawJSONValue(result[idx], oMap)
+		}
+	}
+	return result
+}
+
+func isComparableJSONScalar(v any) bool {
+	switch v.(type) {
+	case string, json.Number, bool:
+		return true
+	default:
+		return false
+	}
 }
 
 func expectedTerminationGracePeriodSeconds(cfg *egv1a1.ShutdownConfig) *int64 {
