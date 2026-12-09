@@ -18,11 +18,13 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/envoyproxy/gateway/internal/apihelpers"
 	"github.com/envoyproxy/gateway/internal/gatewayapi"
 	"github.com/envoyproxy/gateway/internal/infrastructure/kubernetes/proxy"
+	"github.com/envoyproxy/gateway/internal/infrastructure/kubernetes/ratelimit"
 	"github.com/envoyproxy/gateway/internal/metrics"
 	labelsutil "github.com/envoyproxy/gateway/internal/utils/labels"
 )
@@ -164,8 +166,23 @@ func (i *Infra) createOrUpdateDeployment(ctx context.Context, r ResourceRender) 
 		}
 	}()
 
+	// Rate limit Deployments omit replicas when handing scaling over to an HPA.
+	if _, isRateLimit := r.(*ratelimit.ResourceRender); isRateLimit && deployment.Spec.Replicas == nil {
+		reader := i.apiReader
+		if reader == nil {
+			reader = i.Client
+		}
+		return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+			return i.applyDeployment(ctx, reader, deployment.DeepCopy(), true)
+		})
+	}
+
+	return i.applyDeployment(ctx, i.Client, deployment, false)
+}
+
+func (i *Infra) applyDeployment(ctx context.Context, reader client.Reader, deployment *appsv1.Deployment, handoffReplicas bool) error {
 	old := &appsv1.Deployment{}
-	err = i.Client.Get(ctx, types.NamespacedName{Name: deployment.Name, Namespace: deployment.Namespace}, old)
+	err := reader.Get(ctx, client.ObjectKeyFromObject(deployment), old)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			// It's the deployment creation.
@@ -211,6 +228,16 @@ func (i *Infra) createOrUpdateDeployment(ctx context.Context, r ResourceRender) 
 			// and the issue won't happen again, even if they have to the custom label again.
 			return fmt.Errorf("an illegal change in a custom label of EnvoyProxy is detected when updating %s/%s. The custom label config of deployment in EnvoyProxy, which is initiated with the envoy gateway of v1.1 or earlier, is immutable. Please recreate an envoy proxy with a new custom label if you need to change the custom label. This issue won't happen with the envoy proxy resource initialized by the envoygateway v1.2 or later", deployment.Namespace, deployment.Name)
 		}
+	}
+
+	if handoffReplicas {
+		resourceVersion, err := i.handoffRateLimitReplicas(ctx, old)
+		if err != nil {
+			return err
+		}
+		// Tie the apply that omits replicas to the object and ownership we observed.
+		deployment.ResourceVersion = resourceVersion
+		deployment.UID = old.UID
 	}
 
 	return i.Client.ServerSideApply(ctx, deployment)
