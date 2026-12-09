@@ -725,6 +725,8 @@ func (t *Translator) addXdsTCPFilterChain(
 		accesslog,
 		tcpListener.Timeout,
 		tcpListener.Connection,
+		t.RuntimeFlags.IsEnabled(egv1a1.DynamicResolverProtection),
+		t.RuntimeFlags.IsEnabled(egv1a1.DynamicResolverInternalProtection),
 	)
 	if err != nil {
 		return err
@@ -767,6 +769,8 @@ func buildTCPFilterChain(
 	accesslog *ir.AccessLog,
 	timeout *ir.ClientTimeout,
 	connection *ir.ClientConnection,
+	filterTargets bool,
+	filterInternal bool,
 ) (*listenerv3.FilterChain, error) {
 	var filters []*listenerv3.Filter
 
@@ -800,7 +804,7 @@ func buildTCPFilterChain(
 		}
 		filters = append(filters, loopbackRBAC)
 
-		sniDFP, err := buildSNIDynamicForwardProxyFilter(irRoute)
+		sniDFP, err := buildSNIDynamicForwardProxyFilter(irRoute, filterTargets, filterInternal)
 		if err != nil {
 			return nil, err
 		}

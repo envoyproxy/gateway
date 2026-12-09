@@ -74,6 +74,10 @@ func (t *Translator) translateExtServiceBackendRefs(
 		ds = append(ds, extServiceDest)
 	}
 
+	if len(ds) == 0 {
+		return nil, errors.New("all backendRefs for external service have weight 0, at least one backendRef must have a non-zero weight")
+	}
+
 	rs = &ir.RouteDestination{
 		Name:     destName,
 		Settings: ds,

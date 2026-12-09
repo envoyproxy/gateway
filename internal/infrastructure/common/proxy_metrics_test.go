@@ -6,11 +6,14 @@
 package common
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
+	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/ir"
 	"github.com/envoyproxy/gateway/internal/utils/test"
 	"github.com/envoyproxy/gateway/internal/xds/bootstrap"
@@ -205,4 +208,51 @@ func TestResolvedMetricSinksConversion(t *testing.T) {
 			require.Equal(t, tc.expected, actual)
 		})
 	}
+}
+
+// TestRejectedMetricSinkNotExported verifies that a metrics backendRef rejected by the
+// translation layer (e.g. a cross-namespace reference without a ReferenceGrant), and therefore
+// absent from ResolvedMetricSinks, is not reconstructed from the EnvoyProxy config at bootstrap
+// rendering time.
+func TestRejectedMetricSinkNotExported(t *testing.T) {
+	infra := &ir.ProxyInfra{
+		Name:      "test",
+		Namespace: "tenant",
+		Config: &egv1a1.EnvoyProxy{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "test"},
+			Spec: egv1a1.EnvoyProxySpec{
+				Telemetry: &egv1a1.ProxyTelemetry{
+					Metrics: &egv1a1.ProxyMetrics{
+						Sinks: []egv1a1.ProxyMetricSink{{
+							Type: egv1a1.MetricSinkTypeOpenTelemetry,
+							OpenTelemetry: &egv1a1.ProxyOpenTelemetrySink{
+								BackendCluster: egv1a1.BackendCluster{
+									BackendRefs: []egv1a1.BackendRef{{
+										BackendObjectReference: gwapiv1.BackendObjectReference{
+											Name:      "otel",
+											Namespace: new(gwapiv1.Namespace("monitoring")),
+											Port:      new(gwapiv1.PortNumber(4317)),
+										},
+									}},
+								},
+							},
+						}},
+					},
+				},
+			},
+		},
+		// Rejected by translation, so nothing was resolved.
+		ResolvedMetricSinks: nil,
+	}
+
+	opts := &bootstrap.RenderBootstrapConfigOptions{
+		ProxyMetrics:        infra.Config.Spec.Telemetry.Metrics,
+		ResolvedMetricSinks: ConvertResolvedMetricSinks(infra.ResolvedMetricSinks),
+	}
+	args, err := BuildProxyArgs(infra, nil, opts, "node", false)
+	require.NoError(t, err)
+
+	joined := strings.Join(args, "\n")
+	require.NotContains(t, joined, "otel.monitoring")
+	require.NotContains(t, joined, "envoy.stat_sinks.open_telemetry")
 }

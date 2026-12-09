@@ -35,6 +35,7 @@ import (
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/status"
 	"github.com/envoyproxy/gateway/internal/infrastructure/host"
+	infracommon "github.com/envoyproxy/gateway/internal/infrastructure/kubernetes/common"
 	"github.com/envoyproxy/gateway/internal/message"
 	"github.com/envoyproxy/gateway/internal/utils"
 	"github.com/envoyproxy/gateway/internal/wasm"
@@ -158,6 +159,19 @@ func New(cfg *Config) *Runner {
 func (r *Runner) Close() error {
 	r.done.Wait()
 	return nil
+}
+
+// xdsServiceAccount returns the service account of the proxy fleet the XdsIR of key is
+// served to in gateway namespace mode. The xDS server only serves a snapshot to the
+// account it was published for, so the account is taken from the same translation
+// as the XdsIR rather than from the separately published InfraIR.
+func xdsServiceAccount(key string, infraIR resource.InfraIRMap, patchDisabled bool) types.NamespacedName {
+	infra := infraIR[key]
+	if infra == nil {
+		return types.NamespacedName{}
+	}
+	account, _ := infracommon.ProxyServiceAccount(key, infra.Proxy, patchDisabled)
+	return account
 }
 
 // Name implements Runner interface.
@@ -314,24 +328,25 @@ func (r *Runner) subscribeAndTranslate(sub <-chan watchable.Snapshot[string, *re
 				defer translateGCSpan.End()
 				// Translate and publish IRs.
 				t := &gatewayapi.Translator{
-					GatewayControllerName:           r.EnvoyGateway.Gateway.ControllerName,
-					GatewayClassName:                gwapiv1.ObjectName(resources.GatewayClass.Name),
-					GlobalRateLimitEnabled:          r.EnvoyGateway.RateLimit != nil,
-					EnvoyPatchPolicyEnabled:         r.EnvoyGateway.ExtensionAPIs != nil && r.EnvoyGateway.ExtensionAPIs.EnableEnvoyPatchPolicy,
-					EnvoyProxyPatchDisabled:         !r.EnvoyGateway.RuntimeFlags.IsEnabled(egv1a1.EnvoyProxyPatch),
-					BackendEnabled:                  r.EnvoyGateway.ExtensionAPIs != nil && r.EnvoyGateway.ExtensionAPIs.EnableBackend,
-					SDSSecretRefEnabled:             r.EnvoyGateway.ExtensionAPIs != nil && r.EnvoyGateway.ExtensionAPIs.EnableSDSSecretRef,
-					ControllerNamespace:             r.ControllerNamespace,
-					GatewayNamespaceMode:            r.EnvoyGateway.GatewayNamespaceMode(),
-					MergeGateways:                   gatewayapi.IsMergeGatewaysEnabled(resources),
-					MergeBackends:                   gatewayapi.ResolveMergeBackendsConfig(resources),
-					PerResourceSystemCASecret:       r.EnvoyGateway.RuntimeFlags.IsEnabled(egv1a1.PerResourceSystemCASecret),
-					WasmCache:                       r.wasmCache,
-					BootstrapValidator:              r.bootstrapValidator,
-					RunningOnHost:                   r.EnvoyGateway.Provider != nil && r.EnvoyGateway.Provider.IsRunningOnHost(),
-					InfraRemotelyManaged:            r.EnvoyGateway.Provider != nil && r.EnvoyGateway.Provider.IsInfraManagedRemotely(),
-					Logger:                          traceLogger,
-					LuaEnvoyExtensionPolicyDisabled: r.EnvoyGateway.ExtensionAPIs.LuaDisabled(),
+					GatewayControllerName:             r.EnvoyGateway.Gateway.ControllerName,
+					GatewayClassName:                  gwapiv1.ObjectName(resources.GatewayClass.Name),
+					GlobalRateLimitEnabled:            r.EnvoyGateway.RateLimit != nil,
+					EnvoyPatchPolicyEnabled:           r.EnvoyGateway.ExtensionAPIs != nil && r.EnvoyGateway.ExtensionAPIs.EnableEnvoyPatchPolicy,
+					EnvoyProxyPatchDisabled:           !r.EnvoyGateway.RuntimeFlags.IsEnabled(egv1a1.EnvoyProxyPatch),
+					BackendEnabled:                    r.EnvoyGateway.ExtensionAPIs != nil && r.EnvoyGateway.ExtensionAPIs.EnableBackend,
+					SDSSecretRefEnabled:               r.EnvoyGateway.ExtensionAPIs != nil && r.EnvoyGateway.ExtensionAPIs.EnableSDSSecretRef,
+					ControllerNamespace:               r.ControllerNamespace,
+					GatewayNamespaceMode:              r.EnvoyGateway.GatewayNamespaceMode(),
+					MergeGateways:                     gatewayapi.IsMergeGatewaysEnabled(resources),
+					MergeBackends:                     gatewayapi.ResolveMergeBackendsConfig(resources),
+					PerResourceSystemCASecret:         r.EnvoyGateway.RuntimeFlags.IsEnabled(egv1a1.PerResourceSystemCASecret),
+					WasmCache:                         r.wasmCache,
+					BootstrapValidator:                r.bootstrapValidator,
+					RunningOnHost:                     r.EnvoyGateway.Provider != nil && r.EnvoyGateway.Provider.IsRunningOnHost(),
+					InfraRemotelyManaged:              r.EnvoyGateway.Provider != nil && r.EnvoyGateway.Provider.IsInfraManagedRemotely(),
+					Logger:                            traceLogger,
+					LuaEnvoyExtensionPolicyDisabled:   r.EnvoyGateway.ExtensionAPIs.LuaDisabled(),
+					PermissiveTelemetryReferenceGrant: r.EnvoyGateway.RuntimeFlags.IsEnabled(egv1a1.PermissiveTelemetryReferenceGrant),
 				}
 
 				// If extensions are loaded, pass their supported groups/kinds to the translator
@@ -404,6 +419,10 @@ func (r *Runner) subscribeAndTranslate(sub <-chan watchable.Snapshot[string, *re
 							XdsIR:    val,
 							Context:  translateGCCtx,
 							StoredAt: time.Now(),
+						}
+						if r.EnvoyGateway.GatewayNamespaceMode() {
+							m.ServiceAccount = xdsServiceAccount(key, result.InfraIR,
+								!r.EnvoyGateway.RuntimeFlags.IsEnabled(egv1a1.EnvoyProxyPatch))
 						}
 						r.XdsIR.Store(key, &m)
 						xdsIRCount++

@@ -9,6 +9,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"net/netip"
+	"strings"
 
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	routev3 "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
@@ -336,12 +338,15 @@ func protoHash(message gproto.Message) (string, error) {
 	return hex.EncodeToString(sum[:8]), nil
 }
 
-// buildXdsUpstreamTLSSocket returns an xDS TransportSocket that uses the system trust store
-// as the CA to authenticate server certificates.
+// buildXdsUpstreamTLSSocket authenticates the URL host using the system trust store.
 // TODO huabing: add support for custom CA and client certificate.
-func buildXdsUpstreamTLSSocket(sni string) (*corev3.TransportSocket, error) {
+func buildXdsUpstreamTLSSocket(hostname string) (*corev3.TransportSocket, error) {
+	hostname = strings.TrimSuffix(hostname, ".")
+	if hostname == "" {
+		return nil, errors.New("HTTPS upstream URL must have a hostname")
+	}
 	tlsCtxProto := &tlsv3.UpstreamTlsContext{
-		Sni: sni,
+		Sni: hostname,
 		CommonTlsContext: &tlsv3.CommonTlsContext{
 			TlsParams: &tlsv3.TlsParameters{
 				TlsMaximumProtocolVersion: tlsv3.TlsParameters_TLSv1_3,
@@ -356,6 +361,17 @@ func buildXdsUpstreamTLSSocket(sni string) (*corev3.TransportSocket, error) {
 				},
 			},
 		},
+	}
+
+	if addr, err := netip.ParseAddr(hostname); err == nil {
+		// AutoSniSanValidation matches DNS SANs, so IP literals need an IP address matcher.
+		validation := tlsCtxProto.CommonTlsContext.GetValidationContext()
+		validation.MatchTypedSubjectAltNames = []*tlsv3.SubjectAltNameMatcher{{
+			SanType: tlsv3.SubjectAltNameMatcher_IP_ADDRESS,
+			Matcher: buildXdsStringMatcher(&ir.StringMatch{Exact: new(addr.WithZone("").String())}),
+		}}
+	} else {
+		tlsCtxProto.AutoSniSanValidation = true
 	}
 
 	tlsCtxAny, err := proto.ToAnyWithValidation(tlsCtxProto)
