@@ -3307,7 +3307,7 @@ func (t *Translator) processServiceImportDestinationSetting(
 	useEndpointRouting := !t.IsServiceRouting(envoyProxy, btpRoutingType) || isHeadless
 	if useEndpointRouting {
 		endpoints, addrType, source = t.serviceEndpoints(serviceImport, resource.KindServiceImport,
-			servicePort.Name, getServicePortProtocol(servicePort.Protocol))
+			servicePort.Name, getServicePortProtocol(servicePort.Protocol), endpointPodMetadataEnabled(envoyProxy))
 		if len(endpoints) == 0 {
 			return nil, status.NewRouteStatusError(
 				fmt.Errorf("no ready endpoints for the related ServiceImport %s/%s", backendNamespace, backendRef.Name),
@@ -3340,6 +3340,17 @@ func (t *Translator) processServiceDestinationSetting(
 	defaultProtocol ir.AppProtocol,
 	envoyProxy *egv1a1.EnvoyProxy,
 	btpRoutingType *egv1a1.RoutingType,
+) (*ir.DestinationSetting, status.Error) {
+	return t.resolveServiceDestination(name, backendRef, backendNamespace, defaultProtocol,
+		t.IsServiceRouting(envoyProxy, btpRoutingType), endpointPodMetadataEnabled(envoyProxy))
+}
+
+func (t *Translator) resolveServiceDestination(
+	name string,
+	backendRef gwapiv1.BackendObjectReference,
+	backendNamespace string,
+	defaultProtocol ir.AppProtocol,
+	serviceRouting, includePodMetadata bool,
 ) (*ir.DestinationSetting, status.Error) {
 	var (
 		endpoints []*ir.DestinationEndpoint
@@ -3386,10 +3397,10 @@ func (t *Translator) processServiceDestinationSetting(
 	isHeadless := isServiceHeadless(service)
 
 	// Route to endpoints by default, or if service routing is enabled but service is headless
-	useEndpointRouting := !t.IsServiceRouting(envoyProxy, btpRoutingType) || isHeadless
+	useEndpointRouting := !serviceRouting || isHeadless
 	if useEndpointRouting {
 		endpoints, addrType, source = t.serviceEndpoints(service, resource.KindService,
-			servicePort.Name, getServicePortProtocol(servicePort.Protocol))
+			servicePort.Name, getServicePortProtocol(servicePort.Protocol), includePodMetadata)
 		if len(endpoints) == 0 {
 			return nil, status.NewRouteStatusError(
 				fmt.Errorf("no ready endpoints for the related Service %s/%s", backendNamespace, backendRef.Name),
@@ -3627,17 +3638,25 @@ func (t *Translator) processAllowedListenersForParentRefs(
 // TODO(robin): Always populate Resources.BackendEndpoints, including when the fast
 // path is disabled, and use them for full translation. Remove Resources.EndpointSlices
 // once its remaining consumers use the captured backend endpoints: https://github.com/envoyproxy/gateway/issues/10712
-func (t *Translator) serviceEndpoints(backend client.Object, kind, portName string, protocol corev1.Protocol) ([]*ir.DestinationEndpoint, *ir.DestinationAddressType, *ir.EndpointSource) {
+func (t *Translator) serviceEndpoints(backend client.Object, kind, portName string, protocol corev1.Protocol, includePodMetadata bool) ([]*ir.DestinationEndpoint, *ir.DestinationAddressType, *ir.EndpointSource) {
 	// With the fast path enabled, use the provider's captured endpoints and revision
 	// together so the publisher can compare them with fast updates.
 	if backendEndpoints := t.BackendEndpointsByKey[ir.ServiceKey{Kind: kind, Namespace: backend.GetNamespace(), Name: backend.GetName()}]; backendEndpoints != nil {
-		return backendEndpoints.ForPort(portName, protocol)
+		return backendEndpoints.ForPort(portName, protocol, includePodMetadata)
 	}
 	// When no matching backend endpoints are available, derive endpoints from
 	// Resources.EndpointSlices without attaching a revision for fast updates.
 	slices := t.GetEndpointSlicesForBackend(backend.GetNamespace(), backend.GetName(), kind)
-	endpoints, addressType := endpoint.FromSlices(slices, portName, protocol)
+	endpoints, addressType := endpoint.FromSlices(slices, portName, protocol, includePodMetadata)
 	return endpoints, addressType, nil
+}
+
+func endpointPodMetadataEnabled(proxy *egv1a1.EnvoyProxy) bool {
+	if proxy == nil || proxy.Spec.XDS == nil || proxy.Spec.XDS.Metadata == nil {
+		return false
+	}
+	endpoint := proxy.Spec.XDS.Metadata.Endpoint
+	return endpoint != nil && endpoint.Pod != nil
 }
 
 // isCustomBackendResource checks if the given group and kind match any of the configured custom backend resources

@@ -1,0 +1,1 @@
+Added an opt-in EnvoyProxy setting (`spec.xds.metadata.endpoint.pod: {}`) to include the name and namespace of the backing Pod to the metadata of each Pod-backed endpoint under `envoy-gateway.pod`, so the replica that served a request can be referenced, e.g. with `%METADATA(UPSTREAM_HOST:envoy-gateway:pod:name)%` in access logs.

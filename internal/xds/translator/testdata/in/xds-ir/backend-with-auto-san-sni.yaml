@@ -15,6 +15,9 @@ http:
           settings:
             - endpoints:
                 - host: "1.2.3.4"
+                  pod:
+                    name: backend-a
+                    namespace: default
                   port: 50000
               name: "auto-sni-route-dest/backend/0"
               tls:
