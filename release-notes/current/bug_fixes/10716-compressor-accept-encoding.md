@@ -1,0 +1,1 @@
+Stopped removing the `Accept-Encoding` header from upstream requests when a compressor is configured. Envoy already skips compressing a response that carries a `Content-Encoding`, so forwarding the header lets a backend that compresses its own responses keep working instead of answering uncompressed.
