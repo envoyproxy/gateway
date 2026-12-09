@@ -50,33 +50,8 @@ dynamic_resources:
     ads: {}
     initial_fetch_timeout: 0s
     resource_api_version: V3
-stats_sinks:
-- name: "envoy.stat_sinks.open_telemetry"
-  typed_config:
-    "@type": type.googleapis.com/envoy.extensions.stat_sinks.open_telemetry.v3.SinkConfig
-    grpc_service:
-      envoy_grpc:
-        cluster_name: otel_metric_sink_0
 static_resources:
   clusters:
-  - name: otel_metric_sink_0
-    connect_timeout: 0.250s
-    type: STRICT_DNS
-    typed_extension_protocol_options:
-      envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
-        "@type": "type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions"
-        explicit_http_config:
-          http2_protocol_options: {}
-    lb_policy: ROUND_ROBIN
-    load_assignment:
-      cluster_name: otel_metric_sink_0
-      endpoints:
-      - lb_endpoints:
-        - endpoint:
-            address:
-              socket_address:
-                address: otel-collector.monitoring.svc
-                port_value: 4317
   - connect_timeout: 10s
     eds_cluster_config:
       eds_config:
