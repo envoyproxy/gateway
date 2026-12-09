@@ -1,4 +1,4 @@
-Fixed a server-side request forgery (SSRF) issue (GHSA-rj9x-qj59-gwg6) where a `DynamicResolver` backend could be used to route traffic to loopback addresses (reaching the Envoy admin API at `:19000`) or to cloud instance-metadata service (IMDS) endpoints, potentially exposing node IAM credentials.
+Fixed a server-side request forgery (SSRF) issue where a `DynamicResolver` backend could be used to route traffic to loopback addresses (reaching the Envoy admin API at `:19000`) or to cloud instance-metadata service (IMDS) endpoints, potentially exposing node IAM credentials.
 
 Envoy Gateway now injects a post-DNS-resolution address filter (`DynamicResolverProtection` runtime flag, enabled by default) blocking unspecified addresses (`0.0.0.0`, `::`), loopback (`127.0.0.0/8`, `::1`), and cloud metadata endpoints: AWS (`169.254.169.254`, `fd00:ec2::254`), GCP (`169.254.169.254`, `fd20:ce::254`), Azure (`169.254.169.254`), OpenStack (`169.254.169.254`, `fe80::a9fe:a9fe`), ECS (`169.254.170.2`), Alibaba Cloud (`100.100.100.200`, `fd00:baba::254`).
 
