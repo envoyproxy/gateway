@@ -22,7 +22,8 @@ Currently, the following mapping of Gateway API metadata to XDS metadata are sup
 | [Route][]        | `HTTPRoute`, `GRPCRoute`                               | Kind, Namespace, Name, Annotations, SectionName (`spec.listener.rules.<rule>.name`) |                                                                                   |
 | [Cluster][]      | `xRoute`                                               | Kind, Namespace, Name, Annotations, SectionName (`spec.listener.rules.<rule>.name`) |                                                                                   |
 | [Cluster][]      | `EnvoyProxy`, `EnvoyExtensionPolicy`, `SecurityPolicy` | Kind, Namespace, Name, Annotations, SectionName (`spec.listener.rules.<rule>.name`) |  When a non-xRoute BackendRef is used (e.g. ext_auth, observabiltiy sink, ... )   |
-| [LBEndpoints][]  | `Service`, `ServiceImport`, `Backend`                  | Kind, Namespace, Name, Annotations, SectionName (`backendRef.port`)                 |                                                                                   |
+| [LbEndpoint][]  | `Service`, `ServiceImport`, `Backend`                  | Kind, Namespace, Name, Annotations, SectionName (`backendRef.port`)                 |                                                                                   |
+| [LbEndpoint][]   | `Pod` (from the `EndpointSlice` target reference)      | Name, Namespace                                                                     |  Only for Pod-backed endpoints, see [Endpoint Pod Metadata](#endpoint-pod-metadata) |
 
 For example, consider the following Gateway API HTTPRoute:
 
@@ -63,6 +64,31 @@ metadata:
         sectionName: myrule
 ```
 
+## Endpoint Pod Metadata
+
+Enable Pod metadata in your EnvoyProxy:
+
+```yaml
+spec:
+  xds:
+    metadata:
+      endpoint:
+        pod: {}
+```
+
+Pod metadata is disabled by default. For endpoints resolved from an `EndpointSlice` whose target reference is a Pod, Envoy Gateway annotates each [LbEndpoint][] with the Pod backing it:
+
+```yaml
+metadata:
+  filter_metadata:
+    envoy-gateway:
+      pod:
+        name: backend-7d9c6b5f4-x2k8p
+        namespace: default
+```
+
+This identifies the replica that served a request, for example with the `%METADATA(UPSTREAM_HOST:envoy-gateway:pod:name)%` command operator in an [EnvoyProxy access log format](./proxy-accesslog.md). Pod metadata is available when Envoy routes directly to a Pod-backed endpoint. Service routing through a ClusterIP, FQDN endpoints, and endpoints supplied by `Backend` resources have no Pod metadata.
+
 ## Use Cases
 XDS Metadata serves multiple purposes:
 - Observability: Envoy proxy access logs can be [enriched with Gateway-API resource](./proxy-accesslog.md) context and custom annotations, creating an association with relevant Application Developers personas.
@@ -78,7 +104,7 @@ XDS Metadata serves multiple purposes:
 [Virtual Host]: https://www.envoyproxy.io/docs/envoy/latest/api-v3/config/route/v3/route_components.proto#config-route-v3-virtualhost
 [Route]: https://www.envoyproxy.io/docs/envoy/latest/api-v3/config/route/v3/route_components.proto#envoy-v3-api-msg-config-route-v3-route
 [Cluster]: https://www.envoyproxy.io/docs/envoy/latest/api-v3/config/cluster/v3/cluster.proto.html
-[LBEndpoints]: https://www.envoyproxy.io/docs/envoy/latest/api-v3/config/endpoint/v3/endpoint_components.proto#envoy-v3-api-msg-config-endpoint-v3-lbendpoint
+[LbEndpoint]: https://www.envoyproxy.io/docs/envoy/latest/api-v3/config/endpoint/v3/endpoint_components.proto#envoy-v3-api-msg-config-endpoint-v3-lbendpoint
 [Metadata Stream handle API]: https://www.envoyproxy.io/docs/envoy/latest/configuration/http/http_filters/lua_filter#metadata
 [lua]: ../../api/extension_types#lua
 [ext_proc]: ../../api/extension_types#extproc

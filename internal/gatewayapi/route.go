@@ -3291,7 +3291,7 @@ func (t *Translator) processServiceImportDestinationSetting(
 	useEndpointRouting := !t.IsServiceRouting(envoyProxy, btpRoutingType) || isHeadless
 	if useEndpointRouting {
 		endpointSlices := t.GetEndpointSlicesForBackend(backendNamespace, string(backendRef.Name), resource.KindServiceImport)
-		endpoints, addrType = getIREndpointsFromEndpointSlices(endpointSlices, servicePort.Name, getServicePortProtocol(servicePort.Protocol))
+		endpoints, addrType = getIREndpointsFromEndpointSlices(endpointSlices, servicePort.Name, getServicePortProtocol(servicePort.Protocol), endpointPodMetadataEnabled(envoyProxy))
 		if len(endpoints) == 0 {
 			return nil, status.NewRouteStatusError(
 				fmt.Errorf("no ready endpoints for the related ServiceImport %s/%s", backendNamespace, backendRef.Name),
@@ -3323,6 +3323,17 @@ func (t *Translator) processServiceDestinationSetting(
 	defaultProtocol ir.AppProtocol,
 	envoyProxy *egv1a1.EnvoyProxy,
 	btpRoutingType *egv1a1.RoutingType,
+) (*ir.DestinationSetting, status.Error) {
+	return t.resolveServiceDestination(name, backendRef, backendNamespace, defaultProtocol,
+		t.IsServiceRouting(envoyProxy, btpRoutingType), endpointPodMetadataEnabled(envoyProxy))
+}
+
+func (t *Translator) resolveServiceDestination(
+	name string,
+	backendRef gwapiv1.BackendObjectReference,
+	backendNamespace string,
+	defaultProtocol ir.AppProtocol,
+	serviceRouting, includePodMetadata bool,
 ) (*ir.DestinationSetting, status.Error) {
 	var (
 		endpoints []*ir.DestinationEndpoint
@@ -3368,10 +3379,10 @@ func (t *Translator) processServiceDestinationSetting(
 	isHeadless := isServiceHeadless(service)
 
 	// Route to endpoints by default, or if service routing is enabled but service is headless
-	useEndpointRouting := !t.IsServiceRouting(envoyProxy, btpRoutingType) || isHeadless
+	useEndpointRouting := !serviceRouting || isHeadless
 	if useEndpointRouting {
 		endpointSlices := t.GetEndpointSlicesForBackend(backendNamespace, string(backendRef.Name), KindDerefOr(backendRef.Kind, resource.KindService))
-		endpoints, addrType = getIREndpointsFromEndpointSlices(endpointSlices, servicePort.Name, getServicePortProtocol(servicePort.Protocol))
+		endpoints, addrType = getIREndpointsFromEndpointSlices(endpointSlices, servicePort.Name, getServicePortProtocol(servicePort.Protocol), includePodMetadata)
 		if len(endpoints) == 0 {
 			return nil, status.NewRouteStatusError(
 				fmt.Errorf("no ready endpoints for the related Service %s/%s", backendNamespace, backendRef.Name),
@@ -3605,7 +3616,7 @@ func (t *Translator) processAllowedListenersForParentRefs(
 	return relevantRoute
 }
 
-func getIREndpointsFromEndpointSlices(endpointSlices []*discoveryv1.EndpointSlice, portName string, portProtocol corev1.Protocol) ([]*ir.DestinationEndpoint, *ir.DestinationAddressType) {
+func getIREndpointsFromEndpointSlices(endpointSlices []*discoveryv1.EndpointSlice, portName string, portProtocol corev1.Protocol, includePodMetadata bool) ([]*ir.DestinationEndpoint, *ir.DestinationAddressType) {
 	var (
 		dstEndpoints []*ir.DestinationEndpoint
 		dstAddrType  *ir.DestinationAddressType
@@ -3618,7 +3629,7 @@ func getIREndpointsFromEndpointSlices(endpointSlices []*discoveryv1.EndpointSlic
 		} else {
 			addrTypeMap[ir.IP]++
 		}
-		endpoints := getIREndpointsFromEndpointSlice(endpointSlice, portName, portProtocol)
+		endpoints := getIREndpointsFromEndpointSlice(endpointSlice, portName, portProtocol, includePodMetadata)
 		dstEndpoints = append(dstEndpoints, endpoints...)
 	}
 
@@ -3636,7 +3647,7 @@ func getIREndpointsFromEndpointSlices(endpointSlices []*discoveryv1.EndpointSlic
 	return dstEndpoints, dstAddrType
 }
 
-func getIREndpointsFromEndpointSlice(endpointSlice *discoveryv1.EndpointSlice, portName string, portProtocol corev1.Protocol) []*ir.DestinationEndpoint {
+func getIREndpointsFromEndpointSlice(endpointSlice *discoveryv1.EndpointSlice, portName string, portProtocol corev1.Protocol, includePodMetadata bool) []*ir.DestinationEndpoint {
 	var endpoints []*ir.DestinationEndpoint
 	for _, endpoint := range endpointSlice.Endpoints {
 		for _, endpointPort := range endpointSlice.Ports {
@@ -3651,6 +3662,9 @@ func getIREndpointsFromEndpointSlice(endpointSlice *discoveryv1.EndpointSlice, p
 
 			for _, address := range endpoint.Addresses {
 				ep := ir.NewDestEndpoint(nil, address, uint32(*endpointPort.Port), draining, endpoint.Zone)
+				if includePodMetadata {
+					ep.Pod = endpointPodIdentity(endpointSlice, &endpoint)
+				}
 				endpoints = append(endpoints, ep)
 			}
 
@@ -3658,6 +3672,34 @@ func getIREndpointsFromEndpointSlice(endpointSlice *discoveryv1.EndpointSlice, p
 	}
 
 	return endpoints
+}
+
+func endpointPodMetadataEnabled(proxy *egv1a1.EnvoyProxy) bool {
+	if proxy == nil || proxy.Spec.XDS == nil || proxy.Spec.XDS.Metadata == nil {
+		return false
+	}
+	endpoint := proxy.Spec.XDS.Metadata.Endpoint
+	return endpoint != nil && endpoint.Pod != nil
+}
+
+// endpointPodIdentity returns the name and namespace of the Pod backing an endpoint.
+// Only a core Pod reference in the EndpointSlice's own namespace is used, so FQDN
+// endpoints, non-Pod targets and cross-namespace references yield no identity.
+func endpointPodIdentity(endpointSlice *discoveryv1.EndpointSlice, endpoint *discoveryv1.Endpoint) *ir.PodMetadata {
+	ref := endpoint.TargetRef
+	if ref == nil || ref.Kind != "Pod" || ref.Name == "" || endpointSlice.Namespace == "" {
+		return nil
+	}
+	if endpointSlice.AddressType != discoveryv1.AddressTypeIPv4 && endpointSlice.AddressType != discoveryv1.AddressTypeIPv6 {
+		return nil
+	}
+	if ref.APIVersion != "" && ref.APIVersion != "v1" {
+		return nil
+	}
+	if ref.Namespace != "" && ref.Namespace != endpointSlice.Namespace {
+		return nil
+	}
+	return &ir.PodMetadata{Name: ref.Name, Namespace: endpointSlice.Namespace}
 }
 
 // isCustomBackendResource checks if the given group and kind match any of the configured custom backend resources

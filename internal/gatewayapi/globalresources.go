@@ -55,13 +55,17 @@ func (t *Translator) ProcessGlobalResources(resources *resource.Resources, xdsIR
 		t.Logger.Error(err, "Ignoring rate limit cluster settings")
 	}
 
-	for _, xdsIR := range xdsIRs {
+	for _, gateway := range gateways {
+		xdsIR := xdsIRs[t.getIRKey(gateway.Gateway)]
+		if xdsIR == nil {
+			continue
+		}
 		if containsGlobalRateLimit(xdsIR.HTTP) || containsRemoteWasms(xdsIR.HTTP) {
 			if xdsIR.GlobalResources == nil {
 				xdsIR.GlobalResources = &ir.GlobalResources{}
 			}
 			if containsGlobalRateLimit(xdsIR.HTTP) {
-				xdsIR.GlobalResources.RateLimitServiceCluster = t.processRateLimitServiceCluster(resources)
+				xdsIR.GlobalResources.RateLimitServiceCluster = t.processRateLimitServiceCluster(resources, endpointPodMetadataEnabled(gateway.envoyProxy))
 				xdsIR.GlobalResources.RateLimitServiceClusterTraffic = rateLimitTraffic
 			}
 			xdsIR.GlobalResources.EnvoyClientCertificate = &ir.TLSCertificate{
@@ -70,12 +74,15 @@ func (t *Translator) ProcessGlobalResources(resources *resource.Resources, xdsIR
 				PrivateKey:  envoyTLSSecret.Data[corev1.TLSPrivateKeyKey],
 			}
 		}
+		if t.MergeGateways {
+			break
+		}
 	}
 
 	return nil
 }
 
-func (t *Translator) processRateLimitServiceCluster(resources *resource.Resources) *ir.RouteDestination {
+func (t *Translator) processRateLimitServiceCluster(resources *resource.Resources, includePodMetadata bool) *ir.RouteDestination {
 	const rateLimitServiceName = "envoy-ratelimit"
 
 	var service *corev1.Service
@@ -102,7 +109,7 @@ func (t *Translator) processRateLimitServiceCluster(resources *resource.Resource
 
 	endpointSlices := resources.GetEndpointSlicesForBackend(
 		t.ControllerNamespace, rateLimitServiceName, resource.KindService)
-	endpoints, addressType := getIREndpointsFromEndpointSlices(endpointSlices, servicePort.Name, servicePort.Protocol)
+	endpoints, addressType := getIREndpointsFromEndpointSlices(endpointSlices, servicePort.Name, servicePort.Protocol, includePodMetadata)
 	setting := &ir.DestinationSetting{
 		Name:        "ratelimit_cluster/backend/-1",
 		Protocol:    ir.GRPC,
@@ -139,7 +146,8 @@ func (t *Translator) processServiceClusterForGateway(gateway *GatewayContext, re
 		Namespace: NamespacePtr(svcCluster.Namespace),
 		Port:      PortNumPtr(svcCluster.Spec.Ports[0].Port),
 	}
-	dst, err := t.processServiceDestinationSetting(irKey, bRef, svcCluster.Namespace, ir.AppProtocol(svcCluster.Spec.Ports[0].Protocol), resources.EnvoyProxyForGatewayClass, nil)
+	dst, err := t.resolveServiceDestination(irKey, bRef, svcCluster.Namespace, ir.AppProtocol(svcCluster.Spec.Ports[0].Protocol),
+		t.IsServiceRouting(resources.EnvoyProxyForGatewayClass, nil), endpointPodMetadataEnabled(gateway.envoyProxy))
 	if err != nil {
 		return "", nil
 	}
