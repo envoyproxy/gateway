@@ -50,7 +50,11 @@ func newGatewayClass(name string, generation int64) *gwapiv1.GatewayClass {
 	}
 }
 
-func acceptedGatewayClassUpdate(key types.NamespacedName, observedGeneration int64) Update {
+func gatewayClassAcceptedUpdate(key types.NamespacedName, accepted bool, reason, message string, observedGeneration int64) Update {
+	status := metav1.ConditionFalse
+	if accepted {
+		status = metav1.ConditionTrue
+	}
 	return Update{
 		NamespacedName: key,
 		Resource:       new(gwapiv1.GatewayClass),
@@ -58,13 +62,18 @@ func acceptedGatewayClassUpdate(key types.NamespacedName, observedGeneration int
 			gc := obj.(*gwapiv1.GatewayClass).DeepCopy()
 			gc.Status.Conditions = []metav1.Condition{{
 				Type:               string(gwapiv1.GatewayClassConditionStatusAccepted),
-				Status:             metav1.ConditionTrue,
-				Reason:             string(gwapiv1.GatewayClassReasonAccepted),
+				Status:             status,
+				Reason:             reason,
+				Message:            message,
 				ObservedGeneration: observedGeneration,
 			}}
 			return gc
 		}),
 	}
+}
+
+func acceptedGatewayClassUpdate(key types.NamespacedName, observedGeneration int64) Update {
+	return gatewayClassAcceptedUpdate(key, true, string(gwapiv1.GatewayClassReasonAccepted), "", observedGeneration)
 }
 
 // gatewayClassStatusWriter writes the status of one GatewayClass through an UpdateHandler whose
@@ -165,4 +174,83 @@ func TestStatusUpdateRecordsExpire(t *testing.T) {
 
 	u.expireLastWrites(time.Now().Add(lastWriteTTL))
 	require.Empty(t, u.lastWritten)
+}
+
+func TestStatusUpdateConflictRetryReadsFromAPIServerWhenCacheLags(t *testing.T) {
+	w := newGatewayClassStatusWriter(t, &interceptor.Funcs{})
+
+	// Initial status is Accepted=False (e.g. parametersRef EnvoyProxy not found yet), and the cache has seen it.
+	w.u.apply(gatewayClassAcceptedUpdate(w.key, false, string(gwapiv1.GatewayClassReasonInvalidParameters), "envoyproxy not found", 1))
+	w.catchUp()
+
+	// Another update bumps the object's resourceVersion on the API server (e.g. finalizer or metadata update)
+	// while the informer cache remains behind at the previous resourceVersion.
+	live := &gwapiv1.GatewayClass{}
+	require.NoError(t, w.api.Get(t.Context(), w.key, live))
+	live.Finalizers = append(live.Finalizers, "gateway.envoyproxy.io/gatewayclass-controller")
+	require.NoError(t, w.api.Update(t.Context(), live))
+
+	// Applying Accepted=True hits a conflict on the stale cached resourceVersion.
+	// Retrying against the API server must resolve the conflict and persist Accepted=True.
+	w.u.apply(gatewayClassAcceptedUpdate(w.key, true, string(gwapiv1.GatewayClassReasonAccepted), "Valid GatewayClass", 1))
+
+	got := &gwapiv1.GatewayClass{}
+	require.NoError(t, w.api.Get(t.Context(), w.key, got))
+	require.Len(t, got.Status.Conditions, 1)
+	require.Equal(t, metav1.ConditionTrue, got.Status.Conditions[0].Status)
+	require.Equal(t, string(gwapiv1.GatewayClassReasonAccepted), got.Status.Conditions[0].Reason)
+}
+
+func TestStatusUpdateConflictRetryDoesNotSkipOnStaleCacheAfterExternalStatusChange(t *testing.T) {
+	var w *gatewayClassStatusWriter
+	var intermediate *gwapiv1.GatewayClass
+
+	w = newGatewayClassStatusWriter(t, &interceptor.Funcs{
+		SubResourceUpdate: func(ctx context.Context, c client.Client, subResource string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+			err := c.SubResource(subResource).Update(ctx, obj, opts...)
+			if kerrors.IsConflict(err) && intermediate != nil {
+				// Simulate the cache advancing to an intermediate version (Accepted=True)
+				// that is still behind the live API server state (Accepted=False).
+				w.cache.snapshot = intermediate
+				intermediate = nil
+			}
+			return err
+		},
+	})
+
+	// Cache holds the initial empty-status object (RV 1).
+	w.catchUp()
+
+	// Simulate status transitions on the API server not recorded in u.lastWritten:
+	// first Accepted=True (captured as intermediate cache state), then Accepted=False (live API state).
+	live := &gwapiv1.GatewayClass{}
+	require.NoError(t, w.api.Get(t.Context(), w.key, live))
+	live.Status.Conditions = []metav1.Condition{{
+		Type:               string(gwapiv1.GatewayClassConditionStatusAccepted),
+		Status:             metav1.ConditionTrue,
+		Reason:             string(gwapiv1.GatewayClassReasonAccepted),
+		Message:            "Valid GatewayClass",
+		ObservedGeneration: 1,
+	}}
+	require.NoError(t, w.api.Status().Update(t.Context(), live))
+	intermediate = live.DeepCopy()
+
+	live.Status.Conditions = []metav1.Condition{{
+		Type:               string(gwapiv1.GatewayClassConditionStatusAccepted),
+		Status:             metav1.ConditionFalse,
+		Reason:             string(gwapiv1.GatewayClassReasonInvalidParameters),
+		Message:            "envoyproxy not found",
+		ObservedGeneration: 1,
+	}}
+	require.NoError(t, w.api.Status().Update(t.Context(), live))
+
+	// Attempt 1 hits a conflict on RV 1; during retry, the cache shows the stale intermediate Accepted=True.
+	// Reading from the API server on conflict retry ensures we observe Accepted=False and write Accepted=True.
+	w.u.apply(gatewayClassAcceptedUpdate(w.key, true, string(gwapiv1.GatewayClassReasonAccepted), "Valid GatewayClass", 1))
+
+	got := &gwapiv1.GatewayClass{}
+	require.NoError(t, w.api.Get(t.Context(), w.key, got))
+	require.Len(t, got.Status.Conditions, 1)
+	require.Equal(t, metav1.ConditionTrue, got.Status.Conditions[0].Status)
+	require.Equal(t, string(gwapiv1.GatewayClassReasonAccepted), got.Status.Conditions[0].Reason)
 }
