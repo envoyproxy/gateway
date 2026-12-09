@@ -14,6 +14,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"github.com/prometheus/otlptranslator"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc"
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
@@ -22,6 +23,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/apihelpers"
 	"github.com/envoyproxy/gateway/internal/envoygateway/config"
 	"github.com/envoyproxy/gateway/internal/metrics/restclient"
 	"github.com/envoyproxy/gateway/internal/metrics/workqueue"
@@ -108,7 +110,7 @@ func (r *Runner) newOptions() (registerOptions, error) {
 	newOpts := registerOptions{}
 	newOpts.address = net.JoinHostPort(egv1a1.GatewayMetricsHost, fmt.Sprint(egv1a1.GatewayMetricsPort))
 
-	if r.cfg.EnvoyGateway.DisablePrometheus() {
+	if apihelpers.DisablePrometheus(r.cfg.EnvoyGateway) {
 		newOpts.pullOptions.disable = true
 	} else {
 		newOpts.pullOptions.disable = false
@@ -121,7 +123,7 @@ func (r *Runner) newOptions() (registerOptions, error) {
 		}
 	}
 
-	for _, config := range r.cfg.EnvoyGateway.GetEnvoyGatewayTelemetry().Metrics.Sinks {
+	for _, config := range apihelpers.GetEnvoyGatewayTelemetry(r.cfg.EnvoyGateway).Metrics.Sinks {
 		sink := metricsSink{
 			host:     config.OpenTelemetry.Host,
 			port:     config.OpenTelemetry.Port,
@@ -188,9 +190,9 @@ func (r *Runner) registerOTELPromExporter(otelOpts *[]metric.Option, opts *regis
 		promOpts := []otelprom.Option{
 			otelprom.WithoutScopeInfo(),
 			otelprom.WithoutTargetInfo(),
-			otelprom.WithoutUnits(),
+			// Keep metric names free of unit and _total suffixes.
+			otelprom.WithTranslationStrategy(otlptranslator.UnderscoreEscapingWithoutSuffixes),
 			otelprom.WithRegisterer(opts.pullOptions.registry),
-			otelprom.WithoutCounterSuffixes(),
 		}
 		promreader, err := otelprom.New(promOpts...)
 		if err != nil {

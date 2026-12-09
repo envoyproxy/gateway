@@ -134,3 +134,9 @@ func TestAddClusterFromURLWithTraffic(t *testing.T) {
 	require.NotNil(t, cluster)
 	require.Equal(t, durationpb.New(2*time.Second), cluster.ConnectTimeout)
 }
+
+func TestCreateExtServiceXDSClusterNoSettings(t *testing.T) {
+	rd := &ir.RouteDestination{Name: "securitypolicy/default/policy-1/extauth/0"}
+	err := createExtServiceXDSCluster(rd, &ir.TrafficFeatures{}, &types.ResourceVersionTable{})
+	require.EqualError(t, err, "external service destination securitypolicy/default/policy-1/extauth/0 has no settings")
+}

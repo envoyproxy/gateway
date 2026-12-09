@@ -1,6 +1,6 @@
 module github.com/envoyproxy/gateway-grpc-ext-proc
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/envoyproxy/go-control-plane/envoy v1.40.0

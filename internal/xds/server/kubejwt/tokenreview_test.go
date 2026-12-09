@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -23,12 +24,118 @@ import (
 	"k8s.io/client-go/rest"
 )
 
+// testServiceAccountUID returns the UID the fake TokenReview server reports for username.
+func testServiceAccountUID(username string) string {
+	return "uid-" + username
+}
+
+// testUser returns a pod-bound service account user for pod-1.
+func testUser(username string) authenticationv1.UserInfo {
+	return authenticationv1.UserInfo{
+		Username: username,
+		UID:      testServiceAccountUID(username),
+		Groups:   []string{"system:serviceaccounts"},
+		Extra: map[string]authenticationv1.ExtraValue{
+			serviceaccount.PodNameKey: {"pod-1"},
+		},
+	}
+}
+
+// fakeTokenReviewer serves TokenReviews from a status that tests can change
+// while streams are open, and counts the reviews it served.
+type fakeTokenReviewer struct {
+	mu      sync.Mutex
+	status  authenticationv1.TokenReviewStatus
+	reviews int
+}
+
+func (f *fakeTokenReviewer) set(s *authenticationv1.TokenReviewStatus) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.status = *s
+}
+
+func (f *fakeTokenReviewer) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.reviews
+}
+
+func newFakeTokenReviewer(t *testing.T, s *authenticationv1.TokenReviewStatus) (*kubernetes.Clientset, *fakeTokenReviewer) {
+	t.Helper()
+	reviewer := &fakeTokenReviewer{status: *s}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodPost, r.Method)
+		assert.Equal(t, "/apis/authentication.k8s.io/v1/tokenreviews", r.URL.Path)
+		reviewer.mu.Lock()
+		reviewer.reviews++
+		current := reviewer.status
+		reviewer.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		err := json.NewEncoder(w).Encode(&authenticationv1.TokenReview{
+			TypeMeta: metav1.TypeMeta{APIVersion: "authentication.k8s.io/v1", Kind: "TokenReview"},
+			Status:   current,
+		})
+		assert.NoError(t, err)
+	}))
+	t.Cleanup(server.Close)
+	clientset, err := kubernetes.NewForConfig(&rest.Config{Host: server.URL})
+	require.NoError(t, err)
+	return clientset, reviewer
+}
+
+func newTestTokenReviewClient(t *testing.T, username string) *kubernetes.Clientset {
+	t.Helper()
+	clientset, _ := newFakeTokenReviewer(t, &authenticationv1.TokenReviewStatus{Authenticated: true, User: testUser(username)})
+	return clientset
+}
+
+func TestValidateKubeJWTServiceAccount(t *testing.T) {
+	const expected = "system:serviceaccount:tenant-a:gateway-1"
+	for _, tt := range []struct {
+		name     string
+		username string
+		wantCode codes.Code
+	}{
+		{name: "expected service account", username: expected, wantCode: codes.OK},
+		{name: "same name in another namespace", username: "system:serviceaccount:tenant-b:gateway-1", wantCode: codes.PermissionDenied},
+		{name: "another account in same namespace", username: "system:serviceaccount:tenant-a:gateway-2", wantCode: codes.PermissionDenied},
+		{name: "missing username", wantCode: codes.PermissionDenied},
+		{name: "non service account username", username: "tenant-a:gateway-1", wantCode: codes.PermissionDenied},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			interceptor := newTestInterceptor(t)
+			interceptor.clientset = newTestTokenReviewClient(t, tt.username)
+			interceptor.audience = "envoy-gateway"
+			user, err := interceptor.validateKubeJWT(context.Background(), "test-token", "pod-1", expected)
+			require.Equal(t, tt.wantCode, status.Code(err))
+			if tt.wantCode == codes.OK {
+				require.Equal(t, testServiceAccountUID(expected), user.UID)
+			}
+		})
+	}
+}
+
 func TestValidateKubeJWTPodName(t *testing.T) {
+	const username = "system:serviceaccount:tenant-a:gateway-1"
 	tests := []struct {
 		name    string
+		noExtra bool
 		extra   map[string]authenticationv1.ExtraValue
 		wantErr string
 	}{
+		{
+			// A successful review without user.extra must not let the caller
+			// choose its own pod name.
+			name:    "missing extra",
+			noExtra: true,
+			wantErr: "pod name not found in token review response",
+		},
+		{
+			name:    "empty extra",
+			extra:   map[string]authenticationv1.ExtraValue{},
+			wantErr: "pod name not found in token review response",
+		},
 		{
 			name: "credential ID without pod name",
 			extra: map[string]authenticationv1.ExtraValue{
@@ -74,35 +181,18 @@ func TestValidateKubeJWTPodName(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				assert.Equal(t, http.MethodPost, r.Method)
-				assert.Equal(t, "/apis/authentication.k8s.io/v1/tokenreviews", r.URL.Path)
-				w.Header().Set("Content-Type", "application/json")
-				err := json.NewEncoder(w).Encode(&authenticationv1.TokenReview{
-					TypeMeta: metav1.TypeMeta{
-						APIVersion: "authentication.k8s.io/v1",
-						Kind:       "TokenReview",
-					},
-					Status: authenticationv1.TokenReviewStatus{
-						Authenticated: true,
-						User: authenticationv1.UserInfo{
-							Groups: []string{"system:serviceaccounts"},
-							Extra:  tt.extra,
-						},
-					},
-				})
-				assert.NoError(t, err)
-			}))
-			t.Cleanup(server.Close)
-
-			clientset, err := kubernetes.NewForConfig(&rest.Config{Host: server.URL})
-			require.NoError(t, err)
+			user := testUser(username)
+			user.Extra = tt.extra
+			if tt.noExtra {
+				user.Extra = nil
+			}
+			clientset, _ := newFakeTokenReviewer(t, &authenticationv1.TokenReviewStatus{Authenticated: true, User: user})
 			interceptor := &JWTAuthInterceptor{
 				clientset: clientset,
 				audience:  "envoy-gateway",
 			}
 
-			err = interceptor.validateKubeJWT(context.Background(), "test-token", "pod-1")
+			_, err := interceptor.validateKubeJWT(context.Background(), "test-token", "pod-1", username)
 			if tt.wantErr != "" {
 				require.Error(t, err)
 				assert.Equal(t, codes.Unauthenticated, status.Code(err))
@@ -112,4 +202,16 @@ func TestValidateKubeJWTPodName(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestValidateKubeJWTServiceAccountUID(t *testing.T) {
+	const username = "system:serviceaccount:tenant-a:gateway-1"
+	user := testUser(username)
+	user.UID = ""
+	clientset, _ := newFakeTokenReviewer(t, &authenticationv1.TokenReviewStatus{Authenticated: true, User: user})
+	interceptor := &JWTAuthInterceptor{clientset: clientset, audience: "envoy-gateway"}
+
+	_, err := interceptor.validateKubeJWT(context.Background(), "test-token", "pod-1", username)
+	require.Equal(t, codes.Unauthenticated, status.Code(err))
+	assert.Equal(t, "service account UID not found in token review response", status.Convert(err).Message())
 }
