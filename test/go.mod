@@ -9,7 +9,7 @@ require (
 	fortio.org/log v1.18.3
 	github.com/andybalholm/brotli v1.2.7
 	github.com/envoyproxy/gateway v0.0.0-00010101000000-000000000000
-	github.com/envoyproxy/go-control-plane v0.14.1-0.20260927022543-fc8912c55e30
+	github.com/envoyproxy/go-control-plane v0.15.0
 	github.com/envoyproxy/go-control-plane/envoy v1.40.0
 	github.com/go-logfmt/logfmt v0.6.1
 	github.com/google/go-cmp v0.7.0
@@ -115,8 +115,6 @@ require (
 	github.com/dominikbraun/graph v0.23.0 // indirect
 	github.com/ebitengine/purego v0.11.2 // indirect
 	github.com/emicklei/go-restful/v3 v3.14.0 // indirect
-
-	github.com/envoyproxy/go-control-plane v0.15.0 // indirect
 	github.com/envoyproxy/go-control-plane/contrib v1.36.1-0.20260927022543-fc8912c55e30 // indirect
 	github.com/envoyproxy/go-control-plane/ratelimit v0.1.1-0.20260927022543-fc8912c55e30 // indirect
 	github.com/envoyproxy/protoc-gen-validate v1.3.3 // indirect
