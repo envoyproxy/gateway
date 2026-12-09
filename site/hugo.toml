@@ -47,8 +47,11 @@ blog = "/:section/:year/:month/:day/:slug/"
 # Image processing configuration.
 [imaging]
 resampleFilter = "CatmullRom"
-quality = 75
 anchor = "smart"
+[imaging.jpeg]
+quality = 75
+[imaging.webp]
+quality = 75
 
 [services]
 [services.googleAnalytics]
@@ -60,7 +63,7 @@ id = "G-DXJEH1ZRXX"
 [languages]
   [languages.en]
     contentDir = "content/en"
-    languageName ="English"
+    label = "English"
     # Weight used for sorting.
     weight = 1
   [languages.en.params]
@@ -176,15 +179,11 @@ enable = true
 
 [module]
   # uncomment line below for temporary local development of module
-  # replacements = "github.com/envoyproxy/gateway -> ../../docsy"
+  # replacements = "github.com/docsy/docsy/theme -> ../../docsy/theme"
   [module.hugoVersion]
-    extended = true
-    min = "0.110.0"
+    min = "0.163.0"
   [[module.imports]]
-    path = "github.com/google/docsy"
-    disable = false
-  [[module.imports]]
-    path = "github.com/google/docsy/dependencies"
+    path = "github.com/docsy/docsy/theme"
     disable = false
 
 [params.links]

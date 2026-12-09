@@ -35,10 +35,9 @@
     "update:pkgs": "npx npm-check-updates -u"
   },
   "devDependencies": {
-    "@fortawesome/fontawesome-free": "^6.7.2",
     "autoprefixer": "^10.7.1",
     "cross-env": "^10.0.0",
-    "hugo-extended": "0.160.1",
+    "hugo-extended": "0.171.2",
     "postcss-cli": "^12.0.0",
     "rtlcss": "^4.4.0"
   },
@@ -55,6 +54,7 @@
     "singleQuote": true
   },
   "dependencies": {
+    "@fortawesome/fontawesome-free": "^7.3.1",
     "bootstrap": "^5.3.9"
   }
 }

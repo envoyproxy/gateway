@@ -1,7 +1,10 @@
-// Import Bootstrap variables and mixins
-@import "../../node_modules/bootstrap/scss/functions";
-@import "../../node_modules/bootstrap/scss/variables";
-@import "../../node_modules/bootstrap/scss/mixins";
+@use "sass:color";
+
+// Import Bootstrap variables and mixins (needed when this file is compiled on
+// its own, see layouts/tools/single.html). Bootstrap comes from Docsy's mount.
+@import "../vendor/bootstrap/scss/functions";
+@import "../vendor/bootstrap/scss/variables";
+@import "../vendor/bootstrap/scss/mixins";
 
 // Custom theme colors and variables
 $primary: #9333EA;
@@ -653,7 +656,7 @@ nav.foldable-nav {
     border: none;
 
     &:hover {
-      background-color: darken($primary, 5%);
+      background-color: color.adjust($primary, $lightness: -5%);
     }
   }
 
@@ -1210,7 +1213,7 @@ footer {
     transition: all 0.2s ease;
 
     &:hover {
-      color: darken($primary, 10%);
+      color: color.adjust($primary, $lightness: -10%);
       text-decoration: underline;
     }
   }
@@ -1443,7 +1446,7 @@ footer {
       transition: all 0.2s ease;
 
       &:hover {
-        color: darken($primary, 10%);
+        color: color.adjust($primary, $lightness: -10%);
         text-decoration: underline;
       }
     }
@@ -1553,7 +1556,7 @@ footer {
       transition: all 0.2s ease;
 
       &:hover {
-        color: darken($primary, 10%);
+        color: color.adjust($primary, $lightness: -10%);
         text-decoration: underline;
       }
     }
