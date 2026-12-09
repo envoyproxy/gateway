@@ -910,14 +910,16 @@ func (t *Translator) addRouteToRouteConfig(
 			}
 
 			ea := &ExtraArgs{
-				metrics:          metrics,
-				http1Settings:    t.clusterHTTP1Settings(httpListener.HTTP1),
-				ipFamily:         determineIPFamily(httpRoute.Destination.Settings),
-				statName:         httpRoute.Destination.StatName,
-				unstructuredRefs: extensionResources,
-				extensionMgr:     t.ExtensionManager,
-				logger:           t.Logger,
-				healthCheckLog:   healthCheckLog,
+				metrics:           metrics,
+				http1Settings:     t.clusterHTTP1Settings(httpListener.HTTP1),
+				ipFamily:          determineIPFamily(httpRoute.Destination.Settings),
+				statName:          httpRoute.Destination.StatName,
+				unstructuredRefs:  extensionResources,
+				extensionMgr:      t.ExtensionManager,
+				logger:            t.Logger,
+				healthCheckLog:    healthCheckLog,
+				filterDFPTargets:  t.RuntimeFlags.IsEnabled(egv1a1.DynamicResolverProtection),
+				filterDFPInternal: t.RuntimeFlags.IsEnabled(egv1a1.DynamicResolverInternalProtection),
 			}
 
 			if httpRoute.Traffic != nil && httpRoute.Traffic.HTTP2 != nil {
@@ -1149,7 +1151,7 @@ func (t *Translator) processTCPListenerXdsTranslation(
 					route.Destination.Name,
 					route.Destination.Settings,
 					&TCPRouteTranslator{route},
-					&ExtraArgs{metrics: metrics, healthCheckLog: healthCheckLog},
+					&ExtraArgs{metrics: metrics, healthCheckLog: healthCheckLog, filterDFPTargets: t.RuntimeFlags.IsEnabled(egv1a1.DynamicResolverProtection), filterDFPInternal: t.RuntimeFlags.IsEnabled(egv1a1.DynamicResolverInternalProtection)},
 					route.Destination.Metadata,
 					t.caIndex); err != nil {
 					errs = errors.Join(errs, err)
@@ -1279,7 +1281,7 @@ func (t *Translator) processUDPListenerXdsTranslation(
 					udpListener.Route.Destination.Name,
 					udpListener.Route.Destination.Settings,
 					&UDPRouteTranslator{udpListener.Route},
-					&ExtraArgs{metrics: metrics, healthCheckLog: healthCheckLog},
+					&ExtraArgs{metrics: metrics, healthCheckLog: healthCheckLog, filterDFPTargets: t.RuntimeFlags.IsEnabled(egv1a1.DynamicResolverProtection), filterDFPInternal: t.RuntimeFlags.IsEnabled(egv1a1.DynamicResolverInternalProtection)},
 					udpListener.Route.Destination.Metadata,
 					t.caIndex); err != nil {
 					errs = errors.Join(errs, err)
@@ -1387,7 +1389,7 @@ func (t *Translator) addClosedFilterChains(
 	statPrefix := fmt.Sprintf("unresolved-certificate-%d", xdsListener.GetAddress().GetSocketAddress().GetPortValue())
 	for _, chain := range chains {
 		filterChain, err := buildTCPFilterChain(&ir.TCPRoute{Name: chain.name + "/unresolved-certificate"},
-			emptyClusterName, statPrefix, accessLog, timeout, nil)
+			emptyClusterName, statPrefix, accessLog, timeout, nil, false, false)
 		if err != nil {
 			return err
 		}

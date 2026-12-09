@@ -1384,6 +1384,32 @@ func (t *Translator) processBackendRefsForTelemetry(name string, backendCluster 
 			return nil, nil, fmt.Errorf("unsupported kind for backendRefs: %s", kind)
 		}
 
+		// A cross-namespace telemetry backendRef requires a permitting ReferenceGrant in the
+		// target namespace, same as every other cross-namespace backendRef in Envoy Gateway.
+		if ns != envoyProxy.Namespace {
+			if !isCrossNamespaceReferencePermitted(
+				crossNamespaceFrom{
+					group:     egv1a1.GroupName,
+					kind:      egv1a1.KindEnvoyProxy,
+					namespace: envoyProxy.Namespace,
+				},
+				crossNamespaceTo{
+					group:     GroupDerefOr(ref.Group, ""),
+					kind:      kind,
+					namespace: ns,
+					name:      string(ref.Name),
+				},
+				resources.ReferenceGrants,
+			) {
+				if !t.PermissiveTelemetryReferenceGrant {
+					return nil, nil, fmt.Errorf("backend ref to %s %s/%s not permitted by any ReferenceGrant", kind, ns, ref.Name)
+				}
+				t.Logger.Info("cross-namespace Telemetry backendRef has no matching ReferenceGrant; "+
+					"allowing due to PermissiveTelemetryReferenceGrant runtime flag",
+					"kind", kind, "namespace", ns, "name", string(ref.Name))
+			}
+		}
+
 		// Apply TLS from Backend resource, BackendTLSPolicy, and EnvoyProxy.
 		backendTLS, err := t.applyBackendTLSSetting(ref.BackendObjectReference, ns, parent, gwCtx, nil)
 		if err != nil {
