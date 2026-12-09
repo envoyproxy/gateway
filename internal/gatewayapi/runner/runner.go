@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
+	"golang.org/x/sync/errgroup"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -28,6 +30,7 @@ import (
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/apihelpers"
 	"github.com/envoyproxy/gateway/internal/crypto"
 	"github.com/envoyproxy/gateway/internal/envoygateway/config"
 	extension "github.com/envoyproxy/gateway/internal/extension/types"
@@ -38,6 +41,7 @@ import (
 	"github.com/envoyproxy/gateway/internal/message"
 	"github.com/envoyproxy/gateway/internal/utils"
 	"github.com/envoyproxy/gateway/internal/wasm"
+	"github.com/envoyproxy/gateway/internal/xds/bootstrap"
 )
 
 const (
@@ -48,6 +52,12 @@ const (
 
 	hmacSecretName = "envoy-oidc-hmac" // nolint: gosec
 	hmacSecretKey  = "hmac-secret"
+
+	gatewayClassConcurrency = 2
+
+	// bootstrapValidationCacheSize counts distinct bootstraps, not EnvoyProxies.
+	// An entry takes a few hundred bytes.
+	bootstrapValidationCacheSize = 512
 )
 
 var tracer = otel.Tracer("envoy-gateway/gateway-api")
@@ -68,21 +78,34 @@ type Runner struct {
 	// Key tracking for mark and sweep - avoids expensive LoadAll operations
 	keyCache *KeyCache
 
+	bootstrapValidator *bootstrap.ValidationCache
+
 	// Goroutine synchronization
 	done sync.WaitGroup
 }
 
+// uid is the identity of the object the status was computed from; see storeStatus.
 type aggregatedPolicyStatus struct {
 	status     *gwapiv1.PolicyStatus
 	generation int64
+	uid        types.UID
 }
 
 type aggregatedRouteStatus struct {
 	status     *gwapiv1.RouteStatus
 	generation int64
+	uid        types.UID
 }
 
-func mergeAggregatedRouteStatus(aggregated aggregatedRouteStatus, incoming *gwapiv1.RouteStatus, generation int64) aggregatedRouteStatus {
+type aggregatedEnvoyProxyStatus struct {
+	status *egv1a1.EnvoyProxyStatus
+	uid    types.UID
+}
+
+func mergeAggregatedRouteStatus(aggregated aggregatedRouteStatus, incoming *gwapiv1.RouteStatus, generation int64, uid types.UID) aggregatedRouteStatus {
+	// The same object is merged once per GatewayClass, so its identity is invariant
+	// across merges and is recorded before any early return.
+	aggregated.uid = uid
 	if incoming == nil {
 		return aggregated
 	}
@@ -101,7 +124,8 @@ func mergeAggregatedRouteStatus(aggregated aggregatedRouteStatus, incoming *gwap
 	return aggregated
 }
 
-func mergePolicyStatus(aggregated aggregatedPolicyStatus, incoming *gwapiv1.PolicyStatus, generation int64) aggregatedPolicyStatus {
+func mergePolicyStatus(aggregated aggregatedPolicyStatus, incoming *gwapiv1.PolicyStatus, generation int64, uid types.UID) aggregatedPolicyStatus {
+	aggregated.uid = uid
 	if incoming == nil {
 		return aggregated
 	}
@@ -141,8 +165,9 @@ func mergeEnvoyProxyStatus(aggregated, incoming *egv1a1.EnvoyProxyStatus) *egv1a
 
 func New(cfg *Config) *Runner {
 	return &Runner{
-		Config:   *cfg,
-		keyCache: newKeyCache(),
+		Config:             *cfg,
+		keyCache:           newKeyCache(),
+		bootstrapValidator: bootstrap.NewValidationCache(bootstrapValidationCacheSize),
 	}
 }
 
@@ -183,7 +208,7 @@ func (r *Runner) startWasmCache(ctx context.Context) {
 		return
 	}
 	cacheOption := wasm.CacheOptions{}
-	if r.EnvoyGateway.Provider.IsRunningOnKubernetes() {
+	if apihelpers.IsRunningOnKubernetes(r.EnvoyGateway.Provider) {
 		cacheOption.CacheDir = "/var/lib/eg/wasm"
 	} else {
 		h, _ := os.UserHomeDir() // Assume we always get the home directory.
@@ -200,7 +225,7 @@ func (r *Runner) startWasmCache(ctx context.Context) {
 			Salt:      salt,
 			TLSConfig: tlsConfig,
 		},
-		cacheOption, r.ControllerNamespace, r.Logger)
+		cacheOption, r.ControllerNamespace, r.DNSDomain, r.Logger)
 	r.wasmCache.Start(ctx)
 }
 
@@ -272,7 +297,7 @@ func (r *Runner) subscribeAndTranslate(sub <-chan watchable.Snapshot[string, *re
 				SecurityPolicies        map[types.NamespacedName]aggregatedPolicyStatus
 				EnvoyExtensionPolicies  map[types.NamespacedName]aggregatedPolicyStatus
 				ExtensionServerPolicies map[message.NamespacedNameAndGVK]aggregatedPolicyStatus
-				EnvoyProxies            map[types.NamespacedName]*egv1a1.EnvoyProxyStatus
+				EnvoyProxies            map[types.NamespacedName]aggregatedEnvoyProxyStatus
 			}{
 				HTTPRoutes:              make(map[types.NamespacedName]aggregatedRouteStatus),
 				GRPCRoutes:              make(map[types.NamespacedName]aggregatedRouteStatus),
@@ -285,71 +310,77 @@ func (r *Runner) subscribeAndTranslate(sub <-chan watchable.Snapshot[string, *re
 				SecurityPolicies:        make(map[types.NamespacedName]aggregatedPolicyStatus),
 				EnvoyExtensionPolicies:  make(map[types.NamespacedName]aggregatedPolicyStatus),
 				ExtensionServerPolicies: make(map[message.NamespacedNameAndGVK]aggregatedPolicyStatus),
-				EnvoyProxies:            make(map[types.NamespacedName]*egv1a1.EnvoyProxyStatus),
+				EnvoyProxies:            make(map[types.NamespacedName]aggregatedEnvoyProxyStatus),
 			}
 
 			span.AddEvent("translate", trace.WithAttributes(attribute.Int("resources.count", len(*val))))
 
 			rtcTraceCtx, rtcSpan := tracer.Start(traceCtx, "GatewayApiRunner.ResoureTranslationCycle")
 			defer rtcSpan.End()
-			translateGatewayClass := func(resources *resource.Resources) {
-				// The GatewayClass name is deliberately kept out of the span name and passed as
-				// an attribute instead: span names are what most trace backends group/aggregate
-				// by (latency percentiles, error rates, etc.), and this loop runs once per
-				// GatewayClass in the cluster. Baking the name into the span name would fragment
-				// those aggregates into one bucket per class - unbounded and growing over the
-				// cluster's lifetime - for no benefit, since the attribute already makes the span
-				// filterable/searchable by GatewayClass in any trace UI.
+
+			type gatewayClassTranslation struct {
+				ctx    context.Context
+				result *gatewayapi.TranslateResult
+			}
+			translateGatewayClass := func(resources *resource.Resources) gatewayClassTranslation {
+				// Keep the class name in an attribute so trace backends can aggregate this span.
 				translateGCCtx, translateGCSpan := tracer.Start(rtcTraceCtx, "GatewayApiRunner.ResoureTranslationCycle.TranslateGatewayClass",
 					trace.WithAttributes(attribute.String("gatewayclass.name", resources.GatewayClass.Name)),
 				)
 				defer translateGCSpan.End()
-				// Translate and publish IRs.
+				traceLogger := r.Logger.WithTrace(translateGCCtx)
+				// Translate this class using worker-local state.
 				t := &gatewayapi.Translator{
 					GatewayControllerName:           r.EnvoyGateway.Gateway.ControllerName,
 					GatewayClassName:                gwapiv1.ObjectName(resources.GatewayClass.Name),
 					GlobalRateLimitEnabled:          r.EnvoyGateway.RateLimit != nil,
+					RateLimitClusterSettings:        apihelpers.GetRateLimitServiceSettings(r.EnvoyGateway.RateLimit),
 					EnvoyPatchPolicyEnabled:         r.EnvoyGateway.ExtensionAPIs != nil && r.EnvoyGateway.ExtensionAPIs.EnableEnvoyPatchPolicy,
+					EnvoyProxyPatchDisabled:         !apihelpers.IsRuntimeFlagEnabled(r.EnvoyGateway.RuntimeFlags, egv1a1.EnvoyProxyPatch),
+					CTPHTTP1ClientScopeOnly:         apihelpers.IsRuntimeFlagEnabled(r.EnvoyGateway.RuntimeFlags, egv1a1.ApplyClientTrafficPolicyHTTP1SettingsToClientsOnly),
+					OIDCTokenCookieChunkingDisabled: !apihelpers.IsRuntimeFlagEnabled(r.EnvoyGateway.RuntimeFlags, egv1a1.OIDCTokenCookieChunking),
 					BackendEnabled:                  r.EnvoyGateway.ExtensionAPIs != nil && r.EnvoyGateway.ExtensionAPIs.EnableBackend,
+					ExtensionBackendsEnabled:        r.EnvoyGateway.ExtensionAPIs != nil && r.EnvoyGateway.ExtensionAPIs.EnableExtensionBackends,
 					SDSSecretRefEnabled:             r.EnvoyGateway.ExtensionAPIs != nil && r.EnvoyGateway.ExtensionAPIs.EnableSDSSecretRef,
 					ControllerNamespace:             r.ControllerNamespace,
-					GatewayNamespaceMode:            r.EnvoyGateway.GatewayNamespaceMode(),
+					GatewayNamespaceMode:            apihelpers.GatewayNamespaceMode(r.EnvoyGateway),
 					MergeGateways:                   gatewayapi.IsMergeGatewaysEnabled(resources),
 					MergeBackends:                   gatewayapi.ResolveMergeBackendsConfig(resources),
-					PerResourceSystemCASecret:       r.EnvoyGateway.RuntimeFlags.IsEnabled(egv1a1.PerResourceSystemCASecret),
+					PerResourceSystemCASecret:       apihelpers.IsRuntimeFlagEnabled(r.EnvoyGateway.RuntimeFlags, egv1a1.PerResourceSystemCASecret),
 					WasmCache:                       r.wasmCache,
-					RunningOnHost:                   r.EnvoyGateway.Provider != nil && r.EnvoyGateway.Provider.IsRunningOnHost(),
-					InfraRemotelyManaged:            r.EnvoyGateway.Provider != nil && r.EnvoyGateway.Provider.IsInfraManagedRemotely(),
+					BootstrapValidator:              r.bootstrapValidator,
+					RunningOnHost:                   r.EnvoyGateway.Provider != nil && apihelpers.IsRunningOnHost(r.EnvoyGateway.Provider),
+					InfraRemotelyManaged:            r.EnvoyGateway.Provider != nil && apihelpers.IsInfraManagedRemotely(r.EnvoyGateway.Provider),
 					Logger:                          traceLogger,
-					LuaEnvoyExtensionPolicyDisabled: r.EnvoyGateway.ExtensionAPIs.LuaDisabled(),
+					LuaEnvoyExtensionPolicyDisabled: apihelpers.LuaDisabled(r.EnvoyGateway.ExtensionAPIs),
 				}
 
 				// If extensions are loaded, pass their supported groups/kinds to the translator
-				if extensions := r.EnvoyGateway.GetExtensionManagers(); len(extensions) > 0 {
-					var extGKs []schema.GroupKind
-					for _, em := range extensions {
+				if extensions := apihelpers.GetExtensionManagers(&r.EnvoyGateway.EnvoyGatewaySpec); len(extensions) > 0 {
+					var extGKs, extBackendGKs, extSecretGKs []schema.GroupKind
+					for i := range extensions {
+						em := &extensions[i]
 						for _, gvk := range em.Resources {
 							extGKs = append(extGKs, schema.GroupKind{Group: gvk.Group, Kind: gvk.Kind})
 						}
 						// Include backend resources in extension group kinds for custom backend support
 						for _, gvk := range em.BackendResources {
-							extGKs = append(extGKs, schema.GroupKind{Group: gvk.Group, Kind: gvk.Kind})
+							gk := schema.GroupKind{Group: gvk.Group, Kind: gvk.Kind}
+							extGKs = append(extGKs, gk)
+							extBackendGKs = append(extBackendGKs, gk)
+						}
+						for _, gvk := range em.SecretResources {
+							extSecretGKs = append(extSecretGKs, schema.GroupKind{Group: gvk.Group, Kind: gvk.Kind})
 						}
 					}
 					t.ExtensionGroupKinds = extGKs
+					t.ExtensionBackendGroupKinds = extBackendGKs
+					t.ExtensionSecretGroupKinds = extSecretGKs
 					traceLogger.Info("extension resources", "GVKs count", len(extGKs))
 				}
-				// Translate to IR.
-				// The span is ended by a deferred call inside the closure: the translator
-				// panics on some inputs and HandleSubscription recovers from it, and an
-				// unended span is never exported, so a plain End() here would drop the
-				// stage span and the input sizes recorded on it. The closure keeps that
-				// defer scoped to this iteration instead of the whole update.
-				result, err := func() (*gatewayapi.TranslateResult, error) {
-					translateToIRCtx, translateToIRSpan := tracer.Start(translateGCCtx, "GatewayApiRunner.ResoureTranslationCycle.TranslateToIR")
-					defer translateToIRSpan.End()
-					return t.Translate(translateToIRCtx, resources)
-				}()
+				translateToIRCtx, translateToIRSpan := tracer.Start(translateGCCtx, "GatewayApiRunner.ResoureTranslationCycle.TranslateToIR")
+				defer translateToIRSpan.End()
+				result, err := t.Translate(translateToIRCtx, resources)
 				if err != nil {
 					// Currently all errors that Translate returns should just be logged
 					traceLogger.Error(err, "errors detected during translation", "gateway-class", resources.GatewayClass.Name)
@@ -358,6 +389,10 @@ func (r *Runner) subscribeAndTranslate(sub <-chan watchable.Snapshot[string, *re
 					r.RunnerErrors.Store(r.Name(), message.NewWatchableError(err))
 				}
 
+				return gatewayClassTranslation{ctx: translateGCCtx, result: result}
+			}
+			var bookkeepingMu sync.Mutex
+			publishIR := func(result *gatewayapi.TranslateResult, translateGCCtx context.Context) {
 				// Publish the IRs.
 				// Also validate the ir before sending it.
 				for key, val := range result.InfraIR {
@@ -374,10 +409,12 @@ func (r *Runner) subscribeAndTranslate(sub <-chan watchable.Snapshot[string, *re
 							Context:  translateGCCtx,
 							StoredAt: time.Now(),
 						})
+						bookkeepingMu.Lock()
 						infraIRCount++
 						// Track IR key for mark and sweep
 						r.keyCache.IR[key] = true
 						delete(keysToDelete.IR, key)
+						bookkeepingMu.Unlock()
 					}
 				}
 
@@ -396,10 +433,13 @@ func (r *Runner) subscribeAndTranslate(sub <-chan watchable.Snapshot[string, *re
 							StoredAt: time.Now(),
 						}
 						r.XdsIR.Store(key, &m)
+						bookkeepingMu.Lock()
 						xdsIRCount++
+						bookkeepingMu.Unlock()
 					}
 				}
-
+			}
+			publishStatus := func(result *gatewayapi.TranslateResult, translateGCCtx context.Context) {
 				// Update Status
 				_, statusUpdateSpan := tracer.Start(translateGCCtx, "GatewayApiRunner.ResoureTranslationCycle.UpdateStatus")
 				defer statusUpdateSpan.End()
@@ -411,28 +451,25 @@ func (r *Runner) subscribeAndTranslate(sub <-chan watchable.Snapshot[string, *re
 				// Resources which can only belong to 1 GatewayClass (at most) get their statuses stored right away.
 				for _, gateway := range result.Gateways {
 					key := utils.NamespacedName(gateway)
-					r.ProviderResources.GatewayStatuses.Store(key, &gateway.Status)
+					storeStatus(&r.ProviderResources.GatewayStatuses, r.keyCache.GatewayStatus, key, gateway.UID, &gateway.Status)
 					gatewayStatusCount++
 					delete(keysToDelete.GatewayStatus, key)
-					r.keyCache.GatewayStatus[key] = true
 				}
 				for _, listenerSet := range result.ListenerSets {
 					key := utils.NamespacedName(listenerSet)
-					r.ProviderResources.ListenerSetStatuses.Store(key, &listenerSet.Status)
+					storeStatus(&r.ProviderResources.ListenerSetStatuses, r.keyCache.ListenerSetStatus, key, listenerSet.UID, &listenerSet.Status)
 					listenerSetStatusCount++
 					delete(keysToDelete.ListenerSetStatus, key)
-					r.keyCache.ListenerSetStatus[key] = true
 				}
 
 				// Backend statuses have no parents, so they are not aggregated.
 				for _, backend := range result.Backends {
 					key := utils.NamespacedName(backend)
 					if len(backend.Status.Conditions) > 0 {
-						r.ProviderResources.BackendStatuses.Store(key, &backend.Status)
+						storeStatus(&r.ProviderResources.BackendStatuses, r.keyCache.BackendStatus, key, backend.UID, &backend.Status)
 						backendStatusCount++
 					}
 					delete(keysToDelete.BackendStatus, key)
-					r.keyCache.BackendStatus[key] = true
 				}
 
 				// Resources which can belong to multiple GatewayClasses get their statuses aggregated,
@@ -440,61 +477,61 @@ func (r *Runner) subscribeAndTranslate(sub <-chan watchable.Snapshot[string, *re
 				for _, httpRoute := range result.HTTPRoutes {
 					if len(httpRoute.Status.Parents) != 0 {
 						key := utils.NamespacedName(httpRoute)
-						aggregatedStatuses.HTTPRoutes[key] = mergeAggregatedRouteStatus(aggregatedStatuses.HTTPRoutes[key], &httpRoute.Status.RouteStatus, httpRoute.Generation)
+						aggregatedStatuses.HTTPRoutes[key] = mergeAggregatedRouteStatus(aggregatedStatuses.HTTPRoutes[key], &httpRoute.Status.RouteStatus, httpRoute.Generation, httpRoute.UID)
 					}
 				}
 				for _, grpcRoute := range result.GRPCRoutes {
 					if len(grpcRoute.Status.Parents) != 0 {
 						key := utils.NamespacedName(grpcRoute)
-						aggregatedStatuses.GRPCRoutes[key] = mergeAggregatedRouteStatus(aggregatedStatuses.GRPCRoutes[key], &grpcRoute.Status.RouteStatus, grpcRoute.Generation)
+						aggregatedStatuses.GRPCRoutes[key] = mergeAggregatedRouteStatus(aggregatedStatuses.GRPCRoutes[key], &grpcRoute.Status.RouteStatus, grpcRoute.Generation, grpcRoute.UID)
 					}
 				}
 				for _, tlsRoute := range result.TLSRoutes {
 					if len(tlsRoute.Status.Parents) != 0 {
 						key := utils.NamespacedName(tlsRoute)
-						aggregatedStatuses.TLSRoutes[key] = mergeAggregatedRouteStatus(aggregatedStatuses.TLSRoutes[key], &tlsRoute.Status.RouteStatus, tlsRoute.Generation)
+						aggregatedStatuses.TLSRoutes[key] = mergeAggregatedRouteStatus(aggregatedStatuses.TLSRoutes[key], &tlsRoute.Status.RouteStatus, tlsRoute.Generation, tlsRoute.UID)
 					}
 				}
 				for _, tcpRoute := range result.TCPRoutes {
 					if len(tcpRoute.Status.Parents) != 0 {
 						key := utils.NamespacedName(tcpRoute)
-						aggregatedStatuses.TCPRoutes[key] = mergeAggregatedRouteStatus(aggregatedStatuses.TCPRoutes[key], &tcpRoute.Status.RouteStatus, tcpRoute.Generation)
+						aggregatedStatuses.TCPRoutes[key] = mergeAggregatedRouteStatus(aggregatedStatuses.TCPRoutes[key], &tcpRoute.Status.RouteStatus, tcpRoute.Generation, tcpRoute.UID)
 					}
 				}
 				for _, udpRoute := range result.UDPRoutes {
 					if len(udpRoute.Status.Parents) != 0 {
 						key := utils.NamespacedName(udpRoute)
-						aggregatedStatuses.UDPRoutes[key] = mergeAggregatedRouteStatus(aggregatedStatuses.UDPRoutes[key], &udpRoute.Status.RouteStatus, udpRoute.Generation)
+						aggregatedStatuses.UDPRoutes[key] = mergeAggregatedRouteStatus(aggregatedStatuses.UDPRoutes[key], &udpRoute.Status.RouteStatus, udpRoute.Generation, udpRoute.UID)
 					}
 				}
 				for _, backendTLSPolicy := range result.BackendTLSPolicies {
 					if len(backendTLSPolicy.Status.Ancestors) != 0 {
 						key := utils.NamespacedName(backendTLSPolicy)
-						aggregatedStatuses.BackendTLSPolicies[key] = mergePolicyStatus(aggregatedStatuses.BackendTLSPolicies[key], &backendTLSPolicy.Status, backendTLSPolicy.Generation)
+						aggregatedStatuses.BackendTLSPolicies[key] = mergePolicyStatus(aggregatedStatuses.BackendTLSPolicies[key], &backendTLSPolicy.Status, backendTLSPolicy.Generation, backendTLSPolicy.UID)
 					}
 				}
 				for _, clientTrafficPolicy := range result.ClientTrafficPolicies {
 					if len(clientTrafficPolicy.Status.Ancestors) != 0 {
 						key := utils.NamespacedName(clientTrafficPolicy)
-						aggregatedStatuses.ClientTrafficPolicies[key] = mergePolicyStatus(aggregatedStatuses.ClientTrafficPolicies[key], &clientTrafficPolicy.Status, clientTrafficPolicy.Generation)
+						aggregatedStatuses.ClientTrafficPolicies[key] = mergePolicyStatus(aggregatedStatuses.ClientTrafficPolicies[key], &clientTrafficPolicy.Status, clientTrafficPolicy.Generation, clientTrafficPolicy.UID)
 					}
 				}
 				for _, backendTrafficPolicy := range result.BackendTrafficPolicies {
 					if len(backendTrafficPolicy.Status.Ancestors) != 0 {
 						key := utils.NamespacedName(backendTrafficPolicy)
-						aggregatedStatuses.BackendTrafficPolicies[key] = mergePolicyStatus(aggregatedStatuses.BackendTrafficPolicies[key], &backendTrafficPolicy.Status, backendTrafficPolicy.Generation)
+						aggregatedStatuses.BackendTrafficPolicies[key] = mergePolicyStatus(aggregatedStatuses.BackendTrafficPolicies[key], &backendTrafficPolicy.Status, backendTrafficPolicy.Generation, backendTrafficPolicy.UID)
 					}
 				}
 				for _, securityPolicy := range result.SecurityPolicies {
 					if len(securityPolicy.Status.Ancestors) != 0 {
 						key := utils.NamespacedName(securityPolicy)
-						aggregatedStatuses.SecurityPolicies[key] = mergePolicyStatus(aggregatedStatuses.SecurityPolicies[key], &securityPolicy.Status, securityPolicy.Generation)
+						aggregatedStatuses.SecurityPolicies[key] = mergePolicyStatus(aggregatedStatuses.SecurityPolicies[key], &securityPolicy.Status, securityPolicy.Generation, securityPolicy.UID)
 					}
 				}
 				for _, envoyExtensionPolicy := range result.EnvoyExtensionPolicies {
 					if len(envoyExtensionPolicy.Status.Ancestors) != 0 {
 						key := utils.NamespacedName(envoyExtensionPolicy)
-						aggregatedStatuses.EnvoyExtensionPolicies[key] = mergePolicyStatus(aggregatedStatuses.EnvoyExtensionPolicies[key], &envoyExtensionPolicy.Status, envoyExtensionPolicy.Generation)
+						aggregatedStatuses.EnvoyExtensionPolicies[key] = mergePolicyStatus(aggregatedStatuses.EnvoyExtensionPolicies[key], &envoyExtensionPolicy.Status, envoyExtensionPolicy.Generation, envoyExtensionPolicy.UID)
 					}
 				}
 				for _, extServerPolicy := range result.ExtensionServerPolicies {
@@ -504,114 +541,139 @@ func (r *Runner) subscribeAndTranslate(sub <-chan watchable.Snapshot[string, *re
 							NamespacedName:   utils.NamespacedName(&extServerPolicy),
 							GroupVersionKind: extServerPolicy.GroupVersionKind(),
 						}
-						aggregatedStatuses.ExtensionServerPolicies[key] = mergePolicyStatus(aggregatedStatuses.ExtensionServerPolicies[key], &policyStatus, extServerPolicy.GetGeneration())
+						aggregatedStatuses.ExtensionServerPolicies[key] = mergePolicyStatus(aggregatedStatuses.ExtensionServerPolicies[key], &policyStatus, extServerPolicy.GetGeneration(), extServerPolicy.GetUID())
 					}
 				}
 				// EnvoyProxy status
 				for _, ep := range result.EnvoyProxiesForGateways {
-					r.Logger.Info("update envoyproxy status", "key", utils.NamespacedName(ep))
-					aggregatedStatuses.EnvoyProxies[utils.NamespacedName(ep)] = mergeEnvoyProxyStatus(aggregatedStatuses.EnvoyProxies[utils.NamespacedName(ep)], &ep.Status)
+					key := utils.NamespacedName(ep)
+					r.Logger.Info("update envoyproxy status", "key", key)
+					aggregatedStatuses.EnvoyProxies[key] = aggregatedEnvoyProxyStatus{
+						status: mergeEnvoyProxyStatus(aggregatedStatuses.EnvoyProxies[key].status, &ep.Status),
+						uid:    ep.UID,
+					}
 				}
 				if ep := result.EnvoyProxyForGatewayClass; ep != nil {
-					r.Logger.Info("update envoyproxy status", "key", utils.NamespacedName(ep))
-					aggregatedStatuses.EnvoyProxies[utils.NamespacedName(ep)] = mergeEnvoyProxyStatus(aggregatedStatuses.EnvoyProxies[utils.NamespacedName(ep)], &ep.Status)
+					key := utils.NamespacedName(ep)
+					r.Logger.Info("update envoyproxy status", "key", key)
+					aggregatedStatuses.EnvoyProxies[key] = aggregatedEnvoyProxyStatus{
+						status: mergeEnvoyProxyStatus(aggregatedStatuses.EnvoyProxies[key].status, &ep.Status),
+						uid:    ep.UID,
+					}
 				}
 			}
-			for _, resources := range *val {
-				translateGatewayClass(resources)
+
+			// Translate and publish classes independently; publishIR locks only
+			// shared key tracking and metric counters.
+			results := make([]gatewayClassTranslation, len(*val))
+			var workers errgroup.Group
+			workers.SetLimit(gatewayClassConcurrency)
+			for index, resources := range *val {
+				workers.Go(func() (err error) {
+					// Recover translation and publication panics in the worker, then
+					// forward them after all workers finish so cleanup cannot race.
+					defer func() {
+						if value := recover(); value != nil {
+							err = fmt.Errorf("%v\n%s", value, debug.Stack())
+						}
+					}()
+					translated := translateGatewayClass(resources)
+					publishIR(translated.result, translated.ctx)
+					// Status aggregation does not need to retain the generated IRs.
+					translated.result.XdsIR = nil
+					translated.result.InfraIR = nil
+					results[index] = translated
+					return nil
+				})
+			}
+			// Failed translations must not trigger mark-and-sweep of their resources.
+			if err := workers.Wait(); err != nil {
+				panic(err)
+			}
+			// Preserve the original class order when merging shared ancestor statuses.
+			for _, translated := range results {
+				publishStatus(translated.result, translated.ctx)
 			}
 
 			// Store the stauses of all objects atomically with the aggregated status.
 			for key, entry := range aggregatedStatuses.HTTPRoutes {
 				status.TruncateRouteParents(entry.status, entry.generation)
 				s := gwapiv1.HTTPRouteStatus{RouteStatus: *entry.status}
-				r.ProviderResources.HTTPRouteStatuses.Store(key, &s)
+				storeStatus(&r.ProviderResources.HTTPRouteStatuses, r.keyCache.HTTPRouteStatus, key, entry.uid, &s)
 				httpRouteStatusCount++
 				delete(keysToDelete.HTTPRouteStatus, key)
-				r.keyCache.HTTPRouteStatus[key] = true
 			}
 			for key, entry := range aggregatedStatuses.GRPCRoutes {
 				status.TruncateRouteParents(entry.status, entry.generation)
 				s := gwapiv1.GRPCRouteStatus{RouteStatus: *entry.status}
-				r.ProviderResources.GRPCRouteStatuses.Store(key, &s)
+				storeStatus(&r.ProviderResources.GRPCRouteStatuses, r.keyCache.GRPCRouteStatus, key, entry.uid, &s)
 				grpcRouteStatusCount++
 				delete(keysToDelete.GRPCRouteStatus, key)
-				r.keyCache.GRPCRouteStatus[key] = true
 			}
 			for key, entry := range aggregatedStatuses.TLSRoutes {
 				status.TruncateRouteParents(entry.status, entry.generation)
 				s := gwapiv1.TLSRouteStatus{RouteStatus: *entry.status}
-				r.ProviderResources.TLSRouteStatuses.Store(key, &s)
+				storeStatus(&r.ProviderResources.TLSRouteStatuses, r.keyCache.TLSRouteStatus, key, entry.uid, &s)
 				tlsRouteStatusCount++
 				delete(keysToDelete.TLSRouteStatus, key)
-				r.keyCache.TLSRouteStatus[key] = true
 			}
 			for key, entry := range aggregatedStatuses.TCPRoutes {
 				status.TruncateRouteParents(entry.status, entry.generation)
 				s := gwapiv1.TCPRouteStatus{RouteStatus: *entry.status}
-				r.ProviderResources.TCPRouteStatuses.Store(key, &s)
+				storeStatus(&r.ProviderResources.TCPRouteStatuses, r.keyCache.TCPRouteStatus, key, entry.uid, &s)
 				tcpRouteStatusCount++
 				delete(keysToDelete.TCPRouteStatus, key)
-				r.keyCache.TCPRouteStatus[key] = true
 			}
 			for key, entry := range aggregatedStatuses.UDPRoutes {
 				status.TruncateRouteParents(entry.status, entry.generation)
 				s := gwapiv1.UDPRouteStatus{RouteStatus: *entry.status}
-				r.ProviderResources.UDPRouteStatuses.Store(key, &s)
+				storeStatus(&r.ProviderResources.UDPRouteStatuses, r.keyCache.UDPRouteStatus, key, entry.uid, &s)
 				udpRouteStatusCount++
 				delete(keysToDelete.UDPRouteStatus, key)
-				r.keyCache.UDPRouteStatus[key] = true
 			}
 			for key, entry := range aggregatedStatuses.BackendTLSPolicies {
 				status.TruncatePolicyAncestors(entry.status, r.EnvoyGateway.Gateway.ControllerName, entry.generation)
-				r.ProviderResources.BackendTLSPolicyStatuses.Store(key, entry.status)
+				storeStatus(&r.ProviderResources.BackendTLSPolicyStatuses, r.keyCache.BackendTLSPolicyStatus, key, entry.uid, entry.status)
 				backendTLSPolicyStatusCount++
 				delete(keysToDelete.BackendTLSPolicyStatus, key)
-				r.keyCache.BackendTLSPolicyStatus[key] = true
 			}
 			for key, entry := range aggregatedStatuses.ClientTrafficPolicies {
 				status.TruncatePolicyAncestors(entry.status, r.EnvoyGateway.Gateway.ControllerName, entry.generation)
-				r.ProviderResources.ClientTrafficPolicyStatuses.Store(key, entry.status)
+				storeStatus(&r.ProviderResources.ClientTrafficPolicyStatuses, r.keyCache.ClientTrafficPolicyStatus, key, entry.uid, entry.status)
 				clientTrafficPolicyStatusCount++
 				delete(keysToDelete.ClientTrafficPolicyStatus, key)
-				r.keyCache.ClientTrafficPolicyStatus[key] = true
 			}
 			for key, entry := range aggregatedStatuses.BackendTrafficPolicies {
 				status.TruncatePolicyAncestors(entry.status, r.EnvoyGateway.Gateway.ControllerName, entry.generation)
-				r.ProviderResources.BackendTrafficPolicyStatuses.Store(key, entry.status)
+				storeStatus(&r.ProviderResources.BackendTrafficPolicyStatuses, r.keyCache.BackendTrafficPolicyStatus, key, entry.uid, entry.status)
 				backendTrafficPolicyStatusCount++
 				delete(keysToDelete.BackendTrafficPolicyStatus, key)
-				r.keyCache.BackendTrafficPolicyStatus[key] = true
 			}
 			for key, entry := range aggregatedStatuses.SecurityPolicies {
 				status.TruncatePolicyAncestors(entry.status, r.EnvoyGateway.Gateway.ControllerName, entry.generation)
-				r.ProviderResources.SecurityPolicyStatuses.Store(key, entry.status)
+				storeStatus(&r.ProviderResources.SecurityPolicyStatuses, r.keyCache.SecurityPolicyStatus, key, entry.uid, entry.status)
 				securityPolicyStatusCount++
 				delete(keysToDelete.SecurityPolicyStatus, key)
-				r.keyCache.SecurityPolicyStatus[key] = true
 			}
 			for key, entry := range aggregatedStatuses.EnvoyExtensionPolicies {
 				status.TruncatePolicyAncestors(entry.status, r.EnvoyGateway.Gateway.ControllerName, entry.generation)
-				r.ProviderResources.EnvoyExtensionPolicyStatuses.Store(key, entry.status)
+				storeStatus(&r.ProviderResources.EnvoyExtensionPolicyStatuses, r.keyCache.EnvoyExtensionPolicyStatus, key, entry.uid, entry.status)
 				envoyExtensionPolicyStatusCount++
 				delete(keysToDelete.EnvoyExtensionPolicyStatus, key)
-				r.keyCache.EnvoyExtensionPolicyStatus[key] = true
 			}
 			for key, entry := range aggregatedStatuses.ExtensionServerPolicies {
 				status.TruncatePolicyAncestors(entry.status, r.EnvoyGateway.Gateway.ControllerName, entry.generation)
-				r.ProviderResources.ExtensionPolicyStatuses.Store(key, entry.status)
+				storeStatus(&r.ProviderResources.ExtensionPolicyStatuses, r.keyCache.ExtensionServerPolicyStatus, key, entry.uid, entry.status)
 				extensionServerPolicyStatusCount++
 				delete(keysToDelete.ExtensionServerPolicyStatus, key)
-				r.keyCache.ExtensionServerPolicyStatus[key] = true
 			}
 			for key, entry := range aggregatedStatuses.EnvoyProxies {
 				s := egv1a1.EnvoyProxyStatus{
-					Ancestors: entry.Ancestors,
+					Ancestors: entry.status.Ancestors,
 				}
-				r.ProviderResources.EnvoyProxyStatuses.Store(key, &s)
+				storeStatus(&r.ProviderResources.EnvoyProxyStatuses, r.keyCache.EnvoyProxyStatus, key, entry.uid, &s)
 				envoyproxyStatusCount++
 				delete(keysToDelete.EnvoyProxyStatus, key)
-				r.keyCache.EnvoyProxyStatus[key] = true
 			}
 			// Publish aggregated metrics
 			message.PublishMetric(message.Metadata{Runner: r.Name(), Message: message.InfraIRMessageName}, infraIRCount)
@@ -642,7 +704,7 @@ func (r *Runner) subscribeAndTranslate(sub <-chan watchable.Snapshot[string, *re
 
 func (r *Runner) loadTLSConfig(ctx context.Context) (*tls.Config, []byte, error) {
 	switch {
-	case r.EnvoyGateway.Provider.IsRunningOnKubernetes():
+	case apihelpers.IsRunningOnKubernetes(r.EnvoyGateway.Provider):
 		salt, err := hmac(ctx, r.ControllerNamespace)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to get hmac secret: %w", err)
@@ -654,7 +716,7 @@ func (r *Runner) loadTLSConfig(ctx context.Context) (*tls.Config, []byte, error)
 		}
 		return tlsConfig, salt, nil
 
-	case r.EnvoyGateway.Provider.IsRunningOnHost():
+	case apihelpers.IsRunningOnHost(r.EnvoyGateway.Provider):
 		// Get config
 		var hostCfg *egv1a1.EnvoyGatewayHostInfrastructureProvider
 		if p := r.EnvoyGateway.Provider; p != nil && p.Custom != nil &&
@@ -753,27 +815,31 @@ type KeyCache struct {
 	// IR keys
 	IR map[string]bool
 
-	// Status keys
-	GatewayStatus          map[types.NamespacedName]bool
-	ListenerSetStatus      map[types.NamespacedName]bool
-	HTTPRouteStatus        map[types.NamespacedName]bool
-	GRPCRouteStatus        map[types.NamespacedName]bool
-	TLSRouteStatus         map[types.NamespacedName]bool
-	TCPRouteStatus         map[types.NamespacedName]bool
-	UDPRouteStatus         map[types.NamespacedName]bool
-	BackendTLSPolicyStatus map[types.NamespacedName]bool
+	// Status keys, mapped to the UID of the object the published status was computed
+	// from. The UID lets storeStatus tell "nothing changed" apart from "the object
+	// behind this name was replaced"; see its doc comment.
+	GatewayStatus          map[types.NamespacedName]types.UID
+	ListenerSetStatus      map[types.NamespacedName]types.UID
+	HTTPRouteStatus        map[types.NamespacedName]types.UID
+	GRPCRouteStatus        map[types.NamespacedName]types.UID
+	TLSRouteStatus         map[types.NamespacedName]types.UID
+	TCPRouteStatus         map[types.NamespacedName]types.UID
+	UDPRouteStatus         map[types.NamespacedName]types.UID
+	BackendTLSPolicyStatus map[types.NamespacedName]types.UID
 
-	ClientTrafficPolicyStatus   map[types.NamespacedName]bool
-	BackendTrafficPolicyStatus  map[types.NamespacedName]bool
-	SecurityPolicyStatus        map[types.NamespacedName]bool
-	EnvoyExtensionPolicyStatus  map[types.NamespacedName]bool
-	ExtensionServerPolicyStatus map[message.NamespacedNameAndGVK]bool
-	EnvoyProxyStatus            map[types.NamespacedName]bool
+	ClientTrafficPolicyStatus   map[types.NamespacedName]types.UID
+	BackendTrafficPolicyStatus  map[types.NamespacedName]types.UID
+	SecurityPolicyStatus        map[types.NamespacedName]types.UID
+	EnvoyExtensionPolicyStatus  map[types.NamespacedName]types.UID
+	ExtensionServerPolicyStatus map[message.NamespacedNameAndGVK]types.UID
+	EnvoyProxyStatus            map[types.NamespacedName]types.UID
 
-	BackendStatus map[types.NamespacedName]bool
+	BackendStatus map[types.NamespacedName]types.UID
 }
 
-// copy creates a deep copy of the KeyCache for mark-and-sweep deletion
+// copy creates a deep copy of the KeyCache for mark-and-sweep deletion.
+// Only the keys are carried over: the copy is the sweep set, and deleteKeys reads
+// keys alone.
 func (kc *KeyCache) copy() *KeyCache {
 	copied := newKeyCache()
 
@@ -784,77 +850,105 @@ func (kc *KeyCache) copy() *KeyCache {
 
 	// Copy status keys
 	for key := range kc.GatewayStatus {
-		copied.GatewayStatus[key] = true
+		copied.GatewayStatus[key] = ""
 	}
 	for key := range kc.ListenerSetStatus {
-		copied.ListenerSetStatus[key] = true
+		copied.ListenerSetStatus[key] = ""
 	}
 	for key := range kc.HTTPRouteStatus {
-		copied.HTTPRouteStatus[key] = true
+		copied.HTTPRouteStatus[key] = ""
 	}
 	for key := range kc.GRPCRouteStatus {
-		copied.GRPCRouteStatus[key] = true
+		copied.GRPCRouteStatus[key] = ""
 	}
 	for key := range kc.TLSRouteStatus {
-		copied.TLSRouteStatus[key] = true
+		copied.TLSRouteStatus[key] = ""
 	}
 	for key := range kc.TCPRouteStatus {
-		copied.TCPRouteStatus[key] = true
+		copied.TCPRouteStatus[key] = ""
 	}
 	for key := range kc.UDPRouteStatus {
-		copied.UDPRouteStatus[key] = true
+		copied.UDPRouteStatus[key] = ""
 	}
 	for key := range kc.BackendTLSPolicyStatus {
-		copied.BackendTLSPolicyStatus[key] = true
+		copied.BackendTLSPolicyStatus[key] = ""
 	}
 	for key := range kc.ClientTrafficPolicyStatus {
-		copied.ClientTrafficPolicyStatus[key] = true
+		copied.ClientTrafficPolicyStatus[key] = ""
 	}
 	for key := range kc.BackendTrafficPolicyStatus {
-		copied.BackendTrafficPolicyStatus[key] = true
+		copied.BackendTrafficPolicyStatus[key] = ""
 	}
 	for key := range kc.SecurityPolicyStatus {
-		copied.SecurityPolicyStatus[key] = true
+		copied.SecurityPolicyStatus[key] = ""
 	}
 	for key := range kc.EnvoyExtensionPolicyStatus {
-		copied.EnvoyExtensionPolicyStatus[key] = true
+		copied.EnvoyExtensionPolicyStatus[key] = ""
 	}
 	for key := range kc.ExtensionServerPolicyStatus {
-		copied.ExtensionServerPolicyStatus[key] = true
+		copied.ExtensionServerPolicyStatus[key] = ""
 	}
 	for key := range kc.EnvoyProxyStatus {
-		copied.EnvoyProxyStatus[key] = true
+		copied.EnvoyProxyStatus[key] = ""
 	}
 	for key := range kc.BackendStatus {
-		copied.BackendStatus[key] = true
+		copied.BackendStatus[key] = ""
 	}
 
 	return copied
 }
 
+// storeStatus publishes status under key and remembers which object it came from.
+//
+// The translated status is a pure function of spec and generation, so an object that is
+// deleted and recreated under the same name produces an identical value, which the
+// watchable subscriber drops as unchanged. Deleting the key first lets the store reach
+// subscribers, so the recreated object does not keep the default status from its CRD.
+// See issue #9536.
+//
+// A key absent from seen was never published, not replaced. An empty uid, which the
+// file provider produces, matches itself, so replacement is not detected there.
+func storeStatus[K comparable, V any](
+	m *watchable.Map[K, V],
+	seen map[K]types.UID,
+	key K,
+	uid types.UID,
+	status V,
+) {
+	if prev, ok := seen[key]; ok && prev != uid {
+		m.Delete(key)
+	}
+	m.Store(key, status)
+	seen[key] = uid
+}
+
 func newKeyCache() *KeyCache {
 	return &KeyCache{
 		IR:                          make(map[string]bool),
-		GatewayStatus:               make(map[types.NamespacedName]bool),
-		ListenerSetStatus:           make(map[types.NamespacedName]bool),
-		HTTPRouteStatus:             make(map[types.NamespacedName]bool),
-		GRPCRouteStatus:             make(map[types.NamespacedName]bool),
-		TLSRouteStatus:              make(map[types.NamespacedName]bool),
-		TCPRouteStatus:              make(map[types.NamespacedName]bool),
-		UDPRouteStatus:              make(map[types.NamespacedName]bool),
-		BackendTLSPolicyStatus:      make(map[types.NamespacedName]bool),
-		ClientTrafficPolicyStatus:   make(map[types.NamespacedName]bool),
-		BackendTrafficPolicyStatus:  make(map[types.NamespacedName]bool),
-		SecurityPolicyStatus:        make(map[types.NamespacedName]bool),
-		EnvoyExtensionPolicyStatus:  make(map[types.NamespacedName]bool),
-		ExtensionServerPolicyStatus: make(map[message.NamespacedNameAndGVK]bool),
-		EnvoyProxyStatus:            make(map[types.NamespacedName]bool),
-		BackendStatus:               make(map[types.NamespacedName]bool),
+		GatewayStatus:               make(map[types.NamespacedName]types.UID),
+		ListenerSetStatus:           make(map[types.NamespacedName]types.UID),
+		HTTPRouteStatus:             make(map[types.NamespacedName]types.UID),
+		GRPCRouteStatus:             make(map[types.NamespacedName]types.UID),
+		TLSRouteStatus:              make(map[types.NamespacedName]types.UID),
+		TCPRouteStatus:              make(map[types.NamespacedName]types.UID),
+		UDPRouteStatus:              make(map[types.NamespacedName]types.UID),
+		BackendTLSPolicyStatus:      make(map[types.NamespacedName]types.UID),
+		ClientTrafficPolicyStatus:   make(map[types.NamespacedName]types.UID),
+		BackendTrafficPolicyStatus:  make(map[types.NamespacedName]types.UID),
+		SecurityPolicyStatus:        make(map[types.NamespacedName]types.UID),
+		EnvoyExtensionPolicyStatus:  make(map[types.NamespacedName]types.UID),
+		ExtensionServerPolicyStatus: make(map[message.NamespacedNameAndGVK]types.UID),
+		EnvoyProxyStatus:            make(map[types.NamespacedName]types.UID),
+		BackendStatus:               make(map[types.NamespacedName]types.UID),
 	}
 }
 
 // populateKeyCache initializes the keyCache with existing keys from watchable stores
 // This is needed for restart scenarios where stores may already contain data
+//
+// Status keys are seeded with an empty UID, meaning "identity unknown": the store holds
+// a status but this process has not seen the object it came from, so storeStatus treats
+// the next publish as a plain store rather than as a replacement.
 func (r *Runner) populateKeyCache() {
 	// Populate IR keys
 	for key := range r.InfraIR.LoadAll() {
@@ -863,49 +957,49 @@ func (r *Runner) populateKeyCache() {
 
 	// Populate status keys
 	for key := range r.ProviderResources.GatewayStatuses.LoadAll() {
-		r.keyCache.GatewayStatus[key] = true
+		r.keyCache.GatewayStatus[key] = ""
 	}
 	for key := range r.ProviderResources.ListenerSetStatuses.LoadAll() {
-		r.keyCache.ListenerSetStatus[key] = true
+		r.keyCache.ListenerSetStatus[key] = ""
 	}
 	for key := range r.ProviderResources.HTTPRouteStatuses.LoadAll() {
-		r.keyCache.HTTPRouteStatus[key] = true
+		r.keyCache.HTTPRouteStatus[key] = ""
 	}
 	for key := range r.ProviderResources.GRPCRouteStatuses.LoadAll() {
-		r.keyCache.GRPCRouteStatus[key] = true
+		r.keyCache.GRPCRouteStatus[key] = ""
 	}
 	for key := range r.ProviderResources.TLSRouteStatuses.LoadAll() {
-		r.keyCache.TLSRouteStatus[key] = true
+		r.keyCache.TLSRouteStatus[key] = ""
 	}
 	for key := range r.ProviderResources.TCPRouteStatuses.LoadAll() {
-		r.keyCache.TCPRouteStatus[key] = true
+		r.keyCache.TCPRouteStatus[key] = ""
 	}
 	for key := range r.ProviderResources.UDPRouteStatuses.LoadAll() {
-		r.keyCache.UDPRouteStatus[key] = true
+		r.keyCache.UDPRouteStatus[key] = ""
 	}
 	for key := range r.ProviderResources.BackendTLSPolicyStatuses.LoadAll() {
-		r.keyCache.BackendTLSPolicyStatus[key] = true
+		r.keyCache.BackendTLSPolicyStatus[key] = ""
 	}
 	for key := range r.ProviderResources.ClientTrafficPolicyStatuses.LoadAll() {
-		r.keyCache.ClientTrafficPolicyStatus[key] = true
+		r.keyCache.ClientTrafficPolicyStatus[key] = ""
 	}
 	for key := range r.ProviderResources.BackendTrafficPolicyStatuses.LoadAll() {
-		r.keyCache.BackendTrafficPolicyStatus[key] = true
+		r.keyCache.BackendTrafficPolicyStatus[key] = ""
 	}
 	for key := range r.ProviderResources.SecurityPolicyStatuses.LoadAll() {
-		r.keyCache.SecurityPolicyStatus[key] = true
+		r.keyCache.SecurityPolicyStatus[key] = ""
 	}
 	for key := range r.ProviderResources.EnvoyExtensionPolicyStatuses.LoadAll() {
-		r.keyCache.EnvoyExtensionPolicyStatus[key] = true
+		r.keyCache.EnvoyExtensionPolicyStatus[key] = ""
 	}
 	for key := range r.ProviderResources.ExtensionPolicyStatuses.LoadAll() {
-		r.keyCache.ExtensionServerPolicyStatus[key] = true
+		r.keyCache.ExtensionServerPolicyStatus[key] = ""
 	}
 	for key := range r.ProviderResources.EnvoyProxyStatuses.LoadAll() {
-		r.keyCache.EnvoyProxyStatus[key] = true
+		r.keyCache.EnvoyProxyStatus[key] = ""
 	}
 	for key := range r.ProviderResources.BackendStatuses.LoadAll() {
-		r.keyCache.BackendStatus[key] = true
+		r.keyCache.BackendStatus[key] = ""
 	}
 }
 

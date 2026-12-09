@@ -35,6 +35,8 @@ type Authorization struct {
 type AuthorizationRule struct {
 	// Name is a user-friendly name for the rule.
 	// If not specified, Envoy Gateway will generate a unique name for the rule.
+	// The name is reported as the matched policy in access logs and RBAC metadata,
+	// so it should be unique within the policy. "default" is reported when no rule matches.
 	//
 	// +optional
 	// +kubebuilder:validation:MinLength=1
@@ -132,14 +134,17 @@ type Principal struct {
 	// You can use the `ClientIPDetection` or the `ProxyProtocol` field in
 	// the `ClientTrafficPolicy` to configure how the client IP is detected.
 	//
-	// For TCPRoute targets (raw TCP connections), HTTP headers such as
+	// For TCPRoute and UDPRoute targets (raw L4 traffic), HTTP headers such as
 	// X-Forwarded-For are not available. The client IP is obtained from the
-	// TCP connection's peer address. If intermediaries (load balancers, NAT)
-	// terminate or proxy TCP, the original client IP will only be available
-	// if the intermediary preserves the source address (for example by
-	// enabling the PROXY protocol or avoiding SNAT). Ensure your L4 proxy is
+	// TCP connection's peer address, or from the source address of the UDP
+	// datagram. If intermediaries (load balancers, NAT) terminate or proxy the
+	// traffic, the original client IP will only be available if the
+	// intermediary preserves the source address (for example by enabling the
+	// PROXY protocol or avoiding SNAT). Note that the PROXY protocol is not
+	// available on the UDP path, so a UDPRoute target relies entirely on the
+	// datagram source address being preserved. Ensure your L4 proxy is
 	// configured to preserve the source IP to enable correct client-IP
-	// matching for TCPRoute targets.
+	// matching for TCPRoute and UDPRoute targets.
 	// +optional
 	// +kubebuilder:validation:MinItems=1
 	ClientCIDRs []CIDR `json:"clientCIDRs,omitempty"`
@@ -160,7 +165,7 @@ type Principal struct {
 
 	// ClientIPGeoLocations authorizes the request based on geolocation metadata derived from the client IP.
 	// This field is supported for HTTPRoute and GRPCRoute authorization.
-	// It is not supported for TCPRoute targets.
+	// It is not supported for TCPRoute or UDPRoute targets.
 	//
 	// If multiple entries are specified,  one of the ClientIPGeoLocation entries must match for the rule to match.
 	//
@@ -248,7 +253,9 @@ type AuthorizationHeaderMatch struct {
 type JWTPrincipal struct {
 	// Provider is the name of the JWT provider that used to verify the JWT token.
 	// In order to use JWT claims for authorization, you must configure the JWT
-	// authentication with the same provider in the same `SecurityPolicy`.
+	// authentication with the same provider in the same `SecurityPolicy`, or,
+	// when `mergeType` is set, in the parent `SecurityPolicy` this policy is
+	// merged into.
 	//
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253

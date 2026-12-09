@@ -22,8 +22,8 @@ clientTrafficPolicies:
           value: duplicate-should-be-ignored
         - name: another-default-header
           value: another-value
-    targetRef:
-      group: gateway.networking.k8s.io
+    targetRefs:
+    - group: gateway.networking.k8s.io
       kind: Gateway
       name: gateway-1
   status:
@@ -39,11 +39,6 @@ clientTrafficPolicies:
         reason: Accepted
         status: "True"
         type: Accepted
-      - lastTransitionTime: null
-        message: spec.targetRef is deprecated, use spec.targetRefs instead
-        reason: DeprecatedField
-        status: "True"
-        type: Warning
       controllerName: gateway.envoyproxy.io/gatewayclass-controller
 gateways:
 - apiVersion: gateway.networking.k8s.io/v1
@@ -134,28 +129,24 @@ xdsIR:
     - address: 0.0.0.0
       externalPort: 80
       headers:
-        earlyAddRequestHeaders:
-        - addIfAbsent: true
-          append: false
-          name: my-early-default-header
-          value:
-          - my-early-default-value
-        - addIfAbsent: true
-          append: false
-          name: another-early-default-header
-          value:
-          - another-early-value
-        lateAddResponseHeaders:
-        - addIfAbsent: true
-          append: false
-          name: my-default-header
-          value:
-          - my-default-value
-        - addIfAbsent: true
-          append: false
-          name: another-default-header
-          value:
-          - another-value
+        earlyRequestHeaderMutations:
+        - write:
+            action: AddIfAbsent
+            name: my-early-default-header
+            value: my-early-default-value
+        - write:
+            action: AddIfAbsent
+            name: another-early-default-header
+            value: another-early-value
+        lateResponseHeaderMutations:
+        - write:
+            action: AddIfAbsent
+            name: my-default-header
+            value: my-default-value
+        - write:
+            action: AddIfAbsent
+            name: another-default-header
+            value: another-value
         withUnderscoresAction: RejectRequest
       hostnames:
       - '*'

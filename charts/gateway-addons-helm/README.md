@@ -4,11 +4,15 @@
 
 An Add-ons Helm chart for Envoy Gateway
 
+> [!WARNING]
+> This chart is designed for **testing and demo purposes only**. It is not intended for production use.
+> If you choose to use it in production, you do so at your own risk.
+
 **Homepage:** <https://gateway.envoyproxy.io/>
 
 ## Maintainers
 
-| Name | Email | Url |
+| Name | Email | URL |
 | ---- | ------ | --- |
 | envoy-gateway-steering-committee |  | <https://github.com/envoyproxy/gateway/blob/main/GOVERNANCE.md> |
 | envoy-gateway-maintainers |  | <https://github.com/envoyproxy/gateway/blob/main/CODEOWNERS> |
@@ -22,11 +26,11 @@ An Add-ons Helm chart for Envoy Gateway
 | Repository | Name | Version |
 |------------|------|---------|
 | https://fluent.github.io/helm-charts | fluent-bit | 0.56.0 |
-| https://grafana.github.io/helm-charts | alloy | 1.12.0 |
+| https://grafana.github.io/helm-charts | alloy | 1.14.3 |
 | https://grafana.github.io/helm-charts | grafana | 10.5.15 |
-| https://grafana.github.io/helm-charts | loki | 7.3.0 |
+| https://grafana.github.io/helm-charts | loki | 7.7.0 |
 | https://grafana.github.io/helm-charts | tempo | 1.3.1 |
-| https://open-telemetry.github.io/opentelemetry-helm-charts | opentelemetry-collector | 0.171.0 |
+| https://open-telemetry.github.io/opentelemetry-helm-charts | opentelemetry-collector | 0.184.3 |
 | https://prometheus-community.github.io/helm-charts | prometheus | 29.10.1 |
 
 ## Usage
@@ -173,7 +177,7 @@ helm uninstall eg-addons -n monitoring
 | opentelemetry-collector.enabled | bool | `false` |  |
 | opentelemetry-collector.fullnameOverride | string | `"otel-collector"` |  |
 | opentelemetry-collector.image.repository | string | `"otel/opentelemetry-collector-contrib"` |  |
-| opentelemetry-collector.image.tag | string | `"0.159.0"` |  |
+| opentelemetry-collector.image.tag | string | `"0.166.0"` |  |
 | opentelemetry-collector.mode | string | `"deployment"` |  |
 | opentelemetry-collector.ports.datadog.containerPort | int | `8126` |  |
 | opentelemetry-collector.ports.datadog.enabled | bool | `true` |  |
@@ -685,4 +689,3 @@ helm uninstall eg-addons -n monitoring
 | tempo.enabled | bool | `true` |  |
 | tempo.fullnameOverride | string | `"tempo"` |  |
 | tempo.service.type | string | `"LoadBalancer"` |  |
-

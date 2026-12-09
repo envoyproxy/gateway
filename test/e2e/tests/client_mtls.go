@@ -55,7 +55,7 @@ var ClientMTLSTest = suite.ConformanceTest{
 						Host: "mtls.example.com",
 						Path: "/client-mtls",
 						Headers: map[string]string{
-							"X-Forwarded-Client-Cert": "Hash=ac77d86dd638969a0a39b4e0743370e860d1b70da58b1b08ce950417b6386a8b;Subject=\"CN=mtls.example.com,OU=Gateway,O=EnvoyProxy,L=SomeCity,ST=VA,C=US\"",
+							"X-Forwarded-Client-Cert": "Hash=ac77d86dd638969a0a39b4e0743370e860d1b70da58b1b08ce950417b6386a8b;Subject=\"CN=mtls.example.com,OU=Gateway,O=EnvoyProxy,L=SomeCity,ST=VA,C=US\";Issuer=\"CN=mtls.example.com,OU=Gateway,O=EnvoyProxy,L=SomeCity,ST=VA,C=US\"",
 						},
 					},
 				},
@@ -229,6 +229,7 @@ func dialWithTLSVersion(t *testing.T, gwAddr string, baseTLSConfig *tls.Config, 
 	tlsConfig := baseTLSConfig.Clone()
 	tlsConfig.MinVersion = version
 	tlsConfig.MaxVersion = version
+	// nolint:gosec
 	tlsConfig.CipherSuites = []uint16{tls.TLS_RSA_WITH_AES_128_CBC_SHA, tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256}
 
 	conn, err := tls.Dial("tcp", gwAddr, tlsConfig)

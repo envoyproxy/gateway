@@ -56,8 +56,8 @@ securityPolicies:
     name: policy-for-gateway  # This policy should attach httproute-2
     uid: b8284d0f-de82-4c65-b204-96a0d3f258a1
   spec:
-    targetRef:
-      group: gateway.networking.k8s.io
+    targetRefs:
+    - group: gateway.networking.k8s.io
       kind: Gateway
       name: gateway-1
     oidc:
@@ -69,5 +69,10 @@ securityPolicies:
       redirectURL: "https://www.example.com/bar/oauth2/callback"
       logoutPath: "/bar/logout"
       cookieNames:
-        idToken: "CustomIdTokenCookie"
         accessToken: "CustomAccessTokenCookie"
+        oauthHmac: "CustomOauthHMACCookie"
+        oauthExpires: "CustomOauthExpiresCookie"
+        idToken: "CustomIdTokenCookie"
+        refreshToken: "CustomRefreshTokenCookie"
+        oauthNonce: "CustomOauthNonceCookie"
+        codeVerifier: "CustomCodeVerifierCookie"

@@ -1,9 +1,9 @@
 # ENVTEST_K8S_VERSION refers to the version of kubebuilder assets to be downloaded by envtest binary.
 # To know the available versions check:
 # - https://github.com/kubernetes-sigs/controller-tools/blob/main/envtest-releases.yaml
-ENVTEST_K8S_VERSION ?= 1.36.0
+ENVTEST_K8S_VERSION ?= 1.37.0
 # Need run cel validation across multiple versions of k8s
-ENVTEST_K8S_VERSIONS ?= 1.33.0 1.34.1 1.35.0 1.36.0
+ENVTEST_K8S_VERSIONS ?= 1.34.1 1.35.0 1.36.2 1.37.0
 
 # GATEWAY_API_VERSION refers to the version of Gateway API CRDs.
 # For more details, see https://gateway-api.sigs.k8s.io/guides/getting-started/#installing-gateway-api
@@ -15,6 +15,9 @@ EXPERIMENTAL_GATEWAY_API_RELEASE_URL ?= ${GATEWAY_API_RELEASE_URL}/experimental-
 STANDARD_GATEWAY_API_RELEASE_URL ?= ${GATEWAY_API_RELEASE_URL}/standard-install.yaml
 
 WAIT_TIMEOUT ?= 15m
+
+CLUSTER_NAME ?= envoy-gateway
+export CLUSTER_NAME
 
 IP_FAMILY ?= ipv4
 BENCHMARK_TIMEOUT ?= 60m
@@ -37,8 +40,10 @@ E2E_REDIRECT ?=
 E2E_TEST_ARGS ?= -v -tags e2e -timeout $(E2E_TIMEOUT)
 # If E2E_DEBUG is not explicitly defined, set it based on the ACTIONS_STEP_DEBUG environment variable.
 E2E_DEBUG ?= $(if $(filter true yes 1,$(ACTIONS_STEP_DEBUG)),true,false)
+E2E_DISABLE_PARALLEL ?= false
 # If you want to skip crds version check, add `--allow-crds-mismatch` to E2E_TEST_SUITE_ARGS
-E2E_TEST_SUITE_ARGS ?= --debug=$(E2E_DEBUG) --cleanup-test-resources=$(E2E_CLEANUP)
+# TODO: remove --allow-crds-mismatch once we bump the Gateway API version to v1.7.0 or later in the e2e tests.
+E2E_TEST_SUITE_ARGS ?= --debug=$(E2E_DEBUG) --cleanup-test-resources=$(E2E_CLEANUP) --disable-parallel-tests=$(E2E_DISABLE_PARALLEL) --allow-crds-mismatch
 
 # Define the Gateway API channel used in tests
 E2E_GATEWAY_API_CHANNEL ?= experimental
@@ -52,7 +57,8 @@ HOMEBREW_GOPROXY ?=
 
 KUBE_DEPLOY_PROFILE ?= default
 KUBE_DEPLOY_HELM_VALUES_FILE = $(ROOT_DIR)/test/config/helm/$(KUBE_DEPLOY_PROFILE).yaml
-KUBE_DEPLOY_EG_CONFIG_FILE = $(ROOT_DIR)/test/config/envoy-gateaway-config/$(KUBE_DEPLOY_PROFILE).yaml
+KUBE_DEPLOY_EG_CONFIG_DIR = $(ROOT_DIR)/test/config/envoy-gateway-config
+KUBE_DEPLOY_EG_CONFIG_FILE = $(KUBE_DEPLOY_EG_CONFIG_DIR)/$(KUBE_DEPLOY_PROFILE).yaml
 
 # Set Kubernetes Resources Directory Path
 ifeq ($(origin KUBE_PROVIDER_DIR),undefined)
@@ -103,8 +109,8 @@ generate-gwapi-manifests: ## Generate Gateway API manifests and make it consiste
 	@$(LOG_TARGET)
 	@echo "Generating Gateway API CRDs"
 	@mkdir -p $(OUTPUT_DIR)/
-	@curl -sLo $(OUTPUT_DIR)/experimental-gatewayapi-crds.yaml ${EXPERIMENTAL_GATEWAY_API_RELEASE_URL}
-	@curl -sLo $(OUTPUT_DIR)/standard-gatewayapi-crds.yaml ${STANDARD_GATEWAY_API_RELEASE_URL}
+	@curl -sSfL $(CURL_RETRY) -o $(OUTPUT_DIR)/experimental-gatewayapi-crds.yaml ${EXPERIMENTAL_GATEWAY_API_RELEASE_URL}
+	@curl -sSfL $(CURL_RETRY) -o $(OUTPUT_DIR)/standard-gatewayapi-crds.yaml ${STANDARD_GATEWAY_API_RELEASE_URL}
 	@mkdir -p charts/gateway-helm/charts/crds/crds
 	@mkdir -p charts/gateway-helm/charts/crds/templates
 	@sh tools/hack/split-gateway-api-bundle.sh \
@@ -265,11 +271,16 @@ benchmark: create-cluster kube-install-image kube-deploy-for-benchmark-test run-
 
 .PHONY: resilience
 resilience: create-cluster kube-install-image kube-install-examples-image kube-deploy install-eg-addons enable-simple-extension-server enable-multiple-extension-managers run-resilience delete-cluster ## Create a kind cluster, deploy EG into it, run Envoy Gateway resilience test, and clean up.
-
 .PHONY: e2e
 e2e: create-cluster kube-install-image kube-deploy \
-	install-ratelimit install-eg-addons kube-install-examples-image \
+	install-ratelimit install-eg-addons kube-install-examples-image enable-simple-extension-server \
 	e2e-prepare setup-mac-net-connect run-e2e delete-cluster
+
+.PHONY: e2e-mac conformance-mac
+e2e-mac conformance-mac: CLUSTER_NAME = envoy-gateway-mac
+e2e-mac conformance-mac: export KUBECONFIG = $(OUTPUT_DIR)/kind-$(CLUSTER_NAME).kubeconfig
+e2e-mac: setup-mac-net-connect e2e ## Run end-to-end tests on macOS using an isolated kind cluster.
+conformance-mac: setup-mac-net-connect conformance ## Run Gateway API conformance on macOS using an isolated kind cluster.
 
 .PHONY: install-ratelimit
 install-ratelimit:
@@ -300,7 +311,17 @@ e2e-prepare: prepare-ip-family ## Prepare the environment for running e2e tests
 	@$(LOG_TARGET)
 	kubectl wait --timeout=5m -n envoy-gateway-system deployment/envoy-ratelimit --for=condition=Available
 	kubectl wait --timeout=5m -n envoy-gateway-system deployment/envoy-gateway --for=condition=Available
-	kubectl apply -f $(KUBE_DEPLOY_EG_CONFIG_FILE)
+	kubectl apply -f test/e2e/testdata/extension-server-crds.yaml
+	kubectl apply -f test/e2e/testdata/inferencepool-crd.yaml
+	# Render the e2e config from the shared base plus the profile's overrides. This
+	# uses the chart values.yaml that kube-deploy generated, so images match the
+	# ones loaded into the cluster.
+	$(GO_TOOL) helm template eg charts/gateway-helm -n envoy-gateway-system \
+		-s templates/envoy-gateway-config.yaml \
+		-f $(KUBE_DEPLOY_EG_CONFIG_DIR)/base.yaml \
+		-f $(KUBE_DEPLOY_HELM_VALUES_FILE) \
+		$(if $(wildcard $(KUBE_DEPLOY_EG_CONFIG_FILE)),-f $(KUBE_DEPLOY_EG_CONFIG_FILE)) \
+		| kubectl apply -f -
 	kubectl apply -f test/config/gatewayclass.yaml
 
 .PHONY: setup-mac-net-connect
@@ -444,7 +465,7 @@ endif
 .PHONY: delete-cluster
 delete-cluster: ## Delete kind cluster.
 	@$(LOG_TARGET)
-	$(GO_TOOL) kind delete cluster --name envoy-gateway
+	$(GO_TOOL) kind delete cluster --name $(CLUSTER_NAME)
 
 .PHONY: generate-manifests
 generate-manifests: helm-generate.gateway-helm ## Generate Kubernetes release manifests.

@@ -20,6 +20,7 @@ import (
 	"github.com/golang/protobuf/ptypes/wrappers"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/durationpb"
+	"k8s.io/utils/ptr"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/ir"
@@ -197,15 +198,7 @@ func oauth2Config(securityFeatures *ir.SecurityFeatures) (*oauth2v3.OAuth2PerRou
 		oauth2.Config.DefaultRefreshTokenExpiresIn = durationpb.New(oidc.DefaultRefreshTokenTTL.Duration)
 	}
 
-	if oidc.CookieNameOverrides != nil &&
-		oidc.CookieNameOverrides.AccessToken != nil {
-		oauth2.Config.Credentials.CookieNames.BearerToken = *oidc.CookieNameOverrides.AccessToken
-	}
-
-	if oidc.CookieNameOverrides != nil &&
-		oidc.CookieNameOverrides.IDToken != nil {
-		oauth2.Config.Credentials.CookieNames.IdToken = *oidc.CookieNameOverrides.IDToken
-	}
+	applyCookieNameOverrides(oauth2.Config.Credentials.CookieNames, oidc.CookieNameOverrides)
 
 	if oidc.CookieDomain != nil {
 		oauth2.Config.Credentials.CookieDomain = *oidc.CookieDomain
@@ -232,8 +225,29 @@ func oauth2Config(securityFeatures *ir.SecurityFeatures) (*oauth2v3.OAuth2PerRou
 		oauth2.Config.EndSessionEndpoint = *oidc.Provider.EndSessionEndpoint
 	}
 
+	if plr := oidc.PostLogoutRedirect; plr != nil {
+		switch {
+		case plr.URI != nil:
+			oauth2.Config.PostLogoutRedirectUri = &oauth2v3.PostLogoutRedirectUri{
+				Config: &oauth2v3.PostLogoutRedirectUri_Uri{Uri: *plr.URI},
+			}
+		case ptr.Deref(plr.Disabled, false):
+			oauth2.Config.PostLogoutRedirectUri = &oauth2v3.PostLogoutRedirectUri{
+				Config: &oauth2v3.PostLogoutRedirectUri_Disabled{Disabled: true},
+			}
+		}
+	}
+
 	if oidc.CSRFTokenTTL != nil {
 		oauth2.Config.CsrfTokenExpiresIn = durationpb.New(oidc.CSRFTokenTTL.Duration)
+	}
+
+	if oidc.CodeVerifierTTL != nil {
+		oauth2.Config.CodeVerifierTokenExpiresIn = durationpb.New(oidc.CodeVerifierTTL.Duration)
+	}
+
+	if oidc.TokenCookieChunking {
+		oauth2.Config.TokenCookieChunking = &oauth2v3.TokenCookieChunking{}
 	}
 
 	if oidc.ForwardIDTokenHeader != nil {
@@ -249,6 +263,33 @@ func oauth2Config(securityFeatures *ir.SecurityFeatures) (*oauth2v3.OAuth2PerRou
 	}
 
 	return oauth2, nil
+}
+
+func applyCookieNameOverrides(cookieNames *oauth2v3.OAuth2Credentials_CookieNames, overrides *egv1a1.OIDCCookieNames) {
+	if cookieNames == nil || overrides == nil {
+		return
+	}
+	if overrides.AccessToken != nil {
+		cookieNames.BearerToken = *overrides.AccessToken
+	}
+	if overrides.OAuthHMAC != nil {
+		cookieNames.OauthHmac = *overrides.OAuthHMAC
+	}
+	if overrides.OAuthExpires != nil {
+		cookieNames.OauthExpires = *overrides.OAuthExpires
+	}
+	if overrides.IDToken != nil {
+		cookieNames.IdToken = *overrides.IDToken
+	}
+	if overrides.RefreshToken != nil {
+		cookieNames.RefreshToken = *overrides.RefreshToken
+	}
+	if overrides.OAuthNonce != nil {
+		cookieNames.OauthNonce = *overrides.OAuthNonce
+	}
+	if overrides.CodeVerifier != nil {
+		cookieNames.CodeVerifier = *overrides.CodeVerifier
+	}
 }
 
 func buildSameSite(config *egv1a1.OIDCCookieConfig) oauth2v3.CookieConfig_SameSite {
@@ -461,7 +502,7 @@ func createOAuthServerClusters(tCtx *types.ResourceVersionTable,
 				oidc.Provider.Destination, oidc.Provider.Traffic, tCtx); err != nil {
 				errs = errors.Join(errs, err)
 			}
-			if err := processClientCertificates(tCtx, oidc.Provider.Destination.Settings); err != nil {
+			if err := processClientCertificates(tCtx, oidc.Provider.Destination.Settings, nil); err != nil {
 				errs = errors.Join(errs, err)
 			}
 		} else {
