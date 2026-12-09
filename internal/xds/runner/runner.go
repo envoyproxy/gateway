@@ -215,6 +215,9 @@ func (r *Runner) Start(ctx context.Context) error {
 			clientset,
 			defaultKubernetesIssuer,
 			saAudience,
+			// Authorize against the snapshot cache itself, so a caller is only
+			// ever served snapshots published for its own service account.
+			r.cache,
 		)
 
 		// Re-read the cert from disk on every handshake, mirroring the default mode above.
@@ -313,7 +316,7 @@ func (r *Runner) translateFromSubscription(sub <-chan watchable.Snapshot[string,
 			)
 
 			if update.Delete {
-				if err := r.cache.GenerateNewSnapshot(key, nil, traceCtx); err != nil {
+				if err := r.cache.GenerateNewSnapshot(key, ktypes.NamespacedName{}, nil, traceCtx); err != nil {
 					traceLogger.Error(err, "failed to delete the snapshot")
 					errChan <- err
 				}
@@ -380,7 +383,7 @@ func (r *Runner) translateFromSubscription(sub <-chan watchable.Snapshot[string,
 							errChan <- err
 						} else {
 							// Update snapshot cache
-							if err := r.cache.GenerateNewSnapshot(key, result.XdsResources, traceCtx); err != nil {
+							if err := r.cache.GenerateNewSnapshot(key, val.ServiceAccount, result.XdsResources, traceCtx); err != nil {
 								r.Logger.Error(err, "failed to generate a snapshot")
 								errChan <- err
 							}

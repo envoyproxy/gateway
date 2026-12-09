@@ -69,3 +69,17 @@ endpointSlices:
   endpoints:
   - addresses:
     - 7.7.7.7
+referenceGrants:
+- apiVersion: gateway.networking.k8s.io/v1beta1
+  kind: ReferenceGrant
+  metadata:
+    name: allow-envoyproxy-telemetry
+    namespace: default
+  spec:
+    from:
+    - group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      namespace: envoy-gateway-system
+    to:
+    - group: ""
+      kind: Service

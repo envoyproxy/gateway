@@ -30,6 +30,7 @@ import (
 	"github.com/envoyproxy/gateway/internal/envoygateway/config"
 	"github.com/envoyproxy/gateway/internal/gatewayapi"
 	gwapiresource "github.com/envoyproxy/gateway/internal/gatewayapi/resource"
+	infracommon "github.com/envoyproxy/gateway/internal/infrastructure/kubernetes/common"
 	"github.com/envoyproxy/gateway/internal/ir"
 	"github.com/envoyproxy/gateway/internal/utils/test"
 )
@@ -2795,4 +2796,88 @@ func TestNearMissNames(t *testing.T) {
 	svc, err := r.Service()
 	require.NoError(t, err, "near-miss service name must be allowed")
 	assert.Equal(t, nearMissName, svc.Name)
+}
+
+func TestGatewayNamespaceModePatchServiceAccount(t *testing.T) {
+	saPatch := &egv1a1.KubernetesPatchSpec{
+		Type: new(egv1a1.StrategicMerge),
+		Value: apiextensionsv1.JSON{
+			Raw: []byte(`{"spec":{"template":{"spec":{"serviceAccountName":"patched"}}}}`),
+		},
+	}
+
+	for _, tc := range []struct {
+		name     string
+		provider *egv1a1.EnvoyProxyKubernetesProvider
+		render   func(r *ResourceRender) (*corev1.PodSpec, error)
+	}{
+		{
+			name:     "deployment",
+			provider: &egv1a1.EnvoyProxyKubernetesProvider{EnvoyDeployment: &egv1a1.KubernetesDeploymentSpec{Patch: saPatch}},
+			render: func(r *ResourceRender) (*corev1.PodSpec, error) {
+				deployment, err := r.Deployment()
+				if err != nil {
+					return nil, err
+				}
+				return &deployment.Spec.Template.Spec, nil
+			},
+		},
+		{
+			name:     "daemonset",
+			provider: &egv1a1.EnvoyProxyKubernetesProvider{EnvoyDaemonSet: &egv1a1.KubernetesDaemonSetSpec{Patch: saPatch}},
+			render: func(r *ResourceRender) (*corev1.PodSpec, error) {
+				daemonSet, err := r.DaemonSet()
+				if err != nil {
+					return nil, err
+				}
+				return &daemonSet.Spec.Template.Spec, nil
+			},
+		},
+	} {
+		for _, patchEnabled := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/patch enabled %t", tc.name, patchEnabled), func(t *testing.T) {
+				cfg, err := config.New(os.Stdout, os.Stderr)
+				require.NoError(t, err)
+				cfg.EnvoyGateway.RuntimeFlags = &egv1a1.RuntimeFlags{Enabled: []egv1a1.RuntimeFlag{egv1a1.EnvoyProxyPatch}}
+				if !patchEnabled {
+					cfg.EnvoyGateway.RuntimeFlags = &egv1a1.RuntimeFlags{Disabled: []egv1a1.RuntimeFlag{egv1a1.EnvoyProxyPatch}}
+				}
+				cfg.EnvoyGateway.Provider = &egv1a1.EnvoyGatewayProvider{
+					Type: egv1a1.ProviderTypeKubernetes,
+					Kubernetes: &egv1a1.EnvoyGatewayKubernetesProvider{
+						EnvoyGatewayKubernetesInfrastructureConfiguration: egv1a1.EnvoyGatewayKubernetesInfrastructureConfiguration{
+							Deploy: &egv1a1.KubernetesDeployMode{
+								Type: new(egv1a1.KubernetesDeployModeTypeGatewayNamespace),
+							},
+						},
+					},
+				}
+
+				infra := newTestInfraWithNamespacedName(types.NamespacedName{Namespace: "ns-1", Name: "gateway-1"})
+				infra.Proxy.Config = &egv1a1.EnvoyProxy{
+					Spec: egv1a1.EnvoyProxySpec{
+						Provider: &egv1a1.EnvoyProxyProvider{
+							Type:       egv1a1.EnvoyProxyProviderTypeKubernetes,
+							Kubernetes: tc.provider,
+						},
+					},
+				}
+
+				r, err := NewResourceRender(context.Background(), newFakeKubernetesInfraProvider(cfg), infra)
+				require.NoError(t, err)
+				pod, err := tc.render(r)
+				require.NoError(t, err)
+
+				// The pods run as the account the xDS server binds the Gateway's snapshots to.
+				want := r.Name()
+				if patchEnabled {
+					want = "patched"
+				}
+				assert.Equal(t, want, pod.ServiceAccountName)
+				account, ok := infracommon.ProxyServiceAccount(infra.Proxy.Namespace+"/"+infra.Proxy.Name, infra.Proxy, !patchEnabled)
+				require.True(t, ok)
+				assert.Equal(t, types.NamespacedName{Namespace: "ns-1", Name: want}, account)
+			})
+		}
+	}
 }

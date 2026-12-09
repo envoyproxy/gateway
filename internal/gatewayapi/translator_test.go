@@ -28,6 +28,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 	gwapiv1b1 "sigs.k8s.io/gateway-api/apis/v1beta1"
 	"sigs.k8s.io/yaml"
 
@@ -52,15 +53,16 @@ func TestTranslate(t *testing.T) {
 	useLocalOIDCDiscovery(t)
 
 	testCasesConfig := []struct {
-		name                            string
-		EnvoyPatchPolicyEnabled         bool
-		BackendEnabled                  bool
-		GatewayNamespaceMode            bool
-		RunningOnHost                   bool
-		LuaEnvoyExtensionPolicyDisabled bool
-		SDSEnabled                      bool
-		PerResourceSystemCASecret       bool
-		EnvoyProxyPatchDisabled         bool
+		name                              string
+		EnvoyPatchPolicyEnabled           bool
+		BackendEnabled                    bool
+		GatewayNamespaceMode              bool
+		RunningOnHost                     bool
+		LuaEnvoyExtensionPolicyDisabled   bool
+		SDSEnabled                        bool
+		PerResourceSystemCASecret         bool
+		EnvoyProxyPatchDisabled           bool
+		PermissiveTelemetryReferenceGrant bool
 	}{
 		{
 			name:                    "envoypatchpolicy-invalid-feature-disabled",
@@ -142,6 +144,10 @@ func TestTranslate(t *testing.T) {
 			name:                    "envoyproxy-patch-disabled",
 			EnvoyProxyPatchDisabled: true,
 		},
+		{
+			name:                              "envoyproxy-telemetry-backend-no-referencegrant-permissive",
+			PermissiveTelemetryReferenceGrant: true,
+		},
 	}
 
 	inputFiles, err := filepath.Glob(filepath.Join("testdata", "*.in.yaml"))
@@ -169,6 +175,7 @@ func TestTranslate(t *testing.T) {
 			sdsEnabled := false
 			perResourceSystemCASecret := false
 			envoyProxyPatchDisabled := false
+			permissiveTelemetryReferenceGrant := false
 
 			for _, config := range testCasesConfig {
 				if config.name == strings.Split(filepath.Base(inputFile), ".")[0] {
@@ -180,27 +187,29 @@ func TestTranslate(t *testing.T) {
 					sdsEnabled = config.SDSEnabled
 					perResourceSystemCASecret = config.PerResourceSystemCASecret
 					envoyProxyPatchDisabled = config.EnvoyProxyPatchDisabled
+					permissiveTelemetryReferenceGrant = config.PermissiveTelemetryReferenceGrant
 				}
 			}
 
 			translator := &Translator{
-				BootstrapValidator:              bootstrap.Validator{},
-				GatewayControllerName:           egv1a1.GatewayControllerName,
-				GatewayClassName:                "envoy-gateway-class",
-				GlobalRateLimitEnabled:          true,
-				EnvoyPatchPolicyEnabled:         envoyPatchPolicyEnabled,
-				BackendEnabled:                  backendEnabled,
-				SDSSecretRefEnabled:             sdsEnabled,
-				PerResourceSystemCASecret:       perResourceSystemCASecret,
-				ControllerNamespace:             "envoy-gateway-system",
-				MergeGateways:                   IsMergeGatewaysEnabled(resources),
-				MergeBackends:                   ResolveMergeBackendsConfig(resources),
-				GatewayNamespaceMode:            gatewayNamespaceMode,
-				WasmCache:                       &mockWasmCache{},
-				RunningOnHost:                   runningOnHost,
-				LuaEnvoyExtensionPolicyDisabled: luaEnvoyExtensionPolicyDisabled,
-				EnvoyProxyPatchDisabled:         envoyProxyPatchDisabled,
-				Logger:                          logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
+				BootstrapValidator:                bootstrap.Validator{},
+				GatewayControllerName:             egv1a1.GatewayControllerName,
+				GatewayClassName:                  "envoy-gateway-class",
+				GlobalRateLimitEnabled:            true,
+				EnvoyPatchPolicyEnabled:           envoyPatchPolicyEnabled,
+				BackendEnabled:                    backendEnabled,
+				SDSSecretRefEnabled:               sdsEnabled,
+				PerResourceSystemCASecret:         perResourceSystemCASecret,
+				ControllerNamespace:               "envoy-gateway-system",
+				MergeGateways:                     IsMergeGatewaysEnabled(resources),
+				MergeBackends:                     ResolveMergeBackendsConfig(resources),
+				GatewayNamespaceMode:              gatewayNamespaceMode,
+				WasmCache:                         &mockWasmCache{},
+				RunningOnHost:                     runningOnHost,
+				LuaEnvoyExtensionPolicyDisabled:   luaEnvoyExtensionPolicyDisabled,
+				EnvoyProxyPatchDisabled:           envoyProxyPatchDisabled,
+				PermissiveTelemetryReferenceGrant: permissiveTelemetryReferenceGrant,
+				Logger:                            logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
 			}
 
 			// Add common test fixtures
@@ -1265,4 +1274,32 @@ func xdsWithoutEqual(a *ir.Xds) any {
 	}
 
 	return ret
+}
+
+func TestInitIRsFailedGatewayKeepsEnvoyProxyConfig(t *testing.T) {
+	gwCtx := &GatewayContext{Gateway: &gwapiv1.Gateway{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "gateway-1"},
+	}}
+	gwCtx.envoyProxy = &egv1a1.EnvoyProxy{
+		Spec: egv1a1.EnvoyProxySpec{
+			Provider: &egv1a1.EnvoyProxyProvider{
+				Type: egv1a1.EnvoyProxyProviderTypeKubernetes,
+				Kubernetes: &egv1a1.EnvoyProxyKubernetesProvider{
+					EnvoyServiceAccount: &egv1a1.KubernetesServiceAccountSpec{Name: func() *string { s := "custom-sa"; return &s }()},
+				},
+			},
+		},
+	}
+
+	translator := &Translator{
+		GatewayClassName:     "eg",
+		ControllerNamespace:  "envoy-gateway-system",
+		GatewayNamespaceMode: true,
+	}
+	_, infraIR := translator.InitIRs(nil, []*GatewayContext{gwCtx})
+	require.Equal(t, gwCtx.envoyProxy, infraIR["tenant-a/gateway-1"].Proxy.Config)
+
+	translator.GatewayNamespaceMode = false
+	_, infraIR = translator.InitIRs(nil, []*GatewayContext{gwCtx})
+	require.Nil(t, infraIR["tenant-a/gateway-1"].Proxy.Config)
 }
