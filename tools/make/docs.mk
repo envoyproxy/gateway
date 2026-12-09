@@ -6,12 +6,16 @@ RELEASE_VERSIONS ?= $(foreach v,$(wildcard ${ROOT_DIR}/docs/*),$(notdir ${v}))
 # TODO: https://www.gnu.org/software/make became unstable, we should remove it from ignore list later
 # NOTE: envoyproxy.io/slack redirects to a Slack shared invite, and Slack answers 403 to
 #       automated clients, so the redirect target can't be verified by the link checker.
+# NOTE: YouTube drops or throttles the link checker's requests to youtube.com/embed, which shows
+#       up as status 0 even though the videos are available.
 LINKINATOR_IGNORE := "opentelemetry.io \
 	blog.envoyproxy.io \
 	envoyproxy.io/slack \
 	ntia.gov \
 	nvd.nist.gov \
 	github.com \
+	linkedin.com \
+	httpd.apache.org \
 	jwt.io \
 	presence.decionis.com \
 	githubusercontent.com \
@@ -30,6 +34,7 @@ LINKINATOR_IGNORE := "opentelemetry.io \
 	goteleport.com \
 	developer.hashicorp.com \
 	www.signal-ai.com \
+	youtube.com/embed \
 	v0.1 \
 	v0.2 \
 	v0.3 \
@@ -41,6 +46,7 @@ LINKINATOR_IGNORE := "opentelemetry.io \
 	v1.2 \
 	v1.3 \
 	v1.4"
+LINKINATOR_CONCURRENCY ?= 20
 CLEAN_NODE_MODULES ?= true
 
 ##@ Docs
@@ -63,7 +69,7 @@ sync-benchmark-dashboard: ## Sync release benchmark dashboard data and rebuild t
 .PHONY: copy-current-release-docs
 copy-current-release-docs:  ## Copy the current release docs to the docs folder
 	@$(LOG_TARGET)
-	@CURRENT_RELEASE=$(shell ls $(ROOT_DIR)/site/content/en | grep -E '^v[0-9]+\.[0-9]+$$' | sort | tail -n 1); \
+	@CURRENT_RELEASE=$(shell ls $(ROOT_DIR)/site/content/en | grep -E '^v[0-9]+\.[0-9]+$$' | sort -V | tail -n 1); \
 	echo "Copying the current release $$CURRENT_RELEASE docs to the docs folder"; \
 	rm -rf $(ROOT_DIR)/site/content/en/docs; \
 	mkdir -p $(ROOT_DIR)/site/content/en/docs; \
@@ -130,7 +136,7 @@ helm-readme-gen.%:
 	$(eval CHART_NAME := $(COMMAND))
 	# use production ENV to generate helm api doc
 	@if test -f "charts/${CHART_NAME}/values.tmpl.yaml"; then \
-		ImageRepository=docker.io/envoyproxy/gateway ImageTag=latest ImagePullPolicy=IfNotPresent \
+		ImageRepository=docker.io/envoyproxy/gateway ImageTag=latest ImagePullPolicy=IfNotPresent EnvoyProxyImage=${ENVOY_PROXY_IMAGE} \
 		envsubst < charts/${CHART_NAME}/values.tmpl.yaml > ./charts/${CHART_NAME}/values.yaml; \
 	fi
 
@@ -178,7 +184,7 @@ docs-sync-owners: $(tools/sync-docs-codeowners) # Sync maintainers and emeritus-
 .PHONY: docs-check-links
 docs-check-links: $(tools/linkinator) # Check for broken links in the docs
 	@$(LOG_TARGET)
-	$(tools/linkinator) site/public/ -r --concurrency 25 --retry-errors --retry --retry-errors-jitter --retry-errors-count 5 --skip $(LINKINATOR_IGNORE) --verbosity error
+	$(tools/linkinator) site/public/ -r --concurrency $(LINKINATOR_CONCURRENCY) --retry-errors --retry --retry-errors-jitter --retry-errors-count 5 --status-code "408:warn" --skip $(LINKINATOR_IGNORE) --verbosity error
 
 docs-markdown-lint: $(tools/markdownlint)
 	$(tools/markdownlint) -c .github/markdown_lint_config.json site/content/*

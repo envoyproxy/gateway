@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/apihelpers"
 	"github.com/envoyproxy/gateway/internal/envoygateway/config"
 	"github.com/envoyproxy/gateway/internal/gatewayapi"
 	gwapiresource "github.com/envoyproxy/gateway/internal/gatewayapi/resource"
@@ -88,7 +89,7 @@ func (f *fakeKubernetesInfraProvider) GetEnvoyGateway() *egv1a1.EnvoyGateway {
 }
 
 func (f *fakeKubernetesInfraProvider) GetOwnerReferenceUID(_ context.Context, _ *ir.Infra) (map[string]types.UID, error) {
-	if f.EnvoyGateway.GatewayNamespaceMode() {
+	if apihelpers.GatewayNamespaceMode(f.EnvoyGateway) {
 		return map[string]types.UID{
 			gwapiresource.KindGateway: "test-owner-reference-uid-for-gateway",
 		}, nil
@@ -99,7 +100,7 @@ func (f *fakeKubernetesInfraProvider) GetOwnerReferenceUID(_ context.Context, _ 
 }
 
 func (f *fakeKubernetesInfraProvider) GetResourceNamespace(infra *ir.Infra) string {
-	if f.EnvoyGateway.GatewayNamespaceMode() {
+	if apihelpers.GatewayNamespaceMode(f.EnvoyGateway) {
 		return infra.Proxy.Namespace
 	}
 	return f.ControllerNamespace
@@ -126,7 +127,7 @@ func newTestInfraWithNamespacedName(gwNN types.NamespacedName) *ir.Infra {
 func newTestInfraWithCustomServiceAccount(gwNN types.NamespacedName) *ir.Infra {
 	i := newTestInfraWithNamespacedName(gwNN)
 	i.Proxy.Config = new(egv1a1.EnvoyProxy)
-	i.Proxy.Config.Spec.Provider = egv1a1.DefaultEnvoyProxyProvider()
+	i.Proxy.Config.Spec.Provider = apihelpers.DefaultEnvoyProxyProvider()
 	i.Proxy.Config.Spec.Provider.Kubernetes = &egv1a1.EnvoyProxyKubernetesProvider{
 		EnvoyServiceAccount: &egv1a1.KubernetesServiceAccountSpec{
 			Name: new("custom-sa"),
@@ -239,7 +240,7 @@ func TestDeployment(t *testing.T) {
 			infra:    newTestInfra(),
 			deploy: &egv1a1.KubernetesDeploymentSpec{
 				Replicas: new(int32(2)),
-				Strategy: egv1a1.DefaultKubernetesDeploymentStrategy(),
+				Strategy: apihelpers.DefaultKubernetesDeploymentStrategy(),
 				Pod: &egv1a1.KubernetesPodSpec{
 					Annotations: map[string]string{
 						"prometheus.io/scrape": "true",
@@ -356,7 +357,7 @@ func TestDeployment(t *testing.T) {
 			infra:    newTestInfra(),
 			deploy: &egv1a1.KubernetesDeploymentSpec{
 				Replicas: new(int32(2)),
-				Strategy: egv1a1.DefaultKubernetesDeploymentStrategy(),
+				Strategy: apihelpers.DefaultKubernetesDeploymentStrategy(),
 				Pod: &egv1a1.KubernetesPodSpec{
 					Annotations: map[string]string{
 						"prometheus.io/scrape": "true",
@@ -398,7 +399,7 @@ func TestDeployment(t *testing.T) {
 			infra:    newTestInfra(),
 			deploy: &egv1a1.KubernetesDeploymentSpec{
 				Replicas: new(int32(2)),
-				Strategy: egv1a1.DefaultKubernetesDeploymentStrategy(),
+				Strategy: apihelpers.DefaultKubernetesDeploymentStrategy(),
 				Pod: &egv1a1.KubernetesPodSpec{
 					Annotations: map[string]string{
 						"prometheus.io/scrape": "true",
@@ -431,7 +432,7 @@ func TestDeployment(t *testing.T) {
 			infra:    newTestInfra(),
 			deploy: &egv1a1.KubernetesDeploymentSpec{
 				Replicas: new(int32(2)),
-				Strategy: egv1a1.DefaultKubernetesDeploymentStrategy(),
+				Strategy: apihelpers.DefaultKubernetesDeploymentStrategy(),
 				Pod: &egv1a1.KubernetesPodSpec{
 					Annotations: map[string]string{
 						"prometheus.io/scrape": "true",
@@ -543,7 +544,7 @@ func TestDeployment(t *testing.T) {
 			infra:    newTestInfra(),
 			deploy: &egv1a1.KubernetesDeploymentSpec{
 				Replicas: new(int32(3)),
-				Strategy: egv1a1.DefaultKubernetesDeploymentStrategy(),
+				Strategy: apihelpers.DefaultKubernetesDeploymentStrategy(),
 				Pod: &egv1a1.KubernetesPodSpec{
 					Annotations: map[string]string{
 						"prometheus.io/scrape": "true",
@@ -718,7 +719,7 @@ func TestDeployment(t *testing.T) {
 			infra:    newTestInfra(),
 			deploy: &egv1a1.KubernetesDeploymentSpec{
 				Replicas: new(int32(2)),
-				Strategy: egv1a1.DefaultKubernetesDeploymentStrategy(),
+				Strategy: apihelpers.DefaultKubernetesDeploymentStrategy(),
 			},
 			hpa: &egv1a1.KubernetesHorizontalPodAutoscalerSpec{
 				MinReplicas: new(int32(3)),
@@ -740,7 +741,7 @@ func TestDeployment(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.caseName, func(t *testing.T) {
-			kube := tc.infra.GetProxyInfra().GetProxyConfig().GetEnvoyProxyProvider().GetEnvoyProxyKubeProvider()
+			kube := apihelpers.GetEnvoyProxyKubeProvider(apihelpers.GetEnvoyProxyProvider(tc.infra.GetProxyInfra().GetProxyConfig()))
 			if tc.deploy != nil {
 				kube.EnvoyDeployment = tc.deploy
 			}
@@ -801,6 +802,14 @@ func TestDeployment(t *testing.T) {
 			require.NoError(t, err)
 			dp, err := r.Deployment()
 			require.NoError(t, err)
+			if tc.caseName == "override-labels-and-annotations" {
+				svc, err := r.Service()
+				require.NoError(t, err)
+				require.Subset(t, dp.Spec.Template.Labels, svc.Spec.Selector,
+					"Service selector must match the Pod labels after overrides")
+				require.Equal(t, "value1", svc.Labels["label1"])
+				require.Equal(t, "value1", tc.infra.Proxy.GetProxyMetadata().Labels["label1"])
+			}
 
 			if test.OverrideTestData() {
 				deploymentYAML, err := yaml.Marshal(dp)
@@ -863,7 +872,7 @@ func TestDaemonSet(t *testing.T) {
 			caseName: "custom",
 			infra:    newTestInfra(),
 			daemonset: &egv1a1.KubernetesDaemonSetSpec{
-				Strategy: egv1a1.DefaultKubernetesDaemonSetStrategy(),
+				Strategy: apihelpers.DefaultKubernetesDaemonSetStrategy(),
 				Pod: &egv1a1.KubernetesPodSpec{
 					Annotations: map[string]string{
 						"prometheus.io/scrape": "true",
@@ -945,7 +954,7 @@ func TestDaemonSet(t *testing.T) {
 			caseName: "extension-env",
 			infra:    newTestInfra(),
 			daemonset: &egv1a1.KubernetesDaemonSetSpec{
-				Strategy: egv1a1.DefaultKubernetesDaemonSetStrategy(),
+				Strategy: apihelpers.DefaultKubernetesDaemonSetStrategy(),
 				Pod: &egv1a1.KubernetesPodSpec{
 					Annotations: map[string]string{
 						"prometheus.io/scrape": "true",
@@ -986,7 +995,7 @@ func TestDaemonSet(t *testing.T) {
 			caseName: "default-env",
 			infra:    newTestInfra(),
 			daemonset: &egv1a1.KubernetesDaemonSetSpec{
-				Strategy: egv1a1.DefaultKubernetesDaemonSetStrategy(),
+				Strategy: apihelpers.DefaultKubernetesDaemonSetStrategy(),
 				Pod: &egv1a1.KubernetesPodSpec{
 					Annotations: map[string]string{
 						"prometheus.io/scrape": "true",
@@ -1018,7 +1027,7 @@ func TestDaemonSet(t *testing.T) {
 			caseName: "volumes",
 			infra:    newTestInfra(),
 			daemonset: &egv1a1.KubernetesDaemonSetSpec{
-				Strategy: egv1a1.DefaultKubernetesDaemonSetStrategy(),
+				Strategy: apihelpers.DefaultKubernetesDaemonSetStrategy(),
 				Pod: &egv1a1.KubernetesPodSpec{
 					Annotations: map[string]string{
 						"prometheus.io/scrape": "true",
@@ -1237,11 +1246,11 @@ func TestDaemonSet(t *testing.T) {
 				}
 			}
 
-			kube := tc.infra.GetProxyInfra().GetProxyConfig().GetEnvoyProxyProvider().GetEnvoyProxyKubeProvider()
+			kube := apihelpers.GetEnvoyProxyKubeProvider(apihelpers.GetEnvoyProxyProvider(tc.infra.GetProxyInfra().GetProxyConfig()))
 
 			// fill deploument, use daemonset
 			kube.EnvoyDeployment = nil
-			kube.EnvoyDaemonSet = egv1a1.DefaultKubernetesDaemonSet(egv1a1.DefaultEnvoyProxyImage)
+			kube.EnvoyDaemonSet = apihelpers.DefaultKubernetesDaemonSet(egv1a1.DefaultEnvoyProxyImage)
 
 			if tc.daemonset != nil {
 				kube.EnvoyDaemonSet = tc.daemonset
@@ -1282,6 +1291,14 @@ func TestDaemonSet(t *testing.T) {
 			require.NoError(t, err)
 			ds, err := r.DaemonSet()
 			require.NoError(t, err)
+			if tc.caseName == "override-labels-and-annotations" {
+				svc, err := r.Service()
+				require.NoError(t, err)
+				require.Subset(t, ds.Spec.Template.Labels, svc.Spec.Selector,
+					"Service selector must match the Pod labels after overrides")
+				require.Equal(t, "value1", svc.Labels["label1"])
+				require.Equal(t, "value1", tc.infra.Proxy.GetProxyMetadata().Labels["label1"])
+			}
 
 			sortEnv := func(env []corev1.EnvVar) {
 				sort.Slice(env, func(i, j int) bool {
@@ -1430,6 +1447,11 @@ func TestService(t *testing.T) {
 			service:  nil,
 		},
 		{
+			caseName: "prefer-dualstack",
+			infra:    newTestInfraWithIPFamily(new(egv1a1.PreferDualStack)),
+			service:  nil,
+		},
+		{
 			caseName: "ipv4-singlestack",
 			infra:    newTestInfraWithIPFamily(new(egv1a1.IPv4)),
 			service:  nil,
@@ -1461,7 +1483,7 @@ func TestService(t *testing.T) {
 				}
 			}
 
-			provider := tc.infra.GetProxyInfra().GetProxyConfig().GetEnvoyProxyProvider().GetEnvoyProxyKubeProvider()
+			provider := apihelpers.GetEnvoyProxyKubeProvider(apihelpers.GetEnvoyProxyProvider(tc.infra.GetProxyInfra().GetProxyConfig()))
 			if tc.service != nil {
 				provider.EnvoyService = tc.service
 			}
@@ -1754,8 +1776,8 @@ func TestPDB(t *testing.T) {
 				}
 			}
 
-			provider := tc.infra.GetProxyInfra().GetProxyConfig().GetEnvoyProxyProvider()
-			provider.Kubernetes = egv1a1.DefaultEnvoyProxyKubeProvider()
+			provider := apihelpers.GetEnvoyProxyProvider(tc.infra.GetProxyInfra().GetProxyConfig())
+			provider.Kubernetes = apihelpers.DefaultEnvoyProxyKubeProvider()
 
 			if tc.deploy != nil {
 				provider.Kubernetes.EnvoyDeployment = tc.deploy
@@ -1764,8 +1786,7 @@ func TestPDB(t *testing.T) {
 			if tc.pdb != nil {
 				provider.Kubernetes.EnvoyPDB = tc.pdb
 			}
-
-			provider.GetEnvoyProxyKubeProvider()
+			apihelpers.GetEnvoyProxyKubeProvider(provider)
 
 			r, err := NewResourceRender(context.Background(), newFakeKubernetesInfraProvider(cfg), tc.infra)
 			require.NoError(t, err)
@@ -1907,8 +1928,8 @@ func TestHorizontalPodAutoscaler(t *testing.T) {
 				}
 			}
 
-			provider := tc.infra.GetProxyInfra().GetProxyConfig().GetEnvoyProxyProvider()
-			provider.Kubernetes = egv1a1.DefaultEnvoyProxyKubeProvider()
+			provider := apihelpers.GetEnvoyProxyProvider(tc.infra.GetProxyInfra().GetProxyConfig())
+			provider.Kubernetes = apihelpers.DefaultEnvoyProxyKubeProvider()
 
 			if tc.hpa != nil {
 				provider.Kubernetes.EnvoyHpa = tc.hpa
@@ -1916,7 +1937,7 @@ func TestHorizontalPodAutoscaler(t *testing.T) {
 			if tc.deploy != nil {
 				provider.Kubernetes.EnvoyDeployment = tc.deploy
 			}
-			provider.GetEnvoyProxyKubeProvider()
+			apihelpers.GetEnvoyProxyKubeProvider(provider)
 
 			r, err := NewResourceRender(context.Background(), newFakeKubernetesInfraProvider(cfg), tc.infra)
 			require.NoError(t, err)
@@ -2211,8 +2232,8 @@ func TestEnvoyProxyPatchDisabled(t *testing.T) {
 		}
 
 		infra := newTestInfra()
-		provider := infra.GetProxyInfra().GetProxyConfig().GetEnvoyProxyProvider()
-		provider.Kubernetes = egv1a1.DefaultEnvoyProxyKubeProvider()
+		provider := apihelpers.GetEnvoyProxyProvider(infra.GetProxyInfra().GetProxyConfig())
+		provider.Kubernetes = apihelpers.DefaultEnvoyProxyKubeProvider()
 		configure(provider.Kubernetes)
 
 		r, err := NewResourceRender(context.Background(), newFakeKubernetesInfraProvider(cfg), infra)
@@ -2391,7 +2412,7 @@ func TestSanitizeControllerServiceAccount(t *testing.T) {
 	newInfraWithSA := func(saName string) *ir.Infra {
 		i := newTestInfra()
 		i.Proxy.Config = new(egv1a1.EnvoyProxy)
-		i.Proxy.Config.Spec.Provider = egv1a1.DefaultEnvoyProxyProvider()
+		i.Proxy.Config.Spec.Provider = apihelpers.DefaultEnvoyProxyProvider()
 		i.Proxy.Config.Spec.Provider.Kubernetes = &egv1a1.EnvoyProxyKubernetesProvider{
 			EnvoyServiceAccount: &egv1a1.KubernetesServiceAccountSpec{
 				Name: &saName,
@@ -2403,7 +2424,7 @@ func TestSanitizeControllerServiceAccount(t *testing.T) {
 	newInfraWithSAPatch := func(saName string) *ir.Infra {
 		i := newTestInfra()
 		i.Proxy.Config = new(egv1a1.EnvoyProxy)
-		i.Proxy.Config.Spec.Provider = egv1a1.DefaultEnvoyProxyProvider()
+		i.Proxy.Config.Spec.Provider = apihelpers.DefaultEnvoyProxyProvider()
 		patch := []byte(`{"spec":{"template":{"spec":{"serviceAccountName":"` + saName + `"}}}}`)
 		i.Proxy.Config.Spec.Provider.Kubernetes = &egv1a1.EnvoyProxyKubernetesProvider{
 			EnvoyDeployment: &egv1a1.KubernetesDeploymentSpec{
@@ -2486,11 +2507,11 @@ func TestSanitizeControllerServiceAccount(t *testing.T) {
 		cfg := newCfgWithSA(controllerSA, false)
 		i := newTestInfra()
 		i.Proxy.Config = new(egv1a1.EnvoyProxy)
-		i.Proxy.Config.Spec.Provider = egv1a1.DefaultEnvoyProxyProvider()
+		i.Proxy.Config.Spec.Provider = apihelpers.DefaultEnvoyProxyProvider()
 		saName := controllerSA
 		i.Proxy.Config.Spec.Provider.Kubernetes = &egv1a1.EnvoyProxyKubernetesProvider{
 			EnvoyServiceAccount: &egv1a1.KubernetesServiceAccountSpec{Name: &saName},
-			EnvoyDaemonSet:      egv1a1.DefaultKubernetesDaemonSet(""),
+			EnvoyDaemonSet:      apihelpers.DefaultKubernetesDaemonSet(""),
 		}
 		r, err := NewResourceRender(context.Background(), newFakeKubernetesInfraProvider(cfg), i)
 		require.NoError(t, err)
@@ -2528,7 +2549,7 @@ func TestCheckResourceName(t *testing.T) {
 	newInfraWithDeploymentName := func(name string) *ir.Infra {
 		i := newTestInfra()
 		i.Proxy.Config = new(egv1a1.EnvoyProxy)
-		i.Proxy.Config.Spec.Provider = egv1a1.DefaultEnvoyProxyProvider()
+		i.Proxy.Config.Spec.Provider = apihelpers.DefaultEnvoyProxyProvider()
 		i.Proxy.Config.Spec.Provider.Kubernetes = &egv1a1.EnvoyProxyKubernetesProvider{
 			EnvoyDeployment: &egv1a1.KubernetesDeploymentSpec{
 				Name: &name,
@@ -2540,7 +2561,7 @@ func TestCheckResourceName(t *testing.T) {
 	newInfraWithDeploymentNamePatch := func(name string) *ir.Infra {
 		i := newTestInfra()
 		i.Proxy.Config = new(egv1a1.EnvoyProxy)
-		i.Proxy.Config.Spec.Provider = egv1a1.DefaultEnvoyProxyProvider()
+		i.Proxy.Config.Spec.Provider = apihelpers.DefaultEnvoyProxyProvider()
 		patch := []byte(`{"metadata":{"name":"` + name + `"}}`)
 		i.Proxy.Config.Spec.Provider.Kubernetes = &egv1a1.EnvoyProxyKubernetesProvider{
 			EnvoyDeployment: &egv1a1.KubernetesDeploymentSpec{
@@ -2556,7 +2577,7 @@ func TestCheckResourceName(t *testing.T) {
 	newInfraWithServiceName := func(name string) *ir.Infra {
 		i := newTestInfra()
 		i.Proxy.Config = new(egv1a1.EnvoyProxy)
-		i.Proxy.Config.Spec.Provider = egv1a1.DefaultEnvoyProxyProvider()
+		i.Proxy.Config.Spec.Provider = apihelpers.DefaultEnvoyProxyProvider()
 		i.Proxy.Config.Spec.Provider.Kubernetes = &egv1a1.EnvoyProxyKubernetesProvider{
 			EnvoyService: &egv1a1.KubernetesServiceSpec{
 				Name: &name,
@@ -2652,7 +2673,7 @@ func TestCheckPodSpecVolumes(t *testing.T) {
 	newInfraWithVolumePatch := func(patch []byte) *ir.Infra {
 		i := newTestInfra()
 		i.Proxy.Config = new(egv1a1.EnvoyProxy)
-		i.Proxy.Config.Spec.Provider = egv1a1.DefaultEnvoyProxyProvider()
+		i.Proxy.Config.Spec.Provider = apihelpers.DefaultEnvoyProxyProvider()
 		i.Proxy.Config.Spec.Provider.Kubernetes = &egv1a1.EnvoyProxyKubernetesProvider{
 			EnvoyDeployment: &egv1a1.KubernetesDeploymentSpec{
 				Patch: &egv1a1.KubernetesPatchSpec{
@@ -2768,7 +2789,7 @@ func TestNearMissNames(t *testing.T) {
 
 	i := newTestInfra()
 	i.Proxy.Config = new(egv1a1.EnvoyProxy)
-	i.Proxy.Config.Spec.Provider = egv1a1.DefaultEnvoyProxyProvider()
+	i.Proxy.Config.Spec.Provider = apihelpers.DefaultEnvoyProxyProvider()
 	saName := nearMissName
 	deployName := nearMissName
 	svcName := nearMissName
@@ -2795,4 +2816,139 @@ func TestNearMissNames(t *testing.T) {
 	svc, err := r.Service()
 	require.NoError(t, err, "near-miss service name must be allowed")
 	assert.Equal(t, nearMissName, svc.Name)
+}
+
+// TestGatewayNameLabelPropagation verifies the gateway-name label is on
+// resources in default mode, omitted for merged gateways, and never on the
+// (immutable) default-mode selector.
+func TestGatewayNameLabelPropagation(t *testing.T) {
+	newRender := func(gatewayNamespaceMode bool, metaLabels map[string]string) *ResourceRender {
+		i := ir.NewInfra()
+		i.Proxy.Name = "default/eg"
+		i.Proxy.GetProxyMetadata().Labels = metaLabels
+		return &ResourceRender{
+			infra:                i.GetProxyInfra(),
+			GatewayNamespaceMode: gatewayNamespaceMode,
+		}
+	}
+
+	t.Run("default mode, single gateway: label on resources, not on selector", func(t *testing.T) {
+		r := newRender(false, map[string]string{
+			gatewayapi.OwningGatewayNameLabel:      "eg",
+			gatewayapi.OwningGatewayNamespaceLabel: "default",
+		})
+
+		objLabels := r.objectLabels(r.infra.GetProxyMetadata().Labels)
+		require.Equal(t, "eg", objLabels[gatewayapi.GatewayNameLabel],
+			"generated resources must carry the standard gateway-name label")
+
+		selector := r.stableSelector().MatchLabels
+		require.NotContains(t, selector, gatewayapi.GatewayNameLabel,
+			"gateway-name must NOT be part of the immutable selector in default mode")
+	})
+
+	t.Run("merged gateways: label omitted", func(t *testing.T) {
+		r := newRender(false, map[string]string{
+			gatewayapi.OwningGatewayClassLabel: "eg-class",
+		})
+
+		objLabels := r.objectLabels(r.infra.GetProxyMetadata().Labels)
+		require.NotContains(t, objLabels, gatewayapi.GatewayNameLabel,
+			"merged fleets belong to the GatewayClass; the per-Gateway label must be omitted")
+	})
+
+	t.Run("gateway namespace mode: unchanged (label on resources and selector)", func(t *testing.T) {
+		r := newRender(true, map[string]string{
+			gatewayapi.OwningGatewayNameLabel:      "eg",
+			gatewayapi.OwningGatewayNamespaceLabel: "default",
+		})
+
+		objLabels := r.objectLabels(r.infra.GetProxyMetadata().Labels)
+		require.Contains(t, objLabels, gatewayapi.GatewayNameLabel)
+
+		selector := r.stableSelector().MatchLabels
+		require.Contains(t, selector, gatewayapi.GatewayNameLabel,
+			"gateway namespace mode keeps its existing selector behavior")
+	})
+}
+
+func TestAutoscalingAndDisruptionBudgetGatewayNameLabel(t *testing.T) {
+	for _, mode := range []string{"default", "merged", "gateway-namespace"} {
+		t.Run(mode, func(t *testing.T) {
+			cfg, err := config.New(os.Stdout, os.Stderr)
+			require.NoError(t, err)
+			infra := newTestInfra()
+			if mode == "merged" {
+				infra.Proxy.GetProxyMetadata().Labels = gatewayapi.GatewayClassOwnerLabel("eg-class")
+			}
+			provider := apihelpers.GetEnvoyProxyKubeProvider(apihelpers.GetEnvoyProxyProvider(infra.GetProxyInfra().GetProxyConfig()))
+			provider.EnvoyPDB = &egv1a1.KubernetesPodDisruptionBudgetSpec{
+				MinAvailable: new(intstr.FromInt32(1)),
+			}
+			provider.EnvoyHpa = &egv1a1.KubernetesHorizontalPodAutoscalerSpec{
+				MaxReplicas: new(int32(2)),
+			}
+			r, err := NewResourceRender(context.Background(), newFakeKubernetesInfraProvider(cfg), infra)
+			require.NoError(t, err)
+			r.GatewayNamespaceMode = mode == "gateway-namespace"
+			selector := r.stableSelector()
+
+			pdb, err := r.PodDisruptionBudget()
+			require.NoError(t, err)
+			hpa, err := r.HorizontalPodAutoscaler()
+			require.NoError(t, err)
+			require.Equal(t, selector, pdb.Spec.Selector)
+			require.Equal(t, selector, r.stableSelector())
+			require.Equal(t, r.Name(), hpa.Spec.ScaleTargetRef.Name)
+			for _, labels := range []map[string]string{pdb.Labels, hpa.Labels} {
+				if mode == "merged" {
+					require.NotContains(t, labels, gatewayapi.GatewayNameLabel)
+				} else {
+					want := infra.Proxy.GetProxyMetadata().Labels[gatewayapi.OwningGatewayNameLabel]
+					if mode == "gateway-namespace" {
+						want = r.Name()
+					}
+					require.Equal(t, want, labels[gatewayapi.GatewayNameLabel])
+				}
+			}
+		})
+	}
+}
+
+// TestServiceSelectorGatewayName guards against gateway-name leaking into the
+// Service selector, which is built independently of stableSelector.
+func TestServiceSelectorGatewayName(t *testing.T) {
+	cfg, err := config.New(os.Stdout, os.Stderr)
+	require.NoError(t, err)
+
+	t.Run("default mode: gateway-name on metadata, not on selector", func(t *testing.T) {
+		r, err := NewResourceRender(context.Background(), newFakeKubernetesInfraProvider(cfg), newTestInfra())
+		require.NoError(t, err)
+		svc, err := r.Service()
+		require.NoError(t, err)
+
+		require.Contains(t, svc.Labels, gatewayapi.GatewayNameLabel,
+			"Service metadata must carry the standard gateway-name label")
+		require.NotContains(t, svc.Spec.Selector, gatewayapi.GatewayNameLabel,
+			"gateway-name must NOT leak into the Service selector in default mode")
+	})
+
+	t.Run("gateway namespace mode: gateway-name on selector", func(t *testing.T) {
+		cfg.EnvoyGateway.Provider = &egv1a1.EnvoyGatewayProvider{
+			Type: egv1a1.ProviderTypeKubernetes,
+			Kubernetes: &egv1a1.EnvoyGatewayKubernetesProvider{
+				Deploy: &egv1a1.KubernetesDeployMode{
+					Type: new(egv1a1.KubernetesDeployModeTypeGatewayNamespace),
+				},
+			},
+		}
+		infra := newTestInfraWithNamespacedName(types.NamespacedName{Namespace: "ns1", Name: "gateway-1"})
+		r, err := NewResourceRender(context.Background(), newFakeKubernetesInfraProvider(cfg), infra)
+		require.NoError(t, err)
+		svc, err := r.Service()
+		require.NoError(t, err)
+
+		require.Contains(t, svc.Spec.Selector, gatewayapi.GatewayNameLabel,
+			"gateway namespace mode keeps gateway-name in the Service selector")
+	})
 }

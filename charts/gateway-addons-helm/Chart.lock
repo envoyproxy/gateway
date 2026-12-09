@@ -10,15 +10,15 @@ dependencies:
   version: 0.56.0
 - name: alloy
   repository: https://grafana.github.io/helm-charts
-  version: 1.12.1
+  version: 1.14.3
 - name: loki
   repository: https://grafana.github.io/helm-charts
-  version: 7.3.0
+  version: 7.7.0
 - name: tempo
   repository: https://grafana.github.io/helm-charts
   version: 1.3.1
 - name: opentelemetry-collector
   repository: https://open-telemetry.github.io/opentelemetry-helm-charts
-  version: 0.173.1
-digest: sha256:739d59bf7578cd7514dc55bd88e1988b35d311828ed70de9c94b5c5af506d8a7
-generated: "2026-09-16T04:15:25.245087641Z"
+  version: 0.184.3
+digest: sha256:a7ed70bd7a4ac74e98a57f53f99b368c751abf2e9c7e013ce99a2a6b0375c5a3
+generated: "2026-12-05T10:54:38.414443385Z"

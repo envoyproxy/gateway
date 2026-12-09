@@ -35,7 +35,6 @@ import (
 	"github.com/envoyproxy/gateway/internal/extension/types"
 	"github.com/envoyproxy/gateway/internal/ir"
 	"github.com/envoyproxy/gateway/internal/message"
-	"github.com/envoyproxy/gateway/internal/xds/bootstrap"
 )
 
 func newTestTraceContext() context.Context {
@@ -238,20 +237,30 @@ func setupTLSCerts(t *testing.T) (caFile, certFile, keyFile string, cleanup func
 	}
 }
 
-func TestServeXdsServerListenFailed(t *testing.T) {
-	// Occupy the address to make listening failed
-	addr := net.JoinHostPort(XdsServerAddress, strconv.Itoa(bootstrap.DefaultXdsServerPort))
+func TestStartXdsListenFailed(t *testing.T) {
+	caFile, certFile, keyFile, cleanup := setupTLSCerts(t)
+	defer cleanup()
+
+	// Occupy the xDS port so Start can't bind it.
+	addr := net.JoinHostPort(XdsServerAddress, strconv.Itoa(XdsServerPort))
 	l, err := net.Listen("tcp", addr)
 	require.NoError(t, err)
 	defer l.Close()
 
-	cfg, _ := config.New(os.Stdout, os.Stderr)
+	cfg, err := config.New(os.Stdout, os.Stderr)
+	require.NoError(t, err)
 	r := New(&Config{
-		Server: *cfg,
+		Server:            *cfg,
+		ProviderResources: new(message.ProviderResources),
+		XdsIR:             new(message.XdsIR),
+		TLSCertPath:       certFile,
+		TLSKeyPath:        keyFile,
+		TLSCaPath:         caFile,
 	})
-	r.Logger = r.Logger.WithName(r.Name()).WithValues("runner", r.Name())
-	// Don't crash in this function
-	r.serveXdsServer(context.Background())
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	require.ErrorContains(t, r.Start(ctx), "failed to listen")
 }
 
 func TestRunner(t *testing.T) {
@@ -367,7 +376,7 @@ func TestRunner_CloseWaitsForGoroutines(t *testing.T) {
 
 	// If Close returned before serveXdsServer's grpc.Server had actually
 	// stopped and released the listener, this bind would fail.
-	addr := net.JoinHostPort(XdsServerAddress, strconv.Itoa(bootstrap.DefaultXdsServerPort))
+	addr := net.JoinHostPort(XdsServerAddress, strconv.Itoa(XdsServerPort))
 	l, err := net.Listen("tcp", addr)
 	require.NoError(t, err, "xDS server port should be free immediately after Close returns")
 	require.NoError(t, l.Close())
@@ -597,8 +606,29 @@ type xdsHookClientMock struct {
 	types.XDSHookClient
 }
 
-func (c *xdsHookClientMock) PostHTTPListenerModifyHook(*listenerv3.Listener, []*unstructured.Unstructured) (*listenerv3.Listener, error) {
-	return nil, fmt.Errorf("assuming a network error during the call")
+func (c *xdsHookClientMock) PostHTTPListenerModifyHook(*listenerv3.Listener, []*unstructured.Unstructured) (*listenerv3.Listener, types.HookResult, error) {
+	return nil, types.HookResult{}, fmt.Errorf("assuming a network error during the call")
+}
+
+func TestProxyInfraNameAndNamespace(t *testing.T) {
+	tests := []struct {
+		name                 string
+		irKey                string
+		gatewayNamespaceMode bool
+		wantName             string
+		wantNamespace        string
+	}{
+		{name: "gateway", irKey: "default/web", wantName: "default/web", wantNamespace: "envoy-gateway-system"},
+		{name: "merged gateways", irKey: "eg", wantName: "eg", wantNamespace: "envoy-gateway-system"},
+		{name: "gateway namespace mode", irKey: "default/web", gatewayNamespaceMode: true, wantName: "web", wantNamespace: "default"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			name, namespace := proxyInfraNameAndNamespace(tt.irKey, "envoy-gateway-system", tt.gatewayNamespaceMode)
+			require.Equal(t, tt.wantName, name)
+			require.Equal(t, tt.wantNamespace, namespace)
+		})
+	}
 }
 
 func TestGetRandomMaxConnectionAge(t *testing.T) {
