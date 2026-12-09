@@ -145,6 +145,11 @@ type Translator struct {
 	// sharing a single system_ca_certificates secret. Disabled by default (shared secret used).
 	PerResourceSystemCASecret bool
 
+	// PermissiveTelemetryReferenceGrant allows a cross-namespace EnvoyProxy Telemetry (accessLog/
+	// tracing/metrics) backendRef to be used even when no ReferenceGrant permits it, logging a
+	// warning instead of rejecting the Gateway. Disabled by default (the reference is rejected).
+	PermissiveTelemetryReferenceGrant bool
+
 	// GatewayNamespaceMode is true if controller uses gateway namespace mode for infra deployments.
 	GatewayNamespaceMode bool
 
@@ -856,6 +861,12 @@ func (t *Translator) InitIRs(acceptedGateways, failedGateways []*GatewayContext)
 	// which will cause the deletion of infra resources managed by the failed gateways.
 	for _, gtw := range failedGateways {
 		irKey, gwXdsIR, gwInfraIR := t.buildIR(gtw)
+		// Carry the EnvoyProxy config so the xDS server keeps authorizing the
+		// custom service account of workloads surviving a failed translation;
+		// ProcessListeners only populates it for accepted gateways.
+		if t.GatewayNamespaceMode {
+			gwInfraIR.Proxy.Config = gtw.envoyProxy
+		}
 		// save the IR references in the map before the translation starts
 		xdsIR[irKey] = gwXdsIR
 		infraIR[irKey] = gwInfraIR
