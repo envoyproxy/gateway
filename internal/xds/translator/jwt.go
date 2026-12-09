@@ -9,12 +9,15 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"net/netip"
+	"strings"
 
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	routev3 "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
 	jwtauthnv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/jwt_authn/v3"
 	hcmv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
 	tlsv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
+	matcherv3 "github.com/envoyproxy/go-control-plane/envoy/type/matcher/v3"
 	"github.com/envoyproxy/go-control-plane/pkg/wellknown"
 	gproto "google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
@@ -345,9 +348,17 @@ func protoHash(message gproto.Message) (string, error) {
 }
 
 // buildXdsUpstreamTLSSocket returns an xDS TransportSocket that uses the system trust store
-// as the CA to authenticate server certificates.
+// as the CA to authenticate server certificates. Envoy only verifies the chain against
+// trusted_ca; the server name is only checked when a SAN matcher is configured, so the
+// host from the URL is also required as a DNS (or IP address) SAN, as buildValidationContext
+// does for a configured SNI.
 // TODO huabing: add support for custom CA and client certificate.
 func buildXdsUpstreamTLSSocket(sni string) (*corev3.TransportSocket, error) {
+	san, sanType := strings.TrimSuffix(sni, "."), tlsv3.SubjectAltNameMatcher_DNS
+	if addr, err := netip.ParseAddr(sni); err == nil {
+		san, sanType = addr.String(), tlsv3.SubjectAltNameMatcher_IP_ADDRESS
+	}
+
 	tlsCtxProto := &tlsv3.UpstreamTlsContext{
 		Sni: sni,
 		CommonTlsContext: &tlsv3.CommonTlsContext{
@@ -359,6 +370,16 @@ func buildXdsUpstreamTLSSocket(sni string) (*corev3.TransportSocket, error) {
 					TrustedCa: &corev3.DataSource{
 						Specifier: &corev3.DataSource_Filename{
 							Filename: cert.SystemCertPath,
+						},
+					},
+					MatchTypedSubjectAltNames: []*tlsv3.SubjectAltNameMatcher{
+						{
+							SanType: sanType,
+							Matcher: &matcherv3.StringMatcher{
+								MatchPattern: &matcherv3.StringMatcher_Exact{
+									Exact: san,
+								},
+							},
 						},
 					},
 				},

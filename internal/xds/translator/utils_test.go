@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	tlsv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/durationpb"
@@ -133,4 +134,68 @@ func TestAddClusterFromURLWithTraffic(t *testing.T) {
 	cluster := findXdsCluster(tCtx, "example_com_443")
 	require.NotNil(t, cluster)
 	require.Equal(t, durationpb.New(2*time.Second), cluster.ConnectTimeout)
+}
+
+// TestAddClusterFromURLVerifiesServerName checks that an https URL cluster requires the
+// server certificate to carry the URL host as a SAN, not just chain to the system trust store.
+func TestAddClusterFromURLVerifiesServerName(t *testing.T) {
+	testCases := []struct {
+		name        string
+		url         string
+		clusterName string
+		host        string
+		sanType     tlsv3.SubjectAltNameMatcher_SanType
+	}{
+		{
+			name:        "hostname",
+			url:         "https://oauth.example.com/jwks.json",
+			clusterName: "oauth_example_com_443",
+			host:        "oauth.example.com",
+			sanType:     tlsv3.SubjectAltNameMatcher_DNS,
+		},
+		{
+			name:        "ipv4 literal",
+			url:         "https://192.168.1.250:8443/jwks.json",
+			clusterName: "192_168_1_250_8443",
+			host:        "192.168.1.250",
+			sanType:     tlsv3.SubjectAltNameMatcher_IP_ADDRESS,
+		},
+		{
+			name:        "ipv6 literal",
+			url:         "https://[2001:db8::1]/jwks.json",
+			clusterName: "2001:db8::1_443",
+			host:        "2001:db8::1",
+			sanType:     tlsv3.SubjectAltNameMatcher_IP_ADDRESS,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			tCtx := &types.ResourceVersionTable{}
+			require.NoError(t, addClusterFromURL(tc.url, nil, tCtx))
+
+			cluster := findXdsCluster(tCtx, tc.clusterName)
+			require.NotNil(t, cluster)
+
+			tlsCtx := &tlsv3.UpstreamTlsContext{}
+			require.NoError(t, cluster.GetTransportSocket().GetTypedConfig().UnmarshalTo(tlsCtx))
+			require.Equal(t, tc.host, tlsCtx.GetSni())
+
+			validation := tlsCtx.GetCommonTlsContext().GetValidationContext()
+			require.NotNil(t, validation.GetTrustedCa())
+			require.Len(t, validation.GetMatchTypedSubjectAltNames(), 1)
+			san := validation.GetMatchTypedSubjectAltNames()[0]
+			require.Equal(t, tc.sanType, san.GetSanType())
+			require.Equal(t, tc.host, san.GetMatcher().GetExact())
+		})
+	}
+
+	t.Run("http has no transport socket", func(t *testing.T) {
+		tCtx := &types.ResourceVersionTable{}
+		require.NoError(t, addClusterFromURL("http://plain.example.com/jwks.json", nil, tCtx))
+
+		cluster := findXdsCluster(tCtx, "plain_example_com_80")
+		require.NotNil(t, cluster)
+		require.Nil(t, cluster.GetTransportSocket())
+	})
 }

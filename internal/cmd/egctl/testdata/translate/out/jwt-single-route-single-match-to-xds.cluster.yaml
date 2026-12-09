@@ -81,6 +81,10 @@ xds:
               tlsParams:
                 tlsMaximumProtocolVersion: TLSv1_3
               validationContext:
+                matchTypedSubjectAltNames:
+                - matcher:
+                    exact: raw.githubusercontent.com
+                  sanType: DNS
                 trustedCa:
                   filename: /etc/ssl/certs/ca-certificates.crt
             sni: raw.githubusercontent.com

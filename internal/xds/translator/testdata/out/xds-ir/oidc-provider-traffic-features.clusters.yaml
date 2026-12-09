@@ -107,6 +107,10 @@
         tlsParams:
           tlsMaximumProtocolVersion: TLSv1_3
         validationContext:
+          matchTypedSubjectAltNames:
+          - matcher:
+              exact: oauth.foo.com
+            sanType: DNS
           trustedCa:
             filename: /etc/ssl/certs/ca-certificates.crt
       sni: oauth.foo.com
