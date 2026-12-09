@@ -44,7 +44,7 @@ data:
           type: GatewayNamespace
         rateLimitDeployment:
           container:
-            image: docker.io/envoyproxy/ratelimit:3dfe2f9a
+            image: docker.io/envoyproxy/ratelimit:master
           patch:
             type: StrategicMerge
             value:

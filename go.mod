@@ -1,6 +1,6 @@
 module github.com/envoyproxy/gateway
 
-go 1.26.11
+go 1.26.12
 
 require (
 	cel.dev/expr v0.26.0

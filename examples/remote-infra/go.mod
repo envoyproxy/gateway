@@ -1,6 +1,6 @@
 module github.com/envoyproxy/gateway-remote-infra
 
-go 1.26.11
+go 1.26.12
 
 require (
 	google.golang.org/grpc v1.83.0

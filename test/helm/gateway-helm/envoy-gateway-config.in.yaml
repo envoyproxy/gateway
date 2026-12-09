@@ -15,7 +15,7 @@ config:
           enabled: false
         rateLimitDeployment:
           container:
-            image: private-hub/envoyproxy/ratelimit:3dfe2f9a
+            image: private-hub/envoyproxy/ratelimit:a7a61514
     logging:
       level:
         default: debug
