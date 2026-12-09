@@ -1,4 +1,4 @@
-module github.com/google/docsy-example
+module github.com/envoyproxy/gateway/site
 
 go 1.27.5
 
