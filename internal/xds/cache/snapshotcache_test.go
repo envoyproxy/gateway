@@ -83,7 +83,7 @@ func TestOnStreamRequestNACK(t *testing.T) {
 	t.Run("sotw", func(t *testing.T) {
 		sc := newPrimedCache(t)
 		require.NoError(t, sc.OnStreamOpen(context.Background(), 1, ""))
-		err := sc.OnStreamRequest(1, &discoveryv3.DiscoveryRequest{
+		err := sc.OnStreamRequest(context.Background(), 1, &discoveryv3.DiscoveryRequest{
 			Node:        node,
 			TypeUrl:     resourcev3.ListenerType,
 			ErrorDetail: errorDetail,
@@ -94,7 +94,7 @@ func TestOnStreamRequestNACK(t *testing.T) {
 	t.Run("delta", func(t *testing.T) {
 		sc := newPrimedCache(t)
 		require.NoError(t, sc.OnDeltaStreamOpen(context.Background(), 1, ""))
-		err := sc.OnStreamDeltaRequest(1, &discoveryv3.DeltaDiscoveryRequest{
+		err := sc.OnStreamDeltaRequest(context.Background(), 1, &discoveryv3.DeltaDiscoveryRequest{
 			Node:        node,
 			TypeUrl:     resourcev3.ListenerType,
 			ErrorDetail: errorDetail,
@@ -117,7 +117,7 @@ func TestOnStreamDeltaResponseConcurrentAccess(t *testing.T) {
 
 		go func() {
 			defer wg.Done()
-			sc.OnStreamDeltaResponse(1, nil, nil)
+			sc.OnStreamDeltaResponse(context.Background(), 1, nil, nil)
 		}()
 
 		go func(id int64) {
