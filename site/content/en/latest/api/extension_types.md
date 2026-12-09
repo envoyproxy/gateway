@@ -2528,6 +2528,7 @@ _Appears in:_
 
 | Field | Type | Required | Default | Description |
 | ---   | ---  | ---      | ---     | ---         |
+| `xds` | _[ProxyXDS](#proxyxds)_ |  false  |  | XDS configures the xDS resources generated for this proxy. |
 | `provider` | _[EnvoyProxyProvider](#envoyproxyprovider)_ |  false  |  | Provider defines the desired resource provider and provider-specific configuration.<br />If unspecified, the "Kubernetes" resource provider is used with default configuration<br />parameters. |
 | `logging` | _[ProxyLogging](#proxylogging)_ |  true  | \{ level:map[default:warn] \} | Logging defines logging parameters for managed proxies. |
 | `telemetry` | _[ProxyTelemetry](#proxytelemetry)_ |  false  |  | Telemetry defines telemetry parameters for managed proxies. |
@@ -2622,7 +2623,7 @@ _Appears in:_
 | `failOpen` | _boolean_ |  false  | false | FailOpen is a switch used to control the behavior when failing to call the external processor.<br />If FailOpen is set to true, the system bypasses the ExtProc extension and<br />allows the traffic to pass through. If it is set to false or<br />not set (defaulting to false), the system blocks the traffic and returns<br />an HTTP 5xx error.<br />If set to true, the ExtProc extension will also be bypassed if the configuration is invalid. |
 | `processingMode` | _[ExtProcProcessingMode](#extprocprocessingmode)_ |  false  |  | ProcessingMode defines how request and response body is processed<br />Default: header and body are not sent to the external processor |
 | `shadowMode` | _boolean_ |  false  |  | ShadowMode sets if envoy gateway should treat this external processor as "send and go".<br />When enabled, Envoy forwards request/response data to the external processor but does<br />not wait for or apply any response from it. This maps to Envoy's `observability_mode`<br />on the ext_proc filter.<br />Defaults to false. |
-| `metadata` | _[ExtProcMetadata](#extprocmetadata)_ |  false  |  | Refer to Kubernetes API documentation for fields of `metadata`. |
+| `metadata` | _[ExtProcMetadata](#extprocmetadata)_ |  false  |  | Metadata defines options related to the sending and receiving of dynamic metadata.<br />These options define which metadata namespaces would be sent to the processor and which dynamic metadata<br />namespaces the processor would be permitted to emit metadata to.<br />Users can specify custom namespaces or well-known envoy metadata namespace (such as envoy.filters.http.ext_authz)<br />documented here: https://www.envoyproxy.io/docs/envoy/latest/configuration/advanced/well_known_dynamic_metadata#well-known-dynamic-metadata<br />Default: no metadata context is sent or received from the external processor |
 | `statusOnError` | _integer_ |  false  |  | Sets the HTTP status that is returned to the client when the external processor returns an error<br />or cannot be reached. Defaults to 500 Internal Server Error.<br />Only 4xx and 5xx status codes are supported. |
 
 
@@ -5269,6 +5270,18 @@ _Appears in:_
 | `backOff` | _[BackOffPolicy](#backoffpolicy)_ |  false  |  | Backoff is the backoff policy to be applied per retry attempt. gateway uses a fully jittered exponential<br />back-off algorithm for retries. For additional details,<br />see https://www.envoyproxy.io/docs/envoy/latest/configuration/http/http_filters/router_filter#config-http-filters-router-x-envoy-max-retries |
 
 
+#### PodMetadataConfig
+
+
+
+PodMetadataConfig configures the metadata included from the backing Pod.
+An empty configuration includes the Pod name and namespace.
+
+_Appears in:_
+- [ProxyXDSEndpointMetadata](#proxyxdsendpointmetadata)
+
+
+
 #### PolicyTargetReferences
 
 
@@ -5799,6 +5812,48 @@ _Appears in:_
 | `provider` | _[TracingProvider](#tracingprovider)_ |  true  |  | Provider defines the tracing provider. |
 
 
+#### ProxyXDS
+
+
+
+ProxyXDS configures xDS resources generated for an EnvoyProxy.
+
+_Appears in:_
+- [EnvoyProxySpec](#envoyproxyspec)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `metadata` | _[ProxyXDSMetadata](#proxyxdsmetadata)_ |  false  |  | Metadata configures the metadata included in xDS resources. |
+
+
+#### ProxyXDSEndpointMetadata
+
+
+
+ProxyXDSEndpointMetadata configures xDS metadata for upstream endpoints.
+
+_Appears in:_
+- [ProxyXDSMetadata](#proxyxdsmetadata)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `pod` | _[PodMetadataConfig](#podmetadataconfig)_ |  false  |  | Pod configures Pod metadata for Pod-backed upstream endpoints.<br />Enabling this increases the size of xDS endpoint resources.<br />When omitted, Pod metadata is disabled. |
+
+
+#### ProxyXDSMetadata
+
+
+
+ProxyXDSMetadata configures metadata included in xDS resources.
+
+_Appears in:_
+- [ProxyXDS](#proxyxds)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `endpoint` | _[ProxyXDSEndpointMetadata](#proxyxdsendpointmetadata)_ |  false  |  | Endpoint configures metadata included on individual load balancing endpoints. |
+
+
 #### QueryParam
 
 
@@ -5928,7 +5983,7 @@ _Appears in:_
 | ---   | ---  | ---      | ---     | ---         |
 | `from` | _[RateLimitCostFrom](#ratelimitcostfrom)_ |  true  |  | From specifies where to get the rate limit cost. Currently, only "Number" and "Metadata" are supported. |
 | `number` | _integer_ |  false  |  | Number specifies the fixed usage number to reduce the rate limit counters.<br />Using zero can be used to only check the rate limit counters without reducing them. |
-| `metadata` | _[RateLimitCostMetadata](#ratelimitcostmetadata)_ |  false  |  | Refer to Kubernetes API documentation for fields of `metadata`. |
+| `metadata` | _[RateLimitCostMetadata](#ratelimitcostmetadata)_ |  false  |  | Metadata specifies the per-request metadata to retrieve the usage number from. |
 
 
 #### RateLimitDatabaseBackend
