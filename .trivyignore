@@ -1,0 +1,7 @@
+# GO-2026-7038 / CVE-2026-97050: encoding/json excessive memory consumption.
+# Only Go 1.27+ encoding/json, and encoding/json/v2 when built with
+# GOEXPERIMENT=jsonv2, are affected. release/v1.9 is built with Go 1.26
+# without jsonv2, and govulncheck reports no findings.
+# Remove this entry if this branch is moved to Go 1.27.
+# https://github.com/golang/vulndb/blob/master/data/reports/GO-2026-7038.yaml
+CVE-2026-97050
