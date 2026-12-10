@@ -1,0 +1,139 @@
+- ignorePortInHostMatching: true
+  name: envoy-gateway/gateway-1/http
+  virtualHosts:
+  - domains:
+    - www.example.com
+    name: envoy-gateway/gateway-1/http/www_example_com
+    routes:
+    - match:
+        pathSeparatedPrefix: /foo
+      name: httproute/default/httproute-1/rule/0/match/0/www_example_com
+      route:
+        cluster: httproute/default/httproute-1/rule/0
+        upgradeConfigs:
+        - upgradeType: websocket
+      typedPerFilterConfig:
+        envoy.filters.http.rbac:
+          '@type': type.googleapis.com/envoy.extensions.filters.http.rbac.v3.RBACPerRoute
+          rbac:
+            matcher:
+              matcherList:
+                matchers:
+                - onMatch:
+                    action:
+                      name: allow-jwt-bind
+                      typedConfig:
+                        '@type': type.googleapis.com/envoy.config.rbac.v3.Action
+                        name: allow-jwt-bind
+                  predicate:
+                    singlePredicate:
+                      customMatch:
+                        name: cel_matcher
+                        typedConfig:
+                          '@type': type.googleapis.com/xds.type.matcher.v3.CelMatcher
+                          exprMatch:
+                            celExprParsed:
+                              expr:
+                                callExpr:
+                                  args:
+                                  - callExpr:
+                                      args:
+                                      - id: "9"
+                                        selectExpr:
+                                          field: sub
+                                          operand:
+                                            callExpr:
+                                              args:
+                                              - callExpr:
+                                                  args:
+                                                  - id: "6"
+                                                    selectExpr:
+                                                      field: filter_metadata
+                                                      operand:
+                                                        id: "5"
+                                                        identExpr:
+                                                          name: metadata
+                                                  - constExpr:
+                                                      stringValue: envoy.filters.http.jwt_authn
+                                                    id: "7"
+                                                  function: _[_]
+                                                id: "4"
+                                              - constExpr:
+                                                  stringValue: fromOidc
+                                                id: "8"
+                                              function: _[_]
+                                            id: "3"
+                                      - constExpr:
+                                          stringValue: alice
+                                        id: "10"
+                                      function: _==_
+                                    id: "2"
+                                  - callExpr:
+                                      args:
+                                      - constExpr:
+                                          stringValue: admin
+                                        id: "12"
+                                      - id: "19"
+                                        selectExpr:
+                                          field: roles
+                                          operand:
+                                            callExpr:
+                                              args:
+                                              - callExpr:
+                                                  args:
+                                                  - id: "16"
+                                                    selectExpr:
+                                                      field: filter_metadata
+                                                      operand:
+                                                        id: "15"
+                                                        identExpr:
+                                                          name: metadata
+                                                  - constExpr:
+                                                      stringValue: envoy.filters.http.jwt_authn
+                                                    id: "17"
+                                                  function: _[_]
+                                                id: "14"
+                                              - constExpr:
+                                                  stringValue: fromOidc
+                                                id: "18"
+                                              function: _[_]
+                                            id: "13"
+                                      function: '@in'
+                                    id: "11"
+                                  function: _&&_
+                                id: "1"
+                              sourceInfo:
+                                lineOffsets:
+                                - 128
+                                location: <input>
+                                positions:
+                                  "1": 103
+                                  "2": 92
+                                  "3": 70
+                                  "4": 38
+                                  "5": 14
+                                  "6": 22
+                                  "7": 39
+                                  "8": 71
+                                  "9": 87
+                                  "10": 95
+                                  "11": 114
+                                  "12": 106
+                                  "13": 70
+                                  "14": 38
+                                  "15": 14
+                                  "16": 22
+                                  "17": 39
+                                  "18": 71
+                                  "19": 120
+                      input:
+                        name: cel
+                        typedConfig:
+                          '@type': type.googleapis.com/xds.type.matcher.v3.HttpAttributesCelMatchInput
+              onNoMatch:
+                action:
+                  name: default
+                  typedConfig:
+                    '@type': type.googleapis.com/envoy.config.rbac.v3.Action
+                    action: DENY
+                    name: default
