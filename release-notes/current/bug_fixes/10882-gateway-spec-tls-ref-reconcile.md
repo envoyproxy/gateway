@@ -1,0 +1,1 @@
+Fixed updates to Secrets, ConfigMaps, and ClusterTrustBundles referenced in `Gateway.spec.tls` (the backend `clientCertificateRef` and the frontend default and per-port `caCertificateRefs`) not triggering a reconcile, which left Envoy using the previous client certificate or CA until another watched resource changed.
