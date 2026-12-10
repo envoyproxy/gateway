@@ -82,8 +82,11 @@ import { benchmarkData as v194TestSuite } from './versions/v1.9.4';
 
 import { benchmarkData as v1101TestSuite } from './versions/v1.10.1';
 
+import { benchmarkData as v195TestSuite } from './versions/v1.9.5';
+
 // Import all version data
 export const allTestSuites: TestSuite[] = [
+  v195TestSuite,
   v1101TestSuite,
   v1100TestSuite,
   v194TestSuite,
