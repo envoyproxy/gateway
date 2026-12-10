@@ -56,9 +56,13 @@ type RateLimitInfra struct {
 	// Credentials are the resolved Secret references of the Redis settings.
 	Credentials []*RateLimitCredential `json:"credentials,omitempty" yaml:"credentials,omitempty"`
 	// CredentialVersion is a hash of non-secret version data of Credentials: each reference's
-	// purpose, resolved namespace and name, selected keys, source Secret UID and resourceVersion,
-	// and authorization state. It never depends on credential values. It is set as an annotation
-	// on the RLS pod template, so a credential change rolls the RLS.
+	// purpose, resolved namespace and name, selected keys, source Secret version, and whether it
+	// is valid. The Secret version is a digest of the public certificate for the Redis TLS
+	// credential, and the Secret UID and resourceVersion for the Redis URL; it never depends on
+	// the Redis password or private key. It is empty when there are no Credentials.
+	// Once the credentials are written, it is set as an annotation on the RLS pod template, so a
+	// credential change rolls the RLS, and the Gateway status reports the rollout until the
+	// Deployment carries it.
 	CredentialVersion string `json:"credentialVersion,omitempty" yaml:"credentialVersion,omitempty"`
 	// CAVersion identifies the current version of the RLS CA Secret. It changes when the Secret is
 	// created, fixed or replaced, so the RLS certificates are reconciled again.

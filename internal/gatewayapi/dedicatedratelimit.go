@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"slices"
 	"strings"
 	"sync"
@@ -272,23 +273,36 @@ func (t *Translator) resolveDedicatedRateLimitCredentials(d *dedicatedRateLimit,
 		d.addCredentialVersion(cred, secret)
 	}
 	if len(d.credentials) > 0 {
-		sum := sha256.Sum256([]byte(d.credentialVer))
-		d.credentialVer = hex.EncodeToString(sum[:8])
+		// A change-detection fingerprint of non-secret data, not a security digest, so a
+		// non-cryptographic hash is sufficient.
+		h := fnv.New64a()
+		_, _ = h.Write([]byte(d.credentialVer))
+		d.credentialVer = fmt.Sprintf("%016x", h.Sum64())
 	}
 }
 
 // addCredentialVersion appends the non-secret version data of cred to the credential version: its
-// purpose, resolved namespace and name, selected keys, the source Secret UID and resourceVersion,
-// and its authorization state. Credential values are never included.
+// purpose, resolved namespace and name, selected keys, the version of the source Secret, and
+// whether it is valid.
+//
+// For the Redis TLS credential, the Secret version is a digest of the public certificate only:
+// rotating the key always replaces the certificate, and metadata-only updates of the Secret do not
+// roll the RLS. For the Redis URL, which embeds the Redis password, it is the Secret UID and
+// resourceVersion, so no value derived from the password is ever exposed.
 func (d *dedicatedRateLimit) addCredentialVersion(cred *ir.RateLimitCredential, secret *corev1.Secret) {
-	var uid, rv string
+	var source string
 	if secret != nil {
-		uid, rv = string(secret.UID), secret.ResourceVersion
+		if cred.Purpose == ir.RateLimitCredentialRedisTLS {
+			sum := sha256.Sum256(secret.Data[corev1.TLSCertKey])
+			source = hex.EncodeToString(sum[:])
+		} else {
+			source = string(secret.UID) + "/" + secret.ResourceVersion
+		}
 	}
 	keys := slices.Clone(cred.Keys)
 	slices.Sort(keys)
 	// Length-prefixed fields keep the encoding unambiguous.
-	for _, v := range []string{string(cred.Purpose), cred.SecretNamespace, cred.SecretName, strings.Join(keys, ","), uid, rv, fmt.Sprint(cred.Valid)} {
+	for _, v := range []string{string(cred.Purpose), cred.SecretNamespace, cred.SecretName, strings.Join(keys, ","), source, fmt.Sprint(cred.Valid)} {
 		d.credentialVer += fmt.Sprintf("%d:%s;", len(v), v)
 	}
 }
