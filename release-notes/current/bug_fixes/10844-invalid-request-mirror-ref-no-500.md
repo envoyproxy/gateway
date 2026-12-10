@@ -1,0 +1,1 @@
+Fixed HTTPRoute and GRPCRoute rules returning an HTTP 500 for all traffic when a RequestMirror filter references a Service that does not exist or a port the Service does not expose. The invalid mirror is now dropped, the route reports `ResolvedRefs=False`, and requests keep being forwarded to the rule's backends.

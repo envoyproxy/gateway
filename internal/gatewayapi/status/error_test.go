@@ -51,3 +51,29 @@ func TestTypedErrorCollectorTypesOrder(t *testing.T) {
 func TestTypedErrorCollectorTypesEmpty(t *testing.T) {
 	require.Nil(t, (&TypedErrorCollector{}).Types())
 }
+
+func TestRouteStatusErrorNonFatal(t *testing.T) {
+	err := NewRouteStatusError(errors.New("test"), "Reason")
+	require.False(t, IsNonFatal(err))
+
+	err = err.WithNonFatal()
+	require.True(t, IsNonFatal(err))
+}
+
+func TestTypedErrorCollectorAllNonFatalStaysNonFatal(t *testing.T) {
+	c := &TypedErrorCollector{}
+	c.Add(NewRouteStatusError(errors.New("a"), "ReasonA").WithNonFatal())
+	c.Add(NewRouteStatusError(errors.New("b"), "ReasonB").WithNonFatal())
+
+	err := c.GetError(gwapiv1.RouteConditionResolvedRefs)
+	require.True(t, IsNonFatal(err))
+}
+
+func TestTypedErrorCollectorMixedIsFatal(t *testing.T) {
+	c := &TypedErrorCollector{}
+	c.Add(NewRouteStatusError(errors.New("fatal"), "FatalReason"))
+	c.Add(NewRouteStatusError(errors.New("non-fatal"), "NonFatalReason").WithNonFatal())
+
+	err := c.GetError(gwapiv1.RouteConditionResolvedRefs)
+	require.False(t, IsNonFatal(err))
+}
