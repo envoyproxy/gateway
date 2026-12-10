@@ -857,9 +857,9 @@ spec:
                 properties:
                   maxConnections:
                     default: 1024
-                    description: The maximum number of connections that Envoy will
-                      establish to the referenced backend defined within a xRoute
-                      rule.
+                    description: |-
+                      The maximum number of connections that Envoy will establish to the referenced backend defined within a xRoute rule.
+                      For a UDPRoute, this limits the number of concurrent UDP sessions. The other circuit breaker thresholds are ignored.
                     format: int64
                     maximum: 4294967295
                     minimum: 0
@@ -2807,6 +2807,14 @@ spec:
                                 This is optional and if not specified, the default behavior is to reduce the rate limit counters by 1 on
                                 the request path and do not reduce the rate limit counters on the response path.
                               properties:
+                                refundOnResponse:
+                                  description: |-
+                                    RefundOnResponse gives the request cost back to the counters when the stream is closed
+                                    instead of consuming another cost. This tracks the number of requests in flight for
+                                    each descriptor, which can be used to limit concurrency.
+
+                                    This is only supported for a Number request cost and HTTP Global Rate Limits.
+                                  type: boolean
                                 request:
                                   description: |-
                                     Request specifies the number to reduce the rate limit counters
@@ -2865,8 +2873,6 @@ spec:
 
                                     This is optional and if not specified, the rate limit counters are not reduced
                                     on the response path.
-
-                                    Currently, this is only supported for HTTP Global Rate Limits.
                                   properties:
                                     from:
                                       description: From specifies where to get the
@@ -2906,6 +2912,12 @@ spec:
                                       specified
                                     rule: '!(has(self.number) && has(self.metadata))'
                               type: object
+                              x-kubernetes-validations:
+                              - message: refundOnResponse requires a Number request
+                                  cost and cannot be used with a response cost
+                                rule: '!has(self.refundOnResponse) || !self.refundOnResponse
+                                  || (has(self.request) && self.request.from == ''Number''
+                                  && has(self.request.number) && !has(self.response))'
                             limit:
                               description: |-
                                 Limit holds the rate limit values.
@@ -3219,6 +3231,14 @@ spec:
                                 This is optional and if not specified, the default behavior is to reduce the rate limit counters by 1 on
                                 the request path and do not reduce the rate limit counters on the response path.
                               properties:
+                                refundOnResponse:
+                                  description: |-
+                                    RefundOnResponse gives the request cost back to the counters when the stream is closed
+                                    instead of consuming another cost. This tracks the number of requests in flight for
+                                    each descriptor, which can be used to limit concurrency.
+
+                                    This is only supported for a Number request cost and HTTP Global Rate Limits.
+                                  type: boolean
                                 request:
                                   description: |-
                                     Request specifies the number to reduce the rate limit counters
@@ -3277,8 +3297,6 @@ spec:
 
                                     This is optional and if not specified, the rate limit counters are not reduced
                                     on the response path.
-
-                                    Currently, this is only supported for HTTP Global Rate Limits.
                                   properties:
                                     from:
                                       description: From specifies where to get the
@@ -3318,6 +3336,12 @@ spec:
                                       specified
                                     rule: '!(has(self.number) && has(self.metadata))'
                               type: object
+                              x-kubernetes-validations:
+                              - message: refundOnResponse requires a Number request
+                                  cost and cannot be used with a response cost
+                                rule: '!has(self.refundOnResponse) || !self.refundOnResponse
+                                  || (has(self.request) && self.request.from == ''Number''
+                                  && has(self.request.number) && !has(self.response))'
                             limit:
                               description: |-
                                 Limit holds the rate limit values.
@@ -3409,8 +3433,10 @@ spec:
                         maxItems: 16
                         type: array
                         x-kubernetes-validations:
-                        - message: response cost is not supported for Local Rate Limits
-                          rule: self.all(r, !has(r.cost) || !has(r.cost.response))
+                        - message: response cost and refundOnResponse are not supported
+                            for Local Rate Limits
+                          rule: self.all(r, !has(r.cost) || (!has(r.cost.response)
+                            && (!has(r.cost.refundOnResponse) || !r.cost.refundOnResponse)))
                         - message: limit fromMetadata is not supported for Local Rate
                             Limits
                           rule: self.all(r, !has(r.limit.fromMetadata))
@@ -7845,9 +7871,9 @@ spec:
                           properties:
                             maxConnections:
                               default: 1024
-                              description: The maximum number of connections that
-                                Envoy will establish to the referenced backend defined
-                                within a xRoute rule.
+                              description: |-
+                                The maximum number of connections that Envoy will establish to the referenced backend defined within a xRoute rule.
+                                For a UDPRoute, this limits the number of concurrent UDP sessions. The other circuit breaker thresholds are ignored.
                               format: int64
                               maximum: 4294967295
                               minimum: 0
@@ -9464,9 +9490,9 @@ spec:
                           properties:
                             maxConnections:
                               default: 1024
-                              description: The maximum number of connections that
-                                Envoy will establish to the referenced backend defined
-                                within a xRoute rule.
+                              description: |-
+                                The maximum number of connections that Envoy will establish to the referenced backend defined within a xRoute rule.
+                                For a UDPRoute, this limits the number of concurrent UDP sessions. The other circuit breaker thresholds are ignored.
                               format: int64
                               maximum: 4294967295
                               minimum: 0
@@ -13572,6 +13598,11 @@ spec:
                   MergeType controls how this EnvoyProxy merges with less specific configurations
                   in the hierarchy (EnvoyGateway defaults < GatewayClass < Gateway).
                   If unset, this EnvoyProxy completely replaces less specific settings.
+                  When merging, if this EnvoyProxy sets envoyDeployment or envoyDaemonSet and a less
+                  specific configuration sets the other, the less specific workload is converted to
+                  the selected kind: its container, pod and name settings are kept, and settings that
+                  only apply to the previous kind (including its patch, and envoyHpa when switching
+                  to envoyDaemonSet) are dropped.
                   Note: this field has no effect when set in EnvoyGateway's default EnvoyProxySpec.
                 enum:
                 - Replace
@@ -24251,7 +24282,7 @@ spec:
                             items:
                               format: cidr
                               type: string
-                            maxItems: 64
+                            maxItems: 512
                             type: array
                           name:
                             description: |-
@@ -24661,10 +24692,9 @@ spec:
                                             properties:
                                               maxConnections:
                                                 default: 1024
-                                                description: The maximum number of
-                                                  connections that Envoy will establish
-                                                  to the referenced backend defined
-                                                  within a xRoute rule.
+                                                description: |-
+                                                  The maximum number of connections that Envoy will establish to the referenced backend defined within a xRoute rule.
+                                                  For a UDPRoute, this limits the number of concurrent UDP sessions. The other circuit breaker thresholds are ignored.
                                                 format: int64
                                                 maximum: 4294967295
                                                 minimum: 0
@@ -26477,10 +26507,9 @@ spec:
                                             properties:
                                               maxConnections:
                                                 default: 1024
-                                                description: The maximum number of
-                                                  connections that Envoy will establish
-                                                  to the referenced backend defined
-                                                  within a xRoute rule.
+                                                description: |-
+                                                  The maximum number of connections that Envoy will establish to the referenced backend defined within a xRoute rule.
+                                                  For a UDPRoute, this limits the number of concurrent UDP sessions. The other circuit breaker thresholds are ignored.
                                                 format: int64
                                                 maximum: 4294967295
                                                 minimum: 0
@@ -28720,9 +28749,9 @@ spec:
                                       properties:
                                         maxConnections:
                                           default: 1024
-                                          description: The maximum number of connections
-                                            that Envoy will establish to the referenced
-                                            backend defined within a xRoute rule.
+                                          description: |-
+                                            The maximum number of connections that Envoy will establish to the referenced backend defined within a xRoute rule.
+                                            For a UDPRoute, this limits the number of concurrent UDP sessions. The other circuit breaker thresholds are ignored.
                                           format: int64
                                           maximum: 4294967295
                                           minimum: 0
@@ -30658,9 +30687,9 @@ spec:
                                 properties:
                                   maxConnections:
                                     default: 1024
-                                    description: The maximum number of connections
-                                      that Envoy will establish to the referenced
-                                      backend defined within a xRoute rule.
+                                    description: |-
+                                      The maximum number of connections that Envoy will establish to the referenced backend defined within a xRoute rule.
+                                      For a UDPRoute, this limits the number of concurrent UDP sessions. The other circuit breaker thresholds are ignored.
                                     format: int64
                                     maximum: 4294967295
                                     minimum: 0
@@ -32270,6 +32299,15 @@ spec:
                                   when creating a new trace instance. If set to false, a 64bit trace
                                   id will be used.
                                 type: boolean
+                              traceContextMode:
+                                description: |-
+                                  TraceContextMode determines which trace context headers are used to extract
+                                  the trace context from downstream requests and to inject it into upstream requests.
+                                  Defaults to UseB3.
+                                enum:
+                                - UseB3
+                                - UseB3WithW3CPropagation
+                                type: string
                             type: object
                         required:
                         - type
@@ -32656,6 +32694,26 @@ spec:
                 x-kubernetes-list-map-keys:
                 - name
                 x-kubernetes-list-type: map
+              xds:
+                description: XDS configures the xDS resources generated for this proxy.
+                properties:
+                  metadata:
+                    description: Metadata configures the metadata included in xDS
+                      resources.
+                    properties:
+                      endpoint:
+                        description: Endpoint configures metadata included on individual
+                          load balancing endpoints.
+                        properties:
+                          pod:
+                            description: |-
+                              Pod configures Pod metadata for Pod-backed upstream endpoints.
+                              Enabling this increases the size of xDS endpoint resources.
+                              When omitted, Pod metadata is disabled.
+                            type: object
+                        type: object
+                    type: object
+                type: object
             type: object
             x-kubernetes-validations:
             - message: only one of luaValidation or lua may be set
@@ -33816,6 +33874,8 @@ spec:
                           description: |-
                             Name is a user-friendly name for the rule.
                             If not specified, Envoy Gateway will generate a unique name for the rule.
+                            The name is reported as the matched policy in access logs and RBAC metadata,
+                            so it should be unique within the policy. "default" is reported when no rule matches.
                           maxLength: 253
                           minLength: 1
                           type: string
@@ -34680,9 +34740,9 @@ spec:
                             properties:
                               maxConnections:
                                 default: 1024
-                                description: The maximum number of connections that
-                                  Envoy will establish to the referenced backend defined
-                                  within a xRoute rule.
+                                description: |-
+                                  The maximum number of connections that Envoy will establish to the referenced backend defined within a xRoute rule.
+                                  For a UDPRoute, this limits the number of concurrent UDP sessions. The other circuit breaker thresholds are ignored.
                                 format: int64
                                 maximum: 4294967295
                                 minimum: 0
@@ -36351,9 +36411,9 @@ spec:
                             properties:
                               maxConnections:
                                 default: 1024
-                                description: The maximum number of connections that
-                                  Envoy will establish to the referenced backend defined
-                                  within a xRoute rule.
+                                description: |-
+                                  The maximum number of connections that Envoy will establish to the referenced backend defined within a xRoute rule.
+                                  For a UDPRoute, this limits the number of concurrent UDP sessions. The other circuit breaker thresholds are ignored.
                                 format: int64
                                 maximum: 4294967295
                                 minimum: 0
@@ -38337,9 +38397,9 @@ spec:
                                   properties:
                                     maxConnections:
                                       default: 1024
-                                      description: The maximum number of connections
-                                        that Envoy will establish to the referenced
-                                        backend defined within a xRoute rule.
+                                      description: |-
+                                        The maximum number of connections that Envoy will establish to the referenced backend defined within a xRoute rule.
+                                        For a UDPRoute, this limits the number of concurrent UDP sessions. The other circuit breaker thresholds are ignored.
                                       format: int64
                                       maximum: 4294967295
                                       minimum: 0
@@ -40497,9 +40557,9 @@ spec:
                             properties:
                               maxConnections:
                                 default: 1024
-                                description: The maximum number of connections that
-                                  Envoy will establish to the referenced backend defined
-                                  within a xRoute rule.
+                                description: |-
+                                  The maximum number of connections that Envoy will establish to the referenced backend defined within a xRoute rule.
+                                  For a UDPRoute, this limits the number of concurrent UDP sessions. The other circuit breaker thresholds are ignored.
                                 format: int64
                                 maximum: 4294967295
                                 minimum: 0

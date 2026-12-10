@@ -87,3 +87,17 @@ httpRoutes:
       backendRefs:
       - name: service-2
         port: 8080
+referenceGrants:
+- apiVersion: gateway.networking.k8s.io/v1beta1
+  kind: ReferenceGrant
+  metadata:
+    name: allow-envoyproxy-telemetry
+    namespace: monitoring
+  spec:
+    from:
+    - group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      namespace: envoy-gateway
+    to:
+    - group: ""
+      kind: Service

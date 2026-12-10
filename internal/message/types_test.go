@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
+	"k8s.io/apimachinery/pkg/types"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/ir"
@@ -83,6 +84,20 @@ func TestXdsWithContextEqual(t *testing.T) {
 
 	assert.True(t, x1.Equal(x2))
 	assert.True(t, x2.Equal(x1))
+}
+
+// A service account change alone must be published, since the xDS server
+// binds each snapshot to the account it was published for.
+func TestXdsWithContextServiceAccount(t *testing.T) {
+	account := types.NamespacedName{Namespace: "tenant-a", Name: "gateway-1"}
+	for _, xdsIR := range []*ir.Xds{nil, {}} {
+		x1 := &message.XdsIRWithContext{XdsIR: xdsIR, ServiceAccount: account}
+		x2 := &message.XdsIRWithContext{XdsIR: xdsIR, ServiceAccount: types.NamespacedName{Namespace: "tenant-a", Name: "rotated"}}
+		assert.False(t, x1.Equal(x2))
+		assert.False(t, x2.Equal(x1))
+		assert.True(t, x1.Equal(x1.DeepCopy()))
+		assert.Equal(t, account, x1.DeepCopy().ServiceAccount)
+	}
 }
 
 func TestParentContextPreservesFallbackLifecycle(t *testing.T) {

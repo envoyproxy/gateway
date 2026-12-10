@@ -38,6 +38,11 @@ type EnvoyProxy struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.luaValidation) || !has(self.lua)",message="only one of luaValidation or lua may be set"
 // +kubebuilder:validation:XValidation:message="mergeGateways and mergeBackends cannot both be enabled",rule="!(has(self.mergeGateways) && self.mergeGateways && has(self.mergeBackends))"
 type EnvoyProxySpec struct {
+	// XDS configures the xDS resources generated for this proxy.
+	//
+	// +optional
+	XDS *ProxyXDS `json:"xds,omitempty"`
+
 	// Provider defines the desired resource provider and provider-specific configuration.
 	// If unspecified, the "Kubernetes" resource provider is used with default configuration
 	// parameters.
@@ -265,11 +270,43 @@ type EnvoyProxySpec struct {
 	// MergeType controls how this EnvoyProxy merges with less specific configurations
 	// in the hierarchy (EnvoyGateway defaults < GatewayClass < Gateway).
 	// If unset, this EnvoyProxy completely replaces less specific settings.
+	// When merging, if this EnvoyProxy sets envoyDeployment or envoyDaemonSet and a less
+	// specific configuration sets the other, the less specific workload is converted to
+	// the selected kind: its container, pod and name settings are kept, and settings that
+	// only apply to the previous kind (including its patch, and envoyHpa when switching
+	// to envoyDaemonSet) are dropped.
 	// Note: this field has no effect when set in EnvoyGateway's default EnvoyProxySpec.
 	// +kubebuilder:validation:Enum=Replace;StrategicMerge;JSONMerge
 	// +optional
 	MergeType *MergeType `json:"mergeType,omitempty"`
 }
+
+// ProxyXDS configures xDS resources generated for an EnvoyProxy.
+type ProxyXDS struct {
+	// Metadata configures the metadata included in xDS resources.
+	// +optional
+	Metadata *ProxyXDSMetadata `json:"metadata,omitempty"`
+}
+
+// ProxyXDSMetadata configures metadata included in xDS resources.
+type ProxyXDSMetadata struct {
+	// Endpoint configures metadata included on individual load balancing endpoints.
+	// +optional
+	Endpoint *ProxyXDSEndpointMetadata `json:"endpoint,omitempty"`
+}
+
+// ProxyXDSEndpointMetadata configures xDS metadata for upstream endpoints.
+type ProxyXDSEndpointMetadata struct {
+	// Pod configures Pod metadata for Pod-backed upstream endpoints.
+	// Enabling this increases the size of xDS endpoint resources.
+	// When omitted, Pod metadata is disabled.
+	// +optional
+	Pod *PodMetadataConfig `json:"pod,omitempty"`
+}
+
+// PodMetadataConfig configures the metadata included from the backing Pod.
+// An empty configuration includes the Pod name and namespace.
+type PodMetadataConfig struct{}
 
 // MergeBackendsConfig configures backend cluster deduplication (MergeBackends). Its mere
 // presence on EnvoyProxySpec enables it; a backendRef is only merged into a shared cluster when
@@ -422,6 +459,11 @@ type FilterPosition struct {
 // EnvoyFilter defines the type of Envoy HTTP filter.
 // +kubebuilder:validation:Enum=envoy.filters.http.custom_response;envoy.filters.http.health_check;envoy.filters.http.fault;envoy.filters.http.cors;envoy.filters.http.csrf;envoy.filters.http.header_mutation;envoy.filters.http.ext_authz;envoy.filters.http.api_key_auth;envoy.filters.http.basic_auth;envoy.filters.http.oauth2;envoy.filters.http.jwt_authn;envoy.filters.http.stateful_session;envoy.filters.http.buffer;envoy.filters.http.lua;envoy.filters.http.ext_proc;envoy.filters.http.wasm;envoy.filters.http.dynamic_modules;envoy.filters.http.geoip;envoy.filters.http.rbac;envoy.filters.http.local_ratelimit;envoy.filters.http.ratelimit;envoy.filters.http.bandwidth_limit;envoy.filters.http.grpc_web;envoy.filters.http.grpc_json_transcoder;envoy.filters.http.grpc_stats;envoy.filters.http.credential_injector;envoy.filters.http.compressor;envoy.filters.http.dynamic_forward_proxy;envoy.filters.http.alternate_protocols_cache
 type EnvoyFilter string
+
+// String returns the string representation of the EnvoyFilter type.
+func (f EnvoyFilter) String() string {
+	return string(f)
+}
 
 const (
 	// EnvoyFilterCustomResponse defines the Envoy HTTP custom response filter.

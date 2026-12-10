@@ -35,6 +35,7 @@ import (
 	ktypes "k8s.io/apimachinery/pkg/types"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/apihelpers"
 	"github.com/envoyproxy/gateway/internal/crypto"
 	"github.com/envoyproxy/gateway/internal/envoygateway/config"
 	extension "github.com/envoyproxy/gateway/internal/extension/types"
@@ -47,6 +48,10 @@ import (
 	"github.com/envoyproxy/gateway/internal/xds/translator"
 	xtypes "github.com/envoyproxy/gateway/internal/xds/types"
 )
+
+// XdsServerPort is the listening port of the xds-server. It is a variable so tests
+// running in parallel packages can use different ports.
+var XdsServerPort = bootstrap.DefaultXdsServerPort
 
 const (
 	// XdsServerAddress is the listening address of the xds-server.
@@ -211,7 +216,7 @@ func (r *Runner) Start(ctx context.Context) error {
 	grpcOpts = append(grpcOpts, grpc.Creds(credentials.NewTLS(tlsConfig)))
 
 	// When GatewayNamespaceMode is enabled, we will use sTLS and Service Account JWT tokens to authenticate envoy proxy infra and xds server.
-	if r.EnvoyGateway.GatewayNamespaceMode() {
+	if apihelpers.GatewayNamespaceMode(r.EnvoyGateway) {
 		r.Logger.Info("gatewayNamespaceMode is enabled, setting up JWTAuthInterceptor and sTLS server")
 		clientset, err := kubejwt.GetKubernetesClient()
 		if err != nil {
@@ -223,6 +228,9 @@ func (r *Runner) Start(ctx context.Context) error {
 			clientset,
 			defaultKubernetesIssuer,
 			saAudience,
+			// Authorize against the snapshot cache itself, so a caller is only
+			// ever served snapshots published for its own service account.
+			r.cache,
 		)
 
 		// Re-read the cert from disk on every handshake, mirroring the default mode above.
@@ -242,9 +250,15 @@ func (r *Runner) Start(ctx context.Context) error {
 	r.grpc = grpc.NewServer(grpcOpts...)
 	registerServer(serverv3.NewServer(ctx, r.cache, r.cache), r.grpc)
 
-	// Start and listen xDS gRPC Server.
+	// Bind the xDS port before returning, so a bind failure stops startup and
+	// the readiness probe only passes once the port is actually open.
+	addr := net.JoinHostPort(XdsServerAddress, strconv.Itoa(XdsServerPort))
+	l, err := net.Listen("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("failed to listen on %s: %w", addr, err)
+	}
 	r.done.Go(func() {
-		r.serveXdsServer(ctx)
+		r.serveXdsServer(ctx, l)
 	})
 
 	// Do not call .Subscribe() inside Goroutine since it is supposed to be called from the same
@@ -257,14 +271,7 @@ func (r *Runner) Start(ctx context.Context) error {
 	return err
 }
 
-func (r *Runner) serveXdsServer(ctx context.Context) {
-	addr := net.JoinHostPort(XdsServerAddress, strconv.Itoa(bootstrap.DefaultXdsServerPort))
-	l, err := net.Listen("tcp", addr)
-	if err != nil {
-		r.Logger.Error(err, "failed to listen on address", "address", addr)
-		return
-	}
-
+func (r *Runner) serveXdsServer(ctx context.Context, l net.Listener) {
 	go func() {
 		<-ctx.Done()
 		r.Logger.Info("grpc server shutting down")
@@ -275,7 +282,7 @@ func (r *Runner) serveXdsServer(ctx context.Context) {
 		r.grpc.Stop()
 	}()
 
-	if err = r.grpc.Serve(l); err != nil {
+	if err := r.grpc.Serve(l); err != nil {
 		r.Logger.Error(err, "failed to start grpc based xds server")
 	}
 }
@@ -322,17 +329,18 @@ func (r *Runner) translateFromSubscription(sub <-chan watchable.Snapshot[string,
 			)
 
 			if update.Delete {
-				if err := r.cache.GenerateNewSnapshot(key, nil, traceCtx); err != nil {
+				if err := r.cache.GenerateNewSnapshot(key, ktypes.NamespacedName{}, nil, traceCtx); err != nil {
 					traceLogger.Error(err, "failed to delete the snapshot")
 					errChan <- err
 				}
 			} else {
 				// Translate to xds resources
-				proxyInfraName, proxyInfraNamespace := proxyInfraNameAndNamespace(key, r.ControllerNamespace, r.EnvoyGateway.GatewayNamespaceMode())
+				proxyInfraName, proxyInfraNamespace := proxyInfraNameAndNamespace(key, r.ControllerNamespace, apihelpers.GatewayNamespaceMode(r.EnvoyGateway))
 				t := &translator.Translator{
 					ControllerNamespace: r.ControllerNamespace,
 					ProxyInfraName:      proxyInfraName,
 					ProxyInfraNamespace: proxyInfraNamespace,
+					DNSDomain:           r.DNSDomain,
 					FilterOrder:         val.XdsIR.FilterOrder,
 					RuntimeFlags:        r.EnvoyGateway.RuntimeFlags,
 					Logger:              traceLogger,
@@ -391,7 +399,7 @@ func (r *Runner) translateFromSubscription(sub <-chan watchable.Snapshot[string,
 							errChan <- err
 						} else {
 							// Update snapshot cache
-							if err := r.cache.GenerateNewSnapshot(key, result.XdsResources, traceCtx); err != nil {
+							if err := r.cache.GenerateNewSnapshot(key, val.ServiceAccount, result.XdsResources, traceCtx); err != nil {
 								r.Logger.Error(err, "failed to generate a snapshot")
 								errChan <- err
 							}
@@ -447,11 +455,11 @@ func (r *Runner) loadTLSConfig() (*tls.Config, error) {
 	} else {
 		// Use default paths based on provider type
 		switch {
-		case r.EnvoyGateway.Provider.IsRunningOnKubernetes():
+		case apihelpers.IsRunningOnKubernetes(r.EnvoyGateway.Provider):
 			certPath = xdsTLSCertFilepath
 			keyPath = xdsTLSKeyFilepath
 			caPath = xdsTLSCaFilepath
-		case r.EnvoyGateway.Provider.IsRunningOnHost():
+		case apihelpers.IsRunningOnHost(r.EnvoyGateway.Provider):
 			// Get config
 			var hostCfg *egv1a1.EnvoyGatewayHostInfrastructureProvider
 			if p := r.EnvoyGateway.Provider; p != nil && p.Custom != nil &&

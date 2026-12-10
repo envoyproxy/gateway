@@ -25,6 +25,7 @@ import (
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
 	"github.com/envoyproxy/gateway/internal/ir"
 	"github.com/envoyproxy/gateway/internal/logging"
+	"github.com/envoyproxy/gateway/internal/xds/bootstrap"
 )
 
 func extensionBackendResources(t *testing.T) *resource.Resources {
@@ -68,6 +69,7 @@ func translateExtensionBackendsWithFeature(t *testing.T, resources *resource.Res
 		GatewayControllerName: egv1a1.GatewayControllerName, GatewayClassName: "envoy-gateway-class",
 		ControllerNamespace: "envoy-gateway-system", EndpointRoutingDisabled: true, BackendEnabled: true,
 		ExtensionBackendsEnabled: enabled,
+		BootstrapValidator:       bootstrap.Validator{},
 		MergeGateways:            IsMergeGatewaysEnabled(resources), Logger: logging.DefaultLogger(io.Discard, egv1a1.LogLevelInfo),
 	}
 	result, _ := translator.Translate(t.Context(), resources)
@@ -217,6 +219,7 @@ func TestExtensionBackendRegistry(t *testing.T) {
 		GatewayControllerName: egv1a1.GatewayControllerName, GatewayClassName: "envoy-gateway-class",
 		ControllerNamespace: "envoy-gateway-system", EndpointRoutingDisabled: true, BackendEnabled: true,
 		ExtensionBackendsEnabled: true,
+		BootstrapValidator:       bootstrap.Validator{},
 		Logger:                   logging.DefaultLogger(io.Discard, egv1a1.LogLevelInfo),
 	}
 	// Run the same translator with maxConnections 17, then 18. The second output
@@ -281,18 +284,13 @@ func TestExtensionBackendRegistryOnlyIncludesAttachedPolicies(t *testing.T) {
 					require.Len(t, x.ExtensionBackends, 1)
 					require.Contains(t, x.ExtensionBackends[0].Name, child.Name)
 					require.NotContains(t, x.ExtensionBackends[0].Name, parent.Name)
-				case "invalid backend":
+				case "invalid backend", "invalid filter":
 					require.Empty(t, x.ExtensionBackends)
-				case "invalid filter":
-					// Existing filter failure handling allows the parent to attach,
-					// while preserving the child's 500 response.
-					require.Len(t, x.ExtensionBackends, 1)
-					require.Contains(t, x.ExtensionBackends[0].Name, parent.Name)
-					require.NotContains(t, x.ExtensionBackends[0].Name, child.Name)
 				}
 				if failure != "overridden" {
 					for _, route := range routes {
 						require.EqualValues(t, 500, *route.DirectResponse.StatusCode)
+						require.Equal(t, &ir.EnvoyExtensionFeatures{}, route.EnvoyExtensions, "a failed child must block parent extensions")
 					}
 				}
 			}
