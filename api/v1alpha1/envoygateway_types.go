@@ -170,7 +170,7 @@ type GatewayAPISettings struct {
 // RuntimeFlag defines a runtime flag used to guard breaking changes or risky experimental features in new Envoy Gateway releases.
 // A runtime flag may be enabled or disabled by default and can be toggled through the EnvoyGateway resource.
 // +enum
-// +kubebuilder:validation:Enum=XDSNameSchemeV2;EndpointSliceIndex;PerResourceSystemCASecret;EnvoyProxyPatch;ApplyClientTrafficPolicyHTTP1SettingsToClientsOnly;OIDCTokenCookieChunking
+// +kubebuilder:validation:Enum=XDSNameSchemeV2;EndpointSliceIndex;PerResourceSystemCASecret;EnvoyProxyPatch;ApplyClientTrafficPolicyHTTP1SettingsToClientsOnly;OIDCTokenCookieChunking;DynamicResolverProtection;DynamicResolverInternalProtection;PermissiveTelemetryReferenceGrant
 type RuntimeFlag string
 
 const (
@@ -218,6 +218,28 @@ const (
 	// Disable this flag while proxies of an earlier Envoy Gateway release serve the same
 	// hostnames, for example during an upgrade.
 	OIDCTokenCookieChunking RuntimeFlag = "OIDCTokenCookieChunking"
+
+	// DynamicResolverProtection blocks DynamicResolver backends from resolving to
+	// loopback (127.0.0.0/8, ::1/128), unspecified (0.0.0.0/32, ::/128), link-local
+	// (169.254.0.0/16, fe80::/10), Alibaba Cloud IMDS (100.100.100.200/32), and cloud
+	// IPv6 instance metadata (fd00:ec2::254/128, fd20:ce::254/128, fd00:baba::254/128)
+	// addresses, preventing server-side request forgery (SSRF) attacks.
+	// Enabled by default. Disable only if you have a legitimate need to proxy to these ranges.
+	DynamicResolverProtection RuntimeFlag = "DynamicResolverProtection"
+
+	// DynamicResolverInternalProtection blocks DynamicResolver backends from resolving to
+	// RFC1918 private ranges (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16), IPv6 ULA (fc00::/7),
+	// and CGNAT (100.64.0.0/10), preventing SSRF to in-cluster pods and services.
+	// This flag is disabled by default because routing to in-cluster services is a common
+	// use-case of DynamicResolver; enabling it restricts that to external destinations only.
+	DynamicResolverInternalProtection RuntimeFlag = "DynamicResolverInternalProtection"
+
+	// PermissiveTelemetryReferenceGrant allows a cross-namespace EnvoyProxy Telemetry (accessLog/tracing/
+	// metrics) backendRef to be used even when no ReferenceGrant permits it, logging a warning instead of
+	// rejecting the Gateway. It is enabled by default in patch releases to preserve pre-existing
+	// behavior. Disable this flag to reject such references, matching every other cross-namespace
+	// backendRef in Envoy Gateway (GHSA-w8pq-w3vf-3w7r).
+	PermissiveTelemetryReferenceGrant RuntimeFlag = "PermissiveTelemetryReferenceGrant"
 )
 
 // RuntimeFlags provide a mechanism to guard breaking changes or risky experimental features in new Envoy Gateway releases.

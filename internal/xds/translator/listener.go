@@ -38,6 +38,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/apihelpers"
 	extensionTypes "github.com/envoyproxy/gateway/internal/extension/types"
 	"github.com/envoyproxy/gateway/internal/ir"
 	"github.com/envoyproxy/gateway/internal/utils/proto"
@@ -768,6 +769,8 @@ func (t *Translator) addXdsTCPFilterChain(
 		accesslog,
 		tcpListener.Timeout,
 		tcpListener.Connection,
+		apihelpers.IsRuntimeFlagEnabled(t.RuntimeFlags, egv1a1.DynamicResolverProtection),
+		apihelpers.IsRuntimeFlagEnabled(t.RuntimeFlags, egv1a1.DynamicResolverInternalProtection),
 	)
 	if err != nil {
 		return err
@@ -811,6 +814,8 @@ func buildTCPFilterChain(
 	accesslog *ir.AccessLog,
 	timeout *ir.ClientTimeout,
 	connection *ir.ClientConnection,
+	filterTargets bool,
+	filterInternal bool,
 ) (*listenerv3.FilterChain, error) {
 	var filters []*listenerv3.Filter
 
@@ -844,7 +849,7 @@ func buildTCPFilterChain(
 		}
 		filters = append(filters, loopbackRBAC)
 
-		sniDFP, err := buildSNIDynamicForwardProxyFilter(irRoute)
+		sniDFP, err := buildSNIDynamicForwardProxyFilter(irRoute, filterTargets, filterInternal)
 		if err != nil {
 			return nil, err
 		}

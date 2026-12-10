@@ -34,7 +34,9 @@ func GetKubernetesClient() (*kubernetes.Clientset, error) {
 	return clientset, nil
 }
 
-func (i *JWTAuthInterceptor) validateKubeJWT(ctx context.Context, token, nodeID string) error {
+// validateKubeJWT reviews token and checks that it belongs to expectedServiceAccount and to
+// the pod named nodeID. It returns the reviewed user, whose UID identifies the service account.
+func (i *JWTAuthInterceptor) validateKubeJWT(ctx context.Context, token, nodeID, expectedServiceAccount string) (*authenticationv1.UserInfo, error) {
 	tokenReview := &authenticationv1.TokenReview{
 		Spec: authenticationv1.TokenReviewSpec{
 			Token:     token,
@@ -44,33 +46,41 @@ func (i *JWTAuthInterceptor) validateKubeJWT(ctx context.Context, token, nodeID 
 
 	tokenReview, err := i.clientset.AuthenticationV1().TokenReviews().Create(ctx, tokenReview, metav1.CreateOptions{})
 	if err != nil {
-		return status.Errorf(codes.Internal, "failed to call TokenReview API to verify service account JWT: %v", err)
+		return nil, status.Errorf(codes.Internal, "failed to call TokenReview API to verify service account JWT: %v", err)
 	}
 
 	if tokenReview.Status.Error != "" {
-		return status.Errorf(codes.Unauthenticated, "token review found error: %s", tokenReview.Status.Error)
+		return nil, status.Errorf(codes.Unauthenticated, "token review found error: %s", tokenReview.Status.Error)
 	}
 
 	if !slices.Contains(tokenReview.Status.User.Groups, "system:serviceaccounts") {
-		return status.Error(codes.Unauthenticated, "the token is not a service account")
+		return nil, status.Error(codes.Unauthenticated, "the token is not a service account")
 	}
 
 	if !tokenReview.Status.Authenticated {
-		return status.Error(codes.Unauthenticated, "token is not authenticated")
+		return nil, status.Error(codes.Unauthenticated, "token is not authenticated")
+	}
+
+	if tokenReview.Status.User.Username != expectedServiceAccount {
+		return nil, status.Error(codes.PermissionDenied, "service account is not authorized for node cluster")
+	}
+
+	// The UID pins the reviewed service account, so a stream cannot be carried
+	// over to a recreated account with the same name.
+	if tokenReview.Status.User.UID == "" {
+		return nil, status.Error(codes.Unauthenticated, "service account UID not found in token review response")
 	}
 
 	// Check if the node ID in the request matches the pod name in the token review response.
 	// This is used to prevent a client from accessing the xDS resource of another one.
-	if tokenReview.Status.User.Extra != nil {
-		podName := tokenReview.Status.User.Extra[serviceaccount.PodNameKey]
-		if len(podName) == 0 || podName[0] == "" {
-			return status.Error(codes.Unauthenticated, "pod name not found in token review response")
-		}
-
-		if podName[0] != nodeID {
-			return status.Errorf(codes.Unauthenticated, "pod name mismatch: expected %s, got %s", nodeID, podName[0])
-		}
+	// Only pod-bound tokens carry the pod name, so a token without one is rejected.
+	podName := tokenReview.Status.User.Extra[serviceaccount.PodNameKey]
+	if len(podName) == 0 || podName[0] == "" {
+		return nil, status.Error(codes.Unauthenticated, "pod name not found in token review response")
+	}
+	if podName[0] != nodeID {
+		return nil, status.Errorf(codes.Unauthenticated, "pod name mismatch: expected %s, got %s", nodeID, podName[0])
 	}
 
-	return nil
+	return &tokenReview.Status.User, nil
 }
