@@ -136,6 +136,22 @@ func TestTranslateXds(t *testing.T) {
 				Enabled: []egv1a1.RuntimeFlag{egv1a1.PerResourceSystemCASecret},
 			},
 		},
+		"http-route-dynamic-resolver-targets-disabled": {
+			runtimeFlags: &egv1a1.RuntimeFlags{
+				Disabled: []egv1a1.RuntimeFlag{egv1a1.DynamicResolverProtection},
+			},
+		},
+		"http-route-dynamic-resolver-internal-targets": {
+			runtimeFlags: &egv1a1.RuntimeFlags{
+				Disabled: []egv1a1.RuntimeFlag{egv1a1.DynamicResolverProtection},
+				Enabled:  []egv1a1.RuntimeFlag{egv1a1.DynamicResolverInternalProtection},
+			},
+		},
+		"http-route-dynamic-resolver-all-targets": {
+			runtimeFlags: &egv1a1.RuntimeFlags{
+				Enabled: []egv1a1.RuntimeFlag{egv1a1.DynamicResolverInternalProtection},
+			},
+		},
 		"jsonpatch-system-truststore-enforcement": {
 			requireEnvoyPatchPolicies: true,
 		},
