@@ -1,0 +1,101 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: xds-isolation-a
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: xds-isolation-b
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: xds-isolation
+  namespace: xds-isolation-a
+spec:
+  gatewayClassName: "{GATEWAY_CLASS_NAME}"
+  listeners:
+  - name: http
+    port: 80
+    protocol: HTTP
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: xds-isolation
+  namespace: xds-isolation-b
+spec:
+  gatewayClassName: "{GATEWAY_CLASS_NAME}"
+  listeners:
+  - name: http
+    port: 80
+    protocol: HTTP
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: xds-isolation
+  namespace: xds-isolation-a
+spec:
+  parentRefs:
+  - name: xds-isolation
+  rules:
+  - matches:
+    - path:
+        type: PathPrefix
+        value: /
+    filters:
+    - type: ExtensionRef
+      extensionRef:
+        group: gateway.envoyproxy.io
+        kind: HTTPRouteFilter
+        name: xds-isolation
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: xds-isolation
+  namespace: xds-isolation-b
+spec:
+  parentRefs:
+  - name: xds-isolation
+  rules:
+  - matches:
+    - path:
+        type: PathPrefix
+        value: /
+    filters:
+    - type: ExtensionRef
+      extensionRef:
+        group: gateway.envoyproxy.io
+        kind: HTTPRouteFilter
+        name: xds-isolation
+---
+# Each Gateway answers with its own status code, so a proxy serving the other
+# Gateway's configuration is detected.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: HTTPRouteFilter
+metadata:
+  name: xds-isolation
+  namespace: xds-isolation-a
+spec:
+  directResponse:
+    contentType: text/plain
+    statusCode: 201
+    body:
+      type: Inline
+      inline: "xds-isolation-a"
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: HTTPRouteFilter
+metadata:
+  name: xds-isolation
+  namespace: xds-isolation-b
+spec:
+  directResponse:
+    contentType: text/plain
+    statusCode: 202
+    body:
+      type: Inline
+      inline: "xds-isolation-b"

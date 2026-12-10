@@ -33,7 +33,6 @@ import (
 	"github.com/envoyproxy/gateway/internal/utils"
 	"github.com/envoyproxy/gateway/internal/validation"
 	"github.com/envoyproxy/gateway/internal/wasm"
-	"github.com/envoyproxy/gateway/internal/xds/bootstrap"
 )
 
 const (
@@ -146,6 +145,11 @@ type Translator struct {
 	// sharing a single system_ca_certificates secret. Disabled by default (shared secret used).
 	PerResourceSystemCASecret bool
 
+	// PermissiveTelemetryReferenceGrant allows a cross-namespace EnvoyProxy Telemetry (accessLog/
+	// tracing/metrics) backendRef to be used even when no ReferenceGrant permits it, logging a
+	// warning instead of rejecting the Gateway. Disabled by default (the reference is rejected).
+	PermissiveTelemetryReferenceGrant bool
+
 	// GatewayNamespaceMode is true if controller uses gateway namespace mode for infra deployments.
 	GatewayNamespaceMode bool
 
@@ -201,6 +205,9 @@ type Translator struct {
 	// WasmCache is the cache for Wasm modules.
 	WasmCache wasm.Cache
 
+	// BootstrapValidator validates EnvoyProxy bootstrap configuration.
+	BootstrapValidator BootstrapValidator
+
 	// RunningOnHost indicates whether Envoy Gateway is running locally on the host machine.
 	RunningOnHost bool
 
@@ -212,6 +219,11 @@ type Translator struct {
 
 	// Logger is the logger used by the translator.
 	Logger logging.Logger
+}
+
+// BootstrapValidator validates the bootstrap configuration of an EnvoyProxy.
+type BootstrapValidator interface {
+	Validate(*egv1a1.ProxyBootstrap) error
 }
 
 type TranslateResult struct {
@@ -582,7 +594,7 @@ func (t *Translator) GetRelevantGateways(resources *resource.Resources) (
 	for _, ep := range resources.EnvoyProxiesForGateways {
 		key := utils.NamespacedName(ep)
 		envoyproxyMap[key] = ep
-		invalidFields, err := validateEnvoyProxy(ep)
+		invalidFields, err := t.validateEnvoyProxy(ep)
 		if err != nil {
 			envoyproxyValidationErrorMap[key] = err
 		}
@@ -605,7 +617,7 @@ func (t *Translator) GetRelevantGateways(resources *resource.Resources) (
 			}
 		}
 
-		invalidFields, err := validateEnvoyProxy(ep)
+		invalidFields, err := t.validateEnvoyProxy(ep)
 		if err != nil {
 			envoyproxyValidationErrorMap[utils.NamespacedName(ep)] = err
 			t.Logger.Error(err, "Skipping GatewayClass because EnvoyProxy is invalid",
@@ -777,13 +789,13 @@ func gatewayUnsupportedFieldsUsedInEnvoyProxy(ep, classEP *egv1a1.EnvoyProxy) []
 
 // validateEnvoyProxy returns the fields of ep that are invalid but can be unset, and an error
 // if ep is unusable as a whole.
-func validateEnvoyProxy(ep *egv1a1.EnvoyProxy) ([]validation.InvalidField, error) {
+func (t *Translator) validateEnvoyProxy(ep *egv1a1.EnvoyProxy) ([]validation.InvalidField, error) {
 	invalidFields, err := validation.ValidateEnvoyProxyFields(ep)
 	if err != nil {
 		return invalidFields, err
 	}
 
-	if err := bootstrap.Validate(ep.Spec.Bootstrap); err != nil {
+	if err := t.BootstrapValidator.Validate(ep.Spec.Bootstrap); err != nil {
 		return invalidFields, err
 	}
 
@@ -849,6 +861,12 @@ func (t *Translator) InitIRs(acceptedGateways, failedGateways []*GatewayContext)
 	// which will cause the deletion of infra resources managed by the failed gateways.
 	for _, gtw := range failedGateways {
 		irKey, gwXdsIR, gwInfraIR := t.buildIR(gtw)
+		// Carry the EnvoyProxy config so the xDS server keeps authorizing the
+		// custom service account of workloads surviving a failed translation;
+		// ProcessListeners only populates it for accepted gateways.
+		if t.GatewayNamespaceMode {
+			gwInfraIR.Proxy.Config = gtw.envoyProxy
+		}
 		// save the IR references in the map before the translation starts
 		xdsIR[irKey] = gwXdsIR
 		infraIR[irKey] = gwInfraIR
