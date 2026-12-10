@@ -656,7 +656,7 @@ func (r *ResourceRender) DaemonSet() (*appsv1.DaemonSet, error) {
 					Labels:      r.getPodLabels(daemonSetConfig.Pod),
 					Annotations: podAnnotations,
 				},
-				Spec: r.getPodSpec(containers, nil, daemonSetConfig.Pod, proxyConfig),
+				Spec: r.getPodSpec(containers, daemonSetConfig.InitContainers, daemonSetConfig.Pod, proxyConfig),
 			},
 		},
 	}
