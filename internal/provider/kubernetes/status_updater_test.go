@@ -254,3 +254,83 @@ func TestStatusUpdateConflictRetryDoesNotSkipOnStaleCacheAfterExternalStatusChan
 	require.Equal(t, metav1.ConditionTrue, got.Status.Conditions[0].Status)
 	require.Equal(t, string(gwapiv1.GatewayClassReasonAccepted), got.Status.Conditions[0].Reason)
 }
+
+func TestStatusUpdateConflictRetryWhenObjectDeleted(t *testing.T) {
+	var w *gatewayClassStatusWriter
+	deleted := false
+
+	w = newGatewayClassStatusWriter(t, &interceptor.Funcs{
+		SubResourceUpdate: func(ctx context.Context, c client.Client, subResource string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+			if !deleted {
+				deleted = true
+				require.NoError(t, w.api.Delete(ctx, obj.DeepCopyObject().(client.Object)))
+				return kerrors.NewConflict(schema.GroupResource{Resource: "gatewayclasses"}, obj.GetName(), fmt.Errorf("deleted concurrently"))
+			}
+			return c.SubResource(subResource).Update(ctx, obj, opts...)
+		},
+	})
+
+	// Keep the object in the lagging cache while deleting it on the API server upon conflict.
+	w.catchUp()
+	w.u.apply(gatewayClassAcceptedUpdate(w.key, true, string(gwapiv1.GatewayClassReasonAccepted), "Valid GatewayClass", 1))
+
+	got := &gwapiv1.GatewayClass{}
+	require.True(t, kerrors.IsNotFound(w.api.Get(t.Context(), w.key, got)))
+}
+
+func TestStatusUpdateConflictRetryAPIServerError(t *testing.T) {
+	var w *gatewayClassStatusWriter
+	conflictOnce := true
+	apiGetErrOnce := true
+
+	w = newGatewayClassStatusWriter(t, &interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if !conflictOnce && apiGetErrOnce {
+				apiGetErrOnce = false
+				return kerrors.NewTooManyRequests("throttled", 1)
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+		SubResourceUpdate: func(ctx context.Context, c client.Client, subResource string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+			if conflictOnce {
+				conflictOnce = false
+				return kerrors.NewConflict(schema.GroupResource{Resource: "gatewayclasses"}, obj.GetName(), fmt.Errorf("concurrent write"))
+			}
+			return c.SubResource(subResource).Update(ctx, obj, opts...)
+		},
+	})
+
+	w.catchUp()
+	w.u.apply(gatewayClassAcceptedUpdate(w.key, true, string(gwapiv1.GatewayClassReasonAccepted), "Valid GatewayClass", 1))
+
+	got := &gwapiv1.GatewayClass{}
+	require.NoError(t, w.api.Get(t.Context(), w.key, got))
+	require.Len(t, got.Status.Conditions, 1)
+	require.Equal(t, metav1.ConditionTrue, got.Status.Conditions[0].Status)
+}
+
+func TestStatusUpdateFallsBackToAPIServerOnCacheNotFound(t *testing.T) {
+	key := types.NamespacedName{Name: "gc"}
+	api := fakeclient.NewClientBuilder().
+		WithScheme(envoygateway.GetScheme()).
+		WithObjects(newGatewayClass(key.Name, 1)).
+		WithStatusSubresource(&gwapiv1.GatewayClass{}).
+		Build()
+	emptyCache := fakeclient.NewClientBuilder().
+		WithScheme(envoygateway.GetScheme()).
+		WithStatusSubresource(&gwapiv1.GatewayClass{}).
+		WithInterceptorFuncs(interceptor.Funcs{
+			SubResourceUpdate: func(ctx context.Context, _ client.Client, subResource string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+				return api.SubResource(subResource).Update(ctx, obj, opts...)
+			},
+		}).
+		Build()
+
+	u := NewUpdateHandler(logr.Discard(), emptyCache, api)
+	u.apply(gatewayClassAcceptedUpdate(key, true, string(gwapiv1.GatewayClassReasonAccepted), "Valid GatewayClass", 1))
+
+	got := &gwapiv1.GatewayClass{}
+	require.NoError(t, api.Get(t.Context(), key, got))
+	require.Len(t, got.Status.Conditions, 1)
+	require.Equal(t, metav1.ConditionTrue, got.Status.Conditions[0].Status)
+}
