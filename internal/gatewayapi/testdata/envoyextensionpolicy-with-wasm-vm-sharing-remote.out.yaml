@@ -281,7 +281,7 @@ xdsIR:
         envoyExtensions:
           wasms:
           - config: null
-            failOpen: false
+            failurePolicy: FailClosed
             httpWasmCode:
               originalDownloadingURL: https://www.example.com/shared-filter.wasm
               servingURL: https://envoy-gateway.envoy-gateway-system.svc.cluster.local:18002/2eabf7eb67767e10c131bf186d3f1044b78a2687751c484b38144591fa3f0530.wasm
@@ -290,7 +290,7 @@ xdsIR:
             vmID: envoyextensionpolicy/default/wasm/f2ca38d3e140236fcbed540e1a5c08f702f4e055e6c032c93dbb102b06972f29
             wasmName: shared-http-filter
           - config: null
-            failOpen: false
+            failurePolicy: FailClosed
             httpWasmCode:
               originalDownloadingURL: oci://www.example.com/shared-filter:v1.0.0
               servingURL: https://envoy-gateway.envoy-gateway-system.svc.cluster.local:18002/c9cc8dbb0d07516c1ac6ccd4981bf2524766bbfb193f5293b59028493122e916.wasm
@@ -331,7 +331,7 @@ xdsIR:
         envoyExtensions:
           wasms:
           - config: null
-            failOpen: false
+            failurePolicy: FailClosed
             httpWasmCode:
               originalDownloadingURL: https://www.example.com/shared-filter.wasm
               servingURL: https://envoy-gateway.envoy-gateway-system.svc.cluster.local:18002/2eabf7eb67767e10c131bf186d3f1044b78a2687751c484b38144591fa3f0530.wasm
@@ -340,7 +340,7 @@ xdsIR:
             vmID: envoyextensionpolicy/default/wasm/f2ca38d3e140236fcbed540e1a5c08f702f4e055e6c032c93dbb102b06972f29
             wasmName: shared-http-filter
           - config: null
-            failOpen: false
+            failurePolicy: FailClosed
             httpWasmCode:
               originalDownloadingURL: oci://www.example.com/shared-filter:v1.0.0
               servingURL: https://envoy-gateway.envoy-gateway-system.svc.cluster.local:18002/c9cc8dbb0d07516c1ac6ccd4981bf2524766bbfb193f5293b59028493122e916.wasm

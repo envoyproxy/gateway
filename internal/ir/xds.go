@@ -4535,9 +4535,18 @@ type Wasm struct {
 	// This configuration will be passed as a JSON string to the Wasm extension.
 	Config *apiextensionsv1.JSON `json:"config"`
 
-	// FailOpen is a switch used to control the behavior when a fatal error occurs
+	// FailurePolicy is the policy applied when a fatal error occurs
 	// during the initialization or the execution of the Wasm extension.
-	FailOpen bool `json:"failOpen"`
+	// Valid values are FailClosed, FailOpen and FailReload.
+	FailurePolicy WasmFailurePolicy `json:"failurePolicy"`
+
+	// ReloadBaseInterval is the base interval between Wasm VM reload attempts
+	// when FailurePolicy is FailReload. If unset, Envoy's default is applied.
+	ReloadBaseInterval *metav1.Duration `json:"reloadBaseInterval,omitempty"`
+
+	// ReloadMaxInterval is the maximum interval between Wasm VM reload attempts
+	// when FailurePolicy is FailReload. If unset, Envoy's default is applied.
+	ReloadMaxInterval *metav1.Duration `json:"reloadMaxInterval,omitempty"`
 
 	// Code is the HTTP Wasm code source when the module is served by the EG HTTP
 	// server (HTTP/Image sources downloaded by the control plane).
@@ -4552,6 +4561,25 @@ type Wasm struct {
 	// that should be passed into the Wasm VM.
 	HostKeys []string `json:"hostKeys,omitempty"`
 }
+
+// WasmFailurePolicy is the policy applied when a fatal error occurs
+// during the initialization or the execution of a Wasm extension.
+type WasmFailurePolicy string
+
+const (
+	// WasmFailurePolicyFailClosed blocks the traffic and returns an HTTP 5xx
+	// error when the Wasm extension fails.
+	WasmFailurePolicyFailClosed WasmFailurePolicy = "FailClosed"
+
+	// WasmFailurePolicyFailOpen bypasses the Wasm extension and allows the
+	// traffic to pass through when the Wasm extension fails.
+	WasmFailurePolicyFailOpen WasmFailurePolicy = "FailOpen"
+
+	// WasmFailurePolicyFailReload reloads the Wasm VM after a runtime error in
+	// the Wasm module, and keeps blocking the traffic until the VM is
+	// successfully reloaded.
+	WasmFailurePolicyFailReload WasmFailurePolicy = "FailReload"
+)
 
 // HTTPWasmCode holds the information associated with the HTTP Wasm code source.
 // +k8s:deepcopy-gen=true

@@ -5919,6 +5919,16 @@ func (in *Wasm) DeepCopyInto(out *Wasm) {
 		*out = new(apiextensionsv1.JSON)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.ReloadBaseInterval != nil {
+		in, out := &in.ReloadBaseInterval, &out.ReloadBaseInterval
+		*out = new(metav1.Duration)
+		**out = **in
+	}
+	if in.ReloadMaxInterval != nil {
+		in, out := &in.ReloadMaxInterval, &out.ReloadMaxInterval
+		*out = new(metav1.Duration)
+		**out = **in
+	}
 	if in.Code != nil {
 		in, out := &in.Code, &out.Code
 		*out = new(HTTPWasmCode)

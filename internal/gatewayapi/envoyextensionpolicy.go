@@ -1084,14 +1084,14 @@ func (t *Translator) translateEnvoyExtensionPolicyForRoute(
 		}
 
 		var (
-			wasms        []ir.Wasm
-			wasmFailOpen bool
+			wasms         []ir.Wasm
+			wasmsFailOpen bool
 		)
 		// Built per parent Gateway because EnvoyProxy Wasm resolves against
 		// that Gateway's EnvoyProxy.wasmModules. HTTP/Image call WasmCache.Get
 		// here; IfNotPresent is a cache hit on repeats, Always may re-fetch
 		// once per parentRef (same placement as Lua and DynamicModules).
-		if wasms, wasmError, wasmFailOpen = t.buildWasms(policy, owners, resources, gtwCtx.envoyProxy); wasmError != nil {
+		if wasms, wasmError, wasmsFailOpen = t.buildWasms(policy, owners, resources, gtwCtx.envoyProxy); wasmError != nil {
 			wasmError = perr.WithMessage(wasmError, "Wasm")
 			errs = errors.Join(errs, wasmError)
 		}
@@ -1149,7 +1149,7 @@ func (t *Translator) translateEnvoyExtensionPolicyForRoute(
 							failRoute = true
 						}
 						if wasmError != nil {
-							failRoute = failRoute || !wasmFailOpen
+							failRoute = failRoute || !wasmsFailOpen
 						}
 						if extProcError != nil {
 							failRoute = failRoute || !extProcFailOpen
@@ -1237,7 +1237,7 @@ func (t *Translator) translateEnvoyExtensionPolicyForListeners(
 		wasms                                                               []ir.Wasm
 		luas                                                                []ir.Lua
 		dynamicModules                                                      []ir.DynamicModule
-		wasmFailOpen, extProcFailOpen                                       bool
+		wasmsFailOpen, extProcFailOpen                                      bool
 		wasmError, luaError, extProcError, dynamicModuleError, backendError error
 		errs                                                                error
 	)
@@ -1247,7 +1247,7 @@ func (t *Translator) translateEnvoyExtensionPolicyForListeners(
 		extProcError = perr.WithMessage(extProcError, "ExtProc")
 		errs = errors.Join(errs, extProcError)
 	}
-	if wasms, wasmError, wasmFailOpen = t.buildWasms(policy, noOwners, resources, gateway.envoyProxy); wasmError != nil {
+	if wasms, wasmError, wasmsFailOpen = t.buildWasms(policy, noOwners, resources, gateway.envoyProxy); wasmError != nil {
 		wasmError = perr.WithMessage(wasmError, "Wasm")
 		errs = errors.Join(errs, wasmError)
 	}
@@ -1297,7 +1297,7 @@ func (t *Translator) translateEnvoyExtensionPolicyForListeners(
 				failRoute = true
 			}
 			if wasmError != nil {
-				failRoute = failRoute || !wasmFailOpen
+				failRoute = failRoute || !wasmsFailOpen
 			}
 			if extProcError != nil {
 				failRoute = failRoute || !extProcFailOpen
@@ -1610,7 +1610,7 @@ func (t *Translator) buildWasms(
 		wasmIR, err := t.buildWasm(name, &wasm, ownerPolicy, idx, resources, envoyProxy)
 		if err != nil {
 			errs = errors.Join(errs, err)
-			if wasm.FailOpen == nil || !*wasm.FailOpen {
+			if !wasmFailOpen(&wasm) {
 				hasFailClose = true
 			}
 			continue
@@ -1626,6 +1626,15 @@ func (t *Translator) buildWasms(
 	return wasmIRList, errs, failOpen
 }
 
+// wasmFailOpen returns true if the Wasm extension allows the traffic to pass
+// through when it fails.
+func wasmFailOpen(wasm *egv1a1.Wasm) bool {
+	if wasm.FailurePolicy != nil {
+		return *wasm.FailurePolicy == egv1a1.WasmFailurePolicyFailOpen
+	}
+	return ptr.Deref(wasm.FailOpen, false)
+}
+
 func (t *Translator) buildWasm(
 	name string,
 	config *egv1a1.Wasm,
@@ -1635,10 +1644,10 @@ func (t *Translator) buildWasm(
 	envoyProxy *egv1a1.EnvoyProxy,
 ) (*ir.Wasm, error) {
 	var (
-		failOpen   = false
-		code       *ir.HTTPWasmCode
-		localPath  string
-		pullPolicy wasm.PullPolicy
+		failurePolicy = ir.WasmFailurePolicyFailClosed
+		code          *ir.HTTPWasmCode
+		localPath     string
+		pullPolicy    wasm.PullPolicy
 		// the checksum provided by the user, it's used to validate the wasm module
 		// downloaded from the original HTTP server or the OCI registry
 		originalChecksum string
@@ -1647,8 +1656,18 @@ func (t *Translator) buildWasm(
 		err              error
 	)
 
-	if config.FailOpen != nil {
-		failOpen = *config.FailOpen
+	switch {
+	case config.FailurePolicy != nil:
+		switch *config.FailurePolicy {
+		case egv1a1.WasmFailurePolicyFailOpen:
+			failurePolicy = ir.WasmFailurePolicyFailOpen
+		case egv1a1.WasmFailurePolicyFailReload:
+			failurePolicy = ir.WasmFailurePolicyFailReload
+		default:
+			failurePolicy = ir.WasmFailurePolicyFailClosed
+		}
+	case ptr.Deref(config.FailOpen, false):
+		failurePolicy = ir.WasmFailurePolicyFailOpen
 	}
 
 	if config.Code == nil {
@@ -1818,13 +1837,38 @@ func (t *Translator) buildWasm(
 		wasmName = *config.Name
 	}
 	wasmIR := &ir.Wasm{
-		Name:     name,
-		RootID:   config.RootID,
-		WasmName: wasmName,
-		Config:   config.Config,
-		FailOpen: failOpen,
-		Code:     code,
-		Path:     localPath,
+		Name:          name,
+		RootID:        config.RootID,
+		WasmName:      wasmName,
+		Config:        config.Config,
+		FailurePolicy: failurePolicy,
+		Code:          code,
+		Path:          localPath,
+	}
+
+	if config.Reload != nil && config.Reload.Backoff != nil {
+		if config.Reload.Backoff.BaseInterval == nil {
+			return nil, fmt.Errorf("wasm reload backoff baseInterval must be set")
+		}
+		base, err := time.ParseDuration(string(*config.Reload.Backoff.BaseInterval))
+		if err != nil {
+			return nil, fmt.Errorf("invalid wasm reload backoff baseInterval: %w", err)
+		}
+		if base <= 0 {
+			return nil, fmt.Errorf("wasm reload backoff baseInterval must be greater than zero")
+		}
+		wasmIR.ReloadBaseInterval = &metav1.Duration{Duration: base}
+
+		if config.Reload.Backoff.MaxInterval != nil {
+			max, err := time.ParseDuration(string(*config.Reload.Backoff.MaxInterval))
+			if err != nil {
+				return nil, fmt.Errorf("invalid wasm reload backoff maxInterval: %w", err)
+			}
+			if max < base {
+				return nil, fmt.Errorf("wasm reload backoff maxInterval must be greater than or equal to baseInterval")
+			}
+			wasmIR.ReloadMaxInterval = &metav1.Duration{Duration: max}
+		}
 	}
 
 	if config.Env != nil && len(config.Env.HostKeys) > 0 {

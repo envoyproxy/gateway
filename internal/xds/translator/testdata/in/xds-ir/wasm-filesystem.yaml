@@ -29,7 +29,7 @@ http:
       wasms:
       - config:
           mode: enforce
-        failOpen: false
+        failurePolicy: FailClosed
         path: /var/lib/envoy/security-filter.wasm
         name: envoyextensionpolicy/envoy-gateway/policy-for-gateway/wasm/0
         wasmName: wasm-filter-1
@@ -53,7 +53,7 @@ http:
     envoyExtensions:
       wasms:
       - config: null
-        failOpen: true
+        failurePolicy: FailOpen
         path: /opt/wasm/metrics.wasm
         name: envoyextensionpolicy/default/policy-for-http-route/wasm/0
         wasmName: wasm-filter-2

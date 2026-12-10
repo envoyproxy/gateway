@@ -7399,8 +7399,25 @@ _Appears in:_
 | `rootID` | _string_ |  true  |  | RootID is a unique ID for a set of extensions in a VM which will share a<br />RootContext and Contexts if applicable (e.g., an Wasm HttpFilter and an Wasm AccessLog).<br />If left blank, all extensions with a blank root_id with the same vm_id will share Context(s).<br />Note: RootID must match the root_id parameter used to register the Context in the Wasm code. |
 | `code` | _[WasmCodeSource](#wasmcodesource)_ |  false  |  | Code is the Wasm code for the extension.<br />When omitted, Name must match a module in EnvoyProxy.spec.wasmModules. |
 | `config` | _[JSON](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#json-v1-apiextensions-k8s-io)_ |  false  |  | Config is the configuration for the Wasm extension.<br />This configuration will be passed as a JSON string to the Wasm extension. |
-| `failOpen` | _boolean_ |  false  | false | FailOpen is a switch used to control the behavior when a fatal error occurs<br />during the initialization or the execution of the Wasm extension.<br />If FailOpen is set to true, the system bypasses the Wasm extension and<br />allows the traffic to pass through. If it is set to false or<br />not set (defaulting to false), the system blocks the traffic and returns<br />an HTTP 5xx error.<br />If set to true, the Wasm extension will also be bypassed if the configuration is invalid. |
+| `failOpen` | _boolean_ |  false  | false | FailOpen is a switch used to control the behavior when a fatal error occurs<br />during the initialization or the execution of the Wasm extension.<br />If FailOpen is set to true, the system bypasses the Wasm extension and<br />allows the traffic to pass through. If it is set to false or<br />not set (defaulting to false), the system blocks the traffic and returns<br />an HTTP 5xx error.<br />If set to true, the Wasm extension will also be bypassed if the configuration is invalid.<br />Prefer FailurePolicy, which supports the additional FailReload behavior.<br />FailOpen cannot be set to true together with FailurePolicy. |
+| `failurePolicy` | _[WasmFailurePolicy](#wasmfailurepolicy)_ |  false  |  | FailurePolicy defines the behavior when a fatal error occurs<br />during the initialization or the execution of the Wasm extension.<br />If FailOpen is set, the system bypasses the Wasm extension and allows the<br />traffic to pass through. If FailClosed is set (default), the system blocks<br />the traffic and returns an HTTP 5xx error.<br />If FailReload is set, the Wasm VM is reloaded with an exponential backoff<br />after a runtime error in the Wasm module, and traffic keeps failing<br />(following the FailClosed behavior) until the VM is successfully reloaded.<br />Note: Envoy applies FailReload only to runtime errors of the Wasm module;<br />other failures, such as a module that cannot be loaded, fall back to the<br />FailClosed behavior.<br />FailurePolicy and the deprecated FailOpen field are mutually exclusive:<br />FailOpen cannot be set to true together with FailurePolicy. |
+| `reload` | _[WasmReloadConfig](#wasmreloadconfig)_ |  false  |  | Reload configures the Wasm VM reload behavior when FailurePolicy is<br />set to FailReload. |
 | `env` | _[WasmEnv](#wasmenv)_ |  false  |  | Env configures the environment for the Wasm extension |
+
+
+#### WasmBackoff
+
+
+
+WasmBackoff defines a jittered exponential backoff strategy.
+
+_Appears in:_
+- [WasmReloadConfig](#wasmreloadconfig)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `baseInterval` | _[Duration](https://gateway-api.sigs.k8s.io/reference/api-spec/1.5/spec/#duration)_ |  true  |  | BaseInterval is the base interval between Wasm VM reload attempts.<br />It must be greater than zero.<br />If MaxInterval is set, BaseInterval must be less than or equal to it. |
+| `maxInterval` | _[Duration](https://gateway-api.sigs.k8s.io/reference/api-spec/1.5/spec/#duration)_ |  false  |  | MaxInterval is the maximum interval between Wasm VM reload attempts.<br />It must be greater than or equal to BaseInterval. |
 
 
 #### WasmCodeSource
@@ -7464,6 +7481,23 @@ _Appears in:_
 | `hostKeys` | _string array_ |  false  |  | HostKeys is a list of keys for environment variables from the host envoy process<br />that should be passed into the Wasm VM. This is useful for passing secrets to to Wasm extensions. |
 
 
+#### WasmFailurePolicy
+
+_Underlying type:_ _string_
+
+WasmFailurePolicy defines the behavior when a fatal error occurs
+during the initialization or the execution of a Wasm extension.
+
+_Appears in:_
+- [Wasm](#wasm)
+
+| Value | Description |
+| ----- | ----------- |
+| `FailClosed` | WasmFailurePolicyFailClosed blocks the traffic and returns an HTTP 5xx<br />error when the Wasm extension fails. This is the default behavior.<br /> | 
+| `FailOpen` | WasmFailurePolicyFailOpen bypasses the Wasm extension and allows the<br />traffic to pass through when the Wasm extension fails.<br /> | 
+| `FailReload` | WasmFailurePolicyFailReload reloads the Wasm VM after a runtime error in<br />the Wasm module, and keeps blocking the traffic until the VM is<br />successfully reloaded.<br /> | 
+
+
 #### WasmModuleEntry
 
 
@@ -7508,6 +7542,20 @@ _Appears in:_
 | Value | Description |
 | ----- | ----------- |
 | `Local` | LocalWasmModuleSourceType loads the module from the Envoy proxy local filesystem.<br /> | 
+
+
+#### WasmReloadConfig
+
+
+
+WasmReloadConfig defines the Wasm VM reload behavior.
+
+_Appears in:_
+- [Wasm](#wasm)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `backoff` | _[WasmBackoff](#wasmbackoff)_ |  false  |  | Backoff is the backoff strategy applied between Wasm VM reload attempts.<br />If unset, Envoy's default of a 1s base interval is used. |
 
 
 #### WasmVMSharingScope
