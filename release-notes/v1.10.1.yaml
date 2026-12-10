@@ -19,6 +19,7 @@ security updates: |
   Fixed certificate verification for HTTPS JWKS downloads, OIDC token exchanges, and remote dynamic module downloads that use a URL without an explicit backend. Envoy Gateway now requires the server certificate to cover the DNS name or IP address in the URL.
   Fixed a panic in the xDS translator when a SecurityPolicy or EnvoyExtensionPolicy configures an external service (e.g. extAuth, OIDC, JWT remote JWKS, extProc) whose `backendRefs` all have `weight: 0`. Such policies are now rejected with an explicit error in the policy status instead of aborting translation and blocking xDS updates for the affected Gateway.
   Bumped `golang.org/x/net` to v0.64.0 to fix CVE-2026-97044 and CVE-2026-97047.
+  Bumped the `distroless/base-nossl` base image of the Envoy Gateway image to fix the libc6 vulnerability CVE-2026-136270.
 
 # New features or capabilities added in this release.
 new features: |
