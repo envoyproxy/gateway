@@ -1985,6 +1985,7 @@ _Appears in:_
 | `dataHome` | _string_ |  false  |  | DataHome is the directory for persistent data (Envoy binaries).<br />Defaults to ~/.local/share/envoy-gateway |
 | `stateHome` | _string_ |  false  |  | StateHome is the directory for persistent state (logs).<br />Defaults to ~/.local/state/envoy-gateway |
 | `runtimeDir` | _string_ |  false  |  | RuntimeDir is the directory for ephemeral runtime files.<br />Defaults to /tmp/envoy-gateway-$\{UID\} |
+| `systemCACertificatesPath` | _string_ |  false  |  | SystemCACertificatesPath is the absolute path of the PEM bundle Envoy reads as the system<br />trust store, e.g. for backends using wellKnownCACertificates: System.<br />Set it when the host does not keep the bundle at the default location, e.g.<br />/etc/pki/tls/certs/ca-bundle.crt on RHEL or /etc/ssl/certs/ca-bundle.crt on Alpine.<br />Defaults to /etc/ssl/certs/ca-certificates.crt on Linux. |
 
 
 #### EnvoyGatewayInfrastructureProvider
