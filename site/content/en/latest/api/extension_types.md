@@ -5187,6 +5187,8 @@ _Appears in:_
 | `consecutive5XxErrors` | _integer_ |  false  | 5 | Consecutive5xxErrors sets the number of consecutive 5xx errors triggering ejection. |
 | `baseEjectionTime` | _[Duration](https://gateway-api.sigs.k8s.io/reference/api-spec/1.5/spec/#duration)_ |  false  | 30s | BaseEjectionTime defines the base duration for which a host will be ejected on consecutive failures. |
 | `maxEjectionPercent` | _integer_ |  false  | 10 | MaxEjectionPercent sets the maximum percentage of hosts in a cluster that can be ejected. |
+| `enforcingSuccessRate` | _integer_ |  false  |  | EnforcingSuccessRate is the percentage chance of ejecting an endpoint<br />identified as an outlier by success-rate statistics. A value of 0 disables<br />ejection by this detector. If omitted, Envoy uses its default of 100. |
+| `enforcingLocalOriginSuccessRate` | _integer_ |  false  |  | EnforcingLocalOriginSuccessRate is the percentage chance of ejecting an<br />endpoint identified as an outlier by local-origin success-rate statistics.<br />A value of 0 disables ejection by this detector. If omitted, Envoy uses its<br />default of 100. This field only takes effect when splitExternalLocalOriginErrors is true. |
 | `failurePercentageThreshold` | _integer_ |  false  |  | FailurePercentageThreshold sets the failure percentage threshold for outlier detection.<br />If the failure percentage of a given host is greater than or equal to this value, it will be ejected.<br />Defaults to 85. |
 | `alwaysEjectOneEndpoint` | _boolean_ |  false  | false | AlwaysEjectOneEndpoint defines whether at least one host should be ejected,<br />regardless of MaxEjectionPercent. |
 
