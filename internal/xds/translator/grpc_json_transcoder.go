@@ -95,13 +95,14 @@ func buildGRPCJSONTranscoderConfig(transcoder *ir.GRPCJSONTranscoder) (*anypb.An
 	}
 
 	if o := transcoder.PrintOptions; o != nil {
+		streamFormat := ptr.Deref(o.StreamFormat, egv1a1.JSONStreamFormatArray)
 		cfg.PrintOptions = &grpcjsontranscoder.GrpcJsonTranscoder_PrintOptions{
 			AddWhitespace:              ptr.Deref(o.AddWhitespace, false),
 			AlwaysPrintPrimitiveFields: ptr.Deref(o.AlwaysPrintPrimitiveFields, false),
 			PreserveProtoFieldNames:    ptr.Deref(o.PreserveProtoFieldNames, false),
 			AlwaysPrintEnumsAsInts:     ptr.Deref(o.AlwaysPrintEnumsAsInts, false),
-			StreamNewlineDelimited:     ptr.Deref(o.StreamNewlineDelimited, false),
-			StreamSseStyleDelimited:    ptr.Deref(o.StreamSSEStyleDelimited, false),
+			StreamNewlineDelimited:     streamFormat == egv1a1.JSONStreamFormatNewlineDelimited,
+			StreamSseStyleDelimited:    streamFormat == egv1a1.JSONStreamFormatSSE,
 		}
 	}
 

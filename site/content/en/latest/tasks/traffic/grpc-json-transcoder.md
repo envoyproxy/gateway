@@ -135,8 +135,8 @@ flight.
 ## Streaming Responses
 
 By default, the messages of a server streaming method are returned as a JSON array, so the client can only parse the
-response when the stream ends. Set `printOptions.streamNewlineDelimited` to return one JSON message per line, or
-`printOptions.streamSSEStyleDelimited` to return [Server-Sent Events][] that a browser can read with `EventSource`:
+response when the stream ends. Set `printOptions.streamFormat` to `NewlineDelimited` to return one JSON message per
+line, or to `SSE` to return [Server-Sent Events][] that a browser can read with `EventSource`:
 
 ```yaml
 apiVersion: gateway.envoyproxy.io/v1alpha1
@@ -151,10 +151,8 @@ spec:
         kind: ConfigMap
         name: greeter-proto-descriptor
     printOptions:
-      streamSSEStyleDelimited: true
+      streamFormat: SSE
 ```
-
-The two options can't both be `true`.
 
 ## Policies and Routing
 

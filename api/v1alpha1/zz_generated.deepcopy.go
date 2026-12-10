@@ -5727,14 +5727,9 @@ func (in *JSONPrintOptions) DeepCopyInto(out *JSONPrintOptions) {
 		*out = new(bool)
 		**out = **in
 	}
-	if in.StreamNewlineDelimited != nil {
-		in, out := &in.StreamNewlineDelimited, &out.StreamNewlineDelimited
-		*out = new(bool)
-		**out = **in
-	}
-	if in.StreamSSEStyleDelimited != nil {
-		in, out := &in.StreamSSEStyleDelimited, &out.StreamSSEStyleDelimited
-		*out = new(bool)
+	if in.StreamFormat != nil {
+		in, out := &in.StreamFormat, &out.StreamFormat
+		*out = new(JSONStreamFormat)
 		**out = **in
 	}
 }

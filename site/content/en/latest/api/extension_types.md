@@ -4092,8 +4092,23 @@ _Appears in:_
 | `alwaysPrintPrimitiveFields` | _boolean_ |  false  |  | AlwaysPrintPrimitiveFields prints the primitive fields even when they have<br />default values. |
 | `preserveProtoFieldNames` | _boolean_ |  false  |  | PreserveProtoFieldNames uses the field names in the proto file instead of<br />lowerCamelCase names. |
 | `alwaysPrintEnumsAsInts` | _boolean_ |  false  |  | AlwaysPrintEnumsAsInts prints enums as integers instead of names. |
-| `streamNewlineDelimited` | _boolean_ |  false  |  | StreamNewlineDelimited prints a streaming response as newline-delimited JSON<br />messages instead of a JSON array.<br />Mutually exclusive with StreamSSEStyleDelimited. |
-| `streamSSEStyleDelimited` | _boolean_ |  false  |  | StreamSSEStyleDelimited prints a streaming response as Server-Sent Events, with<br />each message framed as `data: <message>`.<br />Mutually exclusive with StreamNewlineDelimited. |
+| `streamFormat` | _[JSONStreamFormat](#jsonstreamformat)_ |  false  |  | StreamFormat defines how the messages of a streaming response are printed.<br />Defaults to Array. |
+
+
+#### JSONStreamFormat
+
+_Underlying type:_ _string_
+
+JSONStreamFormat defines how the messages of a streaming response are printed.
+
+_Appears in:_
+- [JSONPrintOptions](#jsonprintoptions)
+
+| Value | Description |
+| ----- | ----------- |
+| `Array` | Print the messages as a JSON array, which the client can only parse when the<br />stream ends.<br /> | 
+| `NewlineDelimited` | Print one JSON message per line.<br /> | 
+| `SSE` | Print the messages as Server-Sent Events, each framed as `data: <message>`.<br /> | 
 
 
 #### JWT

@@ -29,7 +29,7 @@ http:
         addWhitespace: true
         alwaysPrintPrimitiveFields: false
         alwaysPrintEnumsAsInts: true
-        streamNewlineDelimited: true
+        streamFormat: NewlineDelimited
       ignoreUnknownQueryParameters: true
       convertGRPCStatus: true
       maxRequestBodyBytes: 1048576

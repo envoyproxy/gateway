@@ -141,8 +141,8 @@ func TestBuildGRPCJSONTranscoderConfig(t *testing.T) {
 func TestBuildGRPCJSONTranscoderConfigOptionalFields(t *testing.T) {
 	transcoder := testTranscoder(t)
 	transcoder.PrintOptions = &egv1a1.JSONPrintOptions{
-		AlwaysPrintEnumsAsInts:  new(true),
-		StreamSSEStyleDelimited: new(true),
+		AlwaysPrintEnumsAsInts: new(true),
+		StreamFormat:           new(egv1a1.JSONStreamFormatSSE),
 	}
 	transcoder.MaxRequestBodyBytes = new(uint32(1024 * 1024))
 	transcoder.MaxResponseBodyBytes = new(uint32(64 * 1024 * 1024))

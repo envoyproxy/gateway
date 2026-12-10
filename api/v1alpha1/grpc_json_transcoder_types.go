@@ -92,7 +92,6 @@ type ProtoDescriptor struct {
 }
 
 // JSONPrintOptions defines how the gRPC response is printed as JSON.
-// +kubebuilder:validation:XValidation:rule="!(has(self.streamNewlineDelimited) && self.streamNewlineDelimited && has(self.streamSSEStyleDelimited) && self.streamSSEStyleDelimited)",message="streamNewlineDelimited and streamSSEStyleDelimited are mutually exclusive"
 type JSONPrintOptions struct {
 	// AddWhitespace adds spaces, line breaks and indentation to the JSON output.
 	//
@@ -116,19 +115,23 @@ type JSONPrintOptions struct {
 	// +optional
 	AlwaysPrintEnumsAsInts *bool `json:"alwaysPrintEnumsAsInts,omitempty"`
 
-	// StreamNewlineDelimited prints a streaming response as newline-delimited JSON
-	// messages instead of a JSON array.
-	//
-	// Mutually exclusive with StreamSSEStyleDelimited.
+	// StreamFormat defines how the messages of a streaming response are printed.
+	// Defaults to Array.
 	//
 	// +optional
-	StreamNewlineDelimited *bool `json:"streamNewlineDelimited,omitempty"`
-
-	// StreamSSEStyleDelimited prints a streaming response as Server-Sent Events, with
-	// each message framed as `data: <message>`.
-	//
-	// Mutually exclusive with StreamNewlineDelimited.
-	//
-	// +optional
-	StreamSSEStyleDelimited *bool `json:"streamSSEStyleDelimited,omitempty"`
+	StreamFormat *JSONStreamFormat `json:"streamFormat,omitempty"`
 }
+
+// JSONStreamFormat defines how the messages of a streaming response are printed.
+// +kubebuilder:validation:Enum=Array;NewlineDelimited;SSE
+type JSONStreamFormat string
+
+const (
+	// Print the messages as a JSON array, which the client can only parse when the
+	// stream ends.
+	JSONStreamFormatArray JSONStreamFormat = "Array"
+	// Print one JSON message per line.
+	JSONStreamFormatNewlineDelimited JSONStreamFormat = "NewlineDelimited"
+	// Print the messages as Server-Sent Events, each framed as `data: <message>`.
+	JSONStreamFormatSSE JSONStreamFormat = "SSE"
+)
