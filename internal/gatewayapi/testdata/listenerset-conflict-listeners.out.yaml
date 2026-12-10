@@ -615,6 +615,11 @@ xdsIR:
       - '*'
       metadata:
         kind: Gateway
+        listenerSet:
+          kind: ListenerSet
+          name: conflict-listener-from-two-xlss
+          namespace: gateway-xls
+          sectionName: good-listener
         name: composite-gateway
         namespace: gateway-xls
         sectionName: good-listener
@@ -629,6 +634,11 @@ xdsIR:
       - '*'
       metadata:
         kind: Gateway
+        listenerSet:
+          kind: ListenerSet
+          name: listener-conflict-with-gateway
+          namespace: gateway-xls
+          sectionName: good-listener
         name: composite-gateway
         namespace: gateway-xls
         sectionName: good-listener

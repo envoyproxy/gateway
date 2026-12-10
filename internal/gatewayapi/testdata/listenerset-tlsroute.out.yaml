@@ -304,6 +304,11 @@ xdsIR:
       externalPort: 8443
       metadata:
         kind: Gateway
+        listenerSet:
+          kind: ListenerSet
+          name: tls-xls
+          namespace: gateway-xls
+          sectionName: extra-tls-passthrough
         name: composite-gateway
         namespace: gateway-xls
         sectionName: extra-tls-passthrough
@@ -342,6 +347,11 @@ xdsIR:
       externalPort: 9443
       metadata:
         kind: Gateway
+        listenerSet:
+          kind: ListenerSet
+          name: tls-xls
+          namespace: gateway-xls
+          sectionName: extra-tls-terminate
         name: composite-gateway
         namespace: gateway-xls
         sectionName: extra-tls-terminate

@@ -736,13 +736,23 @@ func hasWildcardPrefix(h *gwapiv1.Hostname) bool {
 }
 
 func buildListenerMetadata(listener *ListenerContext, gateway *GatewayContext) *ir.ResourceMetadata {
-	return &ir.ResourceMetadata{
+	metadata := &ir.ResourceMetadata{
 		Kind:        gateway.GetObjectKind().GroupVersionKind().Kind,
 		Name:        gateway.GetName(),
 		Namespace:   gateway.GetNamespace(),
 		Annotations: ir.MapToSlice(filterEGPrefix(gateway.GetAnnotations())),
 		SectionName: string(listener.Name),
 	}
+	if listener.isFromListenerSet() {
+		metadata.ListenerSet = &ir.ResourceMetadata{
+			Kind:        resource.KindListenerSet,
+			Name:        listener.listenerSet.GetName(),
+			Namespace:   listener.listenerSet.GetNamespace(),
+			Annotations: ir.MapToSlice(filterEGPrefix(listener.listenerSet.GetAnnotations())),
+			SectionName: string(listener.Name),
+		}
+	}
+	return metadata
 }
 
 func (t *Translator) processProxyReadyListener(xdsIR *ir.Xds, envoyProxy *egv1a1.EnvoyProxy) {

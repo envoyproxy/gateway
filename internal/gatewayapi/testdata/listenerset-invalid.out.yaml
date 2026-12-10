@@ -413,6 +413,11 @@ xdsIR:
       - '*'
       metadata:
         kind: Gateway
+        listenerSet:
+          kind: ListenerSet
+          name: same-namespace-mixed
+          namespace: gateway-xls
+          sectionName: mixed-valid
         name: composite-gateway
         namespace: gateway-xls
         sectionName: mixed-valid

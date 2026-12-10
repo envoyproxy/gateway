@@ -372,6 +372,11 @@ xdsIR:
       - '*'
       metadata:
         kind: Gateway
+        listenerSet:
+          kind: ListenerSet
+          name: listenerset-grpc-one
+          namespace: gateway-xls
+          sectionName: grpc-listener
         name: composite-gateway
         namespace: gateway-xls
         sectionName: grpc-listener
@@ -416,6 +421,11 @@ xdsIR:
       - '*'
       metadata:
         kind: Gateway
+        listenerSet:
+          kind: ListenerSet
+          name: listenerset-grpc-two
+          namespace: gateway-xls
+          sectionName: grpc-listener
         name: composite-gateway
         namespace: gateway-xls
         sectionName: grpc-listener

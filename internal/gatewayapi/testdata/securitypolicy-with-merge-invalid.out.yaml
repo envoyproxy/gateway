@@ -371,6 +371,11 @@ xdsIR:
       - '*'
       metadata:
         kind: Gateway
+        listenerSet:
+          kind: ListenerSet
+          name: listenerset-1
+          namespace: envoy-gateway
+          sectionName: ls-http
         name: gateway-1
         namespace: envoy-gateway
         sectionName: ls-http

@@ -210,6 +210,11 @@ xdsIR:
       - app.example.com
       metadata:
         kind: Gateway
+        listenerSet:
+          kind: ListenerSet
+          name: apps
+          namespace: apps
+          sectionName: app
         name: eg
         namespace: envoy-gateway-system
         sectionName: app

@@ -258,6 +258,11 @@ xdsIR:
       - ext.example.com
       metadata:
         kind: Gateway
+        listenerSet:
+          kind: ListenerSet
+          name: ext
+          namespace: envoy-gateway
+          sectionName: http
         name: composite-gateway
         namespace: envoy-gateway
         sectionName: http
@@ -272,6 +277,11 @@ xdsIR:
       - ext-b.example.com
       metadata:
         kind: Gateway
+        listenerSet:
+          kind: ListenerSet
+          name: ext-b
+          namespace: envoy-gateway
+          sectionName: http
         name: composite-gateway
         namespace: envoy-gateway
         sectionName: http

@@ -319,6 +319,11 @@ xdsIR:
       - '*'
       metadata:
         kind: Gateway
+        listenerSet:
+          kind: ListenerSet
+          name: listener-from-same-xls
+          namespace: gateway-xls
+          sectionName: listener-1
         name: composite-gateway
         namespace: gateway-xls
         sectionName: listener-1
