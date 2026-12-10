@@ -184,11 +184,14 @@ func GetRateLimitServiceSettings(r *egv1a1.RateLimit) *egv1a1.ClusterSettings {
 
 // defaultRuntimeFlags are the default runtime flags for Envoy Gateway.
 var defaultRuntimeFlags = map[egv1a1.RuntimeFlag]bool{
-	egv1a1.XDSNameSchemeV2:         false,
-	egv1a1.EndpointSliceIndex:      true,
-	egv1a1.EndpointFastPath:        false,
-	egv1a1.EnvoyProxyPatch:         true,
-	egv1a1.OIDCTokenCookieChunking: true,
+	egv1a1.XDSNameSchemeV2:                   false,
+	egv1a1.EndpointSliceIndex:                true,
+	egv1a1.EndpointFastPath:                  false,
+	egv1a1.EnvoyProxyPatch:                   true,
+	egv1a1.OIDCTokenCookieChunking:           true,
+	egv1a1.DynamicResolverProtection:         true,
+	egv1a1.DynamicResolverInternalProtection: false,
+	egv1a1.PermissiveTelemetryReferenceGrant: true,
 }
 
 // IsGatewayAPIEnabled checks if an experimental Gateway API is enabled in the EnvoyGateway configuration.

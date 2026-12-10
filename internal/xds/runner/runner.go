@@ -230,6 +230,9 @@ func (r *Runner) Start(ctx context.Context) error {
 			clientset,
 			defaultKubernetesIssuer,
 			saAudience,
+			// Authorize against the snapshot cache itself, so a caller is only
+			// ever served snapshots published for its own service account.
+			r.cache,
 		)
 
 		// Re-read the cert from disk on every handshake, mirroring the default mode above.
@@ -403,7 +406,7 @@ func (r *Runner) translateFromSubscription(sub <-chan watchable.Snapshot[string,
 							errChan <- err
 						} else {
 							// Update snapshot cache
-							if err := r.publishFullResult(key, result, traceCtx); err != nil {
+							if err := r.publishFullResult(key, val.ServiceAccount, result, traceCtx); err != nil {
 								r.Logger.Error(err, "failed to generate a snapshot")
 								errChan <- err
 							}
@@ -450,22 +453,22 @@ func (r *Runner) translateFromSubscription(sub <-chan watchable.Snapshot[string,
 
 // publishFullResult publishes a full translation result. With the endpoint fast
 // path on, it goes through the publisher so it is ordered with fast updates.
-func (r *Runner) publishFullResult(key string, result *xtypes.ResourceVersionTable, ctx context.Context) error {
+func (r *Runner) publishFullResult(key string, serviceAccount ktypes.NamespacedName, result *xtypes.ResourceVersionTable, ctx context.Context) error {
 	if r.publisher == nil {
-		return r.cache.GenerateNewSnapshot(key, result.XdsResources, ctx)
+		return r.cache.GenerateNewSnapshot(key, serviceAccount, result.XdsResources, ctx)
 	}
 	snapshot, err := cache.PrepareSnapshot(ctx, result.XdsResources)
 	if err != nil {
 		return err
 	}
-	return r.publisher.Publish(ctx, key, snapshot, result.EndpointContexts)
+	return r.publisher.Publish(ctx, key, serviceAccount, snapshot, result.EndpointContexts)
 }
 
 // deleteFullResult deletes the key's snapshot, through the publisher when the
 // endpoint fast path is on, like publishFullResult.
 func (r *Runner) deleteFullResult(key string, ctx context.Context) error {
 	if r.publisher == nil {
-		return r.cache.GenerateNewSnapshot(key, nil, ctx)
+		return r.cache.GenerateNewSnapshot(key, ktypes.NamespacedName{}, nil, ctx)
 	}
 	return r.publisher.Delete(ctx, key)
 }

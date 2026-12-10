@@ -25,6 +25,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 	corev1 "k8s.io/api/core/v1"
+	ktypes "k8s.io/apimachinery/pkg/types"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/endpoint"
@@ -81,7 +82,7 @@ func endpointUpdate(revision uint64, address string) *endpoint.BackendEndpoints 
 func testPublisher(t *testing.T) (*Publisher, *[]*cachev3.Snapshot) {
 	t.Helper()
 	var installed []*cachev3.Snapshot
-	p := New(context.Background(), nil, func(_ string, snapshot *cachev3.Snapshot, _ context.Context) error {
+	p := New(context.Background(), nil, func(_ string, _ ktypes.NamespacedName, snapshot *cachev3.Snapshot, _ context.Context) error {
 		installed = append(installed, snapshot)
 		return nil
 	}, logging.DefaultLogger(io.Discard, egv1a1.LogLevelError))
@@ -266,7 +267,7 @@ func TestPublisherNoClusterDropsPreviouslyPublishedInputs(t *testing.T) {
 func TestPublisherSharedBackendAcrossKeys(t *testing.T) {
 	p, _ := testPublisher(t)
 	installed := make(map[string][]*cachev3.Snapshot)
-	p.publishSnapshot = func(key string, snapshot *cachev3.Snapshot, _ context.Context) error {
+	p.publishSnapshot = func(key string, _ ktypes.NamespacedName, snapshot *cachev3.Snapshot, _ context.Context) error {
 		installed[key] = append(installed[key], snapshot)
 		return nil
 	}
@@ -316,7 +317,7 @@ func TestPublisherSerializesRefreshAndFullPublication(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	installed := make(chan *cachev3.Snapshot, 4)
 	first := true
-	publisher := New(ctx, updates.Subscribe(ctx), func(_ string, snapshot *cachev3.Snapshot, _ context.Context) error {
+	publisher := New(ctx, updates.Subscribe(ctx), func(_ string, _ ktypes.NamespacedName, snapshot *cachev3.Snapshot, _ context.Context) error {
 		if first {
 			first = false
 			close(entered)

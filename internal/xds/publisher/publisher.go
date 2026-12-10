@@ -10,6 +10,7 @@ import (
 
 	cachev3 "github.com/envoyproxy/go-control-plane/pkg/cache/v3"
 	"github.com/telepresenceio/watchable"
+	ktypes "k8s.io/apimachinery/pkg/types"
 
 	"github.com/envoyproxy/gateway/internal/endpoint"
 	"github.com/envoyproxy/gateway/internal/ir"
@@ -22,7 +23,8 @@ import (
 )
 
 type fullPublication struct {
-	snapshot *cachev3.Snapshot
+	snapshot       *cachev3.Snapshot
+	serviceAccount ktypes.NamespacedName
 	// endpointContexts holds the cluster settings, endpoints and revisions this
 	// full result was built from.
 	endpointContexts types.EndpointContexts
@@ -52,6 +54,10 @@ type Publisher struct {
 	// snapshots holds the published snapshot per IR key.
 	snapshots map[string]*cachev3.Snapshot
 
+	// serviceAccounts holds, per IR key, the service account its full result was
+	// published for. Fast updates are published for the same one.
+	serviceAccounts map[string]ktypes.NamespacedName
+
 	// publishedEndpoints holds, per IR key, the endpoint contexts of the published
 	// snapshot: each cluster's settings, and the endpoints and revision it was
 	// built with, indexed by backend. A full result sets it, and fast updates
@@ -60,16 +66,17 @@ type Publisher struct {
 
 	// publishSnapshot hands a snapshot to the xDS cache, which sends it
 	// to the connected proxies.
-	publishSnapshot func(string, *cachev3.Snapshot, context.Context) error
+	publishSnapshot func(string, ktypes.NamespacedName, *cachev3.Snapshot, context.Context) error
 }
 
 // New returns a publisher that sends snapshots with publishSnapshot and takes
 // fast-path endpoint updates from endpointUpdates. Start it with Run.
-func New(ctx context.Context, endpointUpdates <-chan watchable.Snapshot[ir.ServiceKey, *endpoint.BackendEndpoints], publishSnapshot func(string, *cachev3.Snapshot, context.Context) error, log logging.Logger) *Publisher {
+func New(ctx context.Context, endpointUpdates <-chan watchable.Snapshot[ir.ServiceKey, *endpoint.BackendEndpoints], publishSnapshot func(string, ktypes.NamespacedName, *cachev3.Snapshot, context.Context) error, log logging.Logger) *Publisher {
 	return &Publisher{
 		ctx: ctx, endpointUpdates: endpointUpdates, publishSnapshot: publishSnapshot, log: log,
 		fullResults:        make(chan watchable.Update[string, *fullPublication], 2),
 		snapshots:          make(map[string]*cachev3.Snapshot),
+		serviceAccounts:    make(map[string]ktypes.NamespacedName),
 		publishedEndpoints: newPublishedEndpointStore(),
 	}
 }
@@ -96,10 +103,11 @@ func (p *Publisher) Run() {
 	}
 }
 
-// Publish queues a full translation result for the key. It blocks while the
-// queue is full, and fails only once the publisher's context is done.
-func (p *Publisher) Publish(ctx context.Context, key string, snapshot *cachev3.Snapshot, contexts types.EndpointContexts) error {
-	return p.enqueueFullResult(key, &fullPublication{snapshot: snapshot, endpointContexts: contexts, ctx: ctx})
+// Publish queues a full translation result for the key, to be served to
+// serviceAccount. It blocks while the queue is full, and fails only once the
+// publisher's context is done.
+func (p *Publisher) Publish(ctx context.Context, key string, serviceAccount ktypes.NamespacedName, snapshot *cachev3.Snapshot, contexts types.EndpointContexts) error {
+	return p.enqueueFullResult(key, &fullPublication{snapshot: snapshot, serviceAccount: serviceAccount, endpointContexts: contexts, ctx: ctx})
 }
 
 // Delete queues the removal of the key's snapshot, in order with its results.
@@ -148,6 +156,7 @@ func (p *Publisher) processFull(key string, publication *fullPublication) {
 		snapshot, contexts = publication.snapshot, publication.endpointContexts
 	}
 	p.snapshots[key] = snapshot
+	p.serviceAccounts[key] = publication.serviceAccount
 	p.publishedEndpoints.replaceContexts(key, contexts)
 	p.publish(publication.ctx, pathFull, key, snapshot)
 }
@@ -161,13 +170,14 @@ func (p *Publisher) processDelete(key string, ctx context.Context) {
 func (p *Publisher) forget(key string) {
 	p.publishedEndpoints.forget(key)
 	delete(p.snapshots, key)
+	delete(p.serviceAccounts, key)
 }
 
 func (p *Publisher) publish(ctx context.Context, path, key string, snapshot *cachev3.Snapshot) {
 	// The xDS cache stores the snapshot before it can fail, so later Envoy
 	// requests still get it. Its errors are deterministic, so a retry would
 	// fail the same way.
-	if err := p.publishSnapshot(key, snapshot, ctx); err != nil {
+	if err := p.publishSnapshot(key, p.serviceAccounts[key], snapshot, ctx); err != nil {
 		p.log.Error(err, "failed to publish snapshot", "ir-key", key)
 		snapshotPublications.WithFailure(metrics.ReasonError, publicationPath.Value(path)).Increment()
 		return
