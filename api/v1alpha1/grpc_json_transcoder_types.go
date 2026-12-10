@@ -52,10 +52,10 @@ type GRPCJSONTranscoder struct {
 
 // GRPCJSONTranscoderBodySize defines the maximum size of the bodies to transcode.
 type GRPCJSONTranscoderBodySize struct {
-	// MaxRequest is the maximum size of a request body to transcode. A larger
-	// body is rejected with HTTP 413.
-	// If not set, the buffer limit of the stream is used, which is 32Ki for HTTP/1.1 and
-	// 64Ki for HTTP/2 by default.
+	// MaxRequest is the maximum size of a request body to transcode. A larger body is rejected
+	// with HTTP 413. A JSON body is checked per chunk unless requestBuffer buffers it first.
+	// If not set, the stream buffer limit is used, 32Ki for HTTP/1.1 and 64Ki for HTTP/2 by default.
+	// Must be at most 4294967295 bytes.
 	// For example, 1Mi, 64Mi etc.
 	// Note that when the suffix is not provided, the value is interpreted as bytes.
 	//
@@ -64,10 +64,10 @@ type GRPCJSONTranscoderBodySize struct {
 	// +optional
 	MaxRequest *resource.Quantity `json:"maxRequest,omitempty"`
 
-	// MaxResponse is the maximum size of a response body to transcode. A larger
-	// body is replaced with HTTP 500, or resets the stream of a streaming response.
-	// If not set, the buffer limit of the stream is used, which is 32Ki for HTTP/1.1 and
-	// 64Ki for HTTP/2 by default.
+	// MaxResponse is the maximum size of a gRPC response to transcode. A larger unary response
+	// is replaced with HTTP 500. A server stream is reset when the data held at once exceeds it.
+	// If not set, the stream buffer limit is used, 32Ki for HTTP/1.1 and 64Ki for HTTP/2 by default.
+	// Must be at most 4294967295 bytes.
 	// For example, 1Mi, 64Mi etc.
 	// Note that when the suffix is not provided, the value is interpreted as bytes.
 	//

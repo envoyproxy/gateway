@@ -103,11 +103,11 @@ imported files.
 
 ## Body Size Limits
 
-The transcoder holds the whole request and response body in memory to convert it. By default, a body can't be larger
-than the buffer limit of the stream: the connection buffer limit for an HTTP/1.1 client, 32Ki by default, or the
-initial stream window size for an HTTP/2 client, 64Ki by default. Both can be changed with `connection.bufferLimit` and
-`http2.initialStreamWindowSize` in a [ClientTrafficPolicy][], but that affects every route of the listener. To change
-the limits for the transcoded routes only, set them in the filter:
+By default, the transcoder limits the request and the response with the buffer limit of the stream: the connection
+buffer limit for an HTTP/1.1 client, 32Ki by default, or the initial stream window size for an HTTP/2 client, 64Ki by
+default. Both can be changed with `connection.bufferLimit` and `http2.initialStreamWindowSize` in a
+[ClientTrafficPolicy][], but that affects every route of the listener. To change the limits for the transcoded routes
+only, set them in the filter:
 
 ```yaml
 apiVersion: gateway.envoyproxy.io/v1alpha1
@@ -126,11 +126,21 @@ spec:
       maxResponse: 64Mi
 ```
 
-A request body larger than `bodySize.maxRequest` is rejected with `413`. A response body larger than
-`bodySize.maxResponse` is replaced with a `500`. For a server streaming method, the limit applies to each message, and
-the stream is reset when it is exceeded. Both limits must be at most `4294967295` bytes, and a value lower than the
-buffer limit of the stream lowers the limit. A large limit increases the memory used by Envoy when many requests are in
-flight.
+The transcoder converts a JSON request as it arrives, so `bodySize.maxRequest` only limits each chunk of the body, and
+a chunk over the limit is rejected with `413`. To limit the whole body, buffer it first with `requestBuffer` in a
+[BackendTrafficPolicy][]. A body larger than `requestBuffer.limit` or `bodySize.maxRequest` is then rejected with `413`.
+The transcoder buffers the whole body of a unary method whose request type is `google.api.HttpBody`, so the limit holds
+on the whole body there. It doesn't apply to a client streaming method whose request type is `google.api.HttpBody`.
+
+`bodySize.maxResponse` is checked against the gRPC data the transcoder holds before converting it to JSON. A unary
+response over the limit is replaced with a `500`. For a server streaming method, the limit applies to the data held at
+one time, and the stream is reset when it is exceeded. The transcoder doesn't check it for a method whose response type
+is `google.api.HttpBody`, but a unary one is still limited by the buffer limit of the stream, which a larger value
+raises.
+
+Both limits must be at most `4294967295` bytes. A value lower than the buffer limit of the stream lowers the limit. A
+larger value raises the buffer limit of the whole stream, for the request, the response and every other filter, so a
+large limit increases the memory used by Envoy when many requests are in flight.
 
 ## Streaming Responses
 
