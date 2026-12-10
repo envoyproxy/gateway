@@ -694,7 +694,7 @@ func (r *gatewayAPIReconciler) reconcileGatewayClass(ctx context.Context, manage
 
 		// If needed, remove the finalizer from the accepted GatewayClass.
 		if err := r.removeFinalizer(ctx, managedGC); err != nil {
-			if isTransientError(err) {
+			if kerrors.IsConflict(err) || isTransientError(err) {
 				gcLogger.Error(err, "transient error removing finalizer from GatewayClass")
 				return nil, err
 			}
@@ -2452,15 +2452,24 @@ func (r *gatewayAPIReconciler) processBackendTLSPolicies(
 
 // removeFinalizer removes the GatewayClass finalizer from the provided gc, if it exists.
 func (r *gatewayAPIReconciler) removeFinalizer(ctx context.Context, gc *gwapiv1.GatewayClass) error {
-	if slices.Contains(gc.Finalizers, gatewayClassFinalizer) {
-		base := client.MergeFrom(gc.DeepCopy())
-		gc.Finalizers = slices.DeleteFunc(gc.Finalizers, func(s string) bool {
-			return s == gatewayClassFinalizer
-		})
-		if err := r.client.Patch(ctx, gc, base); err != nil {
-			return fmt.Errorf("failed to remove finalizer from gatewayclass %s: %w", gc.Name, err)
-		}
+	if !slices.Contains(gc.Finalizers, gatewayClassFinalizer) {
+		return nil
 	}
+
+	// A merge patch replaces the entire finalizer list. Require the observed
+	// resourceVersion so a newer or recreated GatewayClass is left untouched.
+	patch := client.MergeFromWithOptions(gc, client.MergeFromWithOptimisticLock{})
+	updated := gc.DeepCopy()
+	updated.Finalizers = slices.DeleteFunc(updated.Finalizers, func(s string) bool {
+		return s == gatewayClassFinalizer
+	})
+	if err := r.client.Patch(ctx, updated, patch); err != nil {
+		if kerrors.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("failed to remove finalizer from gatewayclass %s: %w", gc.Name, err)
+	}
+	gc.Finalizers = updated.Finalizers
 	return nil
 }
 
