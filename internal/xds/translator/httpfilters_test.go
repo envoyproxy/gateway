@@ -26,6 +26,7 @@ func Test_sortHTTPFilters(t *testing.T) {
 			name: "sort filters",
 			filters: []*hcmv3.HttpFilter{
 				httpFilterForTest(egv1a1.EnvoyFilterRouter),
+				httpFilterForTest(egv1a1.EnvoyFilterHeaderMutation + "/late_request"),
 				httpFilterForTest(egv1a1.EnvoyFilterCORS),
 				httpFilterForTest(egv1a1.EnvoyFilterHeaderMutation),
 				httpFilterForTest(egv1a1.EnvoyFilterJWTAuthn),
@@ -64,6 +65,7 @@ func Test_sortHTTPFilters(t *testing.T) {
 				httpFilterForTest(egv1a1.EnvoyFilterRBAC + "/securitypolicy/default/policy-for-http-route-1"),
 				httpFilterForTest(egv1a1.EnvoyFilterLocalRateLimit),
 				httpFilterForTest(egv1a1.EnvoyFilterRateLimit),
+				httpFilterForTest(egv1a1.EnvoyFilterHeaderMutation + "/late_request"),
 				httpFilterForTest(egv1a1.EnvoyFilterRouter),
 			},
 		},

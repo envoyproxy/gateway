@@ -3228,6 +3228,13 @@ func (in *HeaderSettings) DeepCopyInto(out *HeaderSettings) {
 			(*in)[i].DeepCopyInto(&(*out)[i])
 		}
 	}
+	if in.LateRequestHeaderMutations != nil {
+		in, out := &in.LateRequestHeaderMutations, &out.LateRequestHeaderMutations
+		*out = make([]HeaderMutation, len(*in))
+		for i := range *in {
+			(*in)[i].DeepCopyInto(&(*out)[i])
+		}
+	}
 	if in.LateResponseHeaderMutations != nil {
 		in, out := &in.LateResponseHeaderMutations, &out.LateResponseHeaderMutations
 		*out = make([]HeaderMutation, len(*in))

@@ -1153,6 +1153,14 @@ func translateListenerHeaderSettings(headerSettings *egv1a1.HeaderSettings, http
 		httpIR.Headers.EarlyRequestHeaderMutations = mutations
 	}
 
+	if headerSettings.LateRequestHeaders != nil {
+		mutations, err := translateHeaderModifier(headerSettings.LateRequestHeaders, "LateRequestHeaders")
+		if err != nil {
+			errs = errors.Join(errs, err)
+		}
+		httpIR.Headers.LateRequestHeaderMutations = mutations
+	}
+
 	if headerSettings.LateResponseHeaders != nil {
 		mutations, err := translateHeaderModifier(headerSettings.LateResponseHeaders, "LateResponseHeaders")
 		if err != nil {

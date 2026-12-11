@@ -5461,6 +5461,11 @@ func (in *HeaderSettings) DeepCopyInto(out *HeaderSettings) {
 		*out = new(HTTPHeaderFilter)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.LateRequestHeaders != nil {
+		in, out := &in.LateRequestHeaders, &out.LateRequestHeaders
+		*out = new(HTTPHeaderFilter)
+		(*in).DeepCopyInto(*out)
+	}
 	if in.LateResponseHeaders != nil {
 		in, out := &in.LateResponseHeaders, &out.LateResponseHeaders
 		*out = new(HTTPHeaderFilter)

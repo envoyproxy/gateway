@@ -13,6 +13,7 @@ import (
 	routev3 "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
 	mutationv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/header_mutation/v3"
 	hcmv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
+	"k8s.io/utils/ptr"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/ir"
@@ -28,8 +29,8 @@ type headerMutation struct{}
 
 var _ httpFilter = &headerMutation{}
 
-// patchHCM builds and appends the header mutation filter to the HTTP Connection Manager
-// if applicable, and it does not already exist.
+// patchHCM builds and appends the header mutation filters to the HTTP Connection Manager
+// if applicable, and they do not already exist.
 func (*headerMutation) patchHCM(mgr *hcmv3.HttpConnectionManager, irListener *ir.HTTPListener) error {
 	if mgr == nil {
 		return errors.New("hcm is nil")
@@ -38,20 +39,20 @@ func (*headerMutation) patchHCM(mgr *hcmv3.HttpConnectionManager, irListener *ir
 		return errors.New("ir listener is nil")
 	}
 
-	if hcmContainsFilter(mgr, egv1a1.EnvoyFilterHeaderMutation.String()) {
-		return nil
-	}
-
-	filter, err := buildHeaderMutationFilter(irListener.Headers)
-	if err != nil {
+	headers := ptr.Deref(irListener.Headers, ir.HeaderSettings{})
+	if err := addHeaderMutationFilter(mgr, egv1a1.EnvoyFilterHeaderMutation.String(),
+		&mutationv3.Mutations{ResponseMutations: buildHeaderMutationRules(headers.LateResponseHeaderMutations)}); err != nil {
 		return err
 	}
-	if filter != nil {
-		mgr.HttpFilters = append(mgr.HttpFilters, filter)
-	}
-
-	return nil
+	return addHeaderMutationFilter(mgr, lateRequestHeaderMutationFilterName,
+		&mutationv3.Mutations{RequestMutations: buildHeaderMutationRules(headers.LateRequestHeaderMutations)})
 }
+
+// lateRequestHeaderMutationFilterName names the header mutation filter instance carrying the
+// ClientTrafficPolicy late request header mutations. It is ordered after every other filter that acts
+// on the request, while the instance carrying the response mutations is ordered early so that it runs
+// last on responses.
+var lateRequestHeaderMutationFilterName = perRouteFilterName(egv1a1.EnvoyFilterHeaderMutation, "late_request")
 
 func (*headerMutation) patchResources(*types.ResourceVersionTable, []*ir.HTTPRoute) error {
 	return nil
@@ -127,33 +128,25 @@ func patchRouteWithUpstreamHTTP3AltSvc(route *routev3.Route, irListener *ir.HTTP
 	})
 }
 
-func buildHeaderMutationFilter(headers *ir.HeaderSettings) (*hcmv3.HttpFilter, error) {
-	if headers == nil {
-		return nil, nil
+// addHeaderMutationFilter appends a header mutation filter with the given mutations, unless there
+// are none or the filter is already in the chain.
+func addHeaderMutationFilter(mgr *hcmv3.HttpConnectionManager, name string, mutations *mutationv3.Mutations) error {
+	if hcmContainsFilter(mgr, name) || (len(mutations.RequestMutations) == 0 && len(mutations.ResponseMutations) == 0) {
+		return nil
 	}
 
-	responseMutations := buildHeaderMutationRules(headers.LateResponseHeaderMutations)
-	if len(responseMutations) == 0 {
-		return nil, nil
-	}
-
-	mutationProto := &mutationv3.HeaderMutation{
-		Mutations: &mutationv3.Mutations{
-			ResponseMutations: responseMutations,
-		},
-	}
-
-	mutationAny, err := proto.ToAnyWithValidation(mutationProto)
+	mutationAny, err := proto.ToAnyWithValidation(&mutationv3.HeaderMutation{Mutations: mutations})
 	if err != nil {
-		return nil, err
+		return err
 	}
 
-	return &hcmv3.HttpFilter{
-		Name: egv1a1.EnvoyFilterHeaderMutation.String(),
+	mgr.HttpFilters = append(mgr.HttpFilters, &hcmv3.HttpFilter{
+		Name: name,
 		ConfigType: &hcmv3.HttpFilter_TypedConfig{
 			TypedConfig: mutationAny,
 		},
-	}, nil
+	})
+	return nil
 }
 
 // buildHeaderMutationRules converts an ordered list of ir.HeaderMutation into
