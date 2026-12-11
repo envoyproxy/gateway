@@ -4,8 +4,10 @@ on:
   push:
     branches:
     - "main"
+    - "release/v*"
   schedule:
   - cron: '55 17 * * 5'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -40,3 +42,4 @@ jobs:
         image-ref: envoy-proxy/gateway-dev:${{ github.sha }}
         exit-code: '1'
         ignore-unfixed: true
+        version: v0.76.1

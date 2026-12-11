@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	xdscorev3 "github.com/cncf/xds/go/xds/core/v3"
 	clusterv3 "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	endpointv3 "github.com/envoyproxy/go-control-plane/envoy/config/endpoint/v3"
@@ -38,6 +39,7 @@ import (
 	rawbufferv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/raw_buffer/v3"
 	tlsv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
 	httpv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/upstreams/http/v3"
+	envoymatcherv3 "github.com/envoyproxy/go-control-plane/envoy/type/matcher/v3"
 	xdstype "github.com/envoyproxy/go-control-plane/envoy/type/v3"
 	"github.com/envoyproxy/go-control-plane/pkg/resource/v3"
 	"github.com/envoyproxy/go-control-plane/pkg/wellknown"
@@ -100,7 +102,9 @@ type xdsClusterArgs struct {
 	isRoute           bool
 	// caIndex resolves name-only TLSCACertificate references in settings against the
 	// current xdsIR's CACertificates registry. Nil when the settings carry their bytes.
-	caIndex caCertificateIndex
+	caIndex           caCertificateIndex
+	filterDFPTargets  bool
+	filterDFPInternal bool
 }
 
 type EndpointType int
@@ -109,6 +113,7 @@ const (
 	EndpointTypeDNS EndpointType = iota
 	EndpointTypeStatic
 	EndpointTypeDynamicResolver
+	EndpointTypeNone
 )
 
 var (
@@ -134,6 +139,10 @@ func buildEndpointType(settings []*ir.DestinationSetting) EndpointType {
 	// since there's no Mixed AddressType among all the DestinationSettings.
 	if settings == nil {
 		return EndpointTypeStatic
+	}
+
+	if settings[0].IsCustomBackend {
+		return EndpointTypeNone
 	}
 
 	if settings[0].IsDynamicResolver {
@@ -219,7 +228,13 @@ func dfpCacheName(ipFamily *egv1a1.IPFamily, dns *ir.DNS) string {
 	return fmt.Sprintf("%s-%s", base, suffix)
 }
 
-func buildDFPDNSCacheConfig(name string, dns *ir.DNS, dnsLookupFamily clusterv3.Cluster_DnsLookupFamily) *commondfpv3.DnsCacheConfig {
+func buildDFPDNSCacheConfig(
+	name string,
+	dns *ir.DNS,
+	dnsLookupFamily clusterv3.Cluster_DnsLookupFamily,
+	filterTargets bool,
+	filterInternal bool,
+) *commondfpv3.DnsCacheConfig {
 	dnsCacheConfig := &commondfpv3.DnsCacheConfig{
 		Name:            name,
 		DnsLookupFamily: dnsLookupFamily,
@@ -230,7 +245,67 @@ func buildDFPDNSCacheConfig(name string, dns *ir.DNS, dnsLookupFamily clusterv3.
 		dnsCacheConfig.DnsRefreshRate = durationpb.New(dns.DNSRefreshRate.Duration)
 	}
 
+	if filterTargets || filterInternal {
+		dnsCacheConfig.ResolvedAddressFilter = buildTargetAddressFilter(filterTargets, filterInternal)
+	}
+
 	return dnsCacheConfig
+}
+
+// targetBlockedCIDRs is the denylist for DynamicResolverProtection: loopback, unspecified,
+// link-local, and cloud IMDS. IPv4-mapped forms are included for dual-stack clusters.
+// IPv4 link-local (169.254.0.0/16) covers AWS/GCP/Azure/ECS IMDS (169.254.169.254, 169.254.170.2).
+// Alibaba Cloud IPv4 IMDS (100.100.100.200) sits outside link-local and is listed individually.
+// IPv6 IMDS endpoints outside fe80::/10 are also listed individually.
+var targetBlockedCIDRs = []struct {
+	prefix string
+	len    uint32
+}{
+	{"0.0.0.0", 32},             // IPv4 unspecified
+	{"::", 128},                 // IPv6 unspecified
+	{"127.0.0.0", 8},            // IPv4 loopback
+	{"::1", 128},                // IPv6 loopback
+	{"::ffff:127.0.0.0", 104},   // IPv4-mapped loopback
+	{"169.254.0.0", 16},         // IPv4 link-local (AWS/GCP/Azure/ECS IMDS)
+	{"::ffff:169.254.0.0", 112}, // IPv4-mapped link-local
+	{"fe80::", 10},              // IPv6 link-local
+	{"100.100.100.200", 32},     // Alibaba Cloud IPv4 IMDS
+	{"fd00:ec2::254", 128},      // AWS IPv6 IMDS
+	{"fd20:ce::254", 128},       // GCP IPv6 metadata server
+	{"fd00:baba::254", 128},     // Alibaba Cloud IPv6 metadata server
+}
+
+// internalBlockedCIDRs is the denylist for DynamicResolverInternalProtection: RFC1918, ULA, CGNAT.
+var internalBlockedCIDRs = []struct {
+	prefix string
+	len    uint32
+}{
+	{"10.0.0.0", 8},     // RFC1918
+	{"172.16.0.0", 12},  // RFC1918
+	{"192.168.0.0", 16}, // RFC1918
+	{"fc00::", 7},       // IPv6 ULA
+	{"100.64.0.0", 10},  // CGNAT / shared address space (RFC6598)
+}
+
+func buildTargetAddressFilter(filterTargets, filterInternal bool) *envoymatcherv3.AddressMatcher {
+	var cidrs []struct {
+		prefix string
+		len    uint32
+	}
+	if filterTargets {
+		cidrs = append(cidrs, targetBlockedCIDRs...)
+	}
+	if filterInternal {
+		cidrs = append(cidrs, internalBlockedCIDRs...)
+	}
+	ranges := make([]*xdscorev3.CidrRange, 0, len(cidrs))
+	for _, c := range cidrs {
+		ranges = append(ranges, &xdscorev3.CidrRange{
+			AddressPrefix: c.prefix,
+			PrefixLen:     &wrappers.UInt32Value{Value: c.len},
+		})
+	}
+	return &envoymatcherv3.AddressMatcher{Ranges: ranges}
 }
 
 type buildClusterResult struct {
@@ -544,7 +619,7 @@ func buildXdsCluster(args *xdsClusterArgs) (*buildClusterResult, error) {
 	switch args.endpointType {
 	case EndpointTypeDynamicResolver:
 		cacheName := dfpCacheName(args.ipFamily, args.dns)
-		dnsCacheConfig := buildDFPDNSCacheConfig(cacheName, args.dns, dnsLookupFamily)
+		dnsCacheConfig := buildDFPDNSCacheConfig(cacheName, args.dns, dnsLookupFamily, args.filterDFPTargets, args.filterDFPInternal)
 
 		dfp := &dfpv3.ClusterConfig{
 			ClusterImplementationSpecifier: &dfpv3.ClusterConfig_DnsCacheConfig{
@@ -572,6 +647,11 @@ func buildXdsCluster(args *xdsClusterArgs) (*buildClusterResult, error) {
 				},
 			}},
 		}
+	case EndpointTypeNone:
+		// A custom backend has no endpoints of its own: it gets a STATIC cluster with an empty load
+		// assignment, which the extension's cluster hook is expected to replace. If there is no hook,
+		// or it fails open, this is still a valid cluster with no hosts.
+		cluster.ClusterDiscoveryType = &clusterv3.Cluster_Type{Type: clusterv3.Cluster_STATIC}
 	case EndpointTypeStatic:
 		cluster.ClusterDiscoveryType = &clusterv3.Cluster_Type{Type: clusterv3.Cluster_EDS}
 		cluster.EdsClusterConfig = &clusterv3.Cluster_EdsClusterConfig{
@@ -1058,6 +1138,18 @@ func buildXdsClusterLoadAssignment(clusterName string, destSettings []*ir.Destin
 	return &endpointv3.ClusterLoadAssignment{ClusterName: clusterName, Endpoints: localities}
 }
 
+// buildEndpointHostname derives the hostname Envoy uses for automatic Host rewriting
+// and SNI without modifying the DNS address or creating a health-check override.
+func buildEndpointHostname(ep *ir.DestinationEndpoint) string {
+	if ep.Hostname != nil {
+		return *ep.Hostname
+	}
+	if strings.HasSuffix(ep.Host, ".") {
+		return strings.TrimSuffix(ep.Host, ".")
+	}
+	return ""
+}
+
 func buildZonalLocalities(metadata *corev3.Metadata, ds *ir.DestinationSetting, hc *ir.HealthCheck) []*endpointv3.LocalityLbEndpoints {
 	zonalEndpoints := make(map[string][]*endpointv3.LbEndpoint)
 	for _, irEp := range ds.Endpoints {
@@ -1069,7 +1161,7 @@ func buildZonalLocalities(metadata *corev3.Metadata, ds *ir.DestinationSetting, 
 			Metadata: metadata,
 			HostIdentifier: &endpointv3.LbEndpoint_Endpoint{
 				Endpoint: &endpointv3.Endpoint{
-					Hostname:          ptr.Deref(irEp.Hostname, ""),
+					Hostname:          buildEndpointHostname(irEp),
 					Address:           buildAddress(irEp),
 					HealthCheckConfig: buildHealthCheckConfig(hc, irEp),
 				},
@@ -1120,7 +1212,7 @@ func buildWeightedZonalLocalities(metadata *corev3.Metadata, ds *ir.DestinationS
 			Metadata: metadata,
 			HostIdentifier: &endpointv3.LbEndpoint_Endpoint{
 				Endpoint: &endpointv3.Endpoint{
-					Hostname:          ptr.Deref(irEp.Hostname, ""),
+					Hostname:          buildEndpointHostname(irEp),
 					Address:           buildAddress(irEp),
 					HealthCheckConfig: buildHealthCheckConfig(hc, irEp),
 				},
@@ -1171,7 +1263,7 @@ func buildWeightedLocalities(metadata *corev3.Metadata, ds *ir.DestinationSettin
 			Metadata: metadata,
 			HostIdentifier: &endpointv3.LbEndpoint_Endpoint{
 				Endpoint: &endpointv3.Endpoint{
-					Hostname:          ptr.Deref(irEp.Hostname, ""),
+					Hostname:          buildEndpointHostname(irEp),
 					Address:           buildAddress(irEp),
 					HealthCheckConfig: buildHealthCheckConfig(hc, irEp),
 				},
@@ -1678,17 +1770,25 @@ func buildBackandConnectionBufferLimitBytes(bc *ir.BackendConnection) *wrappers.
 }
 
 type ExtraArgs struct {
-	metrics           *ir.Metrics
-	http1Settings     *ir.HTTP1Settings
-	http2Settings     *ir.HTTP2Settings
-	ipFamily          *egv1a1.IPFamily
-	statName          *string
-	extensionMgr      *extensionTypes.Manager
+	metrics       *ir.Metrics
+	http1Settings *ir.HTTP1Settings
+	http2Settings *ir.HTTP2Settings
+	ipFamily      *egv1a1.IPFamily
+	statName      *string
+	extensionMgr  *extensionTypes.Manager
+	// unstructuredRefs are the extension resources passed to the extension's PostClusterModifyHook
+	// for the cluster being built. They are scoped to that cluster (see clusterExtensionResources),
+	// not the whole route: route-level resources such as extensionRef filters are passed to every
+	// cluster of the route, while a custom backend resource is only passed to the cluster built from
+	// its own backendRef. ExtraArgs is shared across a route's clusters, so it must be set before
+	// each cluster is built. Empty means the hook is not called.
 	unstructuredRefs  []*unstructured.Unstructured
 	logger            logging.Logger
 	traffic           *ir.ClusterTrafficFeatures
 	useClientProtocol *bool
 	healthCheckLog    *ir.ProxyHealthCheckLog
+	filterDFPTargets  bool
+	filterDFPInternal bool
 }
 
 type clusterArgs interface {
@@ -1705,15 +1805,18 @@ func (route *UDPRouteTranslator) asClusterArgs(name string,
 	metadata *ir.ResourceMetadata,
 ) *xdsClusterArgs {
 	return &xdsClusterArgs{
-		name:         name,
-		settings:     settings,
-		loadBalancer: route.LoadBalancer,
-		endpointType: buildEndpointType(settings),
-		metrics:      extra.metrics,
-		dns:          route.DNS,
-		ipFamily:     extra.ipFamily,
-		metadata:     metadata,
-		isRoute:      true,
+		name:              name,
+		settings:          settings,
+		loadBalancer:      route.LoadBalancer,
+		circuitBreaker:    route.CircuitBreaker,
+		endpointType:      buildEndpointType(settings),
+		metrics:           extra.metrics,
+		dns:               route.DNS,
+		ipFamily:          extra.ipFamily,
+		metadata:          metadata,
+		isRoute:           true,
+		filterDFPTargets:  extra.filterDFPTargets,
+		filterDFPInternal: extra.filterDFPInternal,
 	}
 }
 
@@ -1743,6 +1846,8 @@ func (route *TCPRouteTranslator) asClusterArgs(name string,
 		metadata:          metadata,
 		healthCheckLog:    extra.healthCheckLog,
 		isRoute:           true,
+		filterDFPTargets:  extra.filterDFPTargets,
+		filterDFPInternal: extra.filterDFPInternal,
 	}
 }
 
@@ -1773,6 +1878,8 @@ func (httpRoute *HTTPRouteTranslator) asClusterArgs(name string,
 		logger:            extra.logger,
 		healthCheckLog:    extra.healthCheckLog,
 		isRoute:           true,
+		filterDFPTargets:  extra.filterDFPTargets,
+		filterDFPInternal: extra.filterDFPInternal,
 	}
 
 	applyTraffic(clusterArgs, httpRoute.Traffic.ClusterFeatures())

@@ -14,7 +14,7 @@ import (
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
-	"github.com/envoyproxy/gateway/api/v1alpha1/validation"
+	"github.com/envoyproxy/gateway/internal/validation"
 )
 
 func UpdateEnvoyProxyStatusAccepted(ep *egv1a1.EnvoyProxy, ancestor *gwapiv1.ParentReference,
@@ -93,6 +93,27 @@ func InvalidFieldsWarning(invalidFields []validation.InvalidField) *EnvoyProxyWa
 	return &EnvoyProxyWarning{
 		Reason:  egv1a1.EnvoyProxyReasonInvalidField,
 		Message: fmt.Sprintf("The following invalid fields were ignored: %s", strings.Join(msgs, "; ")),
+	}
+}
+
+// EnvoyProxyReasonUnsupportedField is used with the "Warning" condition when a field set on an
+// EnvoyProxy has no effect where the EnvoyProxy is referenced, e.g. spec.mergeGateways on an
+// EnvoyProxy referenced by a Gateway.
+const EnvoyProxyReasonUnsupportedField egv1a1.EnvoyProxyConditionReason = "UnsupportedField"
+
+// UnsupportedFieldsWarning returns the warning for the fields of an EnvoyProxy referenced by a
+// Gateway that only take effect on an EnvoyProxy referenced by a GatewayClass, or nil when there
+// is none.
+func UnsupportedFieldsWarning(unsupportedFields []string) *EnvoyProxyWarning {
+	if len(unsupportedFields) == 0 {
+		return nil
+	}
+	return &EnvoyProxyWarning{
+		Reason: EnvoyProxyReasonUnsupportedField,
+		Message: fmt.Sprintf(
+			"The following fields have no effect on an EnvoyProxy referenced by a Gateway and were ignored, "+
+				"set them on the EnvoyProxy referenced by the GatewayClass instead: %s",
+			strings.Join(unsupportedFields, ", ")),
 	}
 }
 

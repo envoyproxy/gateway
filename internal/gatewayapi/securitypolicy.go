@@ -7,6 +7,7 @@ package gatewayapi
 
 import (
 	"bytes"
+	"container/list"
 	"context"
 	"crypto/sha1" //nolint:gosec // SHA1 is required to validate htpasswd {SHA} format
 	"crypto/sha256"
@@ -28,6 +29,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cenkalti/backoff/v4"
@@ -108,6 +110,8 @@ func (t *Translator) ProcessSecurityPolicies(
 ) []*egv1a1.SecurityPolicy {
 	// Cache is only reused during one translation across multiple routes and gateways.
 	// The failed fetches will be retried in the next translation when the provider resources are reconciled again.
+	// The last successful discovery result per issuer is retained across translations in
+	// oidcDiscoveryFallback and used when a later discovery attempt fails.
 	t.oidcDiscoveryCache = newOIDCDiscoveryCache()
 
 	// SecurityPolicies are already sorted by the provider layer
@@ -546,6 +550,9 @@ func (t *Translator) processSecurityPolicyForRoute(
 	case resource.KindTCPRoute:
 		validator = func(p *egv1a1.SecurityPolicy) error { return validateSecurityPolicyForL4(p, "TCP") }
 		errMsg = "invalid SecurityPolicy for TCP route"
+	case resource.KindTLSRoute:
+		validator = func(p *egv1a1.SecurityPolicy) error { return validateSecurityPolicyForL4(p, "TLS") }
+		errMsg = "invalid SecurityPolicy for TLS route"
 	case resource.KindUDPRoute:
 		validator = func(p *egv1a1.SecurityPolicy) error { return validateSecurityPolicyForL4(p, "UDP") }
 		errMsg = "invalid SecurityPolicy for UDP route"
@@ -989,7 +996,7 @@ func validateSecurityPolicy(p *egv1a1.SecurityPolicy) error {
 }
 
 // validateSecurityPolicyForL4 ensures SecurityPolicy usage on an L4 protocol
-// (TCP or UDP) is compatible. proto names the protocol in the returned errors.
+// (TCP, TLS, or UDP) is compatible. proto names the protocol in the returned errors.
 //
 // L4 supports Authorization with ClientCIDRs ONLY, because there is no HTTP
 // request to inspect:
@@ -1413,7 +1420,7 @@ func (t *Translator) translateSecurityPolicyForRoute(
 
 		irKey := t.getIRKey(gtwCtx.Gateway)
 		switch route.GetRouteType() {
-		case resource.KindTCPRoute:
+		case resource.KindTCPRoute, resource.KindTLSRoute:
 			for _, listener := range parentRefCtx.listeners {
 				// If targetListener is set, only apply to that exact listener.
 				if targetListener != nil && targetListenerName != irListenerName(listener) {
@@ -1424,16 +1431,27 @@ func (t *Translator) translateSecurityPolicyForRoute(
 					continue
 				}
 				for _, r := range tl.Routes {
-					// Only the IR route built from the targeted TCPRoute may be
-					// modified. Several TCPRoutes can name the same listener while
-					// only one of them is attached, so without this check a policy
-					// targeting an unattached route would silently apply to
-					// whichever route is actually serving traffic.
-					if r.Name != irTCPRouteName(route) {
-						continue
+					// For TLSRoute: filter by route metadata to handle multiple routes per listener
+					if target.Kind == resource.KindTLSRoute {
+						if r.Metadata == nil ||
+							r.Metadata.Kind != string(target.Kind) ||
+							r.Metadata.Namespace != string(target.Namespace) ||
+							r.Metadata.Name != string(target.Name) {
+							continue
+						}
+					} else if target.Kind == resource.KindTCPRoute {
+						// Only the IR route built from the targeted TCPRoute may be
+						// modified. Several TCPRoutes can name the same listener while
+						// only one of them is attached, so without this check a policy
+						// targeting an unattached route would silently apply to
+						// whichever route is actually serving traffic.
+						if r.Name != irTCPRouteName(route) {
+							continue
+						}
 					}
+
 					// If target.SectionName is specified it must match the route-rule section name
-					// in the IR. For HTTP/GRPC routes this is r.Metadata.SectionName; for TCP
+					// in the IR. For HTTP/GRPC routes this is r.Metadata.SectionName; for TCP/TLS
 					// routes the section name is currently stored on r.Destination.Metadata.SectionName.
 					if target.SectionName != nil && string(*target.SectionName) != r.Destination.Metadata.SectionName {
 						continue
@@ -1442,7 +1460,7 @@ func (t *Translator) translateSecurityPolicyForRoute(
 					if r.Authorization != nil {
 						continue
 					}
-					// Only authorization for TCP
+					// Only authorization for TCP/TLS
 					if authorization != nil {
 						authCopy := *authorization
 						r.Authorization = &authCopy
@@ -1807,7 +1825,8 @@ func (t *Translator) translateSecurityPolicyForListeners(
 		l4Authorization = &authCopy
 	}
 
-	// Apply to TCP listeners (Authorization only).
+	// Apply to TCP/TLS listeners (Authorization only).
+	// Both TCPRoute and TLSRoute translate to TCP listeners in the IR.
 	if l4Authorization != nil {
 		for _, tl := range x.TCP {
 			if tl == nil || len(tl.Routes) == 0 {
@@ -2531,7 +2550,7 @@ func (t *Translator) buildOIDCProvider(
 	// If either of them is not provided, we need to fetch them from the issuer's well-known url.
 	if userProvidedAuthorizationEndpoint == "" || userProvidedTokenEndpoint == "" {
 		// Fetch the endpoints from the issuer's well-known url.
-		discoveredConfig, err := t.fetchEndpointsFromIssuer(provider.Issuer, providerTLS)
+		discoveredConfig, err := t.fetchEndpointsFromIssuer(provider.Issuer, providerTLS, userProvidedTokenEndpoint != "")
 		if err != nil {
 			return nil, err
 		}
@@ -2596,6 +2615,11 @@ func extractRedirectPath(redirectURL string) (string, error) {
 		return "", fmt.Errorf("invalid redirect URL %s", redirectURL)
 	}
 	path := redirectURL[schemeDelimiter+3+hostDelimiter:]
+	// Envoy matches the redirect path against the request path without its query and fragment,
+	// so a query in the redirect URL must not end up in the path matcher.
+	if i := strings.IndexAny(path, "?#"); i >= 0 {
+		path = path[:i]
+	}
 	if path == "/" {
 		return "", fmt.Errorf("invalid redirect URL %s", redirectURL)
 	}
@@ -2729,7 +2753,9 @@ func (o *OpenIDConfig) validate() error {
 	return nil
 }
 
-func (t *Translator) fetchEndpointsFromIssuer(issuerURL string, providerTLS *ir.TLSUpstreamConfig) (*OpenIDConfig, error) {
+// fetchEndpointsFromIssuer discovers the OpenID configuration of the issuer. tokenEndpointOverridden
+// reports that the policy sets its own token endpoint, so the discovered one is not used.
+func (t *Translator) fetchEndpointsFromIssuer(issuerURL string, providerTLS *ir.TLSUpstreamConfig, tokenEndpointOverridden bool) (*OpenIDConfig, error) {
 	if config, cachedErr, ok := t.oidcDiscoveryCache.Get(issuerURL); ok {
 		if cachedErr != nil {
 			return nil, cachedErr
@@ -2739,10 +2765,28 @@ func (t *Translator) fetchEndpointsFromIssuer(issuerURL string, providerTLS *ir.
 
 	config, err := discoverEndpointsFromIssuer(issuerURL, providerTLS)
 	if err != nil {
+		// Fall back to the last configuration successfully discovered for this issuer, if any,
+		// so that a transient discovery failure does not break every route protected by it.
+		// Errors in the local issuer or TLS configuration are surfaced instead of being masked.
+		var configErr *oidcDiscoveryConfigError
+		if !errors.As(err, &configErr) {
+			if fallback, ok := oidcDiscoveryFallback.Get(issuerURL); ok {
+				t.Logger.Error(err, "OIDC discovery failed, using the last successfully discovered configuration",
+					"issuer", issuerURL)
+				t.oidcDiscoveryCache.Set(issuerURL, fallback, nil)
+				return fallback, nil
+			}
+		}
 		t.oidcDiscoveryCache.Set(issuerURL, nil, err)
 		return nil, err
 	}
 
+	// Only retain a result whose token endpoint passes the validation applied when the provider
+	// is built, so that an unusable discovery result never replaces a usable fallback. The check
+	// is skipped when the policy overrides the token endpoint, since the discovered one is unused.
+	if tokenEndpointOverridden || validateTokenEndpoint(config.TokenEndpoint) == nil {
+		oidcDiscoveryFallback.Set(issuerURL, config)
+	}
 	t.oidcDiscoveryCache.Set(issuerURL, config, nil)
 	return config, nil
 }
@@ -2863,15 +2907,26 @@ func isBlockedOIDCDiscoveryAddr(addr netip.Addr) bool {
 		addr.IsMulticast()
 }
 
+// oidcDiscoveryConfigError reports a discovery failure caused by the local issuer or TLS
+// configuration rather than by the remote issuer. Such failures are never masked by the
+// last successfully discovered configuration.
+type oidcDiscoveryConfigError struct {
+	err error
+}
+
+func (e *oidcDiscoveryConfigError) Error() string { return e.err.Error() }
+
+func (e *oidcDiscoveryConfigError) Unwrap() error { return e.err }
+
 func discoverEndpointsFromIssuer(issuerURL string, providerTLS *ir.TLSUpstreamConfig) (*OpenIDConfig, error) {
 	issuer, err := validateOIDCIssuerURL(issuerURL)
 	if err != nil {
-		return nil, err
+		return nil, &oidcDiscoveryConfigError{err: err}
 	}
 
 	client, err := newOIDCDiscoveryHTTPClient(providerTLS)
 	if err != nil {
-		return nil, err
+		return nil, &oidcDiscoveryConfigError{err: err}
 	}
 	discoveryURL := buildOIDCDiscoveryURL(issuer)
 
@@ -2952,6 +3007,83 @@ func (c *oidcDiscoveryCache) Set(issuer string, cfg *OpenIDConfig, err error) {
 		config: cfg,
 		err:    err,
 	}
+}
+
+// maxOIDCDiscoveryFallbackEntries caps the number of issuers whose last successful discovery
+// result is retained across translations. The number of OIDC providers used by a cluster is
+// typically small, so a small bound with LRU eviction is sufficient.
+const maxOIDCDiscoveryFallbackEntries = 128
+
+// oidcDiscoveryFallback retains the last successfully discovered OpenID configuration per issuer
+// for the lifetime of the process. It is shared by all translations and consulted when discovery
+// fails, so that a transient IdP outage does not result in a 500 response on every route
+// protected by that issuer.
+var oidcDiscoveryFallback = newOIDCDiscoveryFallbackCache(maxOIDCDiscoveryFallbackEntries)
+
+// oidcDiscoveryFallbackCache is a size-capped LRU cache of OpenID configurations keyed by issuer.
+// It is safe for concurrent use.
+type oidcDiscoveryFallbackCache struct {
+	mu         sync.Mutex
+	maxEntries int
+	entries    map[string]*list.Element
+	// order holds *oidcDiscoveryFallbackEntry values, most recently used first.
+	order *list.List
+}
+
+type oidcDiscoveryFallbackEntry struct {
+	issuer string
+	config *OpenIDConfig
+}
+
+func newOIDCDiscoveryFallbackCache(maxEntries int) *oidcDiscoveryFallbackCache {
+	return &oidcDiscoveryFallbackCache{
+		maxEntries: maxEntries,
+		entries:    make(map[string]*list.Element),
+		order:      list.New(),
+	}
+}
+
+// Get returns the last configuration successfully discovered for the issuer, if any, and marks
+// it as the most recently used entry.
+func (c *oidcDiscoveryFallbackCache) Get(issuer string) (*OpenIDConfig, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	elem, ok := c.entries[issuer]
+	if !ok {
+		return nil, false
+	}
+	c.order.MoveToFront(elem)
+
+	return elem.Value.(*oidcDiscoveryFallbackEntry).config, true
+}
+
+// Set stores the configuration discovered for the issuer as the most recently used entry,
+// evicting the least recently used entries beyond the cap.
+func (c *oidcDiscoveryFallbackCache) Set(issuer string, cfg *OpenIDConfig) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if elem, ok := c.entries[issuer]; ok {
+		elem.Value.(*oidcDiscoveryFallbackEntry).config = cfg
+		c.order.MoveToFront(elem)
+		return
+	}
+
+	c.entries[issuer] = c.order.PushFront(&oidcDiscoveryFallbackEntry{issuer: issuer, config: cfg})
+	for c.order.Len() > c.maxEntries {
+		oldest := c.order.Back()
+		c.order.Remove(oldest)
+		delete(c.entries, oldest.Value.(*oidcDiscoveryFallbackEntry).issuer)
+	}
+}
+
+// Len returns the number of entries currently retained.
+func (c *oidcDiscoveryFallbackCache) Len() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.order.Len()
 }
 
 func retryable(code int) bool {
@@ -3350,7 +3482,8 @@ func (t *Translator) backendRefAuthority(
 			// TODO: exists multi FQDN endpoints?
 			for _, ep := range backend.Spec.Endpoints {
 				if ep.FQDN != nil {
-					return net.JoinHostPort(ep.FQDN.Hostname, strconv.Itoa(int(ep.FQDN.Port)))
+					hostname := strings.TrimSuffix(ep.FQDN.Hostname, ".")
+					return net.JoinHostPort(hostname, strconv.Itoa(int(ep.FQDN.Port)))
 				}
 			}
 		}

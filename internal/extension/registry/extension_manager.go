@@ -20,6 +20,7 @@ import (
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/apihelpers"
 	"github.com/envoyproxy/gateway/internal/envoygateway"
 	"github.com/envoyproxy/gateway/internal/envoygateway/config"
 	grpcExtension "github.com/envoyproxy/gateway/internal/extension"
@@ -57,7 +58,7 @@ func NewManager(cfg *config.Server, inK8s bool) (extTypes.Manager, error) {
 		return nil, err
 	}
 
-	extensions := cfg.EnvoyGateway.GetExtensionManagers()
+	extensions := apihelpers.GetExtensionManagers(&cfg.EnvoyGateway.EnvoyGatewaySpec)
 
 	switch len(extensions) {
 	case 0:
@@ -100,6 +101,9 @@ type extensionGKSets struct {
 	secret   sets.Set[schema.GroupKind] // SecretResources
 }
 
+// buildManagerGKSets returns the GK sets for an ExtensionManager.
+// Version is intentionally dropped so matching aligns with runner.ExtensionGroupKinds
+// and Manager.HasExtension, which also compare by group+kind only.
 func buildManagerGKSets(ext *egv1a1.ExtensionManager) extensionGKSets {
 	gkSets := extensionGKSets{
 		resource: sets.New[schema.GroupKind](),

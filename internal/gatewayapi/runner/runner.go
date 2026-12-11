@@ -30,6 +30,7 @@ import (
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/apihelpers"
 	"github.com/envoyproxy/gateway/internal/crypto"
 	"github.com/envoyproxy/gateway/internal/envoygateway/config"
 	extension "github.com/envoyproxy/gateway/internal/extension/types"
@@ -37,9 +38,11 @@ import (
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/status"
 	"github.com/envoyproxy/gateway/internal/infrastructure/host"
+	infracommon "github.com/envoyproxy/gateway/internal/infrastructure/kubernetes/common"
 	"github.com/envoyproxy/gateway/internal/message"
 	"github.com/envoyproxy/gateway/internal/utils"
 	"github.com/envoyproxy/gateway/internal/wasm"
+	"github.com/envoyproxy/gateway/internal/xds/bootstrap"
 )
 
 const (
@@ -52,6 +55,10 @@ const (
 	hmacSecretKey  = "hmac-secret"
 
 	gatewayClassConcurrency = 2
+
+	// bootstrapValidationCacheSize counts distinct bootstraps, not EnvoyProxies.
+	// An entry takes a few hundred bytes.
+	bootstrapValidationCacheSize = 512
 )
 
 var tracer = otel.Tracer("envoy-gateway/gateway-api")
@@ -71,6 +78,8 @@ type Runner struct {
 
 	// Key tracking for mark and sweep - avoids expensive LoadAll operations
 	keyCache *KeyCache
+
+	bootstrapValidator *bootstrap.ValidationCache
 
 	// Goroutine synchronization
 	done sync.WaitGroup
@@ -157,8 +166,9 @@ func mergeEnvoyProxyStatus(aggregated, incoming *egv1a1.EnvoyProxyStatus) *egv1a
 
 func New(cfg *Config) *Runner {
 	return &Runner{
-		Config:   *cfg,
-		keyCache: newKeyCache(),
+		Config:             *cfg,
+		keyCache:           newKeyCache(),
+		bootstrapValidator: bootstrap.NewValidationCache(bootstrapValidationCacheSize),
 	}
 }
 
@@ -166,6 +176,19 @@ func New(cfg *Config) *Runner {
 func (r *Runner) Close() error {
 	r.done.Wait()
 	return nil
+}
+
+// xdsServiceAccount returns the service account of the proxy fleet the XdsIR of key is
+// served to in gateway namespace mode. The xDS server only serves a snapshot to the
+// account it was published for, so the account is taken from the same translation
+// as the XdsIR rather than from the separately published InfraIR.
+func xdsServiceAccount(key string, infraIR resource.InfraIRMap, patchDisabled bool) types.NamespacedName {
+	infra := infraIR[key]
+	if infra == nil {
+		return types.NamespacedName{}
+	}
+	account, _ := infracommon.ProxyServiceAccount(key, infra.Proxy, patchDisabled)
+	return account
 }
 
 // Name implements Runner interface.
@@ -199,7 +222,7 @@ func (r *Runner) startWasmCache(ctx context.Context) {
 		return
 	}
 	cacheOption := wasm.CacheOptions{}
-	if r.EnvoyGateway.Provider.IsRunningOnKubernetes() {
+	if apihelpers.IsRunningOnKubernetes(r.EnvoyGateway.Provider) {
 		cacheOption.CacheDir = "/var/lib/eg/wasm"
 	} else {
 		h, _ := os.UserHomeDir() // Assume we always get the home directory.
@@ -216,7 +239,7 @@ func (r *Runner) startWasmCache(ctx context.Context) {
 			Salt:      salt,
 			TLSConfig: tlsConfig,
 		},
-		cacheOption, r.ControllerNamespace, r.Logger)
+		cacheOption, r.ControllerNamespace, r.DNSDomain, r.Logger)
 	r.wasmCache.Start(ctx)
 }
 
@@ -322,32 +345,34 @@ func (r *Runner) subscribeAndTranslate(sub <-chan watchable.Snapshot[string, *re
 				traceLogger := r.Logger.WithTrace(translateGCCtx)
 				// Translate this class using worker-local state.
 				t := &gatewayapi.Translator{
-					GatewayControllerName:           r.EnvoyGateway.Gateway.ControllerName,
-					GatewayClassName:                gwapiv1.ObjectName(resources.GatewayClass.Name),
-					GlobalRateLimitEnabled:          r.EnvoyGateway.RateLimit != nil,
-					RateLimitClusterSettings:        r.EnvoyGateway.RateLimit.GetServiceSettings(),
-					EnvoyPatchPolicyEnabled:         r.EnvoyGateway.ExtensionAPIs != nil && r.EnvoyGateway.ExtensionAPIs.EnableEnvoyPatchPolicy,
-					EnvoyProxyPatchDisabled:         !r.EnvoyGateway.RuntimeFlags.IsEnabled(egv1a1.EnvoyProxyPatch),
-					CTPHTTP1ClientScopeOnly:         r.EnvoyGateway.RuntimeFlags.IsEnabled(egv1a1.ApplyClientTrafficPolicyHTTP1SettingsToClientsOnly),
-					OIDCTokenCookieChunkingDisabled: !r.EnvoyGateway.RuntimeFlags.IsEnabled(egv1a1.OIDCTokenCookieChunking),
-					BackendEnabled:                  r.EnvoyGateway.ExtensionAPIs != nil && r.EnvoyGateway.ExtensionAPIs.EnableBackend,
-					ExtensionBackendsEnabled:        r.EnvoyGateway.ExtensionAPIs != nil && r.EnvoyGateway.ExtensionAPIs.EnableExtensionBackends,
-					SDSSecretRefEnabled:             r.EnvoyGateway.ExtensionAPIs != nil && r.EnvoyGateway.ExtensionAPIs.EnableSDSSecretRef,
-					ControllerNamespace:             r.ControllerNamespace,
-					GatewayNamespaceMode:            r.EnvoyGateway.GatewayNamespaceMode(),
-					MergeGateways:                   gatewayapi.IsMergeGatewaysEnabled(resources),
-					MergeBackends:                   gatewayapi.ResolveMergeBackendsConfig(resources),
-					PerResourceSystemCASecret:       r.EnvoyGateway.RuntimeFlags.IsEnabled(egv1a1.PerResourceSystemCASecret),
-					WasmCache:                       r.wasmCache,
-					RunningOnHost:                   r.EnvoyGateway.Provider != nil && r.EnvoyGateway.Provider.IsRunningOnHost(),
-					InfraRemotelyManaged:            r.EnvoyGateway.Provider != nil && r.EnvoyGateway.Provider.IsInfraManagedRemotely(),
-					Logger:                          traceLogger,
-					LuaEnvoyExtensionPolicyDisabled: r.EnvoyGateway.ExtensionAPIs.LuaDisabled(),
+					GatewayControllerName:             r.EnvoyGateway.Gateway.ControllerName,
+					GatewayClassName:                  gwapiv1.ObjectName(resources.GatewayClass.Name),
+					GlobalRateLimitEnabled:            r.EnvoyGateway.RateLimit != nil,
+					RateLimitClusterSettings:          apihelpers.GetRateLimitServiceSettings(r.EnvoyGateway.RateLimit),
+					EnvoyPatchPolicyEnabled:           r.EnvoyGateway.ExtensionAPIs != nil && r.EnvoyGateway.ExtensionAPIs.EnableEnvoyPatchPolicy,
+					EnvoyProxyPatchDisabled:           !apihelpers.IsRuntimeFlagEnabled(r.EnvoyGateway.RuntimeFlags, egv1a1.EnvoyProxyPatch),
+					CTPHTTP1ClientScopeOnly:           apihelpers.IsRuntimeFlagEnabled(r.EnvoyGateway.RuntimeFlags, egv1a1.ApplyClientTrafficPolicyHTTP1SettingsToClientsOnly),
+					OIDCTokenCookieChunkingDisabled:   !apihelpers.IsRuntimeFlagEnabled(r.EnvoyGateway.RuntimeFlags, egv1a1.OIDCTokenCookieChunking),
+					BackendEnabled:                    r.EnvoyGateway.ExtensionAPIs != nil && r.EnvoyGateway.ExtensionAPIs.EnableBackend,
+					ExtensionBackendsEnabled:          r.EnvoyGateway.ExtensionAPIs != nil && r.EnvoyGateway.ExtensionAPIs.EnableExtensionBackends,
+					SDSSecretRefEnabled:               r.EnvoyGateway.ExtensionAPIs != nil && r.EnvoyGateway.ExtensionAPIs.EnableSDSSecretRef,
+					ControllerNamespace:               r.ControllerNamespace,
+					GatewayNamespaceMode:              apihelpers.GatewayNamespaceMode(r.EnvoyGateway),
+					MergeGateways:                     gatewayapi.IsMergeGatewaysEnabled(resources),
+					MergeBackends:                     gatewayapi.ResolveMergeBackendsConfig(resources),
+					PerResourceSystemCASecret:         apihelpers.IsRuntimeFlagEnabled(r.EnvoyGateway.RuntimeFlags, egv1a1.PerResourceSystemCASecret),
+					WasmCache:                         r.wasmCache,
+					BootstrapValidator:                r.bootstrapValidator,
+					RunningOnHost:                     r.EnvoyGateway.Provider != nil && apihelpers.IsRunningOnHost(r.EnvoyGateway.Provider),
+					InfraRemotelyManaged:              r.EnvoyGateway.Provider != nil && apihelpers.IsInfraManagedRemotely(r.EnvoyGateway.Provider),
+					Logger:                            traceLogger,
+					LuaEnvoyExtensionPolicyDisabled:   apihelpers.LuaDisabled(r.EnvoyGateway.ExtensionAPIs),
+					PermissiveTelemetryReferenceGrant: apihelpers.IsRuntimeFlagEnabled(r.EnvoyGateway.RuntimeFlags, egv1a1.PermissiveTelemetryReferenceGrant),
 				}
 
 				// If extensions are loaded, pass their supported groups/kinds to the translator
-				if extensions := r.EnvoyGateway.GetExtensionManagers(); len(extensions) > 0 {
-					var extGKs, extSecretGKs []schema.GroupKind
+				if extensions := apihelpers.GetExtensionManagers(&r.EnvoyGateway.EnvoyGatewaySpec); len(extensions) > 0 {
+					var extGKs, extBackendGKs, extSecretGKs []schema.GroupKind
 					for i := range extensions {
 						em := &extensions[i]
 						for _, gvk := range em.Resources {
@@ -355,13 +380,16 @@ func (r *Runner) subscribeAndTranslate(sub <-chan watchable.Snapshot[string, *re
 						}
 						// Include backend resources in extension group kinds for custom backend support
 						for _, gvk := range em.BackendResources {
-							extGKs = append(extGKs, schema.GroupKind{Group: gvk.Group, Kind: gvk.Kind})
+							gk := schema.GroupKind{Group: gvk.Group, Kind: gvk.Kind}
+							extGKs = append(extGKs, gk)
+							extBackendGKs = append(extBackendGKs, gk)
 						}
 						for _, gvk := range em.SecretResources {
 							extSecretGKs = append(extSecretGKs, schema.GroupKind{Group: gvk.Group, Kind: gvk.Kind})
 						}
 					}
 					t.ExtensionGroupKinds = extGKs
+					t.ExtensionBackendGroupKinds = extBackendGKs
 					t.ExtensionSecretGroupKinds = extSecretGKs
 					traceLogger.Info("extension resources", "GVKs count", len(extGKs))
 				}
@@ -418,6 +446,10 @@ func (r *Runner) subscribeAndTranslate(sub <-chan watchable.Snapshot[string, *re
 							XdsIR:    val,
 							Context:  translateGCCtx,
 							StoredAt: time.Now(),
+						}
+						if apihelpers.GatewayNamespaceMode(r.EnvoyGateway) {
+							m.ServiceAccount = xdsServiceAccount(key, result.InfraIR,
+								!apihelpers.IsRuntimeFlagEnabled(r.EnvoyGateway.RuntimeFlags, egv1a1.EnvoyProxyPatch))
 						}
 						r.XdsIR.Store(key, &m)
 						bookkeepingMu.Lock()
@@ -691,7 +723,7 @@ func (r *Runner) subscribeAndTranslate(sub <-chan watchable.Snapshot[string, *re
 
 func (r *Runner) loadTLSConfig(ctx context.Context) (*tls.Config, []byte, error) {
 	switch {
-	case r.EnvoyGateway.Provider.IsRunningOnKubernetes():
+	case apihelpers.IsRunningOnKubernetes(r.EnvoyGateway.Provider):
 		salt, err := hmac(ctx, r.ControllerNamespace)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to get hmac secret: %w", err)
@@ -703,7 +735,7 @@ func (r *Runner) loadTLSConfig(ctx context.Context) (*tls.Config, []byte, error)
 		}
 		return tlsConfig, salt, nil
 
-	case r.EnvoyGateway.Provider.IsRunningOnHost():
+	case apihelpers.IsRunningOnHost(r.EnvoyGateway.Provider):
 		// Get config
 		var hostCfg *egv1a1.EnvoyGatewayHostInfrastructureProvider
 		if p := r.EnvoyGateway.Provider; p != nil && p.Custom != nil &&
