@@ -150,3 +150,7 @@ adopters:
     logo: "/logos/verfahrensdokumentation-pro.svg"
     url: "https://verfahrensdokumentation.pro/"
     description: "VD.Pro is using Envoy Gateway to route all external traffic into its Kubernetes clusters, including API, WebSocket and per-tenant subdomains."
+  - name: "AWS"
+    logo: "/logos/aws.svg"
+    url: "https://aws.amazon.com"
+    description: ""

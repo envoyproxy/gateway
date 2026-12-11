@@ -21,11 +21,11 @@ import (
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
-	"github.com/envoyproxy/gateway/api/v1alpha1/validation"
 	"github.com/envoyproxy/gateway/internal/utils/cert"
 	netutils "github.com/envoyproxy/gateway/internal/utils/net"
 	"github.com/envoyproxy/gateway/internal/utils/proto"
 	"github.com/envoyproxy/gateway/internal/utils/regex"
+	"github.com/envoyproxy/gateway/internal/validation"
 	"github.com/envoyproxy/gateway/internal/xds/filters"
 )
 
@@ -292,25 +292,20 @@ func GetRenderedBootstrapConfig(opts *RenderBootstrapConfigOptions) (string, err
 		if len(opts.ResolvedMetricSinks) > 0 {
 			metricSinks = opts.ResolvedMetricSinks
 		} else {
-			// Fall back to resolving from ProxyMetrics (legacy path for Service-type backends)
+			// Fall back to the deprecated host/port fields.
+			// Sinks with backendRefs are never resolved here: the translation layer is the
+			// authority on whether a backendRef is valid and permitted (e.g. a cross-namespace
+			// reference requires a ReferenceGrant), and it omits rejected sinks from
+			// ResolvedMetricSinks. Resolving them here would bypass that check.
 			addresses := sets.New[string]()
 			for _, sink := range proxyMetrics.Sinks {
-				if sink.OpenTelemetry == nil {
+				if sink.OpenTelemetry == nil ||
+					sink.OpenTelemetry.Host == nil ||
+					len(sink.OpenTelemetry.BackendRefs) > 0 {
 					continue
 				}
 
-				var host string
-				var port uint32
-				if sink.OpenTelemetry.Host != nil {
-					host, port = *sink.OpenTelemetry.Host, uint32(sink.OpenTelemetry.Port)
-				}
-				if len(sink.OpenTelemetry.BackendRefs) > 0 {
-					ref := sink.OpenTelemetry.BackendRefs[0].BackendObjectReference
-					if ref.Port == nil {
-						return "", fmt.Errorf("metrics sink backendRef %s has no port", ref.Name)
-					}
-					host, port = netutils.BackendHostAndPort(ref, "")
-				}
+				host, port := *sink.OpenTelemetry.Host, uint32(sink.OpenTelemetry.Port)
 
 				// skip duplicate sinks
 				addr := net.JoinHostPort(host, strconv.Itoa(int(port)))

@@ -20,7 +20,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	certificatesv1b1 "k8s.io/api/certificates/v1beta1"
+	certificatesv1 "k8s.io/api/certificates/v1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
@@ -895,6 +895,231 @@ func TestProcessGatewayClassParamsRef(t *testing.T) {
 	}
 }
 
+// TestProcessEnvoyProxyTelemetryReferenceGrant covers GHSA-w8pq-w3vf-3w7r: a cross-namespace
+// Telemetry backendRef must have its permitting ReferenceGrant discovered and added to the
+// resourceTree by the provider layer, otherwise the Gateway API translation layer's
+// ReferenceGrant check (internal/gatewayapi/listener.go) always rejects the reference - even
+// when a valid ReferenceGrant exists.
+func TestProcessEnvoyProxyTelemetryReferenceGrant(t *testing.T) {
+	const (
+		epNS  = "envoy-gateway-system"
+		svcNS = "backend-ns"
+	)
+
+	newEnvoyProxy := func(refNamespace *gwapiv1.Namespace) *egv1a1.EnvoyProxy {
+		return &egv1a1.EnvoyProxy{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: epNS,
+				Name:      "test",
+			},
+			Spec: egv1a1.EnvoyProxySpec{
+				Telemetry: &egv1a1.ProxyTelemetry{
+					AccessLog: &egv1a1.ProxyAccessLog{
+						Settings: []egv1a1.ProxyAccessLogSetting{
+							{
+								Sinks: []egv1a1.ProxyAccessLogSink{
+									{
+										Type: egv1a1.ProxyAccessLogSinkTypeALS,
+										ALS: &egv1a1.ALSEnvoyProxyAccessLog{
+											BackendCluster: egv1a1.BackendCluster{
+												BackendRefs: []egv1a1.BackendRef{
+													{
+														BackendObjectReference: gwapiv1.BackendObjectReference{
+															Kind:      gatewayapi.KindPtr(resource.KindService),
+															Name:      "als-backend",
+															Namespace: refNamespace,
+														},
+													},
+												},
+											},
+											Type: egv1a1.ALSEnvoyProxyAccessLogTypeHTTP,
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		}
+	}
+
+	referenceGrant := &gwapiv1b1.ReferenceGrant{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: svcNS,
+			Name:      "allow-envoyproxy",
+		},
+		Spec: gwapiv1b1.ReferenceGrantSpec{
+			From: []gwapiv1b1.ReferenceGrantFrom{
+				{
+					Group:     gwapiv1b1.Group(egv1a1.GroupVersion.Group),
+					Kind:      gwapiv1b1.Kind(egv1a1.KindEnvoyProxy),
+					Namespace: gwapiv1b1.Namespace(epNS),
+				},
+			},
+			To: []gwapiv1b1.ReferenceGrantTo{
+				{
+					Kind: gwapiv1b1.Kind(resource.KindService),
+				},
+			},
+		},
+	}
+
+	testCases := []struct {
+		name                 string
+		ep                   *egv1a1.EnvoyProxy
+		referenceGrant       *gwapiv1b1.ReferenceGrant
+		permissive           bool
+		expectReferenceGrant bool
+	}{
+		{
+			name:                 "cross-namespace backendRef with permitting ReferenceGrant",
+			ep:                   newEnvoyProxy(gatewayapi.NamespacePtr(svcNS)),
+			referenceGrant:       referenceGrant,
+			expectReferenceGrant: true,
+		},
+		{
+			name:                 "cross-namespace backendRef without a ReferenceGrant",
+			ep:                   newEnvoyProxy(gatewayapi.NamespacePtr(svcNS)),
+			expectReferenceGrant: false,
+		},
+		{
+			name:                 "same-namespace backendRef needs no ReferenceGrant",
+			ep:                   newEnvoyProxy(gatewayapi.NamespacePtr(epNS)),
+			expectReferenceGrant: false,
+		},
+		{
+			// GHSA-w8pq-w3vf-3w7r follow-up: when PermissiveTelemetryReferenceGrant is enabled, the
+			// translation layer authorizes the cross-namespace reference regardless of a matching
+			// ReferenceGrant, so the provider layer skips the ReferenceGrant lookup entirely and just
+			// registers the backendRef directly, same as before ReferenceGrants were enforced here.
+			name:                 "cross-namespace backendRef without a ReferenceGrant, permissive flag enabled",
+			ep:                   newEnvoyProxy(gatewayapi.NamespacePtr(svcNS)),
+			permissive:           true,
+			expectReferenceGrant: false,
+		},
+	}
+
+	for i := range testCases {
+		tc := testCases[i]
+		t.Run(tc.name, func(t *testing.T) {
+			builder := fakeclient.NewClientBuilder().
+				WithScheme(envoygateway.GetScheme()).
+				WithIndex(&gwapiv1b1.ReferenceGrant{}, refGrantFromNamespaceToKindIndex, getReferenceGrantIndexerFunc)
+			if tc.referenceGrant != nil {
+				builder = builder.WithObjects(tc.referenceGrant)
+			}
+
+			r := &gatewayAPIReconciler{
+				log:    logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
+				client: builder.Build(),
+			}
+			flags := &egv1a1.RuntimeFlags{
+				Disabled: []egv1a1.RuntimeFlag{egv1a1.PermissiveTelemetryReferenceGrant},
+			}
+			if tc.permissive {
+				flags = &egv1a1.RuntimeFlags{
+					Enabled: []egv1a1.RuntimeFlag{egv1a1.PermissiveTelemetryReferenceGrant},
+				}
+			}
+			r.envoyGateway = &egv1a1.EnvoyGateway{
+				EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{RuntimeFlags: flags},
+			}
+
+			resourceTree := resource.NewResources()
+			resourceMap := newResourceMapping()
+			require.NoError(t, r.processEnvoyProxy(context.Background(), tc.ep, nil, resourceMap, resourceTree))
+
+			if tc.expectReferenceGrant {
+				require.Contains(t, resourceTree.ReferenceGrants, tc.referenceGrant)
+			} else {
+				require.Empty(t, resourceTree.ReferenceGrants)
+			}
+
+			// The backend should be tracked for fetching regardless of the ReferenceGrant outcome -
+			// the translation layer, not resource collection, is responsible for the final authorization decision.
+			require.Len(t, resourceMap.allAssociatedBackendRefs, 1)
+		})
+	}
+}
+
+// TestProcessEnvoyProxyTelemetryReferenceGrantMerged verifies that when a Gateway-level EnvoyProxy
+// is merged over the GatewayClass-level EnvoyProxy, the ReferenceGrant for inherited Telemetry
+// backendRefs is discovered using the merged proxy's namespace - the same identity the translation
+// layer authorizes against - so a valid grant from the Gateway's namespace isn't missed.
+func TestProcessEnvoyProxyTelemetryReferenceGrantMerged(t *testing.T) {
+	const (
+		adminNS  = "admin"
+		tenantNS = "tenant"
+		svcNS    = "monitoring"
+	)
+
+	classProxy := &egv1a1.EnvoyProxy{
+		ObjectMeta: metav1.ObjectMeta{Namespace: adminNS, Name: "class"},
+		Spec: egv1a1.EnvoyProxySpec{
+			Telemetry: &egv1a1.ProxyTelemetry{
+				Tracing: &egv1a1.ProxyTracing{
+					Provider: egv1a1.TracingProvider{
+						Type: egv1a1.TracingProviderTypeOpenTelemetry,
+						BackendCluster: egv1a1.BackendCluster{
+							BackendRefs: []egv1a1.BackendRef{{
+								BackendObjectReference: gwapiv1.BackendObjectReference{
+									Kind:      gatewayapi.KindPtr(resource.KindService),
+									Name:      "otel",
+									Namespace: gatewayapi.NamespacePtr(svcNS),
+									Port:      new(gwapiv1.PortNumber(4317)),
+								},
+							}},
+						},
+					},
+				},
+			},
+		},
+	}
+	gatewayProxy := &egv1a1.EnvoyProxy{
+		ObjectMeta: metav1.ObjectMeta{Namespace: tenantNS, Name: "gateway"},
+		Spec: egv1a1.EnvoyProxySpec{
+			MergeType:   new(egv1a1.JSONMerge),
+			Concurrency: new(int32(2)),
+		},
+	}
+	newGrant := func(fromNS string) *gwapiv1b1.ReferenceGrant {
+		return &gwapiv1b1.ReferenceGrant{
+			ObjectMeta: metav1.ObjectMeta{Namespace: svcNS, Name: "allow-" + fromNS},
+			Spec: gwapiv1b1.ReferenceGrantSpec{
+				From: []gwapiv1b1.ReferenceGrantFrom{{
+					Group:     gwapiv1b1.Group(egv1a1.GroupVersion.Group),
+					Kind:      gwapiv1b1.Kind(egv1a1.KindEnvoyProxy),
+					Namespace: gwapiv1b1.Namespace(fromNS),
+				}},
+				To: []gwapiv1b1.ReferenceGrantTo{{Kind: gwapiv1b1.Kind(resource.KindService)}},
+			},
+		}
+	}
+	adminGrant, tenantGrant := newGrant(adminNS), newGrant(tenantNS)
+
+	r := &gatewayAPIReconciler{
+		log: logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
+		client: fakeclient.NewClientBuilder().
+			WithScheme(envoygateway.GetScheme()).
+			WithIndex(&gwapiv1b1.ReferenceGrant{}, refGrantFromNamespaceToKindIndex, getReferenceGrantIndexerFunc).
+			WithObjects(adminGrant, tenantGrant).
+			Build(),
+		envoyGateway: &egv1a1.EnvoyGateway{
+			EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{RuntimeFlags: &egv1a1.RuntimeFlags{
+				Disabled: []egv1a1.RuntimeFlag{egv1a1.PermissiveTelemetryReferenceGrant},
+			}},
+		},
+	}
+
+	resourceTree := resource.NewResources()
+	resourceMap := newResourceMapping()
+	require.NoError(t, r.processEnvoyProxy(context.Background(), classProxy, nil, resourceMap, resourceTree))
+	require.NoError(t, r.processEnvoyProxy(context.Background(), gatewayProxy, classProxy, resourceMap, resourceTree))
+
+	require.ElementsMatch(t, []*gwapiv1b1.ReferenceGrant{adminGrant, tenantGrant}, resourceTree.ReferenceGrants)
+}
+
 func TestProcessEnvoyExtensionPolicyObjectRefs(t *testing.T) {
 	testCases := []struct {
 		name                 string
@@ -902,7 +1127,7 @@ func TestProcessEnvoyExtensionPolicyObjectRefs(t *testing.T) {
 		backend              *egv1a1.Backend
 		configMap            *corev1.ConfigMap
 		secret               *corev1.Secret
-		clusterTrustBundle   *certificatesv1b1.ClusterTrustBundle
+		clusterTrustBundle   *certificatesv1.ClusterTrustBundle
 		referenceGrant       *gwapiv1b1.ReferenceGrant
 		shouldBeAdded        bool
 	}{
@@ -1112,7 +1337,7 @@ func TestProcessEnvoyExtensionPolicyObjectRefs(t *testing.T) {
 					},
 				},
 			},
-			clusterTrustBundle: &certificatesv1b1.ClusterTrustBundle{
+			clusterTrustBundle: &certificatesv1.ClusterTrustBundle{
 				ObjectMeta: metav1.ObjectMeta{
 					Name: "ca-ctb",
 				},
@@ -1145,7 +1370,7 @@ func TestProcessEnvoyExtensionPolicyObjectRefs(t *testing.T) {
 					},
 				},
 			},
-			clusterTrustBundle: &certificatesv1b1.ClusterTrustBundle{
+			clusterTrustBundle: &certificatesv1.ClusterTrustBundle{
 				ObjectMeta: metav1.ObjectMeta{
 					Name: "ca-ctb-image",
 				},
@@ -1232,7 +1457,7 @@ func TestProcessEnvoyExtensionPolicyObjectRefs(t *testing.T) {
 					Name:      "ca-cm-multi",
 				},
 			},
-			clusterTrustBundle: &certificatesv1b1.ClusterTrustBundle{
+			clusterTrustBundle: &certificatesv1.ClusterTrustBundle{
 				ObjectMeta: metav1.ObjectMeta{
 					Name: "ca-ctb-multi",
 				},
@@ -2171,9 +2396,10 @@ func TestProcessServiceClusterForGateway(t *testing.T) {
 
 func newGatewayAPIReconciler(logger logging.Logger) *gatewayAPIReconciler {
 	return &gatewayAPIReconciler{
-		log:              logger,
-		classController:  "some-gateway-class",
-		backendCRDExists: true,
+		log:                  logger,
+		classController:      "some-gateway-class",
+		backendCRDExists:     true,
+		clusterTrustBundleGV: certificatesv1.SchemeGroupVersion,
 		envoyGateway: &egv1a1.EnvoyGateway{
 			EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{
 				ExtensionAPIs: &egv1a1.ExtensionAPISettings{
@@ -2660,8 +2886,9 @@ func setupReferenceGrantReconciler(objs []client.Object) *gatewayAPIReconciler {
 	logger := logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo)
 
 	r := &gatewayAPIReconciler{
-		log:             logger,
-		classController: "some-gateway-class",
+		log:                  logger,
+		classController:      "some-gateway-class",
+		clusterTrustBundleGV: certificatesv1.SchemeGroupVersion,
 	}
 
 	r.client = fakeclient.NewClientBuilder().
@@ -2877,7 +3104,7 @@ func TestProcessPolicyTargetReferenceGrants(t *testing.T) {
 				refGrant("sp-tcp-route", routeNS, resource.KindSecurityPolicy, policyNS, gwapiv1.GroupName, resource.KindTCPRoute),
 				refGrant("sp-tls-route", routeNS, resource.KindSecurityPolicy, policyNS, gwapiv1.GroupName, resource.KindTLSRoute),
 			},
-			expectedNames: sets.New("sp-gateway", "sp-listenerset", "sp-http-route", "sp-grpc-route", "sp-tcp-route"),
+			expectedNames: sets.New("sp-gateway", "sp-listenerset", "sp-http-route", "sp-grpc-route", "sp-tcp-route", "sp-tls-route"),
 		},
 		{
 			name: "ExtensionServerPolicy includes gateway, ListenerSet, and route target grants",
@@ -3230,8 +3457,9 @@ func TestProcessCTPCrlRefs(t *testing.T) {
 			logger := logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo)
 
 			r := &gatewayAPIReconciler{
-				log:             logger,
-				classController: "some-gateway-class",
+				log:                  logger,
+				classController:      "some-gateway-class",
+				clusterTrustBundleGV: certificatesv1.SchemeGroupVersion,
 			}
 
 			r.client = fakeclient.NewClientBuilder().
@@ -3395,8 +3623,9 @@ func TestProcessCTPCACertificateRefs(t *testing.T) {
 			logger := logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo)
 
 			r := &gatewayAPIReconciler{
-				log:             logger,
-				classController: "some-gateway-class",
+				log:                  logger,
+				classController:      "some-gateway-class",
+				clusterTrustBundleGV: certificatesv1.SchemeGroupVersion,
 			}
 
 			r.client = fakeclient.NewClientBuilder().
@@ -3535,8 +3764,9 @@ func TestProcessClientTrafficPolicies(t *testing.T) {
 			logger := logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo)
 
 			r := &gatewayAPIReconciler{
-				log:             logger,
-				classController: "some-gateway-class",
+				log:                  logger,
+				classController:      "some-gateway-class",
+				clusterTrustBundleGV: certificatesv1.SchemeGroupVersion,
 			}
 
 			r.client = fakeclient.NewClientBuilder().
