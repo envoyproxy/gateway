@@ -20,6 +20,10 @@
         cluster: first-route-dest
         upgradeConfigs:
         - upgradeType: websocket
+      typedPerFilterConfig:
+        envoy.filters.http.grpc_web:
+          '@type': type.googleapis.com/envoy.config.route.v3.FilterConfig
+          config: {}
     - match:
         path: bar/foo
       name: second-route
@@ -27,6 +31,10 @@
         cluster: second-route-dest
         upgradeConfigs:
         - upgradeType: websocket
+      typedPerFilterConfig:
+        envoy.filters.http.grpc_web:
+          '@type': type.googleapis.com/envoy.config.route.v3.FilterConfig
+          config: {}
     - match:
         path: bar/bar
       name: third-route-use-client
@@ -34,6 +42,10 @@
         cluster: third-route-dest
         upgradeConfigs:
         - upgradeType: websocket
+      typedPerFilterConfig:
+        envoy.filters.http.grpc_web:
+          '@type': type.googleapis.com/envoy.config.route.v3.FilterConfig
+          config: {}
     - match:
         path: foo/foo
       name: fourth-route-not-http2
@@ -41,3 +53,7 @@
         cluster: fourth-route-dest
         upgradeConfigs:
         - upgradeType: websocket
+      typedPerFilterConfig:
+        envoy.filters.http.grpc_web:
+          '@type': type.googleapis.com/envoy.config.route.v3.FilterConfig
+          config: {}

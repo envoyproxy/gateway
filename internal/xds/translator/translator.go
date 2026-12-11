@@ -541,9 +541,9 @@ func (t *Translator) processHTTPListenerXdsTranslation(
 
 	// HTTP3 is enabled for a xDS listener if one of the HTTPListeners on the same address + port combination has HTTP3 enabled.
 	for _, httpListener := range httpListeners {
-		// If HTTP3 is enabled, we need to track it for the listener
+		key := listenerKey{Address: httpListener.Address, Port: httpListener.Port}
 		if httpListener.HTTP3 != nil {
-			http3EnabledListeners[listenerKey{Address: httpListener.Address, Port: httpListener.Port}] = struct{}{}
+			http3EnabledListeners[key] = struct{}{}
 		}
 	}
 
@@ -576,7 +576,8 @@ func (t *Translator) processHTTPListenerXdsTranslation(
 			err                                error
 		)
 
-		_, http3Enabled = http3EnabledListeners[listenerKey{Address: httpListener.Address, Port: httpListener.Port}]
+		key := listenerKey{Address: httpListener.Address, Port: httpListener.Port}
+		_, http3Enabled = http3EnabledListeners[key]
 
 		// Search for an existing TCP listener on the same address + port combination.
 		// Right now, the address is always 0.0.0.0/::, and we need to revisit the logic in the method if we want to support

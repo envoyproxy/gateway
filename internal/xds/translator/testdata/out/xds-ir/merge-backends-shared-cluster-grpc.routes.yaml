@@ -29,6 +29,10 @@
       name: grpcroute/default/grpc-route-1/rule/0/match/0/*
       route:
         cluster: service/default/service-1/8080/grpc
+      typedPerFilterConfig:
+        envoy.filters.http.grpc_web:
+          '@type': type.googleapis.com/envoy.config.route.v3.FilterConfig
+          config: {}
     - match:
         headers:
         - name: magic
@@ -45,3 +49,7 @@
       name: grpcroute/default/grpc-route-2/rule/0/match/0/*
       route:
         cluster: service/default/service-1/8080/grpc
+      typedPerFilterConfig:
+        envoy.filters.http.grpc_web:
+          '@type': type.googleapis.com/envoy.config.route.v3.FilterConfig
+          config: {}

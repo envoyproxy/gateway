@@ -1,0 +1,72 @@
+- ignorePortInHostMatching: true
+  maxDirectResponseBodySizeBytes: 1048576
+  name: gateway/opt-out
+  virtualHosts:
+  - domains:
+    - opt-out.example.com
+    name: gateway/opt-out/opt-out_example_com
+    routes:
+    - directResponse:
+        status: 200
+      match:
+        pathSeparatedPrefix: /disabled
+      metadata:
+        filterMetadata:
+          envoy-gateway:
+            resources:
+            - kind: GRPCRoute
+              name: disabled
+              namespace: default
+      name: disabled
+  - domains:
+    - opt-in.example.com
+    name: gateway/opt-in/opt-in_example_com
+    routes:
+    - directResponse:
+        status: 200
+      match:
+        pathSeparatedPrefix: /enabled
+      metadata:
+        filterMetadata:
+          envoy-gateway:
+            resources:
+            - kind: HTTPRoute
+              name: enabled
+              namespace: default
+      name: enabled
+      typedPerFilterConfig:
+        envoy.filters.http.grpc_web:
+          '@type': type.googleapis.com/envoy.config.route.v3.FilterConfig
+          config: {}
+  - domains:
+    - mixed.example.com
+    name: gateway/http/mixed_example_com
+    routes:
+    - directResponse:
+        status: 200
+      match:
+        pathSeparatedPrefix: /grpc
+      metadata:
+        filterMetadata:
+          envoy-gateway:
+            resources:
+            - kind: GRPCRoute
+              name: grpc
+              namespace: default
+      name: grpc
+      typedPerFilterConfig:
+        envoy.filters.http.grpc_web:
+          '@type': type.googleapis.com/envoy.config.route.v3.FilterConfig
+          config: {}
+    - directResponse:
+        status: 200
+      match:
+        pathSeparatedPrefix: /http
+      metadata:
+        filterMetadata:
+          envoy-gateway:
+            resources:
+            - kind: HTTPRoute
+              name: http
+              namespace: default
+      name: http
