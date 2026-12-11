@@ -100,6 +100,13 @@ func TestPathExactRegex(t *testing.T) {
 			testPath: "/adm",
 			want:     false,
 		},
+		{
+			// Exact is strict about the trailing slash, same as HTTPRoute Exact.
+			name:     "trailing slash",
+			path:     "/admin",
+			testPath: "/admin/",
+			want:     false,
+		},
 	}
 
 	for _, tt := range tests {
