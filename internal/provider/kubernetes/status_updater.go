@@ -53,37 +53,25 @@ func (m MutatorFunc) Mutate(old client.Object) client.Object {
 
 // UpdateHandler holds the details required to actually write an Update back to the referenced object.
 type UpdateHandler struct {
-	log logr.Logger
-	// client is the manager's cache-backed client used for reads and writes.
+	log    logr.Logger
 	client client.Client
-	// apiReader is an uncached reader that reads straight from the API server.
-	// It is used to confirm a NotFound before dropping a status write, since the
-	// cache may lag behind the API server under high watch-event churn (issue #9536).
-	apiReader     client.Reader
+	// statusReader is an uncached reader when available. It reads straight from
+	// the API server so status comparisons are not made against stale cache data.
+	statusReader  client.Reader
 	updateChannel chan Update
 	ready         chan struct{}
-	// Only the Start goroutine touches lastWritten, so it needs no lock.
-	lastWritten map[types.UID]lastWrite
 }
 
-// lastWrite records a status write of the handler.
-type lastWrite struct {
-	resourceVersion string
-	at              time.Time
-}
-
-// lastWriteTTL is how long a record of a status write is kept. The record is only needed until the
-// cache has seen the write, which takes far less.
-const lastWriteTTL = time.Minute
-
-func NewUpdateHandler(log logr.Logger, client client.Client, apiReader client.Reader) *UpdateHandler {
+func NewUpdateHandler(log logr.Logger, client client.Client, statusReader client.Reader) *UpdateHandler {
+	if statusReader == nil {
+		statusReader = client
+	}
 	u := &UpdateHandler{
 		log:           log,
 		client:        client,
-		apiReader:     apiReader,
+		statusReader:  statusReader,
 		updateChannel: make(chan Update, 1000),
 		ready:         make(chan struct{}),
-		lastWritten:   make(map[types.UID]lastWrite),
 	}
 
 	return u
@@ -97,22 +85,6 @@ var statusRetryBackoff = wait.Backoff{
 	Duration: 100 * time.Millisecond,
 	Factor:   2.0,
 	Jitter:   0.1,
-}
-
-// cacheMayLag reports whether obj, read from the cache, may not show this handler's last write of it yet.
-func (u *UpdateHandler) cacheMayLag(obj client.Object) bool {
-	last, ok := u.lastWritten[obj.GetUID()]
-	return ok && last.resourceVersion != obj.GetResourceVersion()
-}
-
-// expireLastWrites drops the records of writes older than lastWriteTTL. Most records are never
-// looked up again: an object's last update is usually a write.
-func (u *UpdateHandler) expireLastWrites(now time.Time) {
-	for uid, w := range u.lastWritten {
-		if now.Sub(w.at) >= lastWriteTTL {
-			delete(u.lastWritten, uid)
-		}
-	}
 }
 
 func (u *UpdateHandler) apply(update Update) {
@@ -141,35 +113,17 @@ func (u *UpdateHandler) apply(update Update) {
 		}
 		return false
 	}, func() error {
-		// Get the resource.
-		if err := u.client.Get(context.Background(), update.NamespacedName, obj); err != nil {
-			if !kerrors.IsNotFound(err) {
-				return err
+		// Get the resource directly from the API server when available. Using the
+		// informer-backed client here can compare against stale status and skip a
+		// required status update.
+		if err := u.statusReader.Get(context.Background(), update.NamespacedName, obj); err != nil {
+			if kerrors.IsNotFound(err) {
+				return nil
 			}
-			// The cache-backed client may not have a freshly-created object yet.
-			// Confirm against the API server before dropping the status write;
-			// otherwise the update is silently lost under high cache churn, leaving
-			// the object with an empty status until a controller restart (issue #9536).
-			if err := u.apiReader.Get(context.Background(), update.NamespacedName, obj); err != nil {
-				if kerrors.IsNotFound(err) {
-					return nil // The object is genuinely gone.
-				}
-				return err
-			}
+			return err
 		}
 
 		newObj := update.Mutator.Mutate(obj)
-
-		if isStatusEqual(obj, newObj) && u.cacheMayLag(obj) {
-			// The cache may still show a status the API server no longer has, so confirm against the server.
-			if err := u.apiReader.Get(context.Background(), update.NamespacedName, obj); err != nil {
-				if kerrors.IsNotFound(err) {
-					return nil
-				}
-				return err
-			}
-			newObj = update.Mutator.Mutate(obj)
-		}
 
 		if isStatusEqual(obj, newObj) {
 			log.Info("status unchanged, bypassing update")
@@ -180,11 +134,7 @@ func (u *UpdateHandler) apply(update Update) {
 
 		newObj.SetUID(obj.GetUID())
 
-		if err := u.client.Status().Update(context.Background(), newObj); err != nil {
-			return err
-		}
-		u.lastWritten[newObj.GetUID()] = lastWrite{resourceVersion: newObj.GetResourceVersion(), at: time.Now()}
-		return nil
+		return u.client.Status().Update(context.Background(), newObj)
 	}); err != nil {
 		log.Error(err, "unable to update status")
 
@@ -206,15 +156,10 @@ func (u *UpdateHandler) Start(ctx context.Context) error {
 	// Enable Updaters to start sending updates to this handler.
 	close(u.ready)
 
-	ticker := time.NewTicker(lastWriteTTL)
-	defer ticker.Stop()
-
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
-		case now := <-ticker.C:
-			u.expireLastWrites(now)
 		case update := <-u.updateChannel:
 			u.log.Info("received a status update", "namespace", update.NamespacedName.Namespace,
 				"name", update.NamespacedName.Name, "kind", KindOf(update.Resource))
