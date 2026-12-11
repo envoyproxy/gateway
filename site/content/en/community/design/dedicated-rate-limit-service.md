@@ -55,9 +55,19 @@ RLS also works in installations without a shared service.
 
 An administrator enables the feature in the `EnvoyGateway` configuration
 (`extensionApis.enableDedicatedRateLimit`). A Gateway owner then adds `rateLimit` to the
-`EnvoyProxy` that the Gateway references:
+`EnvoyProxy` that the Gateway references. This example uses the default deployment mode, so
+the Redis URL Secret is in the controller namespace:
 
 ```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: team-a-redis
+  namespace: envoy-gateway-system
+type: Opaque
+stringData:
+  url: redis.redis-system.svc.cluster.local:6379
+---
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: EnvoyProxy
 metadata:
@@ -76,6 +86,10 @@ spec:
     deployment:
       replicas: 3
 ```
+
+In Gateway Namespace Mode, create the Secret in `team-a`. Redis Secret references resolve in the
+namespace the dedicated RLS runs in, so the RLS uses the operator's Secrets directly and Envoy
+Gateway never copies Redis credentials.
 
 `EnvoyProxy.spec.rateLimit` embeds the settings from `EnvoyGateway.rateLimit` and adds
 `deployment`, `hpa`, and `pdb` for the dedicated RLS. Keeping these fields under
@@ -101,19 +115,16 @@ Both connections to and from a dedicated RLS use mutual TLS.
   It presents a separate client certificate that Envoy Gateway authorizes to fetch only that
   Gateway's rules.
 
-The dedicated RLS CA signs the RLS serving certificate and both client certificates. The
-controller reuses valid certificates across restarts. Operators manage renewal and revocation.
+A dedicated RLS CA issues the RLS serving certificate and both client certificates. Envoy Gateway
+reuses valid certificates; operators manage renewal and revocation.
 
-Envoy Gateway delivers the proxy client certificate in the Gateway's xDS snapshot. In the default
-deployment mode, the proxy xDS server authenticates clients with mutual TLS and relies on them to
-request only their own Gateway's snapshot. Dedicated RLS isolation therefore depends on trusting
-workloads with proxy xDS credentials. In Gateway Namespace Mode, the proxy xDS server authorizes
-snapshots against the proxy's Kubernetes service account.
+The proxies receive their client certificate in the Gateway's xDS configuration, so isolation
+between Gateways depends on each proxy receiving only its own configuration. Gateway Namespace
+Mode enforces this per proxy service account. The default mode trusts any workload with proxy xDS
+credentials.
 
-Redis credential references stay within the Gateway's EnvoyProxy namespace. When the RLS runs
-in another namespace, the controller copies the required Secret keys into a Secret it owns in
-the RLS namespace. The Helm chart has a separate opt-in for the Secret write permissions needed
-to provision credentials and certificates.
+In the default mode, Redis references can select Secrets in the controller namespace without a
+`ReferenceGrant`.
 
 EnvoyProxy authors can configure RLS workloads with the same authority they have over proxy
 workloads. Administrators control who can exercise that authority and who can access the RLS CA
@@ -121,14 +132,12 @@ signing key in the controller namespace.
 
 ## Status
 
-Each Gateway with a dedicated RLS reports a `RateLimitReady` condition. It says whether the RLS was
-provisioned with valid credentials and certificates. Operators verify workload health, Redis
-connectivity, and enforcement separately. Credential or provisioning failures leave the
-configured rate limit filters in place, so failed RLS calls follow `failClosed`.
+Each Gateway with a dedicated RLS has a `RateLimitCredentialsValid` condition that reports whether
+its Redis credentials are valid. As for proxy infrastructure, provisioning errors are reported in
+the controller logs. Workload health, Redis connectivity, and enforcement are verified separately.
 
-As with proxy infrastructure, the controller reconciles an RLS when its Gateway's configuration or
-referenced Secrets change. It does not retry a failed provisioning or recreate RLS resources
-removed out of band; the next change or a controller restart does.
+New RLS pods do not start until the Redis credentials are valid; running pods keep serving. The
+configured rate limit filters stay in place, so failed rate limit calls follow `failClosed`.
 
 ## Operational tradeoffs
 
@@ -138,7 +147,9 @@ empty counters. The first release leaves cutover coordination to operators. For 
 enforcement, operators pause traffic during the change and verify enforcement before restoring it.
 Counter migration is outside the first release.
 
-While the feature is enabled, Envoy Gateway removes a dedicated RLS when its Gateway is deleted
-or stops opting in. Like its proxies, a Gateway that is not accepted keeps its RLS. Disabling the feature globally leaves existing dedicated RLS resources in
-place for operators to remove after the proxies switch. A deployment-mode change provisions the
-RLS in its new namespace and removes the old one if the controller can still delete it there.
+Envoy Gateway removes a dedicated RLS when its Gateway is deleted or stops opting in. Like its
+proxies, a Gateway that is not accepted keeps its RLS. Disabling the feature globally leaves
+existing dedicated RLS in place for operators to remove after the proxies switch.
+
+Changing deployment modes moves the RLS to the new namespace, so the Redis Secrets must be
+provisioned there first.
