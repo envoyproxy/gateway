@@ -28,6 +28,7 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
+	ktypes "k8s.io/apimachinery/pkg/types"
 
 	"github.com/envoyproxy/gateway/internal/logging"
 	"github.com/envoyproxy/gateway/internal/metrics"
@@ -51,9 +52,15 @@ var (
 type SnapshotCacheWithCallbacks interface {
 	cachev3.SnapshotCache
 	serverv3.Callbacks
-	GenerateNewSnapshot(string, types.XdsResources, context.Context) error
+	// GenerateNewSnapshot publishes resources for irKey on behalf of serviceAccount.
+	// A nil resources deletes the snapshot and the service account binding of irKey.
+	GenerateNewSnapshot(irKey string, serviceAccount ktypes.NamespacedName, resources types.XdsResources, ctx context.Context) error
 	SnapshotHasIrKey(string) bool
 	GetIrKeys() []string
+	// ServiceAccountBinding returns the binding of the latest snapshot published for irKey.
+	ServiceAccountBinding(irKey string) (ServiceAccountBinding, bool)
+	// ServiceAccountBindingForVersion returns the binding the snapshot version of irKey was published under.
+	ServiceAccountBindingForVersion(irKey, version string) (ServiceAccountBinding, bool)
 }
 
 type snapshotMap map[string]*cachev3.Snapshot
@@ -74,21 +81,29 @@ type snapshotCache struct {
 	lastSnapshot        snapshotMap
 	log                 *zap.SugaredLogger
 	mu                  sync.Mutex
+
+	// bindings is guarded by bindingsMu rather than mu: it is read on the
+	// response path, which must not wait for a snapshot update that is
+	// itself blocked handing a response to that path.
+	bindingsMu   sync.RWMutex
+	bindings     map[string]*irKeyBinding
+	bindingEpoch uint64
 }
 
 // GenerateNewSnapshot takes a table of resources (the output from the IR->xDS
 // translator) and updates the snapshot version.
-func (s *snapshotCache) GenerateNewSnapshot(irKey string, resources types.XdsResources, ctx context.Context) error {
+func (s *snapshotCache) GenerateNewSnapshot(irKey string, serviceAccount ktypes.NamespacedName, resources types.XdsResources, ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	_, span := tracer.Start(ctx, "SnapshotCache.GenerateNewSnapshot")
 	defer span.End()
 
-	sc := trace.SpanContextFromContext(ctx)
-	version := sc.TraceID().String()
-	if !sc.IsValid() {
-		version = s.newSnapshotVersion()
+	// Versions must be unique per snapshot, since authorization is keyed by the
+	// version a response carries; a trace can span several updates of an irKey.
+	version := s.newSnapshotVersion()
+	if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
+		version = sc.TraceID().String() + "-" + version
 	}
 
 	// Create a snapshot with all xDS resources.
@@ -109,6 +124,9 @@ func (s *snapshotCache) GenerateNewSnapshot(irKey string, resources types.XdsRes
 		// Update snapshot in cache
 		s.lastSnapshot[irKey] = snapshot
 	}
+	// Bind before handing the snapshot to any node, so no response for it
+	// can be sent before its binding is known.
+	s.bindSnapshot(irKey, serviceAccount, version, resources == nil)
 
 	for _, node := range s.getNodeIDs(irKey) {
 		s.log.Debugf("Generating a snapshot with Node %s", node)
@@ -147,6 +165,7 @@ func NewSnapshotCache(ads bool, logger logging.Logger) SnapshotCacheWithCallback
 		SnapshotCache:       cachev3.NewSnapshotCache(ads, &Hash, wrappedLogger),
 		log:                 wrappedLogger,
 		lastSnapshot:        make(snapshotMap),
+		bindings:            make(map[string]*irKeyBinding),
 		streamIDNodeInfo:    make(nodeInfoMap),
 		nodeFrequency:       make(nodeFrequencyMap),
 		streamDuration:      make(streamDurationMap),
@@ -179,7 +198,7 @@ func (s *snapshotCache) OnStreamOpen(_ context.Context, streamID int64, _ string
 	return nil
 }
 
-func (s *snapshotCache) OnStreamClosed(streamID int64, node *corev3.Node) {
+func (s *snapshotCache) OnStreamClosed(_ context.Context, streamID int64, node *corev3.Node) {
 	// TODO: something with the node?
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -206,7 +225,7 @@ func (s *snapshotCache) OnStreamClosed(streamID int64, node *corev3.Node) {
 	}
 }
 
-func (s *snapshotCache) OnStreamRequest(streamID int64, req *discoveryv3.DiscoveryRequest) error {
+func (s *snapshotCache) OnStreamRequest(_ context.Context, streamID int64, req *discoveryv3.DiscoveryRequest) error {
 	s.mu.Lock()
 	// We could do this a little earlier than the defer, since the last half of this func is only logging
 	// but that seemed like a premature optimization.
@@ -301,7 +320,7 @@ func (s *snapshotCache) OnDeltaStreamOpen(_ context.Context, streamID int64, _ s
 	return nil
 }
 
-func (s *snapshotCache) OnDeltaStreamClosed(streamID int64, node *corev3.Node) {
+func (s *snapshotCache) OnDeltaStreamClosed(_ context.Context, streamID int64, node *corev3.Node) {
 	// TODO: something with the node?
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -328,7 +347,7 @@ func (s *snapshotCache) OnDeltaStreamClosed(streamID int64, node *corev3.Node) {
 	}
 }
 
-func (s *snapshotCache) OnStreamDeltaRequest(streamID int64, req *discoveryv3.DeltaDiscoveryRequest) error {
+func (s *snapshotCache) OnStreamDeltaRequest(_ context.Context, streamID int64, req *discoveryv3.DeltaDiscoveryRequest) error {
 	s.mu.Lock()
 	// We could do this a little earlier than with a defer, since the last half of this func is logging
 	// but that seemed like a premature optimization.
@@ -400,7 +419,7 @@ func (s *snapshotCache) OnStreamDeltaRequest(streamID int64, req *discoveryv3.De
 	return nil
 }
 
-func (s *snapshotCache) OnStreamDeltaResponse(streamID int64, _ *discoveryv3.DeltaDiscoveryRequest, _ *discoveryv3.DeltaDiscoveryResponse) {
+func (s *snapshotCache) OnStreamDeltaResponse(_ context.Context, streamID int64, _ *discoveryv3.DeltaDiscoveryRequest, _ *discoveryv3.DeltaDiscoveryResponse) {
 	s.mu.Lock()
 	node := s.streamIDNodeInfo[streamID]
 	s.mu.Unlock()
