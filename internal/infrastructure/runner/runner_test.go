@@ -286,11 +286,14 @@ func TestCreateOrUpdateProxyInfraRetriesTransientError(t *testing.T) {
 // TestRetryBacksOffUntilWebhookRecovers replays the timeline of
 // https://github.com/envoyproxy/gateway/issues/10000, where the webhook
 // recovered 283s after the first failure. Retries back off from 1s to once a
-// minute, the first one after the recovery succeeds, and none follow it.
+// minute, the first one after the recovery succeeds, and none follow it. Like
+// kubernetes.Infra, the Manager fills defaults into the Infra IR it is handed,
+// which must not stop the retries.
 func TestRetryBacksOffUntilWebhookRecovers(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
-		mgr := &fakeManager{createErr: func(context.Context, *ir.Infra, int) error {
+		mgr := &fakeManager{createErr: func(_ context.Context, infra *ir.Infra, _ int) error {
+			infra.Proxy.GetProxyConfig()
 			if time.Since(start) < 283*time.Second {
 				return webhookErr
 			}
@@ -510,6 +513,155 @@ func TestDeleteCancelsPendingRetry(t *testing.T) {
 	}
 }
 
+// TestRetryWhileHandlerAppliesOtherKey checks the retry of a key that is updated
+// or deleted while the handler applies another key: the waiting update or
+// delete supersedes the retry, which then applies nothing, while a store that
+// leaves the Infra IR unchanged does not.
+func TestRetryWhileHandlerAppliesOtherKey(t *testing.T) {
+	older := testInfra("default/a")
+	newer := testInfra("default/a")
+	newer.Proxy.Listeners[0].Ports[0].ServicePort = 8080
+	noListeners := testInfra("default/a")
+	noListeners.Proxy.Listeners = nil
+	same := testInfra("default/a")
+	other := testInfra("default/b")
+	store := func(r *Runner, infra *ir.Infra) {
+		r.InfraIR.Store("default/a", &message.InfraIRWithContext{Infra: infra, StoredAt: time.Now()})
+	}
+
+	testCases := []struct {
+		name        string
+		change      func(*Runner) // made 500ms after default/a failed, while default/b is applied until 3s
+		wantOffsets []time.Duration
+		wantCreates []*ir.Infra
+		wantDeletes []*ir.Infra
+		msg         string
+	}{
+		{
+			name:        "updated",
+			change:      func(r *Runner) { store(r, newer) },
+			wantOffsets: seconds(0, 3),
+			wantCreates: []*ir.Infra{older, other, newer},
+			msg:         "the retry applied an Infra IR of default/a while an update of it waited for the handler",
+		},
+		{
+			name:        "deleted",
+			change:      func(r *Runner) { r.InfraIR.Delete("default/a") },
+			wantOffsets: seconds(0),
+			wantCreates: []*ir.Infra{older, other},
+			wantDeletes: []*ir.Infra{older},
+			msg:         "the retry created default/a again after its delete",
+		},
+		{
+			name:        "updated to an Infra IR without listeners",
+			change:      func(r *Runner) { store(r, noListeners) },
+			wantOffsets: seconds(0),
+			wantCreates: []*ir.Infra{older, other},
+			msg:         "the retry applied default/a after an Infra IR without listeners was stored",
+		},
+		{
+			name:        "updated to an Infra IR without a proxy",
+			change:      func(r *Runner) { store(r, &ir.Infra{}) },
+			wantOffsets: seconds(0),
+			wantCreates: []*ir.Infra{older, other},
+			msg:         "the retry applied default/a after an Infra IR without a proxy was stored",
+		},
+		{
+			name:        "stored again unchanged",
+			change:      func(r *Runner) { store(r, same) },
+			wantOffsets: seconds(0, 1),
+			wantCreates: []*ir.Infra{older, other, same},
+			msg:         "default/a was not retried while the handler applied default/b",
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				release := make(chan struct{})
+				mgr := &fakeManager{createErr: func(ctx context.Context, infra *ir.Infra, n int) error {
+					switch {
+					case infra.Proxy.Name == "default/b":
+						select {
+						case <-release:
+						case <-ctx.Done():
+						}
+					case n == 0:
+						return webhookErr
+					}
+					return nil
+				}}
+				r, _ := startTestRunner(t, mgr)
+
+				store(r, older)
+				synctest.Wait()
+				r.InfraIR.Store("default/b", &message.InfraIRWithContext{Infra: other})
+				time.Sleep(500 * time.Millisecond)
+				tc.change(r)
+				time.Sleep(2500 * time.Millisecond)
+				close(release)
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				require.Equal(t, tc.wantOffsets, mgr.createOffsets(start, "default/a"), tc.msg)
+				require.Equal(t, tc.wantCreates, mgr.createCalls(), tc.msg)
+				require.Equal(t, tc.wantDeletes, mgr.deleteCalls())
+				requireNoRetry(t, r, "default/a")
+			})
+		})
+	}
+}
+
+// TestRetryKeepsUpdateOrder checks that a retry applies nothing while the
+// handler holds a newer Infra IR of its key: default/b and a second Infra IR of
+// default/a are stored while the first one fails, so the handler takes both at
+// once and applies the slow default/b first, and a third Infra IR of default/a
+// is stored before the retry comes due.
+func TestRetryKeepsUpdateOrder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		version := func(port int32) *ir.Infra {
+			infra := testInfra("default/a")
+			infra.Proxy.Listeners[0].Ports[0].ServicePort = port
+			return infra
+		}
+		v1, v2, v3 := version(81), version(82), version(83)
+		other := testInfra("default/b")
+		release := make(chan struct{})
+		mgr := &fakeManager{createErr: func(ctx context.Context, infra *ir.Infra, n int) error {
+			switch {
+			case infra.Proxy.Name == "default/b":
+				select {
+				case <-release:
+				case <-ctx.Done():
+				}
+			case n == 0:
+				time.Sleep(500 * time.Millisecond)
+				return webhookErr
+			}
+			return nil
+		}}
+		r, _ := startTestRunner(t, mgr)
+
+		r.InfraIR.Store("default/a", &message.InfraIRWithContext{Infra: v1})
+		time.Sleep(100 * time.Millisecond)
+		r.InfraIR.Store("default/b", &message.InfraIRWithContext{Infra: other})
+		r.InfraIR.Store("default/a", &message.InfraIRWithContext{Infra: v2})
+		time.Sleep(900 * time.Millisecond)
+		r.InfraIR.Store("default/a", &message.InfraIRWithContext{Infra: v3})
+		time.Sleep(4 * time.Second)
+		close(release)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		for _, at := range mgr.createOffsets(start, "default/a")[1:] {
+			require.GreaterOrEqualf(t, at, 5*time.Second,
+				"a retry applied an Infra IR of default/a at %v while the handler held a newer one", at)
+		}
+		calls := mgr.createCalls()
+		require.Equal(t, v3, calls[len(calls)-1], "the newest Infra IR of default/a was not applied last")
+		requireNoRetry(t, r, "default/a")
+	})
+}
+
 // TestFailingKeyDoesNotDelayOtherKeys checks that a key whose infra keeps
 // failing is retried with capped backoff, at most once a minute, while the
 // updates of other keys are applied as soon as they are stored, including at
@@ -608,8 +760,12 @@ func TestRetryKeySkipsCanceledContext(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			mgr := &fakeManager{}
-			r := New(&Config{Server: config.Server{Logger: logging.DefaultLogger(t.Output(), egv1a1.LogLevelInfo)}})
+			r := New(&Config{
+				Server:  config.Server{Logger: logging.DefaultLogger(t.Output(), egv1a1.LogLevelInfo)},
+				InfraIR: new(message.InfraIR),
+			})
 			r.mgr = mgr
+			r.InfraIR.Store("default/eg", &message.InfraIRWithContext{Infra: testInfra("default/eg")})
 			r.failed = map[string]*failedInfra{"default/eg": {infra: testInfra("default/eg")}}
 			r.backoff = workqueue.NewTypedItemExponentialFailureRateLimiter[string](time.Second, time.Minute)
 			r.retries = workqueue.NewTypedRateLimitingQueue(r.backoff)
@@ -633,8 +789,12 @@ func TestRetryKeySkipsCanceledContext(t *testing.T) {
 // handler and the retry worker do.
 func TestRetryOfKeyBeingAppliedIsQueuedAgain(t *testing.T) {
 	mgr := &fakeManager{}
-	r := New(&Config{Server: config.Server{Logger: logging.DefaultLogger(t.Output(), egv1a1.LogLevelInfo)}})
+	r := New(&Config{
+		Server:  config.Server{Logger: logging.DefaultLogger(t.Output(), egv1a1.LogLevelInfo)},
+		InfraIR: new(message.InfraIR),
+	})
 	r.mgr = mgr
+	r.InfraIR.Store("default/eg", &message.InfraIRWithContext{Infra: testInfra("default/eg")})
 	r.failed = map[string]*failedInfra{"default/eg": {infra: testInfra("default/eg")}}
 	r.backoff = workqueue.NewTypedItemExponentialFailureRateLimiter[string](time.Second, time.Minute)
 	r.retries = workqueue.NewTypedRateLimitingQueue(r.backoff)

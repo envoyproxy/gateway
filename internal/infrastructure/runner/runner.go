@@ -69,6 +69,8 @@ type Runner struct {
 // failedInfra is an Infra IR to retry once due, with a link to the span of the
 // update that failed to apply it.
 type failedInfra struct {
+	// infra is the Infra IR as stored, before the Manager modified it, so
+	// that retryKey can find it in r.InfraIR.
 	infra *ir.Infra
 	link  trace.Link
 	due   time.Time
@@ -247,6 +249,10 @@ func (r *Runner) updateProxyInfraFromSubscription(ctx context.Context, sub <-cha
 					return
 				}
 
+				// val is shared with the watchable map, and the Manager may
+				// modify the Infra IR it applies, so keep a copy as stored for
+				// a retry.
+				stored := val.DeepCopy()
 				if err := r.mgr.CreateOrUpdateProxyInfra(traceCtx, val); err != nil {
 					select {
 					case <-ctx.Done():
@@ -255,9 +261,7 @@ func (r *Runner) updateProxyInfraFromSubscription(ctx context.Context, sub <-cha
 						traceLogger.Error(err, "failed to create new infra")
 					}
 					if isRetryable(ctx, err) {
-						// val is shared with the watchable map, and the Manager
-						// may modify the Infra IR it applies, so retry a copy.
-						f := &failedInfra{infra: val.DeepCopy(), link: trace.LinkFromContext(traceCtx)}
+						f := &failedInfra{infra: stored, link: trace.LinkFromContext(traceCtx)}
 						r.mu.Lock()
 						r.scheduleRetry(update.Key, f)
 						r.mu.Unlock()
@@ -321,6 +325,16 @@ func (r *Runner) retryKey(ctx context.Context, key string) {
 		r.mu.Unlock()
 		return
 	}
+	// The handler applies one update at a time, so while it applies another
+	// key, an update or delete of key may be waiting for it. Retry only while
+	// r.InfraIR still holds the Infra IR that failed, as that update or delete
+	// supersedes it, and apply the copy that Load returns, as the Manager may
+	// modify it.
+	cur, ok := r.InfraIR.Load(key)
+	if !ok || !cur.Equal(&message.InfraIRWithContext{Infra: f.infra}) {
+		r.mu.Unlock()
+		return
+	}
 	r.inFlight[key] = true
 	// An update of key, which supersedes f, cancels callCtx, and so does ctx,
 	// until retryKey is done with key. A Manager may keep using callCtx after
@@ -348,7 +362,7 @@ func (r *Runner) retryKey(ctx context.Context, key string) {
 			r.retries.Forget(key)
 		}
 	}()
-	err := r.mgr.CreateOrUpdateProxyInfra(traceCtx, f.infra)
+	err := r.mgr.CreateOrUpdateProxyInfra(traceCtx, cur.Infra)
 	superseded := callCtx.Err() != nil && ctx.Err() == nil
 	switch {
 	case err == nil:
