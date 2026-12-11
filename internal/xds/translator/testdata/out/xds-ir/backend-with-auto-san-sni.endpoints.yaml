@@ -9,6 +9,10 @@
       loadBalancingWeight: 1
       metadata:
         filterMetadata:
+          envoy-gateway:
+            pod:
+              name: backend-a
+              namespace: default
           envoy.transport_socket_match:
             name: auto-sni-route-dest/tls/0
     loadBalancingWeight: 1

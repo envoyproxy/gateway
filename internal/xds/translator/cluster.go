@@ -1158,7 +1158,7 @@ func buildZonalLocalities(metadata *corev3.Metadata, ds *ir.DestinationSetting, 
 			healthStatus = corev3.HealthStatus_DRAINING
 		}
 		lbEndpoint := &endpointv3.LbEndpoint{
-			Metadata: metadata,
+			Metadata: buildXdsEndpointMetadata(metadata, irEp),
 			HostIdentifier: &endpointv3.LbEndpoint_Endpoint{
 				Endpoint: &endpointv3.Endpoint{
 					Hostname:          buildEndpointHostname(irEp),
@@ -1209,7 +1209,7 @@ func buildWeightedZonalLocalities(metadata *corev3.Metadata, ds *ir.DestinationS
 			healthStatus = corev3.HealthStatus_DRAINING
 		}
 		lbEndpoint := &endpointv3.LbEndpoint{
-			Metadata: metadata,
+			Metadata: buildXdsEndpointMetadata(metadata, irEp),
 			HostIdentifier: &endpointv3.LbEndpoint_Endpoint{
 				Endpoint: &endpointv3.Endpoint{
 					Hostname:          buildEndpointHostname(irEp),
@@ -1260,7 +1260,7 @@ func buildWeightedLocalities(metadata *corev3.Metadata, ds *ir.DestinationSettin
 			healthStatus = corev3.HealthStatus_DRAINING
 		}
 		lbEndpoint := &endpointv3.LbEndpoint{
-			Metadata: metadata,
+			Metadata: buildXdsEndpointMetadata(metadata, irEp),
 			HostIdentifier: &endpointv3.LbEndpoint_Endpoint{
 				Endpoint: &endpointv3.Endpoint{
 					Hostname:          buildEndpointHostname(irEp),
