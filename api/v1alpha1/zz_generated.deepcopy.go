@@ -2831,6 +2831,11 @@ func (in *EnvoyGatewayKubernetesInfrastructureConfiguration) DeepCopyInto(out *E
 		*out = new(KubernetesPodDisruptionBudgetSpec)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.RateLimitServiceAccount != nil {
+		in, out := &in.RateLimitServiceAccount, &out.RateLimitServiceAccount
+		*out = new(KubernetesServiceAccountSpec)
+		(*in).DeepCopyInto(*out)
+	}
 	if in.Deploy != nil {
 		in, out := &in.Deploy, &out.Deploy
 		*out = new(KubernetesDeployMode)
@@ -6285,6 +6290,13 @@ func (in *KubernetesServiceAccountSpec) DeepCopyInto(out *KubernetesServiceAccou
 		in, out := &in.Name, &out.Name
 		*out = new(string)
 		**out = **in
+	}
+	if in.Annotations != nil {
+		in, out := &in.Annotations, &out.Annotations
+		*out = make(map[string]string, len(*in))
+		for key, val := range *in {
+			(*out)[key] = val
+		}
 	}
 }
 

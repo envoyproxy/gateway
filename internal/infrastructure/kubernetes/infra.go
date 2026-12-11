@@ -137,6 +137,7 @@ func (i *Infra) createOrUpdate(ctx context.Context, r ResourceRender) error {
 		return fmt.Errorf("failed to create or update pdb %s/%s: %w", r.Namespace(), r.Name(), err)
 	}
 
+	i.pruneServiceAccounts(ctx, r)
 	return nil
 }
 
