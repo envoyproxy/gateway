@@ -3435,8 +3435,8 @@ func Test_hashHeadersInitialMetadata(t *testing.T) {
 			name:  "copies each header from the client request",
 			names: []string{"authorization", "x-user-id"},
 			want: []gwapiv1.HTTPHeader{
-				{Name: "authorization", Value: "%REQ(authorization)%"},
-				{Name: "x-user-id", Value: "%REQ(x-user-id)%"},
+				{Name: "x-eg-hash-authorization", Value: "%REQ(authorization)%"},
+				{Name: "x-eg-hash-x-user-id", Value: "%REQ(x-user-id)%"},
 			},
 		},
 	}
