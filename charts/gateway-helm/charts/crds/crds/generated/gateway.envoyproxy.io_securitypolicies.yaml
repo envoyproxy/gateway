@@ -6427,9 +6427,42 @@ spec:
                     type: string
                   cookieConfig:
                     description: |-
-                      CookieConfigs allows setting the SameSite attribute for OIDC cookies.
+                      CookieConfigs allows setting the SameSite and Path attributes for OIDC cookies.
                       By default, its unset.
                     properties:
+                      path:
+                        description: |-
+                          Path sets the Path attribute of the session cookies: the access token,
+                          ID token, refresh token, OAuth HMAC and OAuth expires cookies.
+                          The nonce and code verifier cookies are always scoped to the path of the
+                          redirectURL and are not affected by this field.
+
+                          Note: the path must cover all routes protected by this SecurityPolicy.
+                          Otherwise, the browser does not send the session cookies on those requests
+                          and the user is redirected to the OIDC Provider again.
+
+                          The logoutPath, which defaults to "/logout", must be within the path, so
+                          that the browser sends the session cookies on logout.
+
+                          The path must be "/" if any session cookie name in cookieNames starts with
+                          the "__Host-" prefix.
+
+                          Changing the path of an existing SecurityPolicy leaves the cookies issued
+                          under the previous path in the browser until they expire, and logout does
+                          not clear them. Rename the session cookies together with the new path, by
+                          setting a new cookieNames.suffix and new names for the session cookies set
+                          explicitly in cookieNames, so that the cookies issued under the previous
+                          path are no longer used.
+
+                          If not specified, defaults to "/".
+                        maxLength: 1024
+                        pattern: ^/(?:[-A-Za-z0-9/._~!$&'()*+=:@]|%[0-9a-fA-F]{2})*$
+                        type: string
+                        x-kubernetes-validations:
+                        - message: path must not contain . or .. segments
+                          rule: '!self.lowerAscii().matches(''(^|/)([.]|%2e){1,2}(/|$)'')'
+                        - message: path must not contain encoded slashes or backslashes
+                          rule: '!self.lowerAscii().contains(''%2f'') && !self.lowerAscii().contains(''%5c'')'
                       sameSite:
                         enum:
                         - Lax
@@ -6516,7 +6549,7 @@ spec:
                           Set this field to keep the cookie names stable across the lifetime of the
                           policy, or to share a session between policies that authenticate the same
                           users against the same provider. Policies sharing a suffix must also agree
-                          on the OIDC provider, the client, and the cookieDomain.
+                          on the OIDC provider, the client, the cookieDomain, and the cookieConfig.path.
 
                           If not specified, the generated suffix is used.
                         maxLength: 238
@@ -8434,6 +8467,21 @@ spec:
                   rule: '!(has(self.forwardAccessToken) && self.forwardAccessToken
                     && has(self.forwardIDToken) && self.forwardIDToken.header.lowerAscii()
                     == ''authorization'')'
+                - message: cookieConfig.path must be / when a session cookie name
+                    starts with the __Host- prefix
+                  rule: '!has(self.cookieConfig) || !has(self.cookieConfig.path) ||
+                    self.cookieConfig.path == ''/'' || !has(self.cookieNames) || !((has(self.cookieNames.accessToken)
+                    && self.cookieNames.accessToken.lowerAscii().startsWith(''__host-''))
+                    || (has(self.cookieNames.idToken) && self.cookieNames.idToken.lowerAscii().startsWith(''__host-''))
+                    || (has(self.cookieNames.refreshToken) && self.cookieNames.refreshToken.lowerAscii().startsWith(''__host-''))
+                    || (has(self.cookieNames.oauthHmac) && self.cookieNames.oauthHmac.lowerAscii().startsWith(''__host-''))
+                    || (has(self.cookieNames.oauthExpires) && self.cookieNames.oauthExpires.lowerAscii().startsWith(''__host-'')))'
+                - message: logoutPath, which defaults to /logout, must be within cookieConfig.path
+                  rule: '!has(self.cookieConfig) || !has(self.cookieConfig.path) ||
+                    self.cookieConfig.path == ''/'' || (has(self.logoutPath) ? self.logoutPath
+                    : ''/logout'') == self.cookieConfig.path || (has(self.logoutPath)
+                    ? self.logoutPath : ''/logout'').startsWith(self.cookieConfig.path.endsWith(''/'')
+                    ? self.cookieConfig.path : self.cookieConfig.path + ''/'')'
               targetRef:
                 description: |-
                   TargetRef is the name of the resource this policy is being attached to.
