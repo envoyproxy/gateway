@@ -4,6 +4,7 @@ metadata:
   name: dedicated-ratelimit
   namespace: gateway-conformance-infra
 spec:
+  ipFamily: IPv4
   rateLimit:
     backend:
       type: Redis
