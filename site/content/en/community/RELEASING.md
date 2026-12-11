@@ -307,6 +307,18 @@ export GITHUB_REMOTE=origin
 2. Create a topic branch for adding the release notes.
 
    1. Create the release notes. The release note should only include the changes since the last minor or patch release.
+      The fragments for the patch are under `release-notes/current/` on the release branch, where the cherry-picks
+      in step 8 bring them. The fragments under `release-notes/current/` on `main` belong to the next minor release,
+      so don't compile them here. On a topic branch from the release branch, after the cherry-picks have merged, run:
+
+      ```shell
+      make release-notes-gen RELEASE_NOTE_VERSION=v${MAJOR_VERSION}.${MINOR_VERSION}.${PATCH_VERSION} RELEASE_NOTE_DATE="<Month D, YYYY>"
+      make release-notes-docs RELEASE_NOTE_VERSION=v${MAJOR_VERSION}.${MINOR_VERSION}.${PATCH_VERSION}
+      ```
+
+      This writes `release-notes/v${MAJOR_VERSION}.${MINOR_VERSION}.${PATCH_VERSION}.yaml` and the release notes page under
+      `site/content/en/news/releases/notes/`, and removes the compiled fragments. Edit the generated notes if needed, then
+      copy the two files to this topic branch. Keep the release-branch topic branch for step 7.
    1. Update `site/layouts/shortcodes/helm-version.html`, update the short code for `{{- with (strings.HasPrefix $pagePrefix "docs") -}}` to the latest patch version. For example:
 
       ```console
@@ -352,10 +364,13 @@ export GITHUB_REMOTE=origin
    git checkout release/v${MAJOR_VERSION}.${MINOR_VERSION} $GITHUB_REMOTE/release/v${MAJOR_VERSION}.${MINOR_VERSION}
    ```
 
-7. Cherry-pick the release note that you created in the previous step to the release branch. The release note will be included in the release artifacts.
-   1. Create a topic branch from the release branch.
-   2. Cherry-pick the release note and release announcement commit from `main` to the topic branch.
-   3. Submit a PR to merge the topic branch of your fork into the release branch.
+7. Add the release notes and bump the version on the release branch. The release note will be included in the release artifacts.
+   1. Use the release-branch topic branch from step 2, which already has the generated release notes and the removed
+      fragments. Copy over any edits made to the release notes on `main` during review.
+   2. Update the [VERSION][] file to `v${MAJOR_VERSION}.${MINOR_VERSION}.${PATCH_VERSION}`.
+   3. Make sure `release-notes/current/` only has `README.md` and the `.gitkeep` files left. Fragments left
+      behind will show up again in the next patch release notes.
+   4. Submit a PR to merge the topic branch of your fork into the release branch.
 
 8. Cherry-pick the commits that you want to include in the patch release.
    1. Create a topic branch from the release branch.
