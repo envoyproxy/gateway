@@ -38,6 +38,10 @@ type GatewayContext struct {
 	// the object whose status is updated and that is returned in the TranslateResult.
 	gatewayEnvoyProxy *egv1a1.EnvoyProxy
 
+	// dedicatedRateLimit is the Gateway's dedicated rate limit service, resolved from
+	// gatewayEnvoyProxy, or nil when the Gateway uses the shared rate limit service.
+	dedicatedRateLimit *dedicatedRateLimit
+
 	backendTLS *egv1a1.BackendTLSConfig
 }
 
@@ -114,7 +118,7 @@ func (g *GatewayContext) attachEnvoyProxy(resources *resource.Resources, epMap m
 			if exists {
 				g.envoyProxyFromGateway = true
 				g.gatewayEnvoyProxy = ep
-				gatewayProxy = validation.DropInvalidFields(ep)
+				gatewayProxy = withoutDedicatedRateLimit(validation.DropInvalidFields(ep))
 			}
 		}
 	}
@@ -127,7 +131,7 @@ func (g *GatewayContext) attachEnvoyProxy(resources *resource.Resources, epMap m
 	// EnvoyGateway default spec is validated strictly when the configuration is loaded.
 	merged, err := MergeEnvoyProxyConfigs(
 		resources.EnvoyProxyDefaultSpec,
-		validation.DropInvalidFields(resources.EnvoyProxyForGatewayClass),
+		withoutDedicatedRateLimit(validation.DropInvalidFields(resources.EnvoyProxyForGatewayClass)),
 		gatewayProxy,
 	)
 	g.envoyProxy = merged

@@ -107,8 +107,9 @@ func GetKubernetesServiceExternalTrafficPolicy(serviceExternalTrafficPolicy egv1
 	return &serviceExternalTrafficPolicy
 }
 
-// defaultKubernetesDeploymentSpec fill a default KubernetesDeploymentSpec if unspecified.
-func defaultKubernetesDeploymentSpec(deployment *egv1a1.KubernetesDeploymentSpec, image string) {
+// SetKubernetesDeploymentSpecDefaults fills in the defaults of the unset fields of deployment, using image
+// as the default container image.
+func SetKubernetesDeploymentSpecDefaults(deployment *egv1a1.KubernetesDeploymentSpec, image string) {
 	if deployment.Strategy == nil {
 		deployment.Strategy = DefaultKubernetesDeploymentStrategy()
 	}
@@ -153,8 +154,8 @@ func defaultKubernetesDaemonSetSpec(daemonset *egv1a1.KubernetesDaemonSetSpec, i
 	}
 }
 
-// setHPADefaults fill a default HorizontalPodAutoscalerSpec if unspecified
-func setHPADefaults(hpa *egv1a1.KubernetesHorizontalPodAutoscalerSpec) {
+// SetHPADefaults fills in the default metrics of hpa if it has none.
+func SetHPADefaults(hpa *egv1a1.KubernetesHorizontalPodAutoscalerSpec) {
 	if len(hpa.Metrics) == 0 {
 		hpa.Metrics = DefaultEnvoyProxyHpaMetrics()
 	}

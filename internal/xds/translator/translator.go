@@ -253,6 +253,9 @@ func (t *Translator) Translate(ctx context.Context, xdsIR *ir.Xds) (*types.Resou
 	phases := phase.NewTracker(ctx, tracer)
 	defer phases.EndInFlight()
 
+	// A Gateway with a dedicated rate limit service uses its settings instead of the shared ones.
+	defer t.useDedicatedRateLimit(xdsIR)()
+
 	t.backendIndex = newBackendClusterIndex(xdsIR)
 	t.extensionIndex = newExtensionResourceIndex(xdsIR)
 	t.caIndex = newCACertificateIndex(xdsIR)

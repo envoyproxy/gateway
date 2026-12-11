@@ -66,8 +66,56 @@ func TestTranslate(t *testing.T) {
 		EnvoyProxyPatchDisabled           bool
 		CTPHTTP1ClientScopeOnly           bool
 		OIDCTokenCookieChunkingDisabled   bool
+		DedicatedRateLimitEnabled         bool
+		DedicatedRateLimitUnsupported     bool
+		SharedRateLimitDisabled           bool
 		PermissiveTelemetryReferenceGrant bool
 	}{
+		{
+			name:                      "dedicated-ratelimit",
+			DedicatedRateLimitEnabled: true,
+		},
+		{
+			name: "dedicated-ratelimit-disabled",
+		},
+		{
+			name:                      "dedicated-ratelimit-only",
+			DedicatedRateLimitEnabled: true,
+			SharedRateLimitDisabled:   true,
+		},
+		{
+			// Without the shared RLS, global rate limits fail with the message used when the
+			// feature is disabled, since a dedicated RLS can't be used either.
+			name:                          "dedicated-ratelimit-unsupported",
+			DedicatedRateLimitEnabled:     true,
+			DedicatedRateLimitUnsupported: true,
+			SharedRateLimitDisabled:       true,
+		},
+		{
+			// A Gateway rejected for invalid dedicated rate limit settings keeps its existing
+			// dedicated rate limit service.
+			name:                      "dedicated-ratelimit-invalid",
+			DedicatedRateLimitEnabled: true,
+		},
+		{
+			// RLS patches are reported as ignored when patching is disabled.
+			name:                      "dedicated-ratelimit-patch-disabled",
+			DedicatedRateLimitEnabled: true,
+			EnvoyProxyPatchDisabled:   true,
+		},
+		{
+			name:                      "dedicated-ratelimit-credentials",
+			DedicatedRateLimitEnabled: true,
+		},
+		{
+			name:                      "dedicated-ratelimit-missing-ca",
+			DedicatedRateLimitEnabled: true,
+		},
+		{
+			name:                      "dedicated-ratelimit-gateway-namespace-mode",
+			DedicatedRateLimitEnabled: true,
+			GatewayNamespaceMode:      true,
+		},
 		{
 			name:                    "envoypatchpolicy-invalid-feature-disabled",
 			EnvoyPatchPolicyEnabled: false,
@@ -239,6 +287,9 @@ func TestTranslate(t *testing.T) {
 			envoyProxyPatchDisabled := false
 			ctpHTTP1ClientScopeOnly := false
 			oidcTokenCookieChunkingDisabled := false
+			dedicatedRateLimitEnabled := false
+			dedicatedRateLimitUnsupported := false
+			sharedRateLimitDisabled := false
 			permissiveTelemetryReferenceGrant := false
 
 			for _, config := range testCasesConfig {
@@ -254,6 +305,9 @@ func TestTranslate(t *testing.T) {
 					envoyProxyPatchDisabled = config.EnvoyProxyPatchDisabled
 					ctpHTTP1ClientScopeOnly = config.CTPHTTP1ClientScopeOnly
 					oidcTokenCookieChunkingDisabled = config.OIDCTokenCookieChunkingDisabled
+					dedicatedRateLimitEnabled = config.DedicatedRateLimitEnabled
+					dedicatedRateLimitUnsupported = config.DedicatedRateLimitUnsupported
+					sharedRateLimitDisabled = config.SharedRateLimitDisabled
 					permissiveTelemetryReferenceGrant = config.PermissiveTelemetryReferenceGrant
 				}
 			}
@@ -268,7 +322,10 @@ func TestTranslate(t *testing.T) {
 				BootstrapValidator:                bootstrap.Validator{},
 				GatewayControllerName:             egv1a1.GatewayControllerName,
 				GatewayClassName:                  "envoy-gateway-class",
-				GlobalRateLimitEnabled:            true,
+				GlobalRateLimitEnabled:            !sharedRateLimitDisabled,
+				DedicatedRateLimitEnabled:         dedicatedRateLimitEnabled,
+				DedicatedRateLimitSupported:       !dedicatedRateLimitUnsupported,
+				DNSDomain:                         "cluster.local",
 				RateLimitClusterSettings:          rateLimitClusterSettings,
 				EnvoyPatchPolicyEnabled:           envoyPatchPolicyEnabled,
 				BackendEnabled:                    backendEnabled,
@@ -1329,6 +1386,7 @@ func xdsWithoutEqual(a *ir.Xds) any {
 		ExtensionBackends       []*ir.ExtensionBackend
 		CACertificates          []*ir.CACertificateEntry
 		ClientCertificates      []*ir.TLSCertificate
+		DedicatedRateLimit      *ir.DedicatedRateLimitService
 	}{
 		ReadyListener:           a.ReadyListener,
 		AccessLog:               a.AccessLog,
@@ -1348,6 +1406,7 @@ func xdsWithoutEqual(a *ir.Xds) any {
 		ExtensionBackends:       a.ExtensionBackends,
 		CACertificates:          a.CACertificates,
 		ClientCertificates:      a.ClientCertificates,
+		DedicatedRateLimit:      a.DedicatedRateLimit,
 	}
 
 	// Ensure we didn't drop an exported field.

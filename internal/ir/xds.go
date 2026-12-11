@@ -219,6 +219,39 @@ type Xds struct {
 	//
 	// +optional
 	ClientCertificates []*TLSCertificate `json:"clientCertificates,omitempty" yaml:"clientCertificates,omitempty"`
+
+	// DedicatedRateLimit is the dedicated rate limit service of the Gateway. When set, the
+	// Gateway's proxies call it for global rate limiting instead of the shared rate limit
+	// service, and the rate limit configuration of this IR is served only to it.
+	//
+	// +optional
+	DedicatedRateLimit *DedicatedRateLimitService `json:"dedicatedRateLimit,omitempty" yaml:"dedicatedRateLimit,omitempty"`
+}
+
+// DedicatedRateLimitService describes the dedicated rate limit service (RLS) of a Gateway, as
+// seen by the Gateway's proxies and by the rate limit configuration server.
+// +k8s:deepcopy-gen=true
+type DedicatedRateLimitService struct {
+	// NodeID is the configuration snapshot node ID of the RLS, derived from the Gateway.
+	NodeID string `json:"nodeID" yaml:"nodeID"`
+	// Host is the fully qualified DNS name of the RLS Service. Proxies require it as the SAN of
+	// the RLS serving certificate.
+	Host string `json:"host" yaml:"host"`
+	// Port is the gRPC port of the RLS Service.
+	Port uint32 `json:"port" yaml:"port"`
+	// Timeout is how long proxies wait for the RLS.
+	Timeout *metav1.Duration `json:"timeout,omitempty" yaml:"timeout,omitempty"`
+	// FailClosed denies traffic when the RLS can't be reached.
+	FailClosed bool `json:"failClosed,omitempty" yaml:"failClosed,omitempty"`
+	// Traffic holds the cluster-scoped traffic settings of the RLS cluster, translated from
+	// EnvoyProxy.spec.rateLimit.serviceSettings.
+	Traffic *ClusterTrafficFeatures `json:"traffic,omitempty" yaml:"traffic,omitempty"`
+	// ClientCertificate is the client certificate the proxies present to the RLS. It is issued
+	// by the RLS CA for the Gateway identity into a Secret written by the infrastructure, and is
+	// nil while no usable RLS CA is available or the Secret has not been written yet.
+	ClientCertificate *TLSCertificate `json:"clientCertificate,omitempty" yaml:"clientCertificate,omitempty"`
+	// CACertificate is the PEM-encoded RLS CA certificate that proxies use to verify the RLS.
+	CACertificate []byte `json:"caCertificate,omitempty" yaml:"caCertificate,omitempty"`
 }
 
 // Validate the fields within the Xds structure.

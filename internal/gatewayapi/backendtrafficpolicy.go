@@ -1104,23 +1104,28 @@ func (t *Translator) processBackendTrafficPolicyForRoute(
 	}
 
 	if policy.Spec.MergeType == nil {
-		h3WarningsByListener, buildErr := t.translateBackendTrafficPolicyForRoute(policy, targetedRoute, currTarget, xdsIR, httpRouteIndex, nil)
-		// Set each listener's warnings on the ancestor of the parentRef. A parentRef naming a whole Gateway or ListenerSet
-		// reaches several listeners; their repeated warnings merge into one message on that ancestor in SetWarningForPolicyAncestor.
-		for _, parent := range parentRefCtxs {
-			for _, listener := range parent.listeners {
-				status.SetWarningForPolicyAncestor(&policy.Status, new(parent.PolicyAncestorRef()), t.GatewayControllerName,
-					status.PolicyReasonUnsupportedHTTP3Backend, h3WarningsByListener[irListenerName(listener)].message(), policy.Generation)
-			}
-		}
-		// Set conditions for translation error if it got any
+		h3WarningsByListener, rateLimitErrors, buildErr := t.translateBackendTrafficPolicyForRoute(policy, targetedRoute, currTarget, xdsIR, httpRouteIndex, nil)
 		if buildErr != nil {
-			status.SetTranslationErrorForPolicyAncestors(&policy.Status,
-				ancestorRefs,
-				t.GatewayControllerName,
-				policy.Generation,
-				status.Error2ConditionMsg(buildErr),
-			)
+			status.SetTranslationErrorForPolicyAncestors(&policy.Status, ancestorRefs,
+				t.GatewayControllerName, policy.Generation, status.Error2ConditionMsg(buildErr))
+		}
+		// A parent can reach multiple listeners. Report their warnings and availability
+		// errors on that ancestor only.
+		for _, parent := range parentRefCtxs {
+			ancestor := new(parent.PolicyAncestorRef())
+			var rateLimitErr error
+			for _, listener := range parent.listeners {
+				name := irListenerName(listener)
+				status.SetWarningForPolicyAncestor(&policy.Status, ancestor, t.GatewayControllerName,
+					status.PolicyReasonUnsupportedHTTP3Backend, h3WarningsByListener[name].message(), policy.Generation)
+				if err := rateLimitErrors[name]; err != nil {
+					rateLimitErr = err
+				}
+			}
+			if rateLimitErr != nil {
+				status.SetTranslationErrorForPolicyAncestor(&policy.Status, ancestor, t.GatewayControllerName,
+					policy.Generation, status.Error2ConditionMsg(errors.Join(buildErr, rateLimitErr)))
+			}
 		}
 	} else {
 		// A single target on one listener cannot reuse a merge. Selectors may
@@ -1180,9 +1185,9 @@ func (t *Translator) processBackendTrafficPolicyForRoute(
 					h3Warnings, applied := h3WarningsByListener[name]
 					// a listener may occur multiple times in the parentRefCtxs, so we only need to translate once per listener
 					if !applied {
-						h3WarningsByListener, err := t.translateBackendTrafficPolicyForRoute(policy, targetedRoute, currTarget, xdsIR, httpRouteIndex, listener)
-						h3Warnings = h3WarningsByListener[name]
-						h3WarningsByListener[name], listenerErrs[name] = h3Warnings, err
+						warnings, rateLimitErrors, err := t.translateBackendTrafficPolicyForRoute(policy, targetedRoute, currTarget, xdsIR, httpRouteIndex, listener)
+						h3Warnings = warnings[name]
+						h3WarningsByListener[name], listenerErrs[name] = h3Warnings, errors.Join(err, rateLimitErrors[name])
 					}
 
 					// If a policy failed to build, report it on this parentRef's ancestor;
@@ -1666,7 +1671,8 @@ func resolveBackendTrafficPolicyRouteTargetRef(
 
 // translateBackendTrafficPolicyForRoute applies the policy's own traffic features to the
 // route, on every listener it attaches to or only on policyTargetListener when given, and
-// returns the HTTP/3 warnings raised per listener, keyed by IR listener name.
+// returns HTTP/3 warnings and rate limit availability errors keyed by IR listener name,
+// along with any error building the policy itself.
 func (t *Translator) translateBackendTrafficPolicyForRoute(
 	policy *egv1a1.BackendTrafficPolicy,
 	route RouteContext,
@@ -1674,12 +1680,13 @@ func (t *Translator) translateBackendTrafficPolicyForRoute(
 	xdsIR resource.XdsIRMap,
 	httpRouteIndex backendTrafficPolicyHTTPRouteIndex,
 	policyTargetListener *ListenerContext,
-) (map[string]http3Warnings, error) {
+) (map[string]http3Warnings, map[string]error, error) {
 	h3Warnings := map[string]http3Warnings{}
+	rateLimitErrors := map[string]error{}
 	tf, errs := t.buildTrafficFeatures(policy, nil)
 	if tf == nil {
 		// should not happen
-		return h3Warnings, nil
+		return h3Warnings, rateLimitErrors, nil
 	}
 
 	var targetListenerName string
@@ -1694,10 +1701,11 @@ func (t *Translator) translateBackendTrafficPolicyForRoute(
 			// Skip if not the gateway wanted
 			continue
 		}
-		t.applyTrafficFeatureToRoute(route, tf, errs, policy, target, x, httpRouteIndex, targetListenerName, h3Warnings)
+		// Rate limit errors are collected per listener in rateLimitErrors.
+		_ = t.applyTrafficFeatureToRoute(route, tf, errs, policy, target, x, httpRouteIndex, targetListenerName, h3Warnings, rateLimitErrors)
 	}
 
-	return h3Warnings, errs
+	return h3Warnings, rateLimitErrors, errs
 }
 
 // Reuse consecutive merges of the same policy pair within one policy pass.
@@ -1781,7 +1789,9 @@ func (t *Translator) translateBackendTrafficPolicyForRouteWithMerge(
 		return nil, nil
 	}
 	h3Warnings := map[string]http3Warnings{}
-	t.applyTrafficFeatureToRoute(route, tf, buildErr, mergedPolicy, target, x, httpRouteIndex, irListenerName(policyTargetListener), h3Warnings)
+	if rlErr := t.applyTrafficFeatureToRoute(route, tf, buildErr, mergedPolicy, target, x, httpRouteIndex, irListenerName(policyTargetListener), h3Warnings, nil); rlErr != nil {
+		buildErr = errors.Join(buildErr, rlErr)
+	}
 
 	return h3Warnings[irListenerName(policyTargetListener)], buildErr
 }
@@ -1832,10 +1842,20 @@ func (t *Translator) applyTrafficFeatureToRoute(route RouteContext,
 	httpRouteIndex backendTrafficPolicyHTTPRouteIndex,
 	policyTargetListenerName string,
 	h3Warnings map[string]http3Warnings,
-) {
+	rateLimitErrors map[string]error,
+) error {
 	routeStatName := ""
 	if tf.Telemetry != nil && tf.Telemetry.Metrics != nil {
 		routeStatName = ptr.Deref(tf.Telemetry.Metrics.RouteStatName, "")
+	}
+
+	// With dedicated rate limit services enabled, global rate limits are accepted only for the
+	// Gateways that have a rate limit service, dedicated or shared. The error is returned only
+	// when the policy actually applies to a route of x.
+	var rlErr, appliedRLErr error
+	if hasGlobalRateLimit(tf) && !t.globalRateLimitAvailable(x) {
+		rlErr = perr.WithMessage(errGlobalRateLimitUnavailable, "RateLimit")
+		buildErr = errors.Join(buildErr, rlErr)
 	}
 
 	prefix := irRoutePrefix(route)
@@ -1921,6 +1941,10 @@ func (t *Translator) applyTrafficFeatureToRoute(route RouteContext,
 						StatusCode: new(uint32(500)),
 					}
 					routesWithDirectResponse.Insert(r.Name)
+					appliedRLErr = rlErr
+					if rlErr != nil && rateLimitErrors != nil {
+						rateLimitErrors[http.Name] = rlErr
+					}
 					continue
 				}
 
@@ -1963,6 +1987,7 @@ func (t *Translator) applyTrafficFeatureToRoute(route RouteContext,
 			"error", buildErr,
 		)
 	}
+	return appliedRLErr
 }
 
 // mergeBackendTrafficPolicy merges route policy into gateway policy, returning the merged
@@ -2218,6 +2243,12 @@ func (t *Translator) translateBackendTrafficPolicyForListeners(
 	irKey := t.getIRKey(gtwCtx.Gateway)
 	// Should exist since we've validated this
 	x := xdsIR[irKey]
+
+	// With dedicated rate limit services enabled, global rate limits are accepted for the
+	// Gateways that have a rate limit service, dedicated or shared.
+	if hasGlobalRateLimit(tf) && !t.globalRateLimitAvailable(x) {
+		buildErr = errors.Join(buildErr, perr.WithMessage(errGlobalRateLimitUnavailable, "RateLimit"))
+	}
 
 	listenerNames := sets.New[string]()
 	for _, listener := range targetListeners {
@@ -2617,7 +2648,7 @@ func (t *Translator) buildGlobalRateLimit(policy *egv1a1.BackendTrafficPolicy) (
 	if policy.Spec.RateLimit.Global == nil {
 		return nil, fmt.Errorf("global configuration empty for rateLimit")
 	}
-	if !t.GlobalRateLimitEnabled {
+	if !t.GlobalRateLimitEnabled && !t.dedicatedRateLimitUsable() {
 		return nil, fmt.Errorf("enable Ratelimit in the EnvoyGateway config to configure global rateLimit")
 	}
 

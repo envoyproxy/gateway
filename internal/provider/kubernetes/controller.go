@@ -545,6 +545,15 @@ func (r *gatewayAPIReconciler) reconcileGatewayClass(ctx context.Context, manage
 		gcLogger.Error(err, "failed to process EnvoyTLSSecret")
 	}
 
+	// add the RLS CA Secret to the resourceTree
+	if err = r.processRateLimitCASecret(ctx, gwcResource, gwcResourceMapping); err != nil {
+		if isTransientError(err) {
+			gcLogger.Error(err, "transient error processing RLS CA Secret")
+			return nil, err
+		}
+		gcLogger.Error(err, "failed to process RLS CA Secret")
+	}
+
 	// add the rate limit Service and its EndpointSlices to the resourceTree
 	if err = r.processRateLimitService(ctx, gwcResource, gwcResourceMapping); err != nil {
 		if isTransientError(err) {
@@ -2531,7 +2540,7 @@ func (r *gatewayAPIReconciler) watchResources(ctx context.Context, mgr manager.M
 				epPredicates...)); err != nil {
 			return err
 		}
-		if err := addEnvoyProxyIndexers(ctx, mgr); err != nil {
+		if err := addEnvoyProxyIndexers(ctx, mgr, r.secretEnvoyProxyIndex); err != nil {
 			return err
 		}
 	}
@@ -2886,7 +2895,7 @@ func (r *gatewayAPIReconciler) watchResources(ctx context.Context, mgr manager.M
 	}
 	if r.namespaceLabel != nil {
 		secretPredicates = append(secretPredicates, predicate.NewTypedPredicateFuncs(func(s *corev1.Secret) bool {
-			return r.hasMatchingNamespaceLabels(s)
+			return r.watchesControllerRedisSecrets(s.Namespace) || r.hasMatchingNamespaceLabels(s)
 		}))
 	}
 	if err := c.Watch(
@@ -3335,6 +3344,9 @@ func (r *gatewayAPIReconciler) processGatewayParamsRef(ctx context.Context, gtw 
 			}
 		}
 	}
+
+	r.processDedicatedRateLimitSecrets(ctx, ep, resourceMap, resourceTree)
+	r.processRateLimitProxyClientSecret(ctx, gtw, ep, resourceMap, resourceTree)
 
 	resourceTree.EnvoyProxiesForGateways = append(resourceTree.EnvoyProxiesForGateways, ep)
 	return nil

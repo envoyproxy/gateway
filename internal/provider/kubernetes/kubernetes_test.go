@@ -24,9 +24,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	certificatesv1 "k8s.io/api/certificates/v1"
 	certificatesv1b1 "k8s.io/api/certificates/v1beta1"
 	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -46,6 +48,7 @@ import (
 	"github.com/envoyproxy/gateway/internal/envoygateway/config"
 	"github.com/envoyproxy/gateway/internal/gatewayapi"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
+	"github.com/envoyproxy/gateway/internal/globalratelimit/scope"
 	"github.com/envoyproxy/gateway/internal/message"
 	"github.com/envoyproxy/gateway/internal/provider/kubernetes/test"
 	"github.com/envoyproxy/gateway/internal/utils"
@@ -1708,4 +1711,47 @@ func selfSignedCAPEM(t *testing.T, commonName string) string {
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	require.NoError(t, err)
 	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+}
+
+// Dedicated leftovers must remain visible to recovery when the feature is disabled.
+// Use the actual provider cache: a fake client does not enforce its label selectors.
+func TestDedicatedLeftoversCachedWhenDisabled(t *testing.T) {
+	testEnv, restCfg, err := startEnv()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, testEnv.Stop()) })
+	svr, err := config.New(os.Stdout, os.Stderr)
+	require.NoError(t, err)
+	require.False(t, svr.DedicatedRateLimitEnabled())
+	svr.EnvoyGateway.Provider.Kubernetes.TopologyInjector = &egv1a1.EnvoyGatewayTopologyInjector{Disable: new(true)}
+	svr.EnvoyGateway.Provider.Kubernetes.Deploy = &egv1a1.KubernetesDeployMode{Type: new(egv1a1.KubernetesDeployModeTypeGatewayNamespace)}
+	_, provider, err := newProviderWithMetricsServerDisabled(t, restCfg, svr)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	cacheDone := make(chan error, 1)
+	go func() { cacheDone <- provider.manager.GetCache().Start(ctx) }()
+	t.Cleanup(func() { cancel(); require.NoError(t, <-cacheDone) })
+	require.True(t, provider.manager.GetCache().WaitForCacheSync(ctx))
+
+	cli := provider.manager.GetClient()
+	const namespace = "dedicated-leftovers"
+	require.NoError(t, cli.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}}))
+	id := scope.GatewayIdentity(types.NamespacedName{Namespace: namespace, Name: "gw"})
+	meta := metav1.ObjectMeta{Namespace: namespace, Name: id.ResourceName(), Labels: id.Labels()}
+	require.NoError(t, cli.Create(ctx, &autoscalingv2.HorizontalPodAutoscaler{
+		ObjectMeta: meta,
+		Spec: autoscalingv2.HorizontalPodAutoscalerSpec{
+			ScaleTargetRef: autoscalingv2.CrossVersionObjectReference{APIVersion: "apps/v1", Kind: "Deployment", Name: id.ResourceName()},
+			MaxReplicas:    2,
+		},
+	}))
+	require.NoError(t, cli.Create(ctx, &policyv1.PodDisruptionBudget{
+		ObjectMeta: meta,
+		Spec:       policyv1.PodDisruptionBudgetSpec{Selector: &metav1.LabelSelector{MatchLabels: id.Labels()}},
+	}))
+	require.Eventually(t, func() bool {
+		hpas, pdbs := &autoscalingv2.HorizontalPodAutoscalerList{}, &policyv1.PodDisruptionBudgetList{}
+		opts := []client.ListOption{client.InNamespace(namespace), client.HasLabels{scope.LabelScope}}
+		return cli.List(ctx, hpas, opts...) == nil && len(hpas.Items) == 1 &&
+			cli.List(ctx, pdbs, opts...) == nil && len(pdbs.Items) == 1
+	}, defaultWait, defaultTick)
 }

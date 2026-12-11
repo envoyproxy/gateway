@@ -27,6 +27,88 @@ const (
 type Infra struct {
 	// Proxy defines managed proxy infrastructure.
 	Proxy *ProxyInfra `json:"proxy" yaml:"proxy"`
+	// RateLimit defines the managed dedicated rate limit service of the Gateway, if any.
+	// When nil, any dedicated rate limit service of the Gateway is removed, unless KeepRateLimit
+	// is set.
+	RateLimit *RateLimitInfra `json:"rateLimit,omitempty" yaml:"rateLimit,omitempty"`
+	// KeepRateLimit leaves any dedicated rate limit service of the Gateway as it is. It is set for
+	// a Gateway that is not accepted and whose dedicated rate limit service could not be resolved,
+	// so a broken configuration does not remove it, as for the Gateway's proxy infrastructure.
+	KeepRateLimit bool `json:"keepRateLimit,omitempty" yaml:"keepRateLimit,omitempty"`
+}
+
+// RateLimitInfra defines the managed dedicated rate limit service (RLS) of a Gateway.
+// +k8s:deepcopy-gen=true
+type RateLimitInfra struct {
+	// GatewayNamespace and GatewayName identify the Gateway that the RLS serves. All names,
+	// labels and identities of the RLS are derived from them.
+	GatewayNamespace string `json:"gatewayNamespace" yaml:"gatewayNamespace"`
+	GatewayName      string `json:"gatewayName" yaml:"gatewayName"`
+	// Namespace is the namespace the RLS runs in: the namespace of the Gateway's proxies.
+	Namespace string `json:"namespace" yaml:"namespace"`
+	// Config holds the rate limit settings from the Gateway's EnvoyProxy.
+	Config *egv1a1.RateLimit `json:"config" yaml:"config"`
+	// Deployment, HPA and PDB hold the workload settings from the Gateway's EnvoyProxy.
+	Deployment *egv1a1.KubernetesDeploymentSpec              `json:"deployment,omitempty" yaml:"deployment,omitempty"`
+	HPA        *egv1a1.KubernetesHorizontalPodAutoscalerSpec `json:"hpa,omitempty" yaml:"hpa,omitempty"`
+	PDB        *egv1a1.KubernetesPodDisruptionBudgetSpec     `json:"pdb,omitempty" yaml:"pdb,omitempty"`
+	// OwnerReference is the owner of all RLS resources, including its Secrets, or nil when they
+	// have no owner (the default deployment mode, where the RLS runs in the controller namespace).
+	OwnerReference *ResourceMetadata `json:"ownerReference,omitempty" yaml:"ownerReference,omitempty"`
+	// Credentials are the resolved Secret references of the Redis settings.
+	Credentials []*RateLimitCredential `json:"credentials,omitempty" yaml:"credentials,omitempty"`
+	// CAVersion is a hash of the UID and resourceVersion of the RLS CA Secret. The
+	// infrastructure never reads it: it exists only so that this IR changes when the Secret is
+	// created, fixed or replaced, since the infrastructure reconciles a dedicated rate limit
+	// service only when its IR changes. Without it, a CA change would leave the IR unchanged and
+	// the certificates of the service and of its Gateway's proxies would not be reissued under
+	// the new CA.
+	CAVersion string `json:"caVersion,omitempty" yaml:"caVersion,omitempty"`
+}
+
+// RateLimitCredentialPurpose is what a credential of a dedicated rate limit service is used for.
+type RateLimitCredentialPurpose string
+
+const (
+	// RateLimitCredentialRedisURL is the Redis URL, from RateLimitRedisSettings.URLRef.
+	RateLimitCredentialRedisURL RateLimitCredentialPurpose = "RedisURL"
+	// RateLimitCredentialRedisTLS is the Redis client certificate, from RedisTLSSettings.CertificateRef.
+	RateLimitCredentialRedisTLS RateLimitCredentialPurpose = "RedisTLS"
+)
+
+// RateLimitCredentialState is the translator's validation result for the observed Secret version.
+type RateLimitCredentialState string
+
+const (
+	// RateLimitCredentialValid means the reference is allowed and the required data is usable.
+	RateLimitCredentialValid RateLimitCredentialState = "Valid"
+	// RateLimitCredentialMissing means an allowed Secret or one of its required keys is missing.
+	RateLimitCredentialMissing RateLimitCredentialState = "Missing"
+	// RateLimitCredentialInvalid means the required keys exist but their contents are unusable.
+	RateLimitCredentialInvalid RateLimitCredentialState = "Invalid"
+	// RateLimitCredentialDenied means the Secret reference is not allowed.
+	RateLimitCredentialDenied RateLimitCredentialState = "Denied"
+)
+
+// RateLimitCredential is a resolved Secret reference of a dedicated rate limit service.
+// +k8s:deepcopy-gen=true
+type RateLimitCredential struct {
+	// Purpose is what the credential is used for.
+	Purpose RateLimitCredentialPurpose `json:"purpose" yaml:"purpose"`
+	// SecretNamespace and SecretName identify the source Secret.
+	SecretNamespace string `json:"secretNamespace" yaml:"secretNamespace"`
+	SecretName      string `json:"secretName" yaml:"secretName"`
+	// Keys are the keys of the source Secret used by the RLS.
+	Keys []string `json:"keys" yaml:"keys"`
+	// State determines whether infrastructure may add or retain the mount. Infrastructure
+	// applies this result without rereading or revalidating the Redis credential.
+	State RateLimitCredentialState `json:"state" yaml:"state"`
+	// Version is a hash of non-secret version data of the credential: its purpose, resolved
+	// namespace and name, selected keys, source Secret version, and state. The Secret version is
+	// its UID and resourceVersion, so any update to the source Secret changes it, without exposing
+	// Secret data. Once the credential is applied, it is set as an annotation on the RLS pod
+	// template, so a change to it rolls the RLS.
+	Version string `json:"version" yaml:"version"`
 }
 
 func (i *Infra) YAMLString() string {

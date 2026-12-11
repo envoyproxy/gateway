@@ -123,6 +123,18 @@ type Translator struct {
 	// ratelimiting has been configured by the admin.
 	GlobalRateLimitEnabled bool
 
+	// DedicatedRateLimitEnabled is true when dedicated rate limit services configured through
+	// EnvoyProxy.spec.rateLimit are enabled (extensionApis.enableDedicatedRateLimit).
+	DedicatedRateLimitEnabled bool
+
+	// DedicatedRateLimitSupported is true when the infrastructure can provision dedicated rate
+	// limit services: only the built-in Kubernetes infrastructure can.
+	DedicatedRateLimitSupported bool
+
+	// DNSDomain is the DNS domain of Kubernetes Services, used for the identities of dedicated
+	// rate limit services.
+	DNSDomain string
+
 	// RateLimitClusterSettings holds the settings of the rate limit service cluster,
 	// as configured on EnvoyGateway.RateLimit.ServiceSettings. The CRD schema defaults are
 	// expected to be applied already, see config.ApplyEnvoyGatewaySchemaDefaults.
@@ -386,6 +398,12 @@ func (t *Translator) Translate(ctx context.Context, resources *resource.Resource
 
 	// Get Gateways belonging to our GatewayClass.
 	acceptedGateways, failedGateways := t.GetRelevantGateways(resources)
+	for _, gateway := range acceptedGateways {
+		setDedicatedRateLimitCondition(gateway)
+	}
+	for _, gateway := range failedGateways {
+		setDedicatedRateLimitCondition(gateway)
+	}
 
 	// Gateways are already sorted by the provider layer
 
@@ -573,12 +591,13 @@ func (t *Translator) Translate(ctx context.Context, resources *resource.Resource
 	allGateways = append(allGateways, acceptedGateways...)
 	allGateways = append(allGateways, failedGateways...)
 
-	return newTranslateResult(resources.GatewayClass,
+	result := newTranslateResult(resources.GatewayClass,
 		resources.EnvoyProxyForGatewayClass,
 		allGateways, httpRoutes, grpcRoutes, tlsRoutes,
 		tcpRoutes, udpRoutes, clientTrafficPolicies, backendTrafficPolicies,
 		securityPolicies, resources.BackendTLSPolicies, envoyExtensionPolicies,
-		envoyPatchPolicies, extServerPolicies, backends, resources.ListenerSets, xdsIR, infraIR), errs
+		envoyPatchPolicies, extServerPolicies, backends, resources.ListenerSets, xdsIR, infraIR)
+	return result, errs
 }
 
 // GetRelevantGateways returns GatewayContexts, containing a copy of the original
@@ -634,11 +653,15 @@ func (t *Translator) GetRelevantGateways(resources *resource.Resources) (
 		} else {
 			// TODO: remove this nil check after we update all the testdata.
 			if resources.GatewayClass != nil {
+				msg := status.MsgValidGatewayClass
+				if hasDedicatedRateLimit(&ep.Spec) {
+					msg += ". " + msgDedicatedRateLimitGatewayClass + "."
+				}
 				status.SetGatewayClassAccepted(
 					resources.GatewayClass,
 					true,
 					string(gwapiv1.GatewayClassReasonAccepted),
-					status.MsgValidGatewayClass)
+					msg)
 			}
 
 			key := utils.NamespacedName(ep)
@@ -651,7 +674,8 @@ func (t *Translator) GetRelevantGateways(resources *resource.Resources) (
 				t.Logger.Info("Ignoring invalid EnvoyProxy fields",
 					"envoyproxy", ep.Name, "namespace", ep.Namespace, "error", errors.Join(fieldErrors(invalidFields)...).Error())
 			}
-			t.setEnvoyProxyWarnings(ep, ancestor, invalidFields)
+			t.setEnvoyProxyWarnings(ep, ancestor, invalidFields,
+				status.DedicatedRateLimitIgnoredWarning(t.dedicatedRateLimitWarnings(ep, false)))
 		}
 	}
 
@@ -737,8 +761,20 @@ func (t *Translator) GetRelevantGateways(resources *resource.Resources) (
 						"error", errors.Join(fieldErrors(invalidFields)...).Error())...)
 				}
 				t.setEnvoyProxyWarnings(gwEP, ancestor, invalidFields,
-					status.UnsupportedFieldsWarning(gatewayUnsupportedFieldsUsedInEnvoyProxy(gwEP, resources.EnvoyProxyForGatewayClass)))
+					status.UnsupportedFieldsWarning(gatewayUnsupportedFieldsUsedInEnvoyProxy(gwEP, resources.EnvoyProxyForGatewayClass)),
+					status.DedicatedRateLimitIgnoredWarning(t.dedicatedRateLimitWarnings(gwEP, true)))
 			}
+		}
+
+		if err := t.resolveDedicatedRateLimit(gCtx); err != nil {
+			failedGateways = append(failedGateways, gCtx)
+			t.Logger.Info("Gateway has an invalid dedicated rate limit service", append(logKeysAndValues, "error", err.Error())...)
+			status.UpdateGatewayStatusNotAccepted(gCtx.Gateway, gwapiv1.GatewayReasonInvalidParameters,
+				fmt.Sprintf("%s: %v", "Invalid parametersRef:", err.Error()))
+			status.UpdateEnvoyProxyStatusAccepted(gCtx.gatewayEnvoyProxy, ancestor,
+				egv1a1.EnvoyProxyReasonInvalidParameters, err.Error())
+			status.SetEnvoyProxyWarnings(gCtx.gatewayEnvoyProxy, ancestor)
+			continue
 		}
 
 		if addrType := unsupportedAddressType(gateway); addrType != nil {
@@ -817,10 +853,22 @@ func deprecatedFieldsUsedInEnvoyProxy(ep *egv1a1.EnvoyProxy) map[string]status.D
 }
 
 // disabledPatchFieldsUsedInEnvoyProxy returns the Kubernetes resource `patch`
-// fields configured on the given EnvoyProxy's Kubernetes provider settings, so
-// callers can surface which ones were ignored when patching is disabled.
+// fields configured on the given EnvoyProxy's Kubernetes provider and dedicated
+// rate limit service settings, so callers can surface which ones were ignored
+// when patching is disabled.
 func disabledPatchFieldsUsedInEnvoyProxy(ep *egv1a1.EnvoyProxy) []string {
 	var fields []string
+	if rl := ep.Spec.RateLimit; rl != nil {
+		if rl.Deployment != nil && rl.Deployment.Patch != nil {
+			fields = append(fields, "spec.rateLimit.deployment.patch")
+		}
+		if rl.HPA != nil && rl.HPA.Patch != nil {
+			fields = append(fields, "spec.rateLimit.hpa.patch")
+		}
+		if rl.PDB != nil && rl.PDB.Patch != nil {
+			fields = append(fields, "spec.rateLimit.pdb.patch")
+		}
+	}
 	if ep.Spec.Provider == nil || ep.Spec.Provider.Kubernetes == nil {
 		return fields
 	}
@@ -867,6 +915,11 @@ func (t *Translator) InitIRs(acceptedGateways, failedGateways []*GatewayContext)
 		if t.GatewayNamespaceMode {
 			gwInfraIR.Proxy.Config = gtw.envoyProxy
 		}
+		// Likewise keep its dedicated rate limit service when it could not be resolved, for
+		// example because its EnvoyProxy is invalid.
+		if t.DedicatedRateLimitEnabled && gwInfraIR.RateLimit == nil {
+			gwInfraIR.KeepRateLimit = true
+		}
 		// save the IR references in the map before the translation starts
 		xdsIR[irKey] = gwXdsIR
 		infraIR[irKey] = gwInfraIR
@@ -905,6 +958,7 @@ func (t *Translator) buildIR(gateway *GatewayContext) (string, *ir.Xds, *ir.Infr
 			Name: gateway.Name,
 		}
 	}
+	t.buildDedicatedRateLimitIR(gateway, gwXdsIR, gwInfraIR)
 
 	return irKey, gwXdsIR, gwInfraIR
 }
@@ -1004,5 +1058,10 @@ func (t *Translator) IRKey(gatewayNN types.NamespacedName) string {
 	if t.MergeGateways {
 		return string(t.GatewayClassName)
 	}
+	return GatewayIRKey(gatewayNN)
+}
+
+// GatewayIRKey returns the IR key of a Gateway whose GatewayClass doesn't merge Gateways.
+func GatewayIRKey(gatewayNN types.NamespacedName) string {
 	return irStringKey(gatewayNN.Namespace, gatewayNN.Name)
 }

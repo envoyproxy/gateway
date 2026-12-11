@@ -478,6 +478,20 @@ type ExtensionAPISettings struct {
 	EnableLua bool `json:"enableLua,omitempty"`
 	// EnableSDSSecretRef enables read SDS(Secret Discovery Service) settings from a secret(with type gateway.envoyproxy.io/sds).
 	EnableSDSSecretRef bool `json:"enableSDSSecretRef"`
+	// EnableDedicatedRateLimit enables dedicated rate limit services configured through
+	// EnvoyProxy.spec.rateLimit on a Gateway's EnvoyProxy, including their workload settings
+	// (rateLimit.deployment, rateLimit.hpa and rateLimit.pdb).
+	// Disabled by default.
+	//
+	// Warning: whoever can author a Gateway's EnvoyProxy can configure the dedicated rate
+	// limit service pods with the same authority they have over the proxy pods, and choose
+	// the Redis and telemetry addresses it connects to. The controller also needs permission
+	// to write Secrets where dedicated rate limit services run; see the Helm value
+	// dedicatedRateLimit.rbac.enabled. Turning this off does not remove existing dedicated
+	// rate limit services.
+	//
+	// +optional
+	EnableDedicatedRateLimit bool `json:"enableDedicatedRateLimit,omitempty"`
 }
 
 // EnvoyGatewayProvider defines the desired configuration of a provider.
@@ -773,7 +787,9 @@ type RateLimit struct {
 	// If FailClosed is false, let the traffic pass,
 	// otherwise, don't let the traffic pass and return 500.
 	// If not set, FailClosed is False.
-	FailClosed bool `json:"failClosed"`
+	//
+	// +optional
+	FailClosed bool `json:"failClosed,omitempty"`
 
 	// Telemetry defines telemetry configuration for RateLimit.
 	// +optional
@@ -874,6 +890,10 @@ const (
 type RedisTLSSettings struct {
 	// CertificateRef defines the client certificate reference for TLS connections.
 	// Currently only a Kubernetes Secret of type TLS is supported.
+	//
+	// In EnvoyGateway.rateLimit, the Secret must be in the Envoy Gateway controller namespace.
+	// In EnvoyProxy.spec.rateLimit, the Secret must be in the dedicated RLS namespace.
+	// An omitted namespace defaults to the dedicated RLS namespace.
 	// +optional
 	CertificateRef *gwapiv1.SecretObjectReference `json:"certificateRef,omitempty"`
 }
@@ -890,8 +910,10 @@ type RateLimitRedisSettings struct {
 
 	// URLRef sources the Redis URL from a Kubernetes Secret key. Use this for GitOps
 	// flows where the Redis endpoint is provisioned by an external controller.
-	// The referenced Secret must exist in the namespace of the Envoy Gateway rate limit
-	// deployment. Mutually exclusive with URL.
+	// In EnvoyGateway.rateLimit, the referenced Secret must exist in the Envoy Gateway
+	// controller namespace. In EnvoyProxy.spec.rateLimit, the Secret must be in the
+	// dedicated RLS namespace.
+	// Mutually exclusive with URL.
 	//
 	// +optional
 	URLRef *RedisURLSource `json:"urlRef,omitempty"`
@@ -906,7 +928,8 @@ type RateLimitRedisSettings struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.secretKeyRef.optional) || !self.secretKeyRef.optional",message="urlRef.secretKeyRef.optional must not be true; the Secret is required"
 type RedisURLSource struct {
 	// SecretKeyRef references the Secret and key that hold the Redis URL.
-	// The Secret must be in the same namespace as the Envoy Gateway rate limit deployment.
+	// In EnvoyGateway.rateLimit, the Secret must be in the Envoy Gateway controller
+	// namespace. In EnvoyProxy.spec.rateLimit, the Secret must be in the dedicated RLS namespace.
 	// The reference is always required: optional must not be set to true, otherwise
 	// the rate limit pod could start with an unset REDIS_URL instead of waiting for
 	// the externally provisioned Secret.
