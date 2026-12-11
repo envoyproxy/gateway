@@ -106,14 +106,34 @@ func TestAddGatewayClassFinalizer(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			r.client = fakeclient.NewClientBuilder().WithScheme(envoygateway.GetScheme()).WithObjects(tc.gc).Build()
-			err := r.addFinalizer(ctx, tc.gc)
-			require.NoError(t, err)
-			key := types.NamespacedName{Name: tc.gc.Name}
-			err = r.client.Get(ctx, key, tc.gc)
-			require.NoError(t, err)
+			key := client.ObjectKeyFromObject(tc.gc)
+			require.NoError(t, r.client.Get(ctx, key, tc.gc))
+			require.NoError(t, setFinalizer(ctx, r.client, tc.gc, gatewayClassFinalizer, true))
+			require.NoError(t, r.client.Get(ctx, key, tc.gc))
 			require.Equal(t, tc.expect, tc.gc.Finalizers)
 		})
 	}
+}
+
+func TestSetFinalizerPreservesConcurrentAddition(t *testing.T) {
+	ctx := t.Context()
+	obj := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"}}
+	cli := fakeclient.NewClientBuilder().WithScheme(envoygateway.GetScheme()).WithObjects(obj).Build()
+	key := client.ObjectKeyFromObject(obj)
+	require.NoError(t, cli.Get(ctx, key, obj))
+
+	other := obj.DeepCopy()
+	other.Finalizers = []string{"example.com/other"}
+	require.NoError(t, cli.Update(ctx, other))
+	const finalizer = "example.com/cleanup"
+	require.True(t, kerrors.IsConflict(setFinalizer(ctx, cli, obj, finalizer, true)))
+	require.Empty(t, obj.Finalizers)
+
+	require.NoError(t, cli.Get(ctx, key, obj))
+	require.Equal(t, other.Finalizers, obj.Finalizers)
+	require.NoError(t, setFinalizer(ctx, cli, obj, finalizer, true))
+	require.NoError(t, cli.Get(ctx, key, obj))
+	require.Equal(t, []string{"example.com/other", finalizer}, obj.Finalizers)
 }
 
 func TestIsCustomBackendResource(t *testing.T) {
@@ -661,7 +681,7 @@ func TestRemoveGatewayClassFinalizer(t *testing.T) {
 			r.client = fakeclient.NewClientBuilder().WithScheme(envoygateway.GetScheme()).WithObjects(tc.gc).Build()
 			key := client.ObjectKeyFromObject(tc.gc)
 			require.NoError(t, r.client.Get(ctx, key, tc.gc))
-			require.NoError(t, r.removeFinalizer(ctx, tc.gc))
+			require.NoError(t, setFinalizer(ctx, r.client, tc.gc, gatewayClassFinalizer, false))
 			require.NoError(t, r.client.Get(ctx, key, tc.gc))
 			require.Equal(t, tc.expect, tc.gc.Finalizers)
 		})
