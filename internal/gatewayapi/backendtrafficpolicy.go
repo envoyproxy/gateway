@@ -646,7 +646,7 @@ func (t *Translator) processBackendTrafficPolicyForBackend(
 		if p, ok := gatewayPolicyMap[NamespacedNameWithSection{NamespacedName: gwNN}]; ok {
 			gwPolicy = p
 		}
-		h3Warnings := http3Warnings{}
+		policyWarnings := trafficWarnings{}
 		hasMergedCluster := false
 		for _, bc := range x.BackendClusters {
 			if backendPolicyKeyFromMetadata(bc.Metadata) != key {
@@ -671,18 +671,18 @@ func (t *Translator) processBackendTrafficPolicyForBackend(
 				continue
 			}
 			// Reuse the gateway-BTP path's protocol subsetting to keep HTTP-only fields off UDP/TCP clusters.
-			warnings := applyGatewayPolicyToMergedCluster(bc, cf, mergedPolicy.Spec.UseClientProtocol)
-			h3Warnings.addMergedCluster(bc, warnings)
+			warnings, clientProtocolIgnored := applyGatewayPolicyToMergedCluster(bc, cf, mergedPolicy.Spec.UseClientProtocol)
+			policyWarnings.addMergedCluster(bc, warnings, clientProtocolIgnored)
 
 			matchedGWs.Insert(gwNN)
 			if gwPolicy != nil {
 				mergedGWs[gwNN] = gwPolicy
 			}
 		}
-		if msg := h3Warnings.message(); msg != "" {
+		if msg := policyWarnings.message(); msg != "" {
 			ref := getAncestorRefForPolicy(gwNN, nil)
 			status.SetWarningForPolicyAncestor(&policy.Status, &ref, t.GatewayControllerName,
-				status.PolicyReasonUnsupportedHTTP3Backend, msg, policy.Generation)
+				policyWarnings.reason(), msg, policy.Generation)
 		}
 
 		if !hasMergedCluster && gatewayReferencesBackend(x, key) {
@@ -1104,13 +1104,13 @@ func (t *Translator) processBackendTrafficPolicyForRoute(
 	}
 
 	if policy.Spec.MergeType == nil {
-		h3WarningsByListener, buildErr := t.translateBackendTrafficPolicyForRoute(policy, targetedRoute, currTarget, xdsIR, httpRouteIndex, nil)
+		warningsByListener, buildErr := t.translateBackendTrafficPolicyForRoute(policy, targetedRoute, currTarget, xdsIR, httpRouteIndex, nil)
 		// Set each listener's warnings on the ancestor of the parentRef. A parentRef naming a whole Gateway or ListenerSet
 		// reaches several listeners; their repeated warnings merge into one message on that ancestor in SetWarningForPolicyAncestor.
 		for _, parent := range parentRefCtxs {
 			for _, listener := range parent.listeners {
 				status.SetWarningForPolicyAncestor(&policy.Status, new(parent.PolicyAncestorRef()), t.GatewayControllerName,
-					status.PolicyReasonUnsupportedHTTP3Backend, h3WarningsByListener[irListenerName(listener)].message(), policy.Generation)
+					warningsByListener[irListenerName(listener)].reason(), warningsByListener[irListenerName(listener)].message(), policy.Generation)
 			}
 		}
 		// Set conditions for translation error if it got any
@@ -1135,7 +1135,7 @@ func (t *Translator) processBackendTrafficPolicyForRoute(
 		// policy, then the ListenerSet policy, then the parent Gateway policy;
 		// they intentionally skip Gateway listener policies because those are
 		// sibling scopes.
-		h3WarningsByListener := map[string]http3Warnings{}
+		warningsByListener := map[string]trafficWarnings{}
 		listenerErrs := map[string]error{}
 		for _, parent := range parentRefCtxs {
 			// The listeners can merge with different parent policies, and fail on some of them
@@ -1177,12 +1177,12 @@ func (t *Translator) processBackendTrafficPolicyForRoute(
 				if parentPolicy == nil {
 					// not found, fall back to the current policy
 					name := irListenerName(listener)
-					h3Warnings, applied := h3WarningsByListener[name]
+					policyWarnings, applied := warningsByListener[name]
 					// a listener may occur multiple times in the parentRefCtxs, so we only need to translate once per listener
 					if !applied {
-						h3WarningsByListener, err := t.translateBackendTrafficPolicyForRoute(policy, targetedRoute, currTarget, xdsIR, httpRouteIndex, listener)
-						h3Warnings = h3WarningsByListener[name]
-						h3WarningsByListener[name], listenerErrs[name] = h3Warnings, err
+						warningsByListener, err := t.translateBackendTrafficPolicyForRoute(policy, targetedRoute, currTarget, xdsIR, httpRouteIndex, listener)
+						policyWarnings = warningsByListener[name]
+						warningsByListener[name], listenerErrs[name] = policyWarnings, err
 					}
 
 					// If a policy failed to build, report it on this parentRef's ancestor;
@@ -1191,29 +1191,29 @@ func (t *Translator) processBackendTrafficPolicyForRoute(
 						errMsgs.Insert(status.Error2ConditionMsg(ownBuildErr))
 					}
 
-					// Report the listener's HTTP/3 warnings (disabled, or a setting ignored) on the parentRef's
-					// ancestor;
-					// the warnings are cached so every parent reaching the listener reports them.
+					// Report the listener's warnings (HTTP/3 disabled or a setting ignored, or useClientProtocol
+					// left off a gRPC backend) on the parentRef's ancestor; the warnings are cached so every
+					// parent reaching the listener reports them.
 					status.SetWarningForPolicyAncestor(&policy.Status, new(parent.PolicyAncestorRef()), t.GatewayControllerName,
-						status.PolicyReasonUnsupportedHTTP3Backend, h3Warnings.message(), policy.Generation)
+						policyWarnings.reason(), policyWarnings.message(), policy.Generation)
 					continue
 				}
 
 				// merge with parent policy
-				h3Warnings, applied := h3WarningsByListener[irListenerName(listener)]
+				policyWarnings, applied := warningsByListener[irListenerName(listener)]
 				if !applied {
 					var err error
-					h3Warnings, err = t.translateBackendTrafficPolicyForRouteWithMerge(
+					policyWarnings, err = t.translateBackendTrafficPolicyForRouteWithMerge(
 						policy, parentPolicy, currTarget, listener, targetedRoute, xdsIR, httpRouteIndex, mergeCache,
 					)
 					if err != nil {
 						errMsgs.Insert(status.Error2ConditionMsg(err))
 						continue
 					}
-					h3WarningsByListener[irListenerName(listener)] = h3Warnings
+					warningsByListener[irListenerName(listener)] = policyWarnings
 				}
 				status.SetWarningForPolicyAncestor(&policy.Status, new(parent.PolicyAncestorRef()), t.GatewayControllerName,
-					status.PolicyReasonUnsupportedHTTP3Backend, h3Warnings.message(), policy.Generation)
+					policyWarnings.reason(), policyWarnings.message(), policy.Generation)
 
 				// Record the merged route under the parent scope so the parent's
 				// status can list the routes that were merged into it.
@@ -1318,7 +1318,7 @@ func (t *Translator) processBackendTrafficPolicyForListenerSet(
 		overrides.Add(gatewayScope(parentGatewayNN), listenerSetScope(listenerSetNN))
 	}
 
-	h3Warnings, err := t.translateBackendTrafficPolicyForListenerSet(policy, gateway.GatewayContext, targeted, currTarget, xdsIR)
+	policyWarnings, err := t.translateBackendTrafficPolicyForListenerSet(policy, gateway.GatewayContext, targeted, currTarget, xdsIR)
 	if err != nil {
 		status.SetTranslationErrorForPolicyAncestor(&policy.Status,
 			&ancestorRef,
@@ -1328,7 +1328,7 @@ func (t *Translator) processBackendTrafficPolicyForListenerSet(
 		)
 	}
 	status.SetWarningForPolicyAncestor(&policy.Status, &ancestorRef, t.GatewayControllerName,
-		status.PolicyReasonUnsupportedHTTP3Backend, h3Warnings.message(), policy.Generation)
+		policyWarnings.reason(), policyWarnings.message(), policy.Generation)
 
 	// Set Accepted condition if it is unset
 	status.SetAcceptedForPolicyAncestor(&policy.Status, &ancestorRef, t.GatewayControllerName, policy.Generation)
@@ -1421,7 +1421,7 @@ func (t *Translator) processBackendTrafficPolicyForGateway(
 	}
 
 	// Set conditions for translation error if it got any
-	h3Warnings, err := t.translateBackendTrafficPolicyForGateway(policy, targetedGateway, currTarget, xdsIR)
+	policyWarnings, err := t.translateBackendTrafficPolicyForGateway(policy, targetedGateway, currTarget, xdsIR)
 	if err != nil {
 		status.SetTranslationErrorForPolicyAncestor(&policy.Status,
 			&ancestorRef,
@@ -1431,7 +1431,7 @@ func (t *Translator) processBackendTrafficPolicyForGateway(
 		)
 	}
 	status.SetWarningForPolicyAncestor(&policy.Status, &ancestorRef, t.GatewayControllerName,
-		status.PolicyReasonUnsupportedHTTP3Backend, h3Warnings.message(), policy.Generation)
+		policyWarnings.reason(), policyWarnings.message(), policy.Generation)
 
 	// Set Accepted condition if it is unset
 	status.SetAcceptedForPolicyAncestor(&policy.Status, &ancestorRef, t.GatewayControllerName, policy.Generation)
@@ -1666,7 +1666,7 @@ func resolveBackendTrafficPolicyRouteTargetRef(
 
 // translateBackendTrafficPolicyForRoute applies the policy's own traffic features to the
 // route, on every listener it attaches to or only on policyTargetListener when given, and
-// returns the HTTP/3 warnings raised per listener, keyed by IR listener name.
+// returns the warnings raised per listener, keyed by IR listener name.
 func (t *Translator) translateBackendTrafficPolicyForRoute(
 	policy *egv1a1.BackendTrafficPolicy,
 	route RouteContext,
@@ -1674,12 +1674,12 @@ func (t *Translator) translateBackendTrafficPolicyForRoute(
 	xdsIR resource.XdsIRMap,
 	httpRouteIndex backendTrafficPolicyHTTPRouteIndex,
 	policyTargetListener *ListenerContext,
-) (map[string]http3Warnings, error) {
-	h3Warnings := map[string]http3Warnings{}
+) (map[string]trafficWarnings, error) {
+	policyWarnings := map[string]trafficWarnings{}
 	tf, errs := t.buildTrafficFeatures(policy, nil)
 	if tf == nil {
 		// should not happen
-		return h3Warnings, nil
+		return policyWarnings, nil
 	}
 
 	var targetListenerName string
@@ -1694,10 +1694,10 @@ func (t *Translator) translateBackendTrafficPolicyForRoute(
 			// Skip if not the gateway wanted
 			continue
 		}
-		t.applyTrafficFeatureToRoute(route, tf, errs, policy, target, x, httpRouteIndex, targetListenerName, h3Warnings)
+		t.applyTrafficFeatureToRoute(route, tf, errs, policy, target, x, httpRouteIndex, targetListenerName, policyWarnings)
 	}
 
-	return h3Warnings, errs
+	return policyWarnings, errs
 }
 
 // Reuse consecutive merges of the same policy pair within one policy pass.
@@ -1716,7 +1716,7 @@ func (t *Translator) translateBackendTrafficPolicyForRouteWithMerge(
 	xdsIR resource.XdsIRMap,
 	httpRouteIndex backendTrafficPolicyHTTPRouteIndex,
 	mergeCache *backendTrafficPolicyMergeCache,
-) (http3Warnings, error) {
+) (trafficWarnings, error) {
 	var (
 		mergedPolicy *egv1a1.BackendTrafficPolicy
 		owners       *backendTrafficPolicyOwners
@@ -1780,10 +1780,10 @@ func (t *Translator) translateBackendTrafficPolicyForRouteWithMerge(
 		// should not happen.
 		return nil, nil
 	}
-	h3Warnings := map[string]http3Warnings{}
-	t.applyTrafficFeatureToRoute(route, tf, buildErr, mergedPolicy, target, x, httpRouteIndex, irListenerName(policyTargetListener), h3Warnings)
+	policyWarnings := map[string]trafficWarnings{}
+	t.applyTrafficFeatureToRoute(route, tf, buildErr, mergedPolicy, target, x, httpRouteIndex, irListenerName(policyTargetListener), policyWarnings)
 
-	return h3Warnings[irListenerName(policyTargetListener)], buildErr
+	return policyWarnings[irListenerName(policyTargetListener)], buildErr
 }
 
 // The index lives for one policy pass. A listener's first lookup uses the
@@ -1823,7 +1823,7 @@ func (idx backendTrafficPolicyHTTPRouteIndex) routesFor(listener *ir.HTTPListene
 
 // applyTrafficFeatureToRoute applies tf to the route's IR entries in x. A non-nil buildErr
 // means the policy could not be built, so matching HTTP routes get a 500 direct response
-// instead. Routes that have to drop HTTP/3 are recorded in warnings.
+// instead. Routes that have to drop HTTP/3 or useClientProtocol are recorded in policyWarnings.
 func (t *Translator) applyTrafficFeatureToRoute(route RouteContext,
 	tf *ir.TrafficFeatures, buildErr error,
 	policy *egv1a1.BackendTrafficPolicy,
@@ -1831,7 +1831,7 @@ func (t *Translator) applyTrafficFeatureToRoute(route RouteContext,
 	x *ir.Xds,
 	httpRouteIndex backendTrafficPolicyHTTPRouteIndex,
 	policyTargetListenerName string,
-	h3Warnings map[string]http3Warnings,
+	policyWarnings map[string]trafficWarnings,
 ) {
 	routeStatName := ""
 	if tf.Telemetry != nil && tf.Telemetry.Metrics != nil {
@@ -1896,10 +1896,10 @@ func (t *Translator) applyTrafficFeatureToRoute(route RouteContext,
 			// Skip if not the listener wanted
 			continue
 		}
-		perListener := h3Warnings[http.Name]
+		perListener := policyWarnings[http.Name]
 		if perListener == nil {
-			perListener = http3Warnings{}
-			h3Warnings[http.Name] = perListener
+			perListener = trafficWarnings{}
+			policyWarnings[http.Name] = perListener
 		}
 		for _, r := range httpRouteIndex.routesFor(http, route) {
 			// If specified the sectionName in policy target, must match route rule from ir route metadata.
@@ -1948,9 +1948,7 @@ func (t *Translator) applyTrafficFeatureToRoute(route RouteContext,
 					r.Traffic.Timeout = localTo
 				}
 
-				if policy.Spec.UseClientProtocol != nil {
-					r.UseClientProtocol = policy.Spec.UseClientProtocol
-				}
+				applyRouteUseClientProtocol(r, policy.Spec.UseClientProtocol, perListener)
 				applyRouteHTTP3(r, perListener)
 				appendTrafficPolicyMetadata(r.Metadata, policy)
 			}
@@ -2169,7 +2167,7 @@ func (t *Translator) translateBackendTrafficPolicyForGateway(
 	gtwCtx *GatewayContext,
 	target policyTargetReferenceWithSectionName,
 	xdsIR resource.XdsIRMap,
-) (http3Warnings, error) {
+) (trafficWarnings, error) {
 	return t.translateBackendTrafficPolicyForListeners(
 		policy,
 		gtwCtx,
@@ -2185,7 +2183,7 @@ func (t *Translator) translateBackendTrafficPolicyForListenerSet(
 	listenerSet *gwapiv1.ListenerSet,
 	target policyTargetReferenceWithSectionName,
 	xdsIR resource.XdsIRMap,
-) (http3Warnings, error) {
+) (trafficWarnings, error) {
 	return t.translateBackendTrafficPolicyForListeners(
 		policy,
 		gtwCtx,
@@ -2201,7 +2199,7 @@ func (t *Translator) translateBackendTrafficPolicyForListeners(
 	targetListeners []*ListenerContext,
 	applyToBackendClusters bool,
 	xdsIR resource.XdsIRMap,
-) (http3Warnings, error) {
+) (trafficWarnings, error) {
 	tf, buildErr := t.buildTrafficFeatures(policy, nil)
 	if tf == nil {
 		// should not happen
@@ -2213,7 +2211,7 @@ func (t *Translator) translateBackendTrafficPolicyForListeners(
 		routeStatName = ptr.Deref(tf.Telemetry.Metrics.RouteStatName, "")
 	}
 
-	h3Warnings := http3Warnings{}
+	policyWarnings := trafficWarnings{}
 
 	irKey := t.getIRKey(gtwCtx.Gateway)
 	// Should exist since we've validated this
@@ -2293,10 +2291,8 @@ func (t *Translator) translateBackendTrafficPolicyForListeners(
 				r.Traffic.Timeout = localTo
 			}
 
-			if policy.Spec.UseClientProtocol != nil {
-				r.UseClientProtocol = policy.Spec.UseClientProtocol
-			}
-			applyRouteHTTP3(r, h3Warnings)
+			applyRouteUseClientProtocol(r, policy.Spec.UseClientProtocol, policyWarnings)
+			applyRouteHTTP3(r, policyWarnings)
 
 			appendTrafficPolicyMetadata(r.Metadata, policy)
 		}
@@ -2317,13 +2313,13 @@ func (t *Translator) translateBackendTrafficPolicyForListeners(
 	if applyToBackendClusters {
 		if _, clusterErrs := t.buildClusterTrafficFeatures(policy); clusterErrs == nil {
 			for _, bc := range x.BackendClusters {
-				warnings := applyGatewayPolicyToMergedCluster(bc, &tf.ClusterTrafficFeatures, policy.Spec.UseClientProtocol)
-				h3Warnings.addMergedCluster(bc, warnings)
+				warnings, clientProtocolIgnored := applyGatewayPolicyToMergedCluster(bc, &tf.ClusterTrafficFeatures, policy.Spec.UseClientProtocol)
+				policyWarnings.addMergedCluster(bc, warnings, clientProtocolIgnored)
 			}
 		}
 	}
 
-	return h3Warnings, buildErr
+	return policyWarnings, buildErr
 }
 
 // http3ALPNIgnoredReason is reported when HTTP/3 stays on but the cluster drops the
@@ -2331,13 +2327,16 @@ func (t *Translator) translateBackendTrafficPolicyForListeners(
 const http3ALPNIgnoredReason = "backendTLS alpnProtocols cannot be offered over QUIC, so the cluster " +
 	"offers none and its TCP connections negotiate h2 or http/1.1"
 
-// http3Warnings gathers everything one policy has to warn about for HTTP/3, so that the
-// policy gets a single Warning condition.
-type http3Warnings map[http3Warning]sets.Set[string]
+// trafficWarnings gathers everything one policy has to warn about for the settings a route
+// or merged cluster could not apply, so that the policy gets a single Warning condition.
+type trafficWarnings map[trafficWarning]sets.Set[string]
 
-// http3Warning is one thing to warn about. It applies to HTTPRoutes, or to merged backend
+// trafficWarning is one thing to warn about. It applies to HTTPRoutes, or to merged backend
 // clusters when backends is set.
-type http3Warning struct {
+type trafficWarning struct {
+	// grpcClientProtocol is set when useClientProtocol was left off because the backend
+	// speaks gRPC. Otherwise the warning is about HTTP/3.
+	grpcClientProtocol bool
 	// disabled is set when HTTP/3 is left off for the reason, for example a plaintext
 	// backend. Otherwise HTTP/3 stays on and the reason names a setting the cluster
 	// cannot apply over QUIC, for example a backendTLS alpnProtocols list.
@@ -2346,7 +2345,11 @@ type http3Warning struct {
 	reason   string
 }
 
-func (w http3Warnings) add(key http3Warning, name string) {
+// grpcClientProtocolWarning is reported when useClientProtocol is left off a route or merged
+// cluster with a gRPC backend, see ir.IgnoresUseClientProtocol.
+var grpcClientProtocolWarning = trafficWarning{grpcClientProtocol: true}
+
+func (w trafficWarnings) add(key trafficWarning, name string) {
 	if w[key] == nil {
 		w[key] = sets.New[string]()
 	}
@@ -2356,32 +2359,64 @@ func (w http3Warnings) add(key http3Warning, name string) {
 // addRoute lists the HTTPRoute an IR route was built from, so that a route with many rules
 // and matches is listed once. An IR route without that metadata is skipped, as the route
 // overlap check does.
-func (w http3Warnings) addRoute(key http3Warning, r *ir.HTTPRoute) {
+func (w trafficWarnings) addRoute(key trafficWarning, r *ir.HTTPRoute) {
 	if r.Metadata == nil {
 		return
 	}
 	w.add(key, types.NamespacedName{Namespace: r.Metadata.Namespace, Name: r.Metadata.Name}.String())
 }
 
-// addMergedCluster records why bc lost HTTP/3, or the ALPN list HTTP/3 ignores on it.
-func (w http3Warnings) addMergedCluster(bc *ir.BackendCluster, dropped []string) {
+// addMergedCluster records why bc lost HTTP/3, or the ALPN list HTTP/3 ignores on it, and
+// whether it left out useClientProtocol.
+func (w trafficWarnings) addMergedCluster(bc *ir.BackendCluster, dropped []string, clientProtocolIgnored bool) {
 	for _, reason := range dropped {
-		w.add(http3Warning{disabled: true, backends: true, reason: reason}, bc.Name)
+		w.add(trafficWarning{disabled: true, backends: true, reason: reason}, bc.Name)
 	}
 	if len(dropped) == 0 && bc.Traffic != nil && bc.Traffic.HTTP3 != nil &&
 		ir.HTTP3IgnoresALPN([]*ir.DestinationSetting{bc.Setting}) {
-		w.add(http3Warning{backends: true, reason: http3ALPNIgnoredReason}, bc.Name)
+		w.add(trafficWarning{backends: true, reason: http3ALPNIgnoredReason}, bc.Name)
+	}
+	if clientProtocolIgnored {
+		key := grpcClientProtocolWarning
+		key.backends = true
+		w.add(key, bc.Name)
 	}
 }
 
-// message renders the warnings as one condition message, disabled first and routes before
-// backends, or "" when there are none.
-func (w http3Warnings) message() string {
-	keys := make([]http3Warning, 0, len(w))
+// reason picks the Warning condition reason for what the warnings are about.
+func (w trafficWarnings) reason() gwapiv1.PolicyConditionReason {
+	http3, clientProtocol := false, false
+	for key := range w {
+		if key.grpcClientProtocol {
+			clientProtocol = true
+		} else {
+			http3 = true
+		}
+	}
+	switch {
+	case http3 && clientProtocol:
+		return status.PolicyReasonMultipleWarnings
+	case clientProtocol:
+		return status.PolicyReasonUnsupportedField
+	default:
+		return status.PolicyReasonUnsupportedHTTP3Backend
+	}
+}
+
+// message renders the warnings as one condition message, HTTP/3 before useClientProtocol,
+// disabled first and routes before backends, or "" when there are none.
+func (w trafficWarnings) message() string {
+	keys := make([]trafficWarning, 0, len(w))
 	for key := range w {
 		keys = append(keys, key)
 	}
-	slices.SortFunc(keys, func(a, b http3Warning) int {
+	slices.SortFunc(keys, func(a, b trafficWarning) int {
+		if a.grpcClientProtocol != b.grpcClientProtocol {
+			if a.grpcClientProtocol {
+				return 1
+			}
+			return -1
+		}
 		if a.disabled != b.disabled {
 			if a.disabled {
 				return -1
@@ -2398,22 +2433,43 @@ func (w http3Warnings) message() string {
 	})
 	parts := make([]string, 0, len(keys))
 	for _, key := range keys {
-		verb, noun := "ignores a setting", "routes"
-		if key.disabled {
-			verb = "is disabled"
-		}
+		noun := "routes"
 		if key.backends {
 			noun = "backends"
 		}
+		names := formatNameList(sets.List(w[key]))
+		if key.grpcClientProtocol {
+			parts = append(parts, fmt.Sprintf("useClientProtocol has no effect on gRPC backends, "+
+				"which always use HTTP/2, for these %s: %s", noun, names))
+			continue
+		}
+		verb := "ignores a setting"
+		if key.disabled {
+			verb = "is disabled"
+		}
 		parts = append(parts, fmt.Sprintf("HTTP/3 %s because %s, for these %s: %s",
-			verb, key.reason, noun, formatNameList(sets.List(w[key]))))
+			verb, key.reason, noun, names))
 	}
 	return strings.Join(parts, "; ")
 }
 
+// applyRouteUseClientProtocol copies the policy's useClientProtocol onto the route, unless the
+// route reaches a gRPC backend, which needs HTTP/2 whatever the client used. That case is
+// recorded in warnings instead. It runs before applyRouteHTTP3, which reads the result.
+func applyRouteUseClientProtocol(r *ir.HTTPRoute, useClientProtocol *bool, warnings trafficWarnings) {
+	if useClientProtocol == nil {
+		return
+	}
+	if *useClientProtocol && r.Destination != nil && ir.IgnoresUseClientProtocol(r.Destination.Settings) {
+		warnings.addRoute(grpcClientProtocolWarning, r)
+		return
+	}
+	r.UseClientProtocol = useClientProtocol
+}
+
 // applyRouteHTTP3 drops HTTP/3 from the route when its route-scoped cluster cannot use it and
 // records why, or records the ALPN list the cluster ignores when HTTP/3 stays on.
-func applyRouteHTTP3(r *ir.HTTPRoute, warnings http3Warnings) {
+func applyRouteHTTP3(r *ir.HTTPRoute, warnings trafficWarnings) {
 	if r.Traffic == nil || r.Traffic.HTTP3 == nil || r.Destination == nil {
 		return
 	}
@@ -2421,19 +2477,19 @@ func applyRouteHTTP3(r *ir.HTTPRoute, warnings http3Warnings) {
 	if len(reasons) > 0 {
 		r.Traffic.HTTP3 = nil
 		for _, reason := range reasons {
-			warnings.addRoute(http3Warning{disabled: true, reason: reason}, r)
+			warnings.addRoute(trafficWarning{disabled: true, reason: reason}, r)
 		}
 		return
 	}
 	if ir.HTTP3IgnoresALPN(r.Destination.Settings) {
-		warnings.addRoute(http3Warning{reason: http3ALPNIgnoredReason}, r)
+		warnings.addRoute(trafficWarning{reason: http3ALPNIgnoredReason}, r)
 	}
 }
 
 // applyGatewayPolicyToMergedCluster stores on bc the subset of a whole-Gateway
 // BackendTrafficPolicy's cluster-scoped settings that a merged cluster serving bc's protocol can
-// actually honor. It returns the reasons HTTP/3 had to be dropped from bc, if any, for the
-// caller to report as a Warning; a merged cluster is shared, so this is judged per cluster
+// actually honor. It returns the reasons HTTP/3 had to be dropped from bc, if any, and whether
+// useClientProtocol was left off a gRPC backend, for the caller to report as a Warning; a merged cluster is shared, so this is judged per cluster
 // rather than per route.
 //
 // Without MergeBackends a TCP/UDP backend's cluster is built from ir.TCPRoute / ir.UDPRoute, which
@@ -2443,9 +2499,9 @@ func applyRouteHTTP3(r *ir.HTTPRoute, warnings http3Warnings) {
 // Deduplicating clusters must not change that, so the subsets below mirror exactly what the TCP
 // and UDP loops in translateBackendTrafficPolicyForListeners set on their routes; keep them in
 // sync with those loops.
-func applyGatewayPolicyToMergedCluster(bc *ir.BackendCluster, cf *ir.ClusterTrafficFeatures, useClientProtocol *bool) (http3Warnings []string) {
+func applyGatewayPolicyToMergedCluster(bc *ir.BackendCluster, cf *ir.ClusterTrafficFeatures, useClientProtocol *bool) (http3Warnings []string, clientProtocolIgnored bool) {
 	if bc == nil || cf == nil {
-		return nil
+		return nil, false
 	}
 
 	// UseClientProtocol only ever reaches a cluster through ir.HTTPRoute, so a tcp_proxy or
@@ -2477,19 +2533,24 @@ func applyGatewayPolicyToMergedCluster(bc *ir.BackendCluster, cf *ir.ClusterTraf
 		// Drop the route-scoped timeout members: they are never read from a cluster, and a
 		// merged cluster must not advertise settings it cannot honor.
 		bc.Traffic.Timeout = cf.Timeout.ClusterOnly().AsTimeout()
-		bc.UseClientProtocol = useClientProtocol
+		// A gRPC backend needs HTTP/2 whatever the client used, so it never follows the client.
+		if ptr.Deref(useClientProtocol, false) && ir.IgnoresUseClientProtocol([]*ir.DestinationSetting{bc.Setting}) {
+			clientProtocolIgnored = true
+		} else {
+			bc.UseClientProtocol = useClientProtocol
+		}
 		// Drop HTTP/3 from the cluster if any of its backends cannot use it, and report why so the
 		// caller can add a Warning condition to the Gateway.
 		if bc.Traffic.HTTP3 != nil {
 			reasons := ir.HTTP3Incompatibilities([]*ir.DestinationSetting{bc.Setting},
-				ptr.Deref(useClientProtocol, false), bc.Traffic.ProxyProtocol != nil)
+				ptr.Deref(bc.UseClientProtocol, false), bc.Traffic.ProxyProtocol != nil)
 			if len(reasons) > 0 {
 				bc.Traffic.HTTP3 = nil
-				return reasons
+				return reasons, clientProtocolIgnored
 			}
 		}
 	}
-	return nil
+	return nil, clientProtocolIgnored
 }
 
 // translateBackendHTTP1Settings converts BTP BackendHTTP1Settings to the IR representation.
