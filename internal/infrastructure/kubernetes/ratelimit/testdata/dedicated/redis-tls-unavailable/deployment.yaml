@@ -4,12 +4,12 @@ metadata:
   labels:
     app.kubernetes.io/component: ratelimit
     app.kubernetes.io/managed-by: envoy-gateway
-    app.kubernetes.io/name: envoy-ratelimit-gw-de5e2a35c2e17c53
+    app.kubernetes.io/name: envoy-ratelimit-gw-de5e2a35c2e17c535b6b06c3ff88af
     gateway.envoyproxy.io/owning-gateway-name: gw
     gateway.envoyproxy.io/owning-gateway-namespace: team-a
     gateway.envoyproxy.io/ratelimit-scope: gateway
-  name: envoy-ratelimit-gw-de5e2a35c2e17c53
-  namespace: envoy-gateway-system
+  name: envoy-ratelimit-gw-de5e2a35c2e17c535b6b06c3ff88af
+  namespace: team-a
 spec:
   progressDeadlineSeconds: 600
   revisionHistoryLimit: 10
@@ -17,7 +17,7 @@ spec:
     matchLabels:
       app.kubernetes.io/component: ratelimit
       app.kubernetes.io/managed-by: envoy-gateway
-      app.kubernetes.io/name: envoy-ratelimit-gw-de5e2a35c2e17c53
+      app.kubernetes.io/name: envoy-ratelimit-gw-de5e2a35c2e17c535b6b06c3ff88af
       gateway.envoyproxy.io/owning-gateway-name: gw
       gateway.envoyproxy.io/owning-gateway-namespace: team-a
       gateway.envoyproxy.io/ratelimit-scope: gateway
@@ -27,14 +27,13 @@ spec:
     metadata:
       annotations:
         gateway.envoyproxy.io/ratelimit-certificate-version: cert-v1
-        gateway.envoyproxy.io/ratelimit-credential-version: cred-v1
         prometheus.io/path: /metrics
         prometheus.io/port: "19001"
         prometheus.io/scrape: "true"
       labels:
         app.kubernetes.io/component: ratelimit
         app.kubernetes.io/managed-by: envoy-gateway
-        app.kubernetes.io/name: envoy-ratelimit-gw-de5e2a35c2e17c53
+        app.kubernetes.io/name: envoy-ratelimit-gw-de5e2a35c2e17c535b6b06c3ff88af
         gateway.envoyproxy.io/owning-gateway-name: gw
         gateway.envoyproxy.io/owning-gateway-namespace: team-a
         gateway.envoyproxy.io/ratelimit-scope: gateway
@@ -71,7 +70,7 @@ spec:
         - name: GRPC_CLIENT_TLS_CACERT
           value: /certs/ca.crt
         - name: GRPC_CLIENT_TLS_SAN
-          value: envoy-ratelimit-gw-de5e2a35c2e17c53.envoy-gateway-system.svc.cluster.local
+          value: envoy-ratelimit-gw-de5e2a35c2e17c535b6b06c3ff88af.team-a.svc.cluster.local
         - name: CONFIG_GRPC_XDS_SERVER_USE_TLS
           value: "true"
         - name: CONFIG_GRPC_XDS_CLIENT_TLS_CERT
@@ -89,10 +88,13 @@ spec:
         - name: REDIS_SOCKET_TYPE
           value: tcp
         - name: REDIS_URL
-          valueFrom:
-            secretKeyRef:
-              key: url
-              name: envoy-ratelimit-gw-de5e2a35c2e17c53-redis-url
+          value: redis.team-a.svc:6379
+        - name: REDIS_TLS
+          value: "true"
+        - name: REDIS_TLS_CLIENT_CERT
+          value: /redis-certs/tls.crt
+        - name: REDIS_TLS_CLIENT_KEY
+          value: /redis-certs/tls.key
         - name: USE_PROMETHEUS
           value: "true"
         - name: PROMETHEUS_ADDR
@@ -161,19 +163,29 @@ spec:
         - mountPath: /etc/statsd-exporter
           name: statsd-exporter-config
           readOnly: true
+        - mountPath: /redis-certs
+          name: redis-certs
+          readOnly: true
       dnsPolicy: ClusterFirst
       restartPolicy: Always
       schedulerName: default-scheduler
-      serviceAccountName: envoy-ratelimit-gw-de5e2a35c2e17c53
+      serviceAccountName: envoy-ratelimit-gw-de5e2a35c2e17c535b6b06c3ff88af
       terminationGracePeriodSeconds: 300
       volumes:
+      - name: redis-certs
+        secret:
+          defaultMode: 420
+          items:
+          - key: redis-tls-unavailable
+            path: tls.crt
+          secretName: envoy-ratelimit-gw-de5e2a35c2e17c535b6b06c3ff88af-certs
       - name: certs
         secret:
           defaultMode: 420
-          secretName: envoy-ratelimit-gw-de5e2a35c2e17c53-certs
+          secretName: envoy-ratelimit-gw-de5e2a35c2e17c535b6b06c3ff88af-certs
       - configMap:
           defaultMode: 420
-          name: envoy-ratelimit-gw-de5e2a35c2e17c53-statsd
+          name: envoy-ratelimit-gw-de5e2a35c2e17c535b6b06c3ff88af-statsd
           optional: true
         name: statsd-exporter-config
 status: {}

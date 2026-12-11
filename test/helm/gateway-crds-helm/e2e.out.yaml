@@ -2992,6 +2992,8 @@ spec:
                               description: |-
                                 Shared determines whether this rate limit rule applies across all the policy targets.
                                 If set to true, the rule is treated as a common bucket and is shared across all policy targets (xRoutes).
+                                The bucket is shared only among targets that use the same rate limit service: targets on Gateways
+                                with dedicated rate limit services (EnvoyProxy.spec.rateLimit) each get their own bucket.
                                 Default: false.
                               type: boolean
                             xRateLimitHeaders:
@@ -3416,6 +3418,8 @@ spec:
                               description: |-
                                 Shared determines whether this rate limit rule applies across all the policy targets.
                                 If set to true, the rule is treated as a common bucket and is shared across all policy targets (xRoutes).
+                                The bucket is shared only among targets that use the same rate limit service: targets on Gateways
+                                with dedicated rate limit services (EnvoyProxy.spec.rateLimit) each get their own bucket.
                                 Default: false.
                               type: boolean
                             xRateLimitHeaders:
@@ -24377,9 +24381,11 @@ spec:
                   EnvoyGateway configuration, and only on an EnvoyProxy referenced by a Gateway. It is
                   ignored, with a warning, on an EnvoyProxy referenced by a GatewayClass, and it is never
                   inherited from the GatewayClass through mergeType. Merged Gateways (mergeGateways)
-                  always use the shared rate limit service.
+                  always use the shared rate limit service, and it is ignored for them without a warning.
 
-                  Secrets referenced by the Redis settings must be in the namespace of this EnvoyProxy.
+                  Secrets referenced by the Redis settings must be in the namespace where the
+                  dedicated RLS runs: the controller namespace by default, or the Gateway namespace
+                  in Gateway Namespace Mode.
                 properties:
                   backend:
                     description: |-
@@ -24401,10 +24407,8 @@ spec:
                                   Currently only a Kubernetes Secret of type TLS is supported.
 
                                   In EnvoyGateway.rateLimit, the Secret must be in the Envoy Gateway controller namespace.
-                                  In EnvoyProxy.spec.rateLimit, the Secret must be in the namespace of the EnvoyProxy.
-                                  In the default (ControllerNamespace) deployment mode, it may instead name a Secret in
-                                  the controller namespace that a ReferenceGrant there allows the EnvoyProxy's namespace
-                                  to reference; Secrets owned or required by Envoy Gateway are never accepted.
+                                  In EnvoyProxy.spec.rateLimit, the Secret must be in the dedicated RLS namespace.
+                                  An omitted namespace defaults to the dedicated RLS namespace.
                                 properties:
                                   group:
                                     default: ""
@@ -24457,15 +24461,15 @@ spec:
                               URLRef sources the Redis URL from a Kubernetes Secret key. Use this for GitOps
                               flows where the Redis endpoint is provisioned by an external controller.
                               In EnvoyGateway.rateLimit, the referenced Secret must exist in the Envoy Gateway
-                              controller namespace. In EnvoyProxy.spec.rateLimit, it must exist in the namespace of
-                              the EnvoyProxy; a ReferenceGrant does not lift this restriction.
+                              controller namespace. In EnvoyProxy.spec.rateLimit, the Secret must be in the
+                              dedicated RLS namespace.
                               Mutually exclusive with URL.
                             properties:
                               secretKeyRef:
                                 description: |-
                                   SecretKeyRef references the Secret and key that hold the Redis URL.
                                   In EnvoyGateway.rateLimit, the Secret must be in the Envoy Gateway controller
-                                  namespace. In EnvoyProxy.spec.rateLimit, it must be in the namespace of the EnvoyProxy.
+                                  namespace. In EnvoyProxy.spec.rateLimit, the Secret must be in the dedicated RLS namespace.
                                   The reference is always required: optional must not be set to true, otherwise
                                   the rate limit pod could start with an unset REDIS_URL instead of waiting for
                                   the externally provisioned Secret.
@@ -24514,8 +24518,8 @@ spec:
                   deployment:
                     description: |-
                       Deployment defines the desired state of the dedicated rate limit service Deployment.
-                      Omitted settings use built-in defaults; the container image, image pull secrets and
-                      image pull policy default to those of the shared rate limit deployment.
+                      Omitted settings use built-in defaults; the container image and image pull secrets
+                      default to those of the shared rate limit deployment.
                       The name field is not supported and is ignored.
                     properties:
                       container:

@@ -56,7 +56,7 @@ func (w *writeRecorder) record(verb string, obj client.Object) {
 	ev := fmt.Sprintf("%s %T %s", verb, obj, obj.GetName())
 	if d, ok := obj.(*appsv1.Deployment); ok {
 		ev += " cert=" + d.Spec.Template.Annotations[scope.AnnotationCertificateVersion]
-		ev += " cred=" + d.Spec.Template.Annotations[scope.AnnotationCredentialVersion]
+		ev += " cred=" + d.Spec.Template.Annotations[scope.AnnotationRedisURLVersion]
 	}
 	w.events = append(w.events, ev)
 }
@@ -193,7 +193,7 @@ func controlPlaneObjects(t *testing.T) []client.Object {
 
 func redisSourceSecret(url string) *corev1.Secret {
 	return &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "team-a-redis", ResourceVersion: "1"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: testControllerNS, Name: "team-a-redis", ResourceVersion: "1"},
 		Data: map[string][]byte{
 			"url":   []byte(url),
 			"other": []byte("not-copied"),
@@ -203,10 +203,9 @@ func redisSourceSecret(url string) *corev1.Secret {
 
 func dedicatedInfraIR(gwName string) *ir.RateLimitInfra {
 	return &ir.RateLimitInfra{
-		GatewayNamespace:    "team-a",
-		GatewayName:         gwName,
-		Namespace:           testControllerNS,
-		EnvoyProxyNamespace: "team-a",
+		GatewayNamespace: "team-a",
+		GatewayName:      gwName,
+		Namespace:        testControllerNS,
 		Config: &egv1a1.RateLimit{
 			Backend: egv1a1.RateLimitDatabaseBackend{
 				Type: egv1a1.RedisBackendType,
@@ -220,17 +219,17 @@ func dedicatedInfraIR(gwName string) *ir.RateLimitInfra {
 		},
 		Credentials: []*ir.RateLimitCredential{{
 			Purpose:         ir.RateLimitCredentialRedisURL,
-			SecretNamespace: "team-a",
+			SecretNamespace: testControllerNS,
 			SecretName:      "team-a-redis",
 			Keys:            []string{"url"},
-			Valid:           true,
+			State:           ir.RateLimitCredentialValid,
+			Version:         "cred-v1",
 		}},
-		CredentialVersion: "cred-v1",
 	}
 }
 
 func identityOf(rl *ir.RateLimitInfra) scope.Identity {
-	return scope.Gateway(types.NamespacedName{Namespace: rl.GatewayNamespace, Name: rl.GatewayName})
+	return scope.GatewayIdentity(types.NamespacedName{Namespace: rl.GatewayNamespace, Name: rl.GatewayName})
 }
 
 func getObj[T client.Object](t *testing.T, i *Infra, ns, name string, obj T) T {
@@ -239,10 +238,12 @@ func getObj[T client.Object](t *testing.T, i *Infra, ns, name string, obj T) T {
 	return obj
 }
 
-func requireAbsent(t *testing.T, i *Infra, ns, name string, obj client.Object) {
+// requireAbsent requires that the object name of obj's kind does not exist in the controller
+// namespace.
+func requireAbsent(t *testing.T, i *Infra, name string, obj client.Object) {
 	t.Helper()
-	err := i.Client.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: name}, obj)
-	require.True(t, kerrors.IsNotFound(err), "expected %T %s/%s to be absent, got %v", obj, ns, name, err)
+	err := i.Client.Get(context.Background(), types.NamespacedName{Namespace: testControllerNS, Name: name}, obj)
+	require.True(t, kerrors.IsNotFound(err), "expected %T %s/%s to be absent, got %v", obj, testControllerNS, name, err)
 }
 
 func redisURLRef(d *appsv1.Deployment) *corev1.SecretKeySelector {
@@ -252,6 +253,20 @@ func redisURLRef(d *appsv1.Deployment) *corev1.SecretKeySelector {
 		}
 	}
 	return nil
+}
+
+// unavailableRedisURLRef is the Redis URL reference of an RLS whose URL is not available: a key
+// its certificate Secret never holds, so pods wait.
+func unavailableRedisURLRef(id scope.Identity) *corev1.SecretKeySelector {
+	return &corev1.SecretKeySelector{
+		LocalObjectReference: corev1.LocalObjectReference{Name: id.CertificateSecretName()},
+		Key:                  "redis-url-unavailable",
+	}
+}
+
+// unavailableRedisTLSMount is the live view of the placeholder Redis TLS volume.
+func unavailableRedisTLSMount(id scope.Identity) *ratelimit.SecretMount {
+	return &ratelimit.SecretMount{SecretName: id.CertificateSecretName(), Keys: []string{"redis-tls-unavailable"}}
 }
 
 func parseCert(t *testing.T, data []byte) *x509.Certificate {
@@ -273,41 +288,30 @@ func TestDedicatedRateLimitDefaultMode(t *testing.T) {
 	infra, rec := newDedicatedTestInfra(t, false, nil, objs...)
 	rl := dedicatedInfraIR("gw")
 	id := identityOf(rl)
-	gw := types.NamespacedName{Namespace: "team-a", Name: "gw"}
 
 	require.NoError(t, infra.CreateOrUpdateDedicatedRateLimitInfra(ctx, rl))
-
-	result, ok := infra.rateLimitProvisioning.Load(gw)
-	require.True(t, ok)
-	require.Empty(t, result.Reason, result.Message)
-	require.Equal(t, testControllerNS, result.Namespace)
-	require.Equal(t, id.ResourceName(), result.Name)
-	require.Equal(t, "cred-v1", result.CredentialVersion)
-	require.NotEmpty(t, result.CertificateVersion)
 
 	// Every resource is in the controller namespace, without owner references.
 	deploy := getObj(t, infra, testControllerNS, id.ResourceName(), &appsv1.Deployment{})
 	require.Empty(t, deploy.OwnerReferences)
 	require.Equal(t, id.Labels(), deploy.Spec.Selector.MatchLabels)
-	require.Equal(t, result.CertificateVersion, deploy.Spec.Template.Annotations[scope.AnnotationCertificateVersion])
-	require.Equal(t, "cred-v1", deploy.Spec.Template.Annotations[scope.AnnotationCredentialVersion])
+	certVersion := deploy.Spec.Template.Annotations[scope.AnnotationCertificateVersion]
+	require.NotEmpty(t, certVersion)
+	require.Equal(t, "cred-v1", deploy.Spec.Template.Annotations[scope.AnnotationRedisURLVersion])
 	require.Equal(t, &corev1.SecretKeySelector{
-		LocalObjectReference: corev1.LocalObjectReference{Name: id.RedisURLSecretName()},
+		LocalObjectReference: corev1.LocalObjectReference{Name: "team-a-redis"},
 		Key:                  "url",
 	}, redisURLRef(deploy))
 	require.Empty(t, getObj(t, infra, testControllerNS, id.ResourceName(), &corev1.Service{}).OwnerReferences)
 	require.Empty(t, getObj(t, infra, testControllerNS, id.ResourceName(), &corev1.ServiceAccount{}).OwnerReferences)
 	require.Empty(t, getObj(t, infra, testControllerNS, id.StatsdConfigMapName(), &corev1.ConfigMap{}).OwnerReferences)
-	requireAbsent(t, infra, testControllerNS, ratelimit.InfraName, &corev1.ServiceAccount{})
-	requireAbsent(t, infra, testControllerNS, "statsd-exporter-config", &corev1.ConfigMap{})
+	requireAbsent(t, infra, ratelimit.InfraName, &corev1.ServiceAccount{})
+	requireAbsent(t, infra, "statsd-exporter-config", &corev1.ConfigMap{})
 
-	deployOwner := []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "Deployment", Name: id.ResourceName(), UID: deploy.UID}}
-	require.NotEmpty(t, deploy.UID)
-
-	// The certificate Secret holds the serving and configuration client certificates and both CAs,
-	// owned only by the Deployment.
+	// The certificate Secret holds the serving and configuration client certificates and both CAs.
+	// Like the other resources in this mode, it has no owner.
 	certs := getObj(t, infra, testControllerNS, id.CertificateSecretName(), &corev1.Secret{})
-	require.Equal(t, deployOwner, certs.OwnerReferences)
+	require.Empty(t, certs.OwnerReferences)
 	require.Equal(t, id.Labels(), certs.Labels)
 	for _, k := range []string{
 		ratelimit.CertSecretServingCertKey, ratelimit.CertSecretServingKeyKey, ratelimit.CertSecretCAKey,
@@ -330,55 +334,59 @@ func TestDedicatedRateLimitDefaultMode(t *testing.T) {
 	require.Equal(t, id.NodeID(), client.URIs[0].String())
 	require.Equal(t, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, client.ExtKeyUsage)
 
-	// The copy holds only the referenced key; the source Secret is untouched.
-	cp := getObj(t, infra, testControllerNS, id.RedisURLSecretName(), &corev1.Secret{})
-	require.Equal(t, map[string][]byte{"url": []byte("redis://user:pass@redis-a:6379")}, cp.Data)
-	require.Equal(t, deployOwner, cp.OwnerReferences)
-	src := getObj(t, infra, "team-a", "team-a-redis", &corev1.Secret{})
+	// The proxy client certificate Secret holds the certificate the Gateway's proxies present to
+	// the RLS, issued for the Gateway identity.
+	proxyClient := getObj(t, infra, testControllerNS, id.ProxyClientSecretName(), &corev1.Secret{})
+	require.Empty(t, proxyClient.OwnerReferences)
+	require.Equal(t, id.Labels(), proxyClient.Labels)
+	require.NotEmpty(t, proxyClient.Data[corev1.TLSPrivateKeyKey])
+	proxyCert := parseCert(t, proxyClient.Data[corev1.TLSCertKey])
+	require.Equal(t, []string{fqdn}, proxyCert.DNSNames)
+	require.Empty(t, proxyCert.URIs)
+	require.Equal(t, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, proxyCert.ExtKeyUsage)
+
+	// The source Secret is used directly and is untouched.
+	src := getObj(t, infra, testControllerNS, "team-a-redis", &corev1.Secret{})
 	require.Empty(t, src.OwnerReferences)
 	require.Len(t, src.Data, 2)
 
-	// The Secrets are written before the pod template references their versions.
+	// The Secrets are written before the Deployment, which is written once and already references
+	// them and carries their versions.
 	events := rec.snapshot()
-	firstDeploy := indexOf(events, func(e string) bool { return strings.HasPrefix(e, "apply *v1.Deployment") })
-	certWrite := indexOf(events, func(e string) bool { return e == "create *v1.Secret "+id.CertificateSecretName() })
-	copyWrite := indexOf(events, func(e string) bool { return e == "create *v1.Secret "+id.RedisURLSecretName() })
-	versioned := indexOf(events, func(e string) bool {
-		return strings.HasPrefix(e, "apply *v1.Deployment") && strings.Contains(e, "cert="+result.CertificateVersion)
-	})
-	require.NotEqual(t, -1, firstDeploy, events)
-	require.Contains(t, events[firstDeploy], "cert= cred=", "the first Deployment write must not carry the versions")
-	require.Greater(t, certWrite, firstDeploy, events)
-	require.Greater(t, copyWrite, firstDeploy, events)
-	require.Greater(t, versioned, certWrite, events)
-	require.Greater(t, versioned, copyWrite, events)
+	var deployWrites []int
+	for idx, e := range events {
+		if strings.HasPrefix(e, "apply *v1.Deployment") {
+			deployWrites = append(deployWrites, idx)
+		}
+	}
+	require.Len(t, deployWrites, 1, events)
+	deployWrite := deployWrites[0]
+	require.Contains(t, events[deployWrite], "cert="+certVersion+" cred=cred-v1", events)
+	for _, name := range []string{id.CertificateSecretName(), id.ProxyClientSecretName()} {
+		write := indexOf(events, func(e string) bool { return e == "create *v1.Secret "+name })
+		require.NotEqual(t, -1, write, events)
+		require.Less(t, write, deployWrite, events)
+	}
 
 	// A second reconciliation reuses the certificates and writes no Secret.
 	rec.reset()
 	require.NoError(t, infra.CreateOrUpdateDedicatedRateLimitInfra(ctx, rl))
 	certs2 := getObj(t, infra, testControllerNS, id.CertificateSecretName(), &corev1.Secret{})
 	require.Equal(t, certs.Data, certs2.Data)
-	result2, _ := infra.rateLimitProvisioning.Load(gw)
-	require.Equal(t, result.CertificateVersion, result2.CertificateVersion)
+	require.Equal(t, proxyClient.Data, getObj(t, infra, testControllerNS, id.ProxyClientSecretName(), &corev1.Secret{}).Data)
+	require.Equal(t, certVersion, getObj(t, infra, testControllerNS, id.ResourceName(), &appsv1.Deployment{}).Spec.Template.Annotations[scope.AnnotationCertificateVersion])
 	for _, e := range rec.snapshot() {
 		require.NotContains(t, e, "*v1.Secret", "no Secret write expected on an unchanged reconcile")
 	}
 
-	// Rotation: the copy is updated before the credential version annotation changes.
+	// Updating the original Secret rolls the Deployment without writing a Redis Secret.
 	src.Data["url"] = []byte("redis://user:rotated@redis-a:6379")
 	require.NoError(t, infra.Client.Update(ctx, src))
-	rl.CredentialVersion = "cred-v2"
+	rl.Credentials[0].Version = "cred-v2"
 	rec.reset()
 	require.NoError(t, infra.CreateOrUpdateDedicatedRateLimitInfra(ctx, rl))
-	events = rec.snapshot()
-	copyUpdate := indexOf(events, func(e string) bool { return e == "update *v1.Secret "+id.RedisURLSecretName() })
-	rolled := indexOf(events, func(e string) bool {
-		return strings.HasPrefix(e, "apply *v1.Deployment") && strings.Contains(e, "cred=cred-v2")
-	})
-	require.NotEqual(t, -1, copyUpdate, events)
-	require.Greater(t, rolled, copyUpdate, events)
-	cp = getObj(t, infra, testControllerNS, id.RedisURLSecretName(), &corev1.Secret{})
-	require.Equal(t, "redis://user:rotated@redis-a:6379", string(cp.Data["url"]))
+	deploy = getObj(t, infra, testControllerNS, id.ResourceName(), &appsv1.Deployment{})
+	require.Equal(t, "cred-v2", deploy.Spec.Template.Annotations[scope.AnnotationRedisURLVersion])
 }
 
 func TestDedicatedRateLimitGatewayNamespaceMode(t *testing.T) {
@@ -392,11 +400,10 @@ func TestDedicatedRateLimitGatewayNamespaceMode(t *testing.T) {
 	infra, _ := newDedicatedTestInfra(t, true, nil, objs...)
 
 	rl := &ir.RateLimitInfra{
-		GatewayNamespace:    "team-a",
-		GatewayName:         "gw",
-		Namespace:           "team-a",
-		EnvoyProxyNamespace: "team-a",
-		OwnerReference:      &ir.ResourceMetadata{Kind: "Gateway", Name: "gw"},
+		GatewayNamespace: "team-a",
+		GatewayName:      "gw",
+		Namespace:        "team-a",
+		OwnerReference:   &ir.ResourceMetadata{Kind: "Gateway", Name: "gw"},
 		Config: &egv1a1.RateLimit{Backend: egv1a1.RateLimitDatabaseBackend{
 			Type: egv1a1.RedisBackendType,
 			Redis: &egv1a1.RateLimitRedisSettings{
@@ -411,9 +418,9 @@ func TestDedicatedRateLimitGatewayNamespaceMode(t *testing.T) {
 			SecretNamespace: "team-a",
 			SecretName:      "redis-client",
 			Keys:            []string{"tls.crt", "tls.key"},
-			Valid:           true,
+			State:           ir.RateLimitCredentialValid,
+			Version:         "cred-v1",
 		}},
-		CredentialVersion: "cred-v1",
 	}
 	id := identityOf(rl)
 	require.NoError(t, infra.CreateOrUpdateDedicatedRateLimitInfra(ctx, rl))
@@ -434,17 +441,66 @@ func TestDedicatedRateLimitGatewayNamespaceMode(t *testing.T) {
 	}
 	require.NotNil(t, tlsVolume)
 	require.Equal(t, "redis-client", tlsVolume.SecretName)
-	requireAbsent(t, infra, "team-a", id.RedisTLSSecretName(), &corev1.Secret{})
 	require.Empty(t, getObj(t, infra, "team-a", "redis-client", &corev1.Secret{}).OwnerReferences)
 
 	certs := getObj(t, infra, "team-a", id.CertificateSecretName(), &corev1.Secret{})
-	require.Equal(t, []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "Deployment", Name: id.ResourceName(), UID: deploy.UID}}, certs.OwnerReferences)
+	require.Equal(t, gwOwner, certs.OwnerReferences)
 	serving := parseCert(t, certs.Data[ratelimit.CertSecretServingCertKey])
 	require.Contains(t, serving.DNSNames, id.ServiceFQDN("team-a", "cluster.local"))
+	proxyClient := getObj(t, infra, "team-a", id.ProxyClientSecretName(), &corev1.Secret{})
+	require.Equal(t, certs.OwnerReferences, proxyClient.OwnerReferences)
+	require.Equal(t, []string{id.ServiceFQDN("team-a", "cluster.local")}, parseCert(t, proxyClient.Data[corev1.TLSCertKey]).DNSNames)
 
 	// Nothing is created in the controller namespace.
-	requireAbsent(t, infra, testControllerNS, id.ResourceName(), &appsv1.Deployment{})
-	requireAbsent(t, infra, testControllerNS, id.CertificateSecretName(), &corev1.Secret{})
+	requireAbsent(t, infra, id.ResourceName(), &appsv1.Deployment{})
+	requireAbsent(t, infra, id.CertificateSecretName(), &corev1.Secret{})
+	requireAbsent(t, infra, id.ProxyClientSecretName(), &corev1.Secret{})
+
+	// The Gateway is recreated under the same name: the certificate Secrets, whose data is
+	// unchanged, follow the new owner, so garbage collection of the old Gateway doesn't delete them.
+	require.NoError(t, infra.Client.Delete(ctx, gateway))
+	recreated := &gwapiv1.Gateway{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "gw", UID: "gateway-uid-2"}}
+	require.NoError(t, infra.Client.Create(ctx, recreated))
+	require.NoError(t, infra.CreateOrUpdateDedicatedRateLimitInfra(ctx, rl))
+	newOwner := []metav1.OwnerReference{{APIVersion: "gateway.networking.k8s.io/v1", Kind: "Gateway", Name: "gw", UID: "gateway-uid-2"}}
+	for _, name := range []string{id.CertificateSecretName(), id.ProxyClientSecretName()} {
+		updated := getObj(t, infra, "team-a", name, &corev1.Secret{})
+		require.Equal(t, newOwner, updated.OwnerReferences, name)
+	}
+	require.Equal(t, certs.Data, getObj(t, infra, "team-a", id.CertificateSecretName(), &corev1.Secret{}).Data)
+}
+
+func TestDedicatedRateLimitProxyClientCertificate(t *testing.T) {
+	ctx := context.Background()
+	objs := append(controlPlaneObjects(t), redisSourceSecret("redis://redis-a:6379"))
+	infra, rec := newDedicatedTestInfra(t, false, nil, objs...)
+	rl := dedicatedInfraIR("gw")
+	id := identityOf(rl)
+	require.NoError(t, infra.CreateOrUpdateDedicatedRateLimitInfra(ctx, rl))
+	deploy := getObj(t, infra, testControllerNS, id.ResourceName(), &appsv1.Deployment{})
+	certVersion := deploy.Spec.Template.Annotations[scope.AnnotationCertificateVersion]
+	issued := getObj(t, infra, testControllerNS, id.ProxyClientSecretName(), &corev1.Secret{})
+
+	// A certificate that no longer matches the CA or the identity is reissued, without changing
+	// the RLS pod template: only the proxies use it.
+	issued.Data[corev1.TLSCertKey] = []byte("not a certificate")
+	require.NoError(t, infra.Client.Update(ctx, issued))
+	rec.reset()
+	require.NoError(t, infra.CreateOrUpdateDedicatedRateLimitInfra(ctx, rl))
+	require.Contains(t, rec.snapshot(), "update *v1.Secret "+id.ProxyClientSecretName())
+	reissued := getObj(t, infra, testControllerNS, id.ProxyClientSecretName(), &corev1.Secret{})
+	require.Equal(t, []string{id.ServiceFQDN(testControllerNS, "cluster.local")}, parseCert(t, reissued.Data[corev1.TLSCertKey]).DNSNames)
+	deploy = getObj(t, infra, testControllerNS, id.ResourceName(), &appsv1.Deployment{})
+	require.Equal(t, certVersion, deploy.Spec.Template.Annotations[scope.AnnotationCertificateVersion])
+
+	// A Secret with the same name that the RLS does not own is never overwritten.
+	foreign := reissued.DeepCopy()
+	foreign.Labels = nil
+	foreign.Data = map[string][]byte{corev1.TLSCertKey: []byte("foreign")}
+	require.NoError(t, infra.Client.Update(ctx, foreign))
+	err := infra.CreateOrUpdateDedicatedRateLimitInfra(ctx, rl)
+	require.ErrorContains(t, err, "the Secret "+testControllerNS+"/"+id.ProxyClientSecretName()+" already exists and is not owned")
+	require.Equal(t, []byte("foreign"), getObj(t, infra, testControllerNS, id.ProxyClientSecretName(), &corev1.Secret{}).Data[corev1.TLSCertKey])
 }
 
 func TestDedicatedRateLimitSecretWriteForbidden(t *testing.T) {
@@ -460,18 +516,19 @@ func TestDedicatedRateLimitSecretWriteForbidden(t *testing.T) {
 	rl := dedicatedInfraIR("gw")
 	id := identityOf(rl)
 
-	require.Error(t, infra.CreateOrUpdateDedicatedRateLimitInfra(ctx, rl))
-	result, _ := infra.rateLimitProvisioning.Load(types.NamespacedName{Namespace: "team-a", Name: "gw"})
-	require.Equal(t, scope.ReasonProvisioningFailed, result.Reason)
-	require.Contains(t, result.Message, "missing permission to create secrets in namespace "+testControllerNS)
-	require.NotContains(t, result.Message, "redis://")
+	err := infra.CreateOrUpdateDedicatedRateLimitInfra(ctx, rl)
+	require.ErrorContains(t, err, "missing permission to create secrets in namespace "+testControllerNS)
+	require.NotContains(t, err.Error(), "redis://")
 
-	// The Service and Deployment exist, but the template doesn't reference what couldn't be written.
+	// The Deployment directly references the Redis URL even when certificate writes fail.
 	getObj(t, infra, testControllerNS, id.ResourceName(), &corev1.Service{})
 	deploy := getObj(t, infra, testControllerNS, id.ResourceName(), &appsv1.Deployment{})
 	require.NotContains(t, deploy.Spec.Template.Annotations, scope.AnnotationCertificateVersion)
-	require.NotContains(t, deploy.Spec.Template.Annotations, scope.AnnotationCredentialVersion)
-	require.Nil(t, redisURLRef(deploy))
+	require.Equal(t, "cred-v1", deploy.Spec.Template.Annotations[scope.AnnotationRedisURLVersion])
+	require.Equal(t, &corev1.SecretKeySelector{
+		LocalObjectReference: corev1.LocalObjectReference{Name: "team-a-redis"},
+		Key:                  "url",
+	}, redisURLRef(deploy))
 }
 
 func TestDedicatedRateLimitCAUnavailable(t *testing.T) {
@@ -480,100 +537,193 @@ func TestDedicatedRateLimitCAUnavailable(t *testing.T) {
 	rl := dedicatedInfraIR("gw")
 	id := identityOf(rl)
 
-	require.NoError(t, infra.CreateOrUpdateDedicatedRateLimitInfra(ctx, rl))
-	result, _ := infra.rateLimitProvisioning.Load(types.NamespacedName{Namespace: "team-a", Name: "gw"})
-	require.Equal(t, scope.ReasonCertificateUnavailable, result.Reason)
-	require.Contains(t, result.Message, scope.CASecretName)
+	err := infra.CreateOrUpdateDedicatedRateLimitInfra(ctx, rl)
+	require.ErrorContains(t, err, scope.CASecretName)
 
 	getObj(t, infra, testControllerNS, id.ResourceName(), &corev1.Service{})
 	deploy := getObj(t, infra, testControllerNS, id.ResourceName(), &appsv1.Deployment{})
 	require.NotContains(t, deploy.Spec.Template.Annotations, scope.AnnotationCertificateVersion)
-	requireAbsent(t, infra, testControllerNS, id.CertificateSecretName(), &corev1.Secret{})
+	requireAbsent(t, infra, id.CertificateSecretName(), &corev1.Secret{})
+	requireAbsent(t, infra, id.ProxyClientSecretName(), &corev1.Secret{})
+	// The missing CA is reported once, not again for the proxy client certificate.
+	require.Equal(t, 1, strings.Count(err.Error(), scope.CASecretName), err)
 	// The credentials are still provisioned.
-	require.Equal(t, "cred-v1", deploy.Spec.Template.Annotations[scope.AnnotationCredentialVersion])
+	require.Equal(t, "cred-v1", deploy.Spec.Template.Annotations[scope.AnnotationRedisURLVersion])
 }
 
 func TestDedicatedRateLimitInvalidCredentials(t *testing.T) {
 	ctx := context.Background()
 
-	t.Run("revoked copy is deleted and the existing reference retained", func(t *testing.T) {
-		objs := append(controlPlaneObjects(t), redisSourceSecret("redis://redis-a:6379"))
-		infra, _ := newDedicatedTestInfra(t, false, nil, objs...)
-		rl := dedicatedInfraIR("gw")
-		id := identityOf(rl)
-		require.NoError(t, infra.CreateOrUpdateDedicatedRateLimitInfra(ctx, rl))
-		getObj(t, infra, testControllerNS, id.RedisURLSecretName(), &corev1.Secret{})
-
-		rl.Credentials[0].Valid = false
-		rl.CredentialVersion = "cred-v2"
-		require.NoError(t, infra.CreateOrUpdateDedicatedRateLimitInfra(ctx, rl))
-		result, _ := infra.rateLimitProvisioning.Load(types.NamespacedName{Namespace: "team-a", Name: "gw"})
-		require.Equal(t, scope.ReasonInvalidCredentials, result.Reason)
-		require.Contains(t, result.Message, "team-a/team-a-redis")
-		requireAbsent(t, infra, testControllerNS, id.RedisURLSecretName(), &corev1.Secret{})
-		deploy := getObj(t, infra, testControllerNS, id.ResourceName(), &appsv1.Deployment{})
-		require.Equal(t, id.RedisURLSecretName(), redisURLRef(deploy).Name)
-		require.Equal(t, "cred-v2", deploy.Spec.Template.Annotations[scope.AnnotationCredentialVersion])
-		// The source Secret is never touched.
-		getObj(t, infra, "team-a", "team-a-redis", &corev1.Secret{})
-	})
-
-	t.Run("initially invalid reference gains no reference", func(t *testing.T) {
+	t.Run("initially missing source retains a required reference", func(t *testing.T) {
 		infra, _ := newDedicatedTestInfra(t, false, nil, controlPlaneObjects(t)...)
 		rl := dedicatedInfraIR("gw")
-		rl.Credentials[0].Valid = false
+		rl.Credentials[0].State = ir.RateLimitCredentialMissing
 		id := identityOf(rl)
 		require.NoError(t, infra.CreateOrUpdateDedicatedRateLimitInfra(ctx, rl))
-		result, _ := infra.rateLimitProvisioning.Load(types.NamespacedName{Namespace: "team-a", Name: "gw"})
-		require.Equal(t, scope.ReasonInvalidCredentials, result.Reason)
 		deploy := getObj(t, infra, testControllerNS, id.ResourceName(), &appsv1.Deployment{})
-		require.Nil(t, redisURLRef(deploy))
+		require.Equal(t, &corev1.SecretKeySelector{
+			LocalObjectReference: corev1.LocalObjectReference{Name: "team-a-redis"},
+			Key:                  "url",
+		}, redisURLRef(deploy))
+
+		source := redisSourceSecret("redis://redis-a:6379")
+		source.ResourceVersion = ""
+		require.NoError(t, infra.Client.Create(ctx, source))
+		rl.Credentials[0].State = ir.RateLimitCredentialValid
+		require.NoError(t, infra.CreateOrUpdateDedicatedRateLimitInfra(ctx, rl))
 	})
 
-	t.Run("revoked direct mount is retained", func(t *testing.T) {
-		// Default mode TLS exception: a granted Secret in the controller namespace is read directly.
-		tlsSecret := &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Namespace: testControllerNS, Name: "admin-redis-client"},
-			Data:       map[string][]byte{"tls.crt": []byte("crt"), "tls.key": []byte("key")},
-		}
-		objs := append(controlPlaneObjects(t), tlsSecret)
-		infra, _ := newDedicatedTestInfra(t, false, nil, objs...)
+	t.Run("initially missing key retains a required reference to the source", func(t *testing.T) {
+		source := redisSourceSecret("redis://redis-a:6379")
+		source.Namespace = "team-a"
+		delete(source.Data, "url")
+		infra, _ := newDedicatedTestInfra(t, true, nil, append(controlPlaneObjects(t), source)...)
+		rl := dedicatedInfraIR("gw")
+		rl.Namespace = "team-a"
+		rl.Credentials[0].SecretNamespace = rl.Namespace
+		rl.Credentials[0].State = ir.RateLimitCredentialMissing
+		require.NoError(t, infra.CreateOrUpdateDedicatedRateLimitInfra(ctx, rl))
+		deploy := getObj(t, infra, rl.Namespace, identityOf(rl).ResourceName(), &appsv1.Deployment{})
+		require.Equal(t, rl.Config.Backend.Redis.URLRef.SecretKeyRef, redisURLRef(deploy))
+	})
+
+	t.Run("a key change makes new pods wait for the new key", func(t *testing.T) {
+		source := redisSourceSecret("redis://redis-a:6379")
+		source.Namespace = "team-a"
+		infra, _ := newDedicatedTestInfra(t, true, nil, append(controlPlaneObjects(t), source)...)
+		rl := dedicatedInfraIR("gw")
+		rl.Namespace = "team-a"
+		rl.Credentials[0].SecretNamespace = rl.Namespace
+		id := identityOf(rl)
+		require.NoError(t, infra.CreateOrUpdateDedicatedRateLimitInfra(ctx, rl))
+
+		// The Secret still has the old key, but not the new one.
+		rl.Config.Backend.Redis.URLRef.SecretKeyRef.Key = "url2"
+		rl.Credentials[0].Keys = []string{"url2"}
+		rl.Credentials[0].State = ir.RateLimitCredentialMissing
+		rl.Credentials[0].Version = "cred-v2"
+		require.NoError(t, infra.CreateOrUpdateDedicatedRateLimitInfra(ctx, rl))
+		deploy := getObj(t, infra, rl.Namespace, id.ResourceName(), &appsv1.Deployment{})
+		require.Equal(t, &corev1.SecretKeySelector{
+			LocalObjectReference: corev1.LocalObjectReference{Name: "team-a-redis"},
+			Key:                  "url2",
+		}, redisURLRef(deploy))
+	})
+
+	t.Run("a reference to a Secret outside the RLS namespace is blocked", func(t *testing.T) {
+		infra, _ := newDedicatedTestInfra(t, false, nil, controlPlaneObjects(t)...)
+		rl := dedicatedInfraIR("gw")
+		rl.Credentials[0].SecretNamespace = "team-a"
+		id := identityOf(rl)
+		require.NoError(t, infra.CreateOrUpdateDedicatedRateLimitInfra(ctx, rl))
+		deploy := getObj(t, infra, testControllerNS, id.ResourceName(), &appsv1.Deployment{})
+		require.Equal(t, unavailableRedisURLRef(id), redisURLRef(deploy))
+	})
+
+	t.Run("a malformed Redis URL blocks new pods until repaired", func(t *testing.T) {
+		infra, _ := newDedicatedTestInfra(t, false, nil, controlPlaneObjects(t)...)
+		rl := dedicatedInfraIR("gw")
+		id := identityOf(rl)
+		require.NoError(t, infra.CreateOrUpdateDedicatedRateLimitInfra(ctx, rl))
+
+		rl.Credentials[0].State = ir.RateLimitCredentialInvalid
+		require.NoError(t, infra.CreateOrUpdateDedicatedRateLimitInfra(ctx, rl))
+		deploy := getObj(t, infra, testControllerNS, id.ResourceName(), &appsv1.Deployment{})
+		require.Equal(t, unavailableRedisURLRef(id), redisURLRef(deploy))
+
+		rl.Credentials[0].State = ir.RateLimitCredentialValid
+		rl.Credentials[0].Version = "cred-v2"
+		require.NoError(t, infra.CreateOrUpdateDedicatedRateLimitInfra(ctx, rl))
+		deploy = getObj(t, infra, testControllerNS, id.ResourceName(), &appsv1.Deployment{})
+		require.Equal(t, rl.Config.Backend.Redis.URLRef.SecretKeyRef, redisURLRef(deploy))
+		require.Equal(t, "cred-v2", deploy.Spec.Template.Annotations[scope.AnnotationRedisURLVersion])
+	})
+
+	t.Run("malformed TLS credentials block new pods", func(t *testing.T) {
+		infra, _ := newDedicatedTestInfra(t, false, nil, controlPlaneObjects(t)...)
 		rl := dedicatedInfraIR("gw")
 		rl.Config.Backend.Redis = &egv1a1.RateLimitRedisSettings{
 			URL: new("redis:6379"),
-			TLS: &egv1a1.RedisTLSSettings{CertificateRef: &gwapiv1.SecretObjectReference{Name: "admin-redis-client"}},
+			TLS: &egv1a1.RedisTLSSettings{CertificateRef: &gwapiv1.SecretObjectReference{Name: "redis-client"}},
+		}
+		rl.Credentials = []*ir.RateLimitCredential{{
+			Purpose:         ir.RateLimitCredentialRedisTLS,
+			SecretNamespace: testControllerNS,
+			SecretName:      "redis-client",
+			Keys:            []string{corev1.TLSCertKey, corev1.TLSPrivateKeyKey},
+			State:           ir.RateLimitCredentialInvalid,
+		}}
+		require.NoError(t, infra.CreateOrUpdateDedicatedRateLimitInfra(ctx, rl))
+		id := identityOf(rl)
+		deploy := getObj(t, infra, rl.Namespace, id.ResourceName(), &appsv1.Deployment{})
+		require.Equal(t, unavailableRedisTLSMount(id), liveTemplate(deploy).RedisTLS)
+	})
+
+	t.Run("initially missing TLS Secret makes new pods wait for it", func(t *testing.T) {
+		infra, _ := newDedicatedTestInfra(t, false, nil, controlPlaneObjects(t)...)
+		rl := dedicatedInfraIR("gw")
+		rl.Config.Backend.Redis = &egv1a1.RateLimitRedisSettings{
+			URL: new("redis:6379"),
+			TLS: &egv1a1.RedisTLSSettings{CertificateRef: &gwapiv1.SecretObjectReference{Name: "redis-client"}},
+		}
+		rl.Credentials = []*ir.RateLimitCredential{{
+			Purpose:         ir.RateLimitCredentialRedisTLS,
+			SecretNamespace: testControllerNS,
+			SecretName:      "redis-client",
+			Keys:            []string{corev1.TLSCertKey, corev1.TLSPrivateKeyKey},
+			State:           ir.RateLimitCredentialMissing,
+		}}
+		require.NoError(t, infra.CreateOrUpdateDedicatedRateLimitInfra(ctx, rl))
+		deploy := getObj(t, infra, rl.Namespace, identityOf(rl).ResourceName(), &appsv1.Deployment{})
+		require.Equal(t, &ratelimit.SecretMount{
+			SecretName: "redis-client",
+			Keys:       []string{corev1.TLSCertKey, corev1.TLSPrivateKeyKey},
+		}, liveTemplate(deploy).RedisTLS)
+	})
+
+	t.Run("revoked direct mount is removed", func(t *testing.T) {
+		// GatewayNamespace mode: a Secret in the Gateway namespace is mounted directly, not copied.
+		tlsSecret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "redis-client"},
+			Data:       map[string][]byte{"tls.crt": []byte("crt"), "tls.key": []byte("key")},
+		}
+		gateway := &gwapiv1.Gateway{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "gw", UID: "gateway-uid"}}
+		objs := append(controlPlaneObjects(t), gateway, tlsSecret)
+		infra, _ := newDedicatedTestInfra(t, true, nil, objs...)
+		rl := dedicatedInfraIR("gw")
+		rl.Namespace = "team-a"
+		rl.Config.Backend.Redis = &egv1a1.RateLimitRedisSettings{
+			URL: new("redis:6379"),
+			TLS: &egv1a1.RedisTLSSettings{CertificateRef: &gwapiv1.SecretObjectReference{Name: "redis-client"}},
 		}
 		rl.Credentials = []*ir.RateLimitCredential{{ // #nosec G101 -- a Secret reference, not a credential
 			Purpose:         ir.RateLimitCredentialRedisTLS,
-			SecretNamespace: testControllerNS,
-			SecretName:      "admin-redis-client",
+			SecretNamespace: "team-a",
+			SecretName:      "redis-client",
 			Keys:            []string{"tls.crt", "tls.key"},
-			Valid:           true,
+			State:           ir.RateLimitCredentialValid,
 		}}
 		id := identityOf(rl)
 		require.NoError(t, infra.CreateOrUpdateDedicatedRateLimitInfra(ctx, rl))
 
-		// Revoke the grant, and simulate a controller restart with a fresh Infra on the same client.
-		rl.Credentials[0].Valid = false
+		// A missing key in a still-authorized Secret preserves its existing mount.
+		rl.Credentials[0].State = ir.RateLimitCredentialMissing
+		require.NoError(t, infra.CreateOrUpdateDedicatedRateLimitInfra(ctx, rl))
+		deploy := getObj(t, infra, "team-a", id.ResourceName(), &appsv1.Deployment{})
+		require.NotNil(t, liveTemplate(deploy).RedisTLS)
+
+		// Deny the reference and simulate a controller restart with a fresh Infra on the same client.
+		rl.Credentials[0].State = ir.RateLimitCredentialDenied
 		restarted := NewInfra(infra.Client.Client, &config.Server{
-			EnvoyGateway:          infra.EnvoyGateway,
-			ControllerNamespace:   testControllerNS,
-			DNSDomain:             "cluster.local",
-			Logger:                infra.logger,
-			RateLimitProvisioning: scope.NewProvisioningStore(),
+			EnvoyGateway:        infra.EnvoyGateway,
+			ControllerNamespace: testControllerNS,
+			DNSDomain:           "cluster.local",
+			Logger:              infra.logger,
 		}, infra.errors)
 		require.NoError(t, restarted.CreateOrUpdateDedicatedRateLimitInfra(ctx, rl))
-		result, _ := restarted.rateLimitProvisioning.Load(types.NamespacedName{Namespace: "team-a", Name: "gw"})
-		require.Equal(t, scope.ReasonInvalidCredentials, result.Reason)
-		deploy := getObj(t, restarted, testControllerNS, id.ResourceName(), &appsv1.Deployment{})
-		found := false
-		for _, v := range deploy.Spec.Template.Spec.Volumes {
-			if v.Name == "redis-certs" && v.Secret != nil && v.Secret.SecretName == "admin-redis-client" {
-				found = true
-			}
-		}
-		require.True(t, found, "the existing direct mount must be retained")
-		getObj(t, restarted, testControllerNS, "admin-redis-client", &corev1.Secret{})
+		deploy = getObj(t, restarted, "team-a", id.ResourceName(), &appsv1.Deployment{})
+		require.Equal(t, unavailableRedisTLSMount(id), liveTemplate(deploy).RedisTLS)
+		getObj(t, restarted, "team-a", "redis-client", &corev1.Secret{})
 	})
 }
 
@@ -597,19 +747,24 @@ func TestDeleteDedicatedRateLimitInfra(t *testing.T) {
 			idA, idB := identityOf(a), identityOf(b)
 
 			denySecrets = !withSecretPermission
-			require.NoError(t, infra.DeleteDedicatedRateLimitInfra(ctx, types.NamespacedName{Namespace: "team-a", Name: "gw-a"}, testControllerNS))
+			err := infra.DeleteDedicatedRateLimitInfra(ctx, types.NamespacedName{Namespace: "team-a", Name: "gw-a"}, testControllerNS)
 			denySecrets = false
-
-			requireAbsent(t, infra, testControllerNS, idA.ResourceName(), &appsv1.Deployment{})
-			requireAbsent(t, infra, testControllerNS, idA.ResourceName(), &corev1.Service{})
-			requireAbsent(t, infra, testControllerNS, idA.ResourceName(), &corev1.ServiceAccount{})
-			requireAbsent(t, infra, testControllerNS, idA.StatsdConfigMapName(), &corev1.ConfigMap{})
 			if withSecretPermission {
-				requireAbsent(t, infra, testControllerNS, idA.CertificateSecretName(), &corev1.Secret{})
-				requireAbsent(t, infra, testControllerNS, idA.RedisURLSecretName(), &corev1.Secret{})
+				require.NoError(t, err)
+			} else {
+				// The caller learns that Secrets were left behind, so it can try again.
+				require.Error(t, err)
+				getObj(t, infra, testControllerNS, idA.CertificateSecretName(), &corev1.Secret{})
 			}
-			_, ok := infra.rateLimitProvisioning.Load(types.NamespacedName{Namespace: "team-a", Name: "gw-a"})
-			require.False(t, ok)
+
+			requireAbsent(t, infra, idA.ResourceName(), &appsv1.Deployment{})
+			requireAbsent(t, infra, idA.ResourceName(), &corev1.Service{})
+			requireAbsent(t, infra, idA.ResourceName(), &corev1.ServiceAccount{})
+			requireAbsent(t, infra, idA.StatsdConfigMapName(), &corev1.ConfigMap{})
+			if withSecretPermission {
+				requireAbsent(t, infra, idA.CertificateSecretName(), &corev1.Secret{})
+				requireAbsent(t, infra, idA.ProxyClientSecretName(), &corev1.Secret{})
+			}
 
 			// The other Gateway's dedicated RLS and the source Secret are untouched.
 			getObj(t, infra, testControllerNS, idB.ResourceName(), &appsv1.Deployment{})
@@ -617,10 +772,8 @@ func TestDeleteDedicatedRateLimitInfra(t *testing.T) {
 			getObj(t, infra, testControllerNS, idB.ResourceName(), &corev1.ServiceAccount{})
 			getObj(t, infra, testControllerNS, idB.StatsdConfigMapName(), &corev1.ConfigMap{})
 			getObj(t, infra, testControllerNS, idB.CertificateSecretName(), &corev1.Secret{})
-			getObj(t, infra, testControllerNS, idB.RedisURLSecretName(), &corev1.Secret{})
-			getObj(t, infra, "team-a", "team-a-redis", &corev1.Secret{})
-			_, ok = infra.rateLimitProvisioning.Load(types.NamespacedName{Namespace: "team-a", Name: "gw-b"})
-			require.True(t, ok)
+			getObj(t, infra, testControllerNS, idB.ProxyClientSecretName(), &corev1.Secret{})
+			getObj(t, infra, testControllerNS, "team-a-redis", &corev1.Secret{})
 		})
 	}
 }
@@ -632,11 +785,16 @@ func TestListDedicatedRateLimitInfra(t *testing.T) {
 		return &gwapiv1.Gateway{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: name}}
 	}
 	// A partially provisioned dedicated RLS: only its ServiceAccount was created.
-	partial := scope.Gateway(gw("gw-c"))
+	partial := scope.GatewayIdentity(gw("gw-c"))
+	// A dedicated RLS whose Secret could not be deleted with the rest of it.
+	leaked := scope.GatewayIdentity(gw("gw-d"))
 	objs := append(controlPlaneObjects(t), redisSourceSecret("redis://redis-a:6379"),
 		gateway("gw-a"), gateway("gw-c"),
 		&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{
 			Namespace: testControllerNS, Name: partial.ResourceName(), Labels: partial.Labels(),
+		}},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+			Namespace: testControllerNS, Name: leaked.CertificateSecretName(), Labels: leaked.Labels(),
 		}},
 		// Proxy resources carry the owning-gateway labels but no scope label.
 		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
@@ -653,7 +811,7 @@ func TestListDedicatedRateLimitInfra(t *testing.T) {
 	require.NoError(t, infra.CreateOrUpdateDedicatedRateLimitInfra(ctx, dedicatedInfraIR("gw-b")))
 
 	// A Service left in the Gateway namespace after switching to default mode.
-	old := scope.Gateway(gw("gw-a"))
+	old := scope.GatewayIdentity(gw("gw-a"))
 	require.NoError(t, infra.Client.Create(ctx, &corev1.Service{ObjectMeta: metav1.ObjectMeta{
 		Namespace: "team-a", Name: old.ResourceName(), Labels: old.Labels(),
 	}}))
@@ -665,6 +823,7 @@ func TestListDedicatedRateLimitInfra(t *testing.T) {
 		{Gateway: gw("gw-a"), Namespace: testControllerNS, GatewayExists: true},
 		{Gateway: gw("gw-b"), Namespace: testControllerNS, GatewayExists: false},
 		{Gateway: gw("gw-c"), Namespace: testControllerNS, GatewayExists: true},
+		{Gateway: gw("gw-d"), Namespace: testControllerNS, GatewayExists: false},
 	}, found)
 }
 
@@ -673,7 +832,7 @@ func TestRecoverDedicatedRateLimitWithOnlyHPAOrPDB(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			ctx := context.Background()
 			gw := types.NamespacedName{Namespace: "team-a", Name: "deleted"}
-			id := scope.Gateway(gw)
+			id := scope.GatewayIdentity(gw)
 			meta := metav1.ObjectMeta{Namespace: testControllerNS, Name: id.ResourceName(), Labels: id.Labels()}
 			var obj client.Object = &autoscalingv2.HorizontalPodAutoscaler{ObjectMeta: meta}
 			if kind == "pdb" {

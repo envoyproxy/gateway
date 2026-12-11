@@ -297,7 +297,9 @@ verbs:
 
 {{/*
 Secret write access for dedicated rate limit services. Rendered only when
-dedicatedRateLimit.rbac.enabled is true.
+dedicatedRateLimit.rbac.enabled is true. Read verbs (get, list, watch) are
+omitted because every namespace this is granted in already has Secret read
+access from eg.rbac.namespaced.basic or eg.rbac.controllernamespace.secrets.read.
 */}}
 {{- define "eg.rbac.dedicatedratelimit.secrets.write" -}}
 - apiGroups:
@@ -307,26 +309,7 @@ dedicatedRateLimit.rbac.enabled is true.
   verbs:
   - create
   - delete
-  - get
-  - list
-  - patch
   - update
-  - watch
-{{- end }}
-
-{{/*
-ReferenceGrant read access in the controller namespace for dedicated rate limit
-services. Rendered only when dedicatedRateLimit.rbac.enabled is true.
-*/}}
-{{- define "eg.rbac.dedicatedratelimit.referencegrants.read" -}}
-- apiGroups:
-  - gateway.networking.k8s.io
-  resources:
-  - referencegrants
-  verbs:
-  - get
-  - list
-  - watch
 {{- end }}
 
 {{/*

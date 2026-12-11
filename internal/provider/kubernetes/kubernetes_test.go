@@ -1735,7 +1735,7 @@ func TestDedicatedLeftoversCachedWhenDisabled(t *testing.T) {
 	cli := provider.manager.GetClient()
 	const namespace = "dedicated-leftovers"
 	require.NoError(t, cli.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}}))
-	id := scope.Gateway(types.NamespacedName{Namespace: namespace, Name: "gw"})
+	id := scope.GatewayIdentity(types.NamespacedName{Namespace: namespace, Name: "gw"})
 	meta := metav1.ObjectMeta{Namespace: namespace, Name: id.ResourceName(), Labels: id.Labels()}
 	require.NoError(t, cli.Create(ctx, &autoscalingv2.HorizontalPodAutoscaler{
 		ObjectMeta: meta,

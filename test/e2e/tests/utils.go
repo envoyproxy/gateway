@@ -48,6 +48,7 @@ import (
 	"sigs.k8s.io/gateway-api/pkg/features"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/globalratelimit/scope"
 	"github.com/envoyproxy/gateway/internal/kubernetes"
 	tb "github.com/envoyproxy/gateway/internal/troubleshoot"
 )
@@ -1005,8 +1006,7 @@ func WaitForDedicatedRateLimitDomainsToBeLoaded(t *testing.T, suite *suite.Confo
 
 	cli, err := kubernetes.NewForRestConfig(suite.RestConfig)
 	require.NoErrorf(t, err, "failed to build client for dedicated ratelimit pod discovery")
-	selector := fmt.Sprintf("gateway.envoyproxy.io/ratelimit-scope=gateway,gateway.envoyproxy.io/owning-gateway-namespace=%s,gateway.envoyproxy.io/owning-gateway-name=%s",
-		gwNN.Namespace, gwNN.Name)
+	selector := labels.SelectorFromSet(scope.GatewayIdentity(gwNN).Labels()).String()
 
 	require.Eventually(t, func() bool {
 		pods, err := cli.PodsForSelector("", selector)

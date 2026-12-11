@@ -292,10 +292,7 @@ func newProvider(ctx context.Context, restCfg *rest.Config, svrCfg *ec.Server,
 		}
 		watchedAndControllerNamespaces[svrCfg.ControllerNamespace] = cache.Config{}
 
-		// DefaultNamespaces applies to every namespaced informer without a
-		// ByObject namespace override, including Gateway API informers
-		// registered later. Since Gateway API resources do not get controller
-		// namespace overrides below, they only watch these configured namespaces.
+		// DefaultNamespaces applies to namespaced informers without a ByObject override.
 		mgrOpts.Cache.DefaultNamespaces = watchedNamespaces
 
 		// ConfigMaps and Services must cover both scopes: watched namespaces for
@@ -381,12 +378,6 @@ func newProvider(ctx context.Context, restCfg *rest.Config, svrCfg *ec.Server,
 	updateHandler := NewUpdateHandler(mgr.GetLogger(), mgr.GetClient(), mgr.GetAPIReader())
 	if err := mgr.Add(updateHandler); err != nil {
 		return nil, fmt.Errorf("failed to add status update handler %w", err)
-	}
-
-	if svrCfg.DedicatedRateLimitEnabled() {
-		if err := mgr.Add(dedicatedRateLimitPermissionCheck(mgr.GetClient(), svrCfg)); err != nil {
-			return nil, fmt.Errorf("failed to add dedicated rate limit permission check: %w", err)
-		}
 	}
 
 	// Create and register the controllers with the manager.

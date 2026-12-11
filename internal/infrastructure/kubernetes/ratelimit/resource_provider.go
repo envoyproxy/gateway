@@ -96,22 +96,26 @@ func (r *ResourceRender) ConfigMap(_ string) (*corev1.ConfigMap, error) {
 	if !enablePrometheus(r.rateLimit) {
 		return nil, nil
 	}
+	return newStatsdConfigMap(r.Namespace(), "statsd-exporter-config", rateLimitLabels(), r.ownerReferences()), nil
+}
 
+// newStatsdConfigMap returns the statsd exporter ConfigMap of an RLS.
+func newStatsdConfigMap(namespace, name string, labels map[string]string, ownerReferences []metav1.OwnerReference) *corev1.ConfigMap {
 	return &corev1.ConfigMap{
 		TypeMeta: metav1.TypeMeta{
 			Kind:       "ConfigMap",
 			APIVersion: "v1",
 		},
 		ObjectMeta: metav1.ObjectMeta{
-			Namespace:       r.Namespace(),
-			Name:            "statsd-exporter-config",
-			Labels:          rateLimitLabels(),
-			OwnerReferences: r.ownerReferences(),
+			Namespace:       namespace,
+			Name:            name,
+			Labels:          labels,
+			OwnerReferences: ownerReferences,
 		},
 		Data: map[string]string{
 			"conf.yaml": statsConf,
 		},
-	}, nil
+	}
 }
 
 // Service returns the expected rate limit Service based on the provided infra.
@@ -178,35 +182,33 @@ func newService(name, namespace string, labels map[string]string, prometheus boo
 
 // ServiceAccount returns the expected rateLimit serviceAccount.
 func (r *ResourceRender) ServiceAccount() (*corev1.ServiceAccount, error) {
-	const apiVersion = "v1"
+	var ownerReferences []metav1.OwnerReference
+	if uid, ok := r.ownerReferenceUID[ResourceKindServiceAccount]; ok {
+		ownerReferences = []metav1.OwnerReference{{
+			Kind:       ResourceKindServiceAccount,
+			APIVersion: "v1",
+			Name:       "envoy-gateway",
+			UID:        uid,
+		}}
+	}
+	return newServiceAccount(r.Namespace(), InfraName, rateLimitLabels(), ownerReferences), nil
+}
 
-	sa := &corev1.ServiceAccount{
+// newServiceAccount returns the ServiceAccount of an RLS, which mounts no API token.
+func newServiceAccount(namespace, name string, labels map[string]string, ownerReferences []metav1.OwnerReference) *corev1.ServiceAccount {
+	return &corev1.ServiceAccount{
 		TypeMeta: metav1.TypeMeta{
 			Kind:       ResourceKindServiceAccount,
-			APIVersion: apiVersion,
+			APIVersion: "v1",
 		},
 		AutomountServiceAccountToken: new(false),
 		ObjectMeta: metav1.ObjectMeta{
-			Namespace: r.Namespace(),
-			Name:      InfraName,
-			Labels:    rateLimitLabels(),
+			Namespace:       namespace,
+			Name:            name,
+			Labels:          labels,
+			OwnerReferences: ownerReferences,
 		},
 	}
-
-	if r.ownerReferenceUID != nil {
-		if uid, ok := r.ownerReferenceUID[ResourceKindServiceAccount]; ok {
-			sa.OwnerReferences = []metav1.OwnerReference{
-				{
-					Kind:       ResourceKindServiceAccount,
-					APIVersion: apiVersion,
-					Name:       "envoy-gateway",
-					UID:        uid,
-				},
-			}
-		}
-	}
-
-	return sa, nil
 }
 
 // Deployment returns the expected rate limit Deployment based on the provided infra.
@@ -219,7 +221,7 @@ func (r *ResourceRender) Deployment() (*appsv1.Deployment, error) {
 		prometheus:         enablePrometheus(r.rateLimit),
 		serviceAccountName: InfraName,
 		containers:         expectedRateLimitContainers(r.rateLimit, r.rateLimitDeployment, r.Namespace()),
-		volumes:            expectedDeploymentVolumes(r.rateLimit, r.rateLimitDeployment),
+		volumes:            rateLimitVolumes(sharedVolumeParams(r.rateLimit), r.rateLimitDeployment.Pod),
 	})
 
 	// set name
@@ -350,6 +352,8 @@ type deploymentParams struct {
 
 // newDeployment returns a rate limit Deployment. labels are the object labels and the
 // selector, and are always set on the pods, overriding user-provided pod labels.
+// TODO: Preserve the Deployment name and namespace when applying patches in both RLS
+// modes so HPAs and dedicated credential reconciliation can find the Deployment.
 func newDeployment(p *deploymentParams) *appsv1.Deployment {
 	deploymentSpec := p.deploymentSpec
 	selector := resource.GetSelector(p.labels)
@@ -415,6 +419,7 @@ func newDeployment(p *deploymentParams) *appsv1.Deployment {
 				},
 				Spec: corev1.PodSpec{
 					Containers:                    p.containers,
+					InitContainers:                deploymentSpec.InitContainers,
 					ServiceAccountName:            p.serviceAccountName,
 					AutomountServiceAccountToken:  new(false),
 					TerminationGracePeriodSeconds: new(int64(300)),

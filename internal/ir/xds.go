@@ -247,7 +247,8 @@ type DedicatedRateLimitService struct {
 	// EnvoyProxy.spec.rateLimit.serviceSettings.
 	Traffic *ClusterTrafficFeatures `json:"traffic,omitempty" yaml:"traffic,omitempty"`
 	// ClientCertificate is the client certificate the proxies present to the RLS. It is issued
-	// by the RLS CA for the Gateway identity, and is nil while no usable RLS CA is available.
+	// by the RLS CA for the Gateway identity into a Secret written by the infrastructure, and is
+	// nil while no usable RLS CA is available or the Secret has not been written yet.
 	ClientCertificate *TLSCertificate `json:"clientCertificate,omitempty" yaml:"clientCertificate,omitempty"`
 	// CACertificate is the PEM-encoded RLS CA certificate that proxies use to verify the RLS.
 	CACertificate []byte `json:"caCertificate,omitempty" yaml:"caCertificate,omitempty"`

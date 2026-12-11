@@ -56,20 +56,20 @@ var DedicatedRateLimitTest = suite.ConformanceTest{
 				Name:      gwapiv1.ObjectName(gwNN.Name),
 			})
 
-		t.Run("RateLimitReady", func(t *testing.T) {
+		t.Run("RateLimitCredentialsValid", func(t *testing.T) {
 			if err := wait.PollUntilContextTimeout(t.Context(), time.Second, suite.TimeoutConfig.MaxTimeToConsistency, true, func(ctx context.Context) (bool, error) {
 				gw := new(gwapiv1.Gateway)
 				if err := suite.Client.Get(ctx, gwNN, gw); err != nil {
 					return false, nil
 				}
-				cond := meta.FindStatusCondition(gw.Status.Conditions, scope.ConditionRateLimitReady)
+				cond := meta.FindStatusCondition(gw.Status.Conditions, string(scope.ConditionRateLimitCredentialsValid))
 				if cond == nil {
 					return false, nil
 				}
-				tlog.Logf(t, "RateLimitReady: %s %s: %s", cond.Status, cond.Reason, cond.Message)
+				tlog.Logf(t, "RateLimitCredentialsValid: %s %s: %s", cond.Status, cond.Reason, cond.Message)
 				return cond.Status == metav1.ConditionTrue, nil
 			}); err != nil {
-				tlog.Fatalf(t, "Gateway %s never reported RateLimitReady=True: %v", gwNN, err)
+				tlog.Fatalf(t, "Gateway %s never reported RateLimitCredentialsValid=True: %v", gwNN, err)
 			}
 		})
 

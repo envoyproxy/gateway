@@ -892,10 +892,8 @@ type RedisTLSSettings struct {
 	// Currently only a Kubernetes Secret of type TLS is supported.
 	//
 	// In EnvoyGateway.rateLimit, the Secret must be in the Envoy Gateway controller namespace.
-	// In EnvoyProxy.spec.rateLimit, the Secret must be in the namespace of the EnvoyProxy.
-	// In the default (ControllerNamespace) deployment mode, it may instead name a Secret in
-	// the controller namespace that a ReferenceGrant there allows the EnvoyProxy's namespace
-	// to reference; Secrets owned or required by Envoy Gateway are never accepted.
+	// In EnvoyProxy.spec.rateLimit, the Secret must be in the dedicated RLS namespace.
+	// An omitted namespace defaults to the dedicated RLS namespace.
 	// +optional
 	CertificateRef *gwapiv1.SecretObjectReference `json:"certificateRef,omitempty"`
 }
@@ -913,8 +911,8 @@ type RateLimitRedisSettings struct {
 	// URLRef sources the Redis URL from a Kubernetes Secret key. Use this for GitOps
 	// flows where the Redis endpoint is provisioned by an external controller.
 	// In EnvoyGateway.rateLimit, the referenced Secret must exist in the Envoy Gateway
-	// controller namespace. In EnvoyProxy.spec.rateLimit, it must exist in the namespace of
-	// the EnvoyProxy; a ReferenceGrant does not lift this restriction.
+	// controller namespace. In EnvoyProxy.spec.rateLimit, the Secret must be in the
+	// dedicated RLS namespace.
 	// Mutually exclusive with URL.
 	//
 	// +optional
@@ -931,7 +929,7 @@ type RateLimitRedisSettings struct {
 type RedisURLSource struct {
 	// SecretKeyRef references the Secret and key that hold the Redis URL.
 	// In EnvoyGateway.rateLimit, the Secret must be in the Envoy Gateway controller
-	// namespace. In EnvoyProxy.spec.rateLimit, it must be in the namespace of the EnvoyProxy.
+	// namespace. In EnvoyProxy.spec.rateLimit, the Secret must be in the dedicated RLS namespace.
 	// The reference is always required: optional must not be set to true, otherwise
 	// the rate limit pod could start with an unset REDIS_URL instead of waiting for
 	// the externally provisioned Secret.

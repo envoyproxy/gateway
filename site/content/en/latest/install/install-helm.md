@@ -204,8 +204,7 @@ helm install eg oci://docker.io/envoyproxy/gateway-helm --version {{< helm-versi
 
 [Dedicated rate limit services](../../tasks/traffic/dedicated-rate-limit) are disabled by default. They need both the
 `config.envoyGateway.extensionApis.enableDedicatedRateLimit` setting and the `dedicatedRateLimit.rbac.enabled` Helm
-value, which grants the controller write access to Secrets where dedicated rate limit services run and read access to
-`ReferenceGrant` resources in the controller namespace:
+value, which grants the controller write access to Secrets where dedicated rate limit services run:
 
 ```yaml
 dedicatedRateLimit:
@@ -224,7 +223,7 @@ the controller's permissions after turning the feature on or off.
 Turning off `enableDedicatedRateLimit` is disruptive: every Gateway with a dedicated rate limit service moves to the
 shared one at once, rate limits may be bypassed or traffic denied during the change, and the dedicated resources are not
 removed. Retire dedicated rate limit services one Gateway at a time first, as described in
-[Turning off enableDedicatedRateLimit](../../tasks/traffic/dedicated-rate-limit#turning-off-enablededicatedratelimit).
+[Changing the configuration](../../tasks/traffic/dedicated-rate-limit#changing-the-configuration).
 {{% /alert %}}
 
 ### Increase the replicas

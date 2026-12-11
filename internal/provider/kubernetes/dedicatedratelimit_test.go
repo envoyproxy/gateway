@@ -6,13 +6,11 @@
 package kubernetes
 
 import (
+	"io"
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	discoveryv1 "k8s.io/api/discovery/v1"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -21,7 +19,9 @@ import (
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/envoygateway"
+	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
 	"github.com/envoyproxy/gateway/internal/globalratelimit/scope"
+	"github.com/envoyproxy/gateway/internal/logging"
 )
 
 func TestRateLimitSecretRefs(t *testing.T) {
@@ -47,169 +47,167 @@ func TestRateLimitSecretRefs(t *testing.T) {
 			},
 		},
 	}
+	// A TLS Secret outside the workload namespace is never read.
 	require.Equal(t, []types.NamespacedName{
 		{Namespace: "team-a", Name: "redis-url"},
+	}, rateLimitSecretRefs(ep, ep.Namespace))
+
+	require.Equal(t, []types.NamespacedName{
+		{Namespace: "envoy-gateway-system", Name: "redis-url"},
 		{Namespace: "envoy-gateway-system", Name: "redis-tls"},
-	}, rateLimitSecretRefs(ep))
-	require.Empty(t, rateLimitSecretRefs(&egv1a1.EnvoyProxy{}))
+	}, rateLimitSecretRefs(ep, "envoy-gateway-system"))
+
+	ep.Spec.RateLimit.Backend.Redis.TLS.CertificateRef.Namespace = nil
+	require.Equal(t, []types.NamespacedName{
+		{Namespace: "team-a", Name: "redis-url"},
+		{Namespace: "team-a", Name: "redis-tls"},
+	}, rateLimitSecretRefs(ep, ep.Namespace))
+	require.Empty(t, rateLimitSecretRefs(&egv1a1.EnvoyProxy{}, "team-a"))
+
+	const controllerNamespace = "envoy-gateway-system"
+	for _, gatewayNamespaceMode := range []bool{false, true} {
+		secret := func(namespace string) *corev1.Secret {
+			return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "redis-url"}}
+		}
+		r := &gatewayAPIReconciler{
+			client: fakeclient.NewClientBuilder().WithScheme(envoygateway.GetScheme()).
+				WithObjects(secret(controllerNamespace), secret(ep.Namespace)).Build(),
+			namespace: controllerNamespace,
+			envoyGateway: &egv1a1.EnvoyGateway{EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{
+				ExtensionAPIs: &egv1a1.ExtensionAPISettings{EnableDedicatedRateLimit: true},
+			}},
+			gatewayNamespaceMode: gatewayNamespaceMode,
+			log:                  logging.DefaultLogger(io.Discard, egv1a1.LogLevelInfo),
+		}
+		tree := resource.NewResources()
+		r.processDedicatedRateLimitSecrets(t.Context(), ep, newResourceMapping(), tree)
+		namespace := controllerNamespace
+		if gatewayNamespaceMode {
+			namespace = ep.Namespace
+		}
+		require.Len(t, tree.Secrets, 1)
+		require.Equal(t, namespace, tree.Secrets[0].Namespace)
+	}
 }
 
-func TestUpdateRateLimitReadyCondition(t *testing.T) {
-	const ns = "envoy-gateway-system"
-	gwNN := types.NamespacedName{Namespace: "team-a", Name: "gw"}
-	id := scope.Gateway(gwNN)
-	name := id.ResourceName()
-	result := scope.ProvisioningResult{Namespace: ns, Name: name, CredentialVersion: "cred", CertificateVersion: "cert"}
-
-	readyDeployment := func() *appsv1.Deployment {
-		return &appsv1.Deployment{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Generation: 2},
-			Spec: appsv1.DeploymentSpec{
-				Replicas: new(int32(1)),
-				Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
-					scope.AnnotationCredentialVersion:  "cred",
-					scope.AnnotationCertificateVersion: "cert",
-				}}},
-			},
-			Status: appsv1.DeploymentStatus{ObservedGeneration: 2, Replicas: 1, UpdatedReplicas: 1, AvailableReplicas: 1},
-		}
+func TestIsRateLimitProxyClientSecret(t *testing.T) {
+	gateway := types.NamespacedName{Namespace: "team-a", Name: "gw"}
+	id := scope.GatewayIdentity(gateway)
+	enabled := &egv1a1.EnvoyGateway{EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{
+		ExtensionAPIs: &egv1a1.ExtensionAPISettings{EnableDedicatedRateLimit: true},
+	}}
+	secret := func(name string, labels map[string]string) *corev1.Secret {
+		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "controller", Name: name, Labels: labels}}
 	}
-	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}
-	endpoints := func(ready bool) *discoveryv1.EndpointSlice {
-		return &discoveryv1.EndpointSlice{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name + "-abc", Labels: map[string]string{discoveryv1.LabelServiceName: name}},
-			Endpoints:  []discoveryv1.Endpoint{{Addresses: []string{"10.0.0.1"}, Conditions: discoveryv1.EndpointConditions{Ready: new(ready)}}},
-		}
-	}
-
+	otherLabels := scope.GatewayIdentity(types.NamespacedName{Namespace: "team-a", Name: "other"}).Labels()
 	cases := []struct {
-		name       string
-		translated *metav1.Condition
-		result     *scope.ProvisioningResult
-		objects    []client.Object
-		wantStatus metav1.ConditionStatus
-		wantReason string
+		name   string
+		eg     *egv1a1.EnvoyGateway
+		secret *corev1.Secret
+		want   bool
 	}{
-		{
-			name:       "no dedicated rate limit service",
-			translated: nil,
-			result:     &result,
-		},
-		{
-			name:       "not observed yet",
-			translated: &metav1.Condition{Status: metav1.ConditionUnknown, Reason: scope.ReasonPendingObservation},
-			wantStatus: metav1.ConditionUnknown,
-			wantReason: scope.ReasonPendingObservation,
-		},
-		{
-			name:       "invalid credentials from translation win",
-			translated: &metav1.Condition{Status: metav1.ConditionFalse, Reason: scope.ReasonInvalidCredentials},
-			result:     &scope.ProvisioningResult{Reason: scope.ReasonProvisioningFailed},
-			wantStatus: metav1.ConditionFalse,
-			wantReason: scope.ReasonInvalidCredentials,
-		},
-		{
-			name:       "certificate unavailable wins over provisioning failure",
-			translated: &metav1.Condition{Status: metav1.ConditionFalse, Reason: scope.ReasonCertificateUnavailable},
-			result:     &scope.ProvisioningResult{Reason: scope.ReasonProvisioningFailed},
-			wantStatus: metav1.ConditionFalse,
-			wantReason: scope.ReasonCertificateUnavailable,
-		},
-		{
-			name:       "provisioning failure",
-			translated: &metav1.Condition{Status: metav1.ConditionUnknown, Reason: scope.ReasonPendingObservation},
-			result:     &scope.ProvisioningResult{Reason: scope.ReasonProvisioningFailed, Message: "forbidden"},
-			wantStatus: metav1.ConditionFalse,
-			wantReason: scope.ReasonProvisioningFailed,
-		},
-		{
-			name:       "deployment missing",
-			translated: &metav1.Condition{Status: metav1.ConditionUnknown, Reason: scope.ReasonPendingObservation},
-			result:     &result,
-			wantStatus: metav1.ConditionFalse,
-			wantReason: scope.ReasonProvisioning,
-		},
-		{
-			name:       "outdated pod template",
-			translated: &metav1.Condition{Status: metav1.ConditionUnknown, Reason: scope.ReasonPendingObservation},
-			result:     &scope.ProvisioningResult{Namespace: ns, Name: name, CredentialVersion: "new", CertificateVersion: "cert"},
-			objects:    []client.Object{readyDeployment(), service, endpoints(true)},
-			wantStatus: metav1.ConditionFalse,
-			wantReason: scope.ReasonRollingOut,
-		},
-		{
-			name:       "no ready endpoints",
-			translated: &metav1.Condition{Status: metav1.ConditionUnknown, Reason: scope.ReasonPendingObservation},
-			result:     &result,
-			objects:    []client.Object{readyDeployment(), service, endpoints(false)},
-			wantStatus: metav1.ConditionFalse,
-			wantReason: scope.ReasonNoReadyEndpoints,
-		},
-		{
-			name:       "ready",
-			translated: &metav1.Condition{Status: metav1.ConditionUnknown, Reason: scope.ReasonPendingObservation},
-			result:     &result,
-			objects:    []client.Object{readyDeployment(), service, endpoints(true)},
-			wantStatus: metav1.ConditionTrue,
-			wantReason: scope.ReasonReady,
-		},
+		{name: "proxy client Secret", eg: enabled, secret: secret(id.ProxyClientSecretName(), id.Labels()), want: true},
+		{name: "feature disabled", eg: &egv1a1.EnvoyGateway{}, secret: secret(id.ProxyClientSecretName(), id.Labels())},
+		{name: "certificate Secret", eg: enabled, secret: secret(id.CertificateSecretName(), id.Labels())},
+		{name: "no labels", eg: enabled, secret: secret(id.ProxyClientSecretName(), nil)},
+		{name: "labels of another Gateway", eg: enabled, secret: secret(id.ProxyClientSecretName(), otherLabels)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			store := scope.NewProvisioningStore()
-			if tc.result != nil {
-				store.Store(gwNN, tc.result)
-			}
-			r := &gatewayAPIReconciler{
-				client:                fakeclient.NewClientBuilder().WithScheme(envoygateway.GetScheme()).WithObjects(tc.objects...).Build(),
-				rateLimitProvisioning: store,
-			}
-			gw := &gwapiv1.Gateway{ObjectMeta: metav1.ObjectMeta{Namespace: gwNN.Namespace, Name: gwNN.Name}}
-			if tc.translated != nil {
-				c := *tc.translated
-				c.Type = scope.ConditionRateLimitReady
-				gw.Status.Conditions = []metav1.Condition{c}
-			}
-			r.updateRateLimitReadyCondition(t.Context(), gw)
-			got := meta.FindStatusCondition(gw.Status.Conditions, scope.ConditionRateLimitReady)
-			if tc.translated == nil {
-				require.Nil(t, got)
-				return
-			}
-			require.NotNil(t, got)
-			require.Equal(t, tc.wantStatus, got.Status)
-			require.Equal(t, tc.wantReason, got.Reason)
+			r := &gatewayAPIReconciler{envoyGateway: tc.eg}
+			require.Equal(t, tc.want, r.isRateLimitProxyClientSecret(tc.secret))
 		})
 	}
 }
 
-func TestRateLimitRolloutStatus(t *testing.T) {
-	res := scope.ProvisioningResult{CredentialVersion: "a", CertificateVersion: "b"}
-	d := &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{Name: "rls", Generation: 1},
-		Spec: appsv1.DeploymentSpec{
-			Replicas: new(int32(2)),
-			Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
-				scope.AnnotationCredentialVersion:  "a",
-				scope.AnnotationCertificateVersion: "b",
-			}}},
-		},
-		Status: appsv1.DeploymentStatus{ObservedGeneration: 1, Replicas: 3, UpdatedReplicas: 2, AvailableReplicas: 2},
-	}
-	// An old replica is still around.
-	reason, _, done := rateLimitRolloutStatus(d, &res)
-	require.False(t, done)
-	require.Equal(t, scope.ReasonRollingOut, reason)
-
-	d.Status.Conditions = []appsv1.DeploymentCondition{{
-		Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse, Reason: "ProgressDeadlineExceeded",
+func TestProcessRateLimitProxyClientSecret(t *testing.T) {
+	const controllerNS = "envoy-gateway-system"
+	gtw := &gwapiv1.Gateway{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "gw"}}
+	id := scope.GatewayIdentity(types.NamespacedName{Namespace: gtw.Namespace, Name: gtw.Name})
+	dedicated := &egv1a1.EnvoyProxy{Spec: egv1a1.EnvoyProxySpec{RateLimit: &egv1a1.EnvoyProxyRateLimit{}}}
+	enabled := &egv1a1.EnvoyGateway{EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{
+		ExtensionAPIs: &egv1a1.ExtensionAPISettings{EnableDedicatedRateLimit: true},
 	}}
-	reason, _, done = rateLimitRolloutStatus(d, &res)
-	require.False(t, done)
-	require.Equal(t, scope.ReasonRolloutFailed, reason)
+	secretIn := func(ns string) *corev1.Secret {
+		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: id.ProxyClientSecretName(), Labels: id.Labels()}}
+	}
+	cases := []struct {
+		name                 string
+		eg                   *egv1a1.EnvoyGateway
+		ep                   *egv1a1.EnvoyProxy
+		gatewayNamespaceMode bool
+		objects              []client.Object
+		want                 *types.NamespacedName
+	}{
+		{
+			name:    "default mode",
+			eg:      enabled,
+			ep:      dedicated,
+			objects: []client.Object{secretIn(controllerNS), secretIn("team-a")},
+			want:    &types.NamespacedName{Namespace: controllerNS, Name: id.ProxyClientSecretName()},
+		},
+		{
+			name:                 "gateway namespace mode",
+			eg:                   enabled,
+			ep:                   dedicated,
+			gatewayNamespaceMode: true,
+			objects:              []client.Object{secretIn(controllerNS), secretIn("team-a")},
+			want:                 &types.NamespacedName{Namespace: "team-a", Name: id.ProxyClientSecretName()},
+		},
+		{name: "not issued yet", eg: enabled, ep: dedicated},
+		{name: "no dedicated rate limit service", eg: enabled, ep: &egv1a1.EnvoyProxy{}, objects: []client.Object{secretIn(controllerNS)}},
+		{name: "feature disabled", eg: &egv1a1.EnvoyGateway{}, ep: dedicated, objects: []client.Object{secretIn(controllerNS)}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &gatewayAPIReconciler{
+				client:               fakeclient.NewClientBuilder().WithScheme(envoygateway.GetScheme()).WithObjects(tc.objects...).Build(),
+				envoyGateway:         tc.eg,
+				namespace:            controllerNS,
+				gatewayNamespaceMode: tc.gatewayNamespaceMode,
+				log:                  logging.DefaultLogger(io.Discard, egv1a1.LogLevelInfo),
+			}
+			resourceMap := newResourceMapping()
+			tree := resource.NewResources()
+			r.processRateLimitProxyClientSecret(t.Context(), gtw, tc.ep, resourceMap, tree)
+			// Processing the same Gateway twice adds the Secret once.
+			r.processRateLimitProxyClientSecret(t.Context(), gtw, tc.ep, resourceMap, tree)
+			if tc.want == nil {
+				require.Empty(t, tree.Secrets)
+				return
+			}
+			require.Len(t, tree.Secrets, 1)
+			require.Equal(t, *tc.want, types.NamespacedName{Namespace: tree.Secrets[0].Namespace, Name: tree.Secrets[0].Name})
+		})
+	}
+}
 
-	d.Status.Conditions = nil
-	d.Status.Replicas = 2
-	_, _, done = rateLimitRolloutStatus(d, &res)
-	require.True(t, done)
+// TestProcessRateLimitCASecretWithoutKey checks that the RLS CA Secret enters the resourceTree
+// without its private key, which only the infrastructure needs.
+func TestProcessRateLimitCASecretWithoutKey(t *testing.T) {
+	ca := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "envoy-gateway-system", Name: scope.CASecretName},
+		Type:       corev1.SecretTypeTLS,
+		Data: map[string][]byte{
+			corev1.TLSCertKey:       []byte("cert"),
+			corev1.TLSPrivateKeyKey: []byte("key"),
+		},
+	}
+	cli := fakeclient.NewClientBuilder().WithScheme(envoygateway.GetScheme()).WithObjects(ca).Build()
+	r := &gatewayAPIReconciler{
+		client:    cli,
+		namespace: "envoy-gateway-system",
+		envoyGateway: &egv1a1.EnvoyGateway{EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{
+			ExtensionAPIs: &egv1a1.ExtensionAPISettings{EnableDedicatedRateLimit: true},
+		}},
+	}
+	tree := resource.NewResources()
+	require.NoError(t, r.processRateLimitCASecret(t.Context(), tree, newResourceMapping()))
+	require.Len(t, tree.Secrets, 1)
+	require.Equal(t, map[string][]byte{corev1.TLSCertKey: []byte("cert")}, tree.Secrets[0].Data)
+
+	// The Secret in the cluster keeps its key.
+	stored := &corev1.Secret{}
+	require.NoError(t, cli.Get(t.Context(), client.ObjectKeyFromObject(ca), stored))
+	require.Equal(t, []byte("key"), stored.Data[corev1.TLSPrivateKeyKey])
 }

@@ -24,40 +24,6 @@ backendTrafficPolicies:
     - ancestorRef:
         group: gateway.networking.k8s.io
         kind: Gateway
-        name: gateway-1
-        namespace: envoy-gateway
-      conditions:
-      - lastTransitionTime: null
-        message: Policy has been accepted.
-        reason: Accepted
-        status: "True"
-        type: Accepted
-      controllerName: gateway.envoyproxy.io/gatewayclass-controller
-- apiVersion: gateway.envoyproxy.io/v1alpha1
-  kind: BackendTrafficPolicy
-  metadata:
-    name: policy-2
-    namespace: default
-  spec:
-    rateLimit:
-      global:
-        rules:
-        - clientSelectors:
-          - headers:
-            - name: x-user-id
-              value: one
-          limit:
-            requests: 5
-            unit: Hour
-    targetRefs:
-    - group: gateway.networking.k8s.io
-      kind: HTTPRoute
-      name: httproute-2
-  status:
-    ancestors:
-    - ancestorRef:
-        group: gateway.networking.k8s.io
-        kind: Gateway
         name: gateway-2
         namespace: envoy-gateway
       conditions:
@@ -67,6 +33,18 @@ backendTrafficPolicies:
           global rateLimit.'
         reason: Invalid
         status: "False"
+        type: Accepted
+      controllerName: gateway.envoyproxy.io/gatewayclass-controller
+    - ancestorRef:
+        group: gateway.networking.k8s.io
+        kind: Gateway
+        name: gateway-1
+        namespace: envoy-gateway
+      conditions:
+      - lastTransitionTime: null
+        message: Policy has been accepted.
+        reason: Accepted
+        status: "True"
         type: Accepted
       controllerName: gateway.envoyproxy.io/gatewayclass-controller
 envoyProxiesForGateways:
@@ -118,11 +96,10 @@ gateways:
   status:
     conditions:
     - lastTransitionTime: null
-      message: Waiting for the dedicated rate limit service envoy-gateway-system/envoy-ratelimit-gw-196ae06935a5c752
-        to be observed.
-      reason: PendingObservation
-      status: Unknown
-      type: RateLimitReady
+      message: The Redis credentials are valid.
+      reason: ValidCredentials
+      status: "True"
+      type: RateLimitCredentialsValid
     listeners:
     - attachedRoutes: 1
       conditions:
@@ -196,6 +173,8 @@ httpRoutes:
     parentRefs:
     - name: gateway-1
       namespace: envoy-gateway
+    - name: gateway-2
+      namespace: envoy-gateway
     rules:
     - backendRefs:
       - name: service-1
@@ -220,24 +199,6 @@ httpRoutes:
       parentRef:
         name: gateway-1
         namespace: envoy-gateway
-- apiVersion: gateway.networking.k8s.io/v1
-  kind: HTTPRoute
-  metadata:
-    name: httproute-2
-    namespace: default
-  spec:
-    parentRefs:
-    - name: gateway-2
-      namespace: envoy-gateway
-    rules:
-    - backendRefs:
-      - name: service-1
-        port: 8080
-      matches:
-      - path:
-          value: /
-  status:
-    parents:
     - conditions:
       - lastTransitionTime: null
         message: Route is accepted
@@ -282,13 +243,12 @@ infraIR:
       name: envoy-gateway/gateway-1
       namespace: envoy-gateway-system
     rateLimit:
-      caVersion: f613b816290cc24f
+      caVersion: 456fd5988d33e873
       config:
         backend:
           redis:
             url: team-a-redis.redis.svc:6379
           type: Redis
-      envoyProxyNamespace: envoy-gateway
       gatewayName: gateway-1
       gatewayNamespace: envoy-gateway
       namespace: envoy-gateway-system
@@ -318,10 +278,10 @@ xdsIR:
     dedicatedRateLimit:
       caCertificate: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUJzRENDQVZlZ0F3SUJBZ0lVWEh1L1g5bkFmenM0MjFRYnZDZ3c2bnY5OFZ3d0NnWUlLb1pJemowRUF3SXcKSlRFak1DRUdBMVVFQXd3YVpXNTJiM2t0WjJGMFpYZGhlUzF5WVhSbGJHbHRhWFF0WTJFd0lCY05Nall4TWpBMApNREl4TnpFNVdoZ1BNakV5TmpFeE1UQXdNakUzTVRsYU1DVXhJekFoQmdOVkJBTU1HbVZ1ZG05NUxXZGhkR1YzCllYa3RjbUYwWld4cGJXbDBMV05oTUZrd0V3WUhLb1pJemowQ0FRWUlLb1pJemowREFRY0RRZ0FFU0gxWm5GRmEKZzlOaVl5Unk4akpZeDBKeUU2UW9FNHprRE8wbUNzaW9xWnNoMnVLQlMxQXkza085U0pvK2tHR3F4aDVTc2x4bQplTTBYYzA3MWdJbS80YU5qTUdFd0hRWURWUjBPQkJZRUZLQW4yUlRZVUJkQThIbGxLNUZ1VUVOVFBST0hNQjhHCkExVWRJd1FZTUJhQUZLQW4yUlRZVUJkQThIbGxLNUZ1VUVOVFBST0hNQThHQTFVZEV3RUIvd1FGTUFNQkFmOHcKRGdZRFZSMFBBUUgvQkFRREFnRUdNQW9HQ0NxR1NNNDlCQU1DQTBjQU1FUUNJRTAxTWVMbUFsWEtWUUNSTUFxcQppbUlOaWRuNnQza2VNSFRhYldTWnZpOVZBaUJUVE5hVmUrYUczOHJqcnVNV0g3MGxHcEZod1dIdlBXM0RRczdpCnBZQnN1dz09Ci0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K
       clientCertificate:
-        certificate: W2lzc3VlZF0=
+        certificate: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUNSVENDQWV5Z0F3SUJBZ0lSQUlwaW9KMWdaeHFEcXI1K1lQQ2xZSXd3Q2dZSUtvWkl6ajBFQXdJd0pURWoKTUNFR0ExVUVBd3dhWlc1MmIza3RaMkYwWlhkaGVTMXlZWFJsYkdsdGFYUXRZMkV3SUJjTk1qWXhNakV4TURjeQpOVE16V2hnUE1qRXlOakV4TVRBd01qRTNNVGxhTUdNeFlUQmZCZ05WQkFNVFdHVnVkbTk1TFhKaGRHVnNhVzFwCmRDMW5keTB4T1RaaFpUQTJPVE0xWVRWak56VXlNRFE1WTJaaU16WmpPVFUyT0RJdVpXNTJiM2t0WjJGMFpYZGgKZVMxemVYTjBaVzB1YzNaakxtTnNkWE4wWlhJdWJHOWpZV3d3V1RBVEJnY3Foa2pPUFFJQkJnZ3Foa2pPUFFNQgpCd05DQUFRZk1FbUdzakF5d1pzYTNWNmo2RzI3ZUV1cWdhdlo0dWNnQXpFQXhPdzBjak5wTmUvSmd6dnA2MVUwCjlmeGNqSkRjVTNWdWNTcHpVSHh2c2IwTXhsaERvNEc4TUlHNU1BNEdBMVVkRHdFQi93UUVBd0lGb0RBVEJnTlYKSFNVRUREQUtCZ2dyQmdFRkJRY0RBakFNQmdOVkhSTUJBZjhFQWpBQU1COEdBMVVkSXdRWU1CYUFGS0FuMlJUWQpVQmRBOEhsbEs1RnVVRU5UUFJPSE1HTUdBMVVkRVFSY01GcUNXR1Z1ZG05NUxYSmhkR1ZzYVcxcGRDMW5keTB4Ck9UWmhaVEEyT1RNMVlUVmpOelV5TURRNVkyWmlNelpqT1RVMk9ESXVaVzUyYjNrdFoyRjBaWGRoZVMxemVYTjAKWlcwdWMzWmpMbU5zZFhOMFpYSXViRzlqWVd3d0NnWUlLb1pJemowRUF3SURSd0F3UkFJZ0lwUEFvMExFdHFjOApQby9RVElIYm5rMUFkbk5DL1ZqWExRMStVTTlzSlI4Q0lCandyUjRPeFUyRUo4YnJiNUtYN1ZMSVRsTmNlUzRJCnZ6OWMwaFBJZnM1MAotLS0tLUVORCBDRVJUSUZJQ0FURS0tLS0tCg==
         name: ratelimit-client/envoy-gateway/gateway-1
         privateKey: '[redacted]'
-      host: envoy-ratelimit-gw-196ae06935a5c752.envoy-gateway-system.svc.cluster.local
+      host: envoy-ratelimit-gw-196ae06935a5c752049cfb36c95682.envoy-gateway-system.svc.cluster.local
       nodeID: urn:envoy-gateway:ratelimit:envoy-gateway:gateway-1
       port: 8081
     globalResources:
@@ -460,9 +420,9 @@ xdsIR:
       - destination:
           metadata:
             kind: HTTPRoute
-            name: httproute-2
+            name: httproute-1
             namespace: default
-          name: httproute/default/httproute-2/rule/0
+          name: httproute/default/httproute-1/rule/0
           settings:
           - addressType: IP
             endpoints:
@@ -473,7 +433,7 @@ xdsIR:
               name: service-1
               namespace: default
               sectionName: "8080"
-            name: httproute/default/httproute-2/rule/0/backend/0
+            name: httproute/default/httproute-1/rule/0/backend/0
             protocol: HTTP
             weight: 1
         directResponse:
@@ -482,9 +442,9 @@ xdsIR:
         isHTTP2: false
         metadata:
           kind: HTTPRoute
-          name: httproute-2
+          name: httproute-1
           namespace: default
-        name: httproute/default/httproute-2/rule/0/match/0/*
+        name: httproute/default/httproute-1/rule/0/match/0/*
         pathMatch:
           distinct: false
           name: ""

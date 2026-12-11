@@ -3,7 +3,11 @@
 // The full text of the Apache license is available in the LICENSE file at
 // the root of the repo.
 
-package runner
+// Package auth authenticates and authorizes the clients of the rate limit configuration
+// server. Clients signed by the control plane CA (the shared rate limit service) may only fetch
+// the shared snapshot; configuration clients of dedicated rate limit services, signed by the RLS
+// CA, may only fetch the snapshot of the node ID in their certificate.
+package auth
 
 import (
 	"context"
@@ -56,26 +60,18 @@ func (id clientIdentity) allows(nodeID string) bool {
 // the RLS CA, and maps them to the identity they may fetch configuration for.
 type clientVerifier struct {
 	// rlsCA returns the RLS CA; nil when dedicated rate limit services are disabled.
-	rlsCA rlsCASource
+	rlsCA RLSCASource
 	now   func() time.Time
 }
 
-// verify verifies the certificate chain presented by a client. Clients signed by the control
+// verify verifies the certificate chain presented by a client, leaf first. Clients signed by the control
 // plane CA (controlPlaneCAs) may only fetch the shared snapshot. Clients signed by the RLS CA
 // must present a configuration client certificate: clientAuth usage, exactly one URI SAN that
 // is a dedicated rate limit service node ID, and no other SANs, so an RLS serving certificate
 // is never accepted as a client. They may only fetch the snapshot of that node ID.
-func (v *clientVerifier) verify(rawCerts [][]byte, controlPlaneCAs *x509.CertPool) (clientIdentity, error) {
-	if len(rawCerts) == 0 {
+func (v *clientVerifier) verify(certs []*x509.Certificate, controlPlaneCAs *x509.CertPool) (clientIdentity, error) {
+	if len(certs) == 0 {
 		return clientIdentity{}, errors.New("no client certificate")
-	}
-	certs := make([]*x509.Certificate, 0, len(rawCerts))
-	for _, raw := range rawCerts {
-		cert, err := x509.ParseCertificate(raw)
-		if err != nil {
-			return clientIdentity{}, fmt.Errorf("invalid client certificate: %w", err)
-		}
-		certs = append(certs, cert)
 	}
 	leaf := certs[0]
 	intermediates := x509.NewCertPool()
@@ -154,7 +150,14 @@ type configServerCredentials struct {
 
 var _ credentials.TransportCredentials = (*configServerCredentials)(nil)
 
-func newConfigServerCredentials(base *tls.Config, rlsCA rlsCASource) *configServerCredentials {
+// NewServerCredentials returns the gRPC transport credentials of the configuration server. base
+// is the server TLS configuration, whose ClientCAs are the control plane CA. rlsCA is nil when
+// dedicated rate limit services are disabled.
+func NewServerCredentials(base *tls.Config, rlsCA RLSCASource) credentials.TransportCredentials {
+	return newConfigServerCredentials(base, rlsCA)
+}
+
+func newConfigServerCredentials(base *tls.Config, rlsCA RLSCASource) *configServerCredentials {
 	return &configServerCredentials{
 		base:     base,
 		verifier: &clientVerifier{rlsCA: rlsCA, now: time.Now},
@@ -188,11 +191,7 @@ func (c *configServerCredentials) ServerHandshake(rawConn net.Conn) (net.Conn, c
 			connCfg.SessionTicketsDisabled = true
 			connCfg.VerifyPeerCertificate = nil
 			connCfg.VerifyConnection = func(cs tls.ConnectionState) error {
-				rawCerts := make([][]byte, 0, len(cs.PeerCertificates))
-				for _, cert := range cs.PeerCertificates {
-					rawCerts = append(rawCerts, cert.Raw)
-				}
-				id, err := c.verifier.verify(rawCerts, controlPlaneCAs)
+				id, err := c.verifier.verify(cs.PeerCertificates, controlPlaneCAs)
 				if err != nil {
 					return err
 				}
@@ -270,6 +269,12 @@ type authorizer struct {
 	deltaStreams map[int64]*streamState
 }
 
+// ServerCallbacks returns the xDS server callbacks that authorize every configuration request
+// against the client identity verified by the credentials of NewServerCredentials.
+func ServerCallbacks(logger logging.Logger) serverv3.CallbackFuncs {
+	return newAuthorizer(logger).callbacks()
+}
+
 func newAuthorizer(logger logging.Logger) *authorizer {
 	return &authorizer{
 		logger:       logger,
@@ -330,20 +335,15 @@ func (a *authorizer) close(streams map[int64]*streamState, streamID int64) {
 
 func (a *authorizer) authorize(streams map[int64]*streamState, streamID int64, node *corev3.Node) error {
 	a.mu.Lock()
+	defer a.mu.Unlock()
 	st, ok := streams[streamID]
-	if ok && node != nil {
-		st.nodeID = node.GetId()
-	}
-	var nodeID string
-	if ok {
-		nodeID = st.nodeID
-	}
-	a.mu.Unlock()
-
 	if !ok {
 		return status.Error(codes.Unauthenticated, "unauthenticated configuration client")
 	}
-	return a.check(st.identity, nodeID)
+	if node != nil {
+		st.nodeID = node.GetId()
+	}
+	return a.check(st.identity, st.nodeID)
 }
 
 func (a *authorizer) check(id clientIdentity, nodeID string) error {

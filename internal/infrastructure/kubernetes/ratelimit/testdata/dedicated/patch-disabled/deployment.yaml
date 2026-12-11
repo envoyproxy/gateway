@@ -4,11 +4,11 @@ metadata:
   labels:
     app.kubernetes.io/component: ratelimit
     app.kubernetes.io/managed-by: envoy-gateway
-    app.kubernetes.io/name: envoy-ratelimit-gw-de5e2a35c2e17c53
+    app.kubernetes.io/name: envoy-ratelimit-gw-de5e2a35c2e17c535b6b06c3ff88af
     gateway.envoyproxy.io/owning-gateway-name: gw
     gateway.envoyproxy.io/owning-gateway-namespace: team-a
     gateway.envoyproxy.io/ratelimit-scope: gateway
-  name: envoy-ratelimit-gw-de5e2a35c2e17c53
+  name: envoy-ratelimit-gw-de5e2a35c2e17c535b6b06c3ff88af
   namespace: envoy-gateway-system
 spec:
   progressDeadlineSeconds: 600
@@ -17,7 +17,7 @@ spec:
     matchLabels:
       app.kubernetes.io/component: ratelimit
       app.kubernetes.io/managed-by: envoy-gateway
-      app.kubernetes.io/name: envoy-ratelimit-gw-de5e2a35c2e17c53
+      app.kubernetes.io/name: envoy-ratelimit-gw-de5e2a35c2e17c535b6b06c3ff88af
       gateway.envoyproxy.io/owning-gateway-name: gw
       gateway.envoyproxy.io/owning-gateway-namespace: team-a
       gateway.envoyproxy.io/ratelimit-scope: gateway
@@ -32,7 +32,7 @@ spec:
       labels:
         app.kubernetes.io/component: ratelimit
         app.kubernetes.io/managed-by: envoy-gateway
-        app.kubernetes.io/name: envoy-ratelimit-gw-de5e2a35c2e17c53
+        app.kubernetes.io/name: envoy-ratelimit-gw-de5e2a35c2e17c535b6b06c3ff88af
         gateway.envoyproxy.io/owning-gateway-name: gw
         gateway.envoyproxy.io/owning-gateway-namespace: team-a
         gateway.envoyproxy.io/ratelimit-scope: gateway
@@ -69,7 +69,7 @@ spec:
         - name: GRPC_CLIENT_TLS_CACERT
           value: /certs/ca.crt
         - name: GRPC_CLIENT_TLS_SAN
-          value: envoy-ratelimit-gw-de5e2a35c2e17c53.envoy-gateway-system.svc.cluster.local
+          value: envoy-ratelimit-gw-de5e2a35c2e17c535b6b06c3ff88af.envoy-gateway-system.svc.cluster.local
         - name: CONFIG_GRPC_XDS_SERVER_USE_TLS
           value: "true"
         - name: CONFIG_GRPC_XDS_CLIENT_TLS_CERT
@@ -159,16 +159,16 @@ spec:
       dnsPolicy: ClusterFirst
       restartPolicy: Always
       schedulerName: default-scheduler
-      serviceAccountName: envoy-ratelimit-gw-de5e2a35c2e17c53
+      serviceAccountName: envoy-ratelimit-gw-de5e2a35c2e17c535b6b06c3ff88af
       terminationGracePeriodSeconds: 300
       volumes:
       - name: certs
         secret:
           defaultMode: 420
-          secretName: envoy-ratelimit-gw-de5e2a35c2e17c53-certs
+          secretName: envoy-ratelimit-gw-de5e2a35c2e17c535b6b06c3ff88af-certs
       - configMap:
           defaultMode: 420
-          name: envoy-ratelimit-gw-de5e2a35c2e17c53-statsd
+          name: envoy-ratelimit-gw-de5e2a35c2e17c535b6b06c3ff88af-statsd
           optional: true
         name: statsd-exporter-config
 status: {}

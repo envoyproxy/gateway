@@ -82,11 +82,10 @@ gateways:
   status:
     conditions:
     - lastTransitionTime: null
-      message: Waiting for the dedicated rate limit service team-a/envoy-ratelimit-gw-01ab31571246e00f
-        to be observed.
-      reason: PendingObservation
-      status: Unknown
-      type: RateLimitReady
+      message: The Redis credentials are valid.
+      reason: ValidCredentials
+      status: "True"
+      type: RateLimitCredentialsValid
     listeners:
     - attachedRoutes: 1
       conditions:
@@ -174,13 +173,12 @@ infraIR:
       name: gateway-1
       namespace: team-a
     rateLimit:
-      caVersion: f613b816290cc24f
+      caVersion: 456fd5988d33e873
       config:
         backend:
           redis:
             url: team-a-redis.redis.svc:6379
           type: Redis
-      envoyProxyNamespace: team-a
       gatewayName: gateway-1
       gatewayNamespace: team-a
       namespace: team-a
@@ -195,10 +193,10 @@ xdsIR:
     dedicatedRateLimit:
       caCertificate: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUJzRENDQVZlZ0F3SUJBZ0lVWEh1L1g5bkFmenM0MjFRYnZDZ3c2bnY5OFZ3d0NnWUlLb1pJemowRUF3SXcKSlRFak1DRUdBMVVFQXd3YVpXNTJiM2t0WjJGMFpYZGhlUzF5WVhSbGJHbHRhWFF0WTJFd0lCY05Nall4TWpBMApNREl4TnpFNVdoZ1BNakV5TmpFeE1UQXdNakUzTVRsYU1DVXhJekFoQmdOVkJBTU1HbVZ1ZG05NUxXZGhkR1YzCllYa3RjbUYwWld4cGJXbDBMV05oTUZrd0V3WUhLb1pJemowQ0FRWUlLb1pJemowREFRY0RRZ0FFU0gxWm5GRmEKZzlOaVl5Unk4akpZeDBKeUU2UW9FNHprRE8wbUNzaW9xWnNoMnVLQlMxQXkza085U0pvK2tHR3F4aDVTc2x4bQplTTBYYzA3MWdJbS80YU5qTUdFd0hRWURWUjBPQkJZRUZLQW4yUlRZVUJkQThIbGxLNUZ1VUVOVFBST0hNQjhHCkExVWRJd1FZTUJhQUZLQW4yUlRZVUJkQThIbGxLNUZ1VUVOVFBST0hNQThHQTFVZEV3RUIvd1FGTUFNQkFmOHcKRGdZRFZSMFBBUUgvQkFRREFnRUdNQW9HQ0NxR1NNNDlCQU1DQTBjQU1FUUNJRTAxTWVMbUFsWEtWUUNSTUFxcQppbUlOaWRuNnQza2VNSFRhYldTWnZpOVZBaUJUVE5hVmUrYUczOHJqcnVNV0g3MGxHcEZod1dIdlBXM0RRczdpCnBZQnN1dz09Ci0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K
       clientCertificate:
-        certificate: W2lzc3VlZF0=
+        certificate: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUNLVENDQWRDZ0F3SUJBZ0lSQUpYeVZvU0s2aGtwN1lmbGdIb0Q0VDR3Q2dZSUtvWkl6ajBFQXdJd0pURWoKTUNFR0ExVUVBd3dhWlc1MmIza3RaMkYwWlhkaGVTMXlZWFJsYkdsdGFYUXRZMkV3SUJjTk1qWXhNakV4TURjeQpOVE16V2hnUE1qRXlOakV4TVRBd01qRTNNVGxhTUZVeFV6QlJCZ05WQkFNVFNtVnVkbTk1TFhKaGRHVnNhVzFwCmRDMW5keTB3TVdGaU16RTFOekV5TkRabE1EQm1OMlppT0ROaVltWTVNbVl4WldZdWRHVmhiUzFoTG5OMll5NWoKYkhWemRHVnlMbXh2WTJGc01Ga3dFd1lIS29aSXpqMENBUVlJS29aSXpqMERBUWNEUWdBRTNXTnozOHBMd1ZsTQpFdHRVMlBXa0x4WFlhZDlmRHV5WU9iQkFqUHJ1TE1mZkFqeXJpVEU3c3BIZUYxL2dYdGtHWFBVQUprSHZnaGNEClBjU2ZhL1k1M3FPQnJqQ0JxekFPQmdOVkhROEJBZjhFQkFNQ0JhQXdFd1lEVlIwbEJBd3dDZ1lJS3dZQkJRVUgKQXdJd0RBWURWUjBUQVFIL0JBSXdBREFmQmdOVkhTTUVHREFXZ0JTZ0o5a1UyRkFYUVBCNVpTdVJibEJEVXowVApoekJWQmdOVkhSRUVUakJNZ2twbGJuWnZlUzF5WVhSbGJHbHRhWFF0WjNjdE1ERmhZak14TlRjeE1qUTJaVEF3ClpqZG1Zamd6WW1KbU9USm1NV1ZtTG5SbFlXMHRZUzV6ZG1NdVkyeDFjM1JsY2k1c2IyTmhiREFLQmdncWhrak8KUFFRREFnTkhBREJFQWlCS0d1U1AraE9hWUxXK2x2V1RJMEVQbmJXUWs5SFJGSXZLc3VZNGlLVCsxQUlnWStlWApnSmo1Nm1xVmdMOXpDU0syR3lpZlIwT20yR2dBMExVZU1aSTd1bkU9Ci0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K
         name: ratelimit-client/team-a/gateway-1
         privateKey: '[redacted]'
-      host: envoy-ratelimit-gw-01ab31571246e00f.team-a.svc.cluster.local
+      host: envoy-ratelimit-gw-01ab31571246e00f7fb83bbf92f1ef.team-a.svc.cluster.local
       nodeID: urn:envoy-gateway:ratelimit:team-a:gateway-1
       port: 8081
     globalResources:

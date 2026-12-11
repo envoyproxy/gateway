@@ -19,7 +19,6 @@ import (
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/envoygateway/config"
-	"github.com/envoyproxy/gateway/internal/globalratelimit/scope"
 	"github.com/envoyproxy/gateway/internal/infrastructure/kubernetes/proxy"
 	"github.com/envoyproxy/gateway/internal/infrastructure/kubernetes/ratelimit"
 	"github.com/envoyproxy/gateway/internal/logging"
@@ -83,9 +82,6 @@ type Infra struct {
 	// errors is the notifier used to send async errors to the main control loop.
 	errors message.RunnerErrorNotifier
 
-	// rateLimitProvisioning receives the provisioning results of dedicated rate limit services.
-	rateLimitProvisioning *scope.ProvisioningStore
-
 	// now returns the current time, used to issue and check certificates. Defaults to time.Now.
 	now func() time.Time
 }
@@ -109,7 +105,6 @@ func NewInfra(cli client.Client, cfg *config.Server, errors message.RunnerErrorN
 		apiReader:                    apiReader,
 		logger:                       cfg.Logger.WithName(string(egv1a1.LogComponentInfrastructureRunner)),
 		errors:                       errors,
-		rateLimitProvisioning:        cfg.RateLimitProvisioning,
 	}
 }
 

@@ -3,13 +3,14 @@
 // The full text of the Apache license is available in the LICENSE file at
 // the root of the repo.
 
-package runner
+package auth
 
 import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"net"
 	"net/url"
 	"os"
@@ -36,6 +37,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/crypto"
@@ -82,6 +84,10 @@ func (c *testCA) issue(t *testing.T, req *crypto.LeafRequest) tls.Certificate {
 	return cert
 }
 
+func gatewayNodeID(name string) string {
+	return scope.GatewayIdentity(types.NamespacedName{Namespace: "default", Name: name}).NodeID()
+}
+
 func uriOf(t *testing.T, s string) *url.URL {
 	t.Helper()
 	u, err := url.Parse(s)
@@ -89,7 +95,7 @@ func uriOf(t *testing.T, s string) *url.URL {
 	return u
 }
 
-// fakeRLSCA is an rlsCASource with a fixed RLS CA.
+// fakeRLSCA is an RLSCASource with a fixed RLS CA.
 type fakeRLSCA struct{ p *x509.CertPool }
 
 func (f fakeRLSCA) Pool() *x509.CertPool { return f.p }
@@ -123,7 +129,7 @@ func newTestCerts(t *testing.T) *testCerts {
 	rls := newTestCA(t, crypto.RLSCACommonName)
 	other := newTestCA(t, "other-ca")
 	nodeA, nodeB := gatewayNodeID("gw-a"), gatewayNodeID("gw-b")
-	fqdnA := scope.Gateway(types.NamespacedName{Namespace: "default", Name: "gw-a"}).ServiceFQDN(testNamespace, "cluster.local")
+	fqdnA := scope.GatewayIdentity(types.NamespacedName{Namespace: "default", Name: "gw-a"}).ServiceFQDN(testNamespace, "cluster.local")
 	return &testCerts{
 		controlPlane: cp,
 		rls:          rls,
@@ -152,7 +158,7 @@ func TestClientVerifier(t *testing.T) {
 	testCases := []struct {
 		name    string
 		cert    tls.Certificate
-		rlsCA   rlsCASource
+		rlsCA   RLSCASource
 		want    clientIdentity
 		wantErr string
 	}{
@@ -242,7 +248,7 @@ func TestClientVerifier(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			v := &clientVerifier{rlsCA: tc.rlsCA, now: time.Now}
-			got, err := v.verify(tc.cert.Certificate, certs.controlPlane.pool())
+			got, err := v.verify([]*x509.Certificate{tc.cert.Leaf}, certs.controlPlane.pool())
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 				return
@@ -389,13 +395,31 @@ func TestSecretRLSCASource(t *testing.T) {
 	require.NotNil(t, pool)
 	require.True(t, pool.Equal(rls.pool()))
 
-	// The Secret is broken: the key doesn't match the certificate.
+	// Only the certificate is used to verify clients: a key that doesn't match it doesn't matter.
 	secret := &corev1.Secret{}
 	require.NoError(t, cli.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: scope.CASecretName}, secret))
 	secret.Data[corev1.TLSPrivateKeyKey] = other.keyPEM
 	require.NoError(t, cli.Update(ctx, secret))
 	clock.Advance(rlsCARefreshInterval)
+	require.True(t, src.Pool().Equal(rls.pool()))
+
+	// A transient read failure keeps the last valid CA.
+	healthy := cli
+	cli = fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
+		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+			return errors.New("connection refused")
+		},
+	}).Build()
+	clock.Advance(rlsCARefreshInterval)
+	require.True(t, src.Pool().Equal(rls.pool()))
+	cli = healthy
+
+	// The Secret is deleted.
+	require.NoError(t, cli.Delete(ctx, secret))
+	clock.Advance(rlsCARefreshInterval)
 	require.Nil(t, src.Pool())
+	secret.ResourceVersion = ""
+	require.NoError(t, cli.Create(ctx, secret))
 
 	// The Secret is replaced with another CA.
 	secret.Data = rlsCASecret(other.certPEM, other.keyPEM).Data
@@ -420,17 +444,17 @@ func TestRLSCASecretCreatedAfterStart(t *testing.T) {
 	cli := fake.NewClientBuilder().Build()
 	v := &clientVerifier{rlsCA: newTestRLSCASource(func() client.Reader { return cli }, clock), now: time.Now}
 
-	_, err := v.verify(certs.rlsClientA.Certificate, certs.controlPlane.pool())
+	_, err := v.verify([]*x509.Certificate{certs.rlsClientA.Leaf}, certs.controlPlane.pool())
 	require.ErrorContains(t, err, "no valid RLS CA")
 	// Control plane CA clients are unaffected.
-	id, err := v.verify(certs.cpClient.Certificate, certs.controlPlane.pool())
+	id, err := v.verify([]*x509.Certificate{certs.cpClient.Leaf}, certs.controlPlane.pool())
 	require.NoError(t, err)
 	require.Equal(t, scope.SharedName, id.NodeID)
 
 	require.NoError(t, cli.Create(context.Background(), rlsCASecret(certs.rls.certPEM, certs.rls.keyPEM)))
 	clock.Advance(rlsCARefreshInterval)
 
-	id, err = v.verify(certs.rlsClientA.Certificate, certs.controlPlane.pool())
+	id, err = v.verify([]*x509.Certificate{certs.rlsClientA.Leaf}, certs.controlPlane.pool())
 	require.NoError(t, err)
 	require.Equal(t, gatewayNodeID("gw-a"), id.NodeID)
 }
@@ -442,7 +466,7 @@ type configServer struct {
 	serverCAs *x509.CertPool
 }
 
-func startConfigServer(t *testing.T, certs *testCerts, rlsCA rlsCASource, nodeIDs ...string) *configServer {
+func startConfigServer(t *testing.T, certs *testCerts, rlsCA RLSCASource, nodeIDs ...string) *configServer {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)

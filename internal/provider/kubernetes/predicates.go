@@ -246,6 +246,10 @@ func (r *gatewayAPIReconciler) validateSecretForReconcile(secret *corev1.Secret)
 		return true
 	}
 
+	if r.isRateLimitProxyClientSecret(secret) {
+		return true
+	}
+
 	if r.epCRDExists {
 		if r.isEnvoyProxyReferencingSecret(&nsName) {
 			return true
@@ -422,7 +426,7 @@ func (r *gatewayAPIReconciler) isEnvoyProxyReferencingSecret(nsName *types.Names
 
 	for i := range epList.Items {
 		ep := &epList.Items[i]
-		if r.dedicatedRateLimitEnabled() && slices.Contains(rateLimitSecretRefs(ep), *nsName) {
+		if r.dedicatedRateLimitEnabled() && slices.Contains(r.rateLimitSecretRefs(ep), *nsName) {
 			return true
 		}
 		if ep.Spec.BackendTLS != nil {

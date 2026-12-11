@@ -43,43 +43,8 @@ const (
 	controlPlaneCAKey        = "ca.crt"
 )
 
-// CreateOrUpdateDedicatedRateLimitInfra creates or updates the dedicated rate limit service of a
-// Gateway, and reports the outcome to the provisioning store.
-//
-// Resources other than Secrets are applied first. The Secrets (the certificate Secret and, in the
-// default deployment mode, the credential copies) are owned by the RLS Deployment, so they are
-// written once the Deployment exists. The pod template only starts referencing a newly copied
-// credential, and only changes its credential and certificate version annotations, after the
-// Secrets it depends on have been written, so a pod started for a new template never reads a
-// stale controller-owned Secret. When a Secret write fails, those parts of the template are left
-// unchanged.
-func (i *Infra) CreateOrUpdateDedicatedRateLimitInfra(ctx context.Context, rl *ir.RateLimitInfra) error {
-	if rl == nil {
-		return errors.New("rate limit infra ir is nil")
-	}
-	gw := types.NamespacedName{Namespace: rl.GatewayNamespace, Name: rl.GatewayName}
-	id := scope.Gateway(gw)
-	st := &dedicatedStatus{}
-	result := scope.ProvisioningResult{
-		Namespace:         rl.Namespace,
-		Name:              id.ResourceName(),
-		CredentialVersion: rl.CredentialVersion,
-	}
-
-	certVersion, err := i.reconcileDedicatedRateLimit(ctx, rl, st)
-	result.CertificateVersion = certVersion
-	result.Reason, result.Message = st.result()
-	i.provisioning().Store(gw, &result)
-	if err == nil && st.failed != nil {
-		err = errors.New(strings.Join(st.failed, "; "))
-	}
-	return err
-}
-
 // DeleteDedicatedRateLimitInfra deletes the dedicated rate limit service of the Gateway gw running
-// in namespace, selected by its labels. The Secrets are owned by the RLS Deployment and garbage
-// collected with it; they are also deleted explicitly when the controller is allowed to, so
-// removal never depends on Secret permissions.
+// in namespace, including its Secrets. It returns an error if any of them can't be deleted.
 func (i *Infra) DeleteDedicatedRateLimitInfra(ctx context.Context, gw types.NamespacedName, namespace string) error {
 	r := ratelimit.NewDedicatedResourceRender(&ratelimit.DedicatedOptions{
 		Infra: &ir.RateLimitInfra{
@@ -91,14 +56,13 @@ func (i *Infra) DeleteDedicatedRateLimitInfra(ctx context.Context, gw types.Name
 	if err := i.delete(ctx, r); err != nil {
 		return err
 	}
+	var errs []error
 	for _, name := range r.OwnedSecretNames() {
 		if err := i.deleteOwnedSecret(ctx, r, name); err != nil {
-			i.logger.Info("could not delete dedicated rate limit Secret, leaving it to garbage collection",
-				"namespace", namespace, "name", name, "error", err.Error())
+			errs = append(errs, err)
 		}
 	}
-	i.provisioning().Delete(gw)
-	return nil
+	return errors.Join(errs...)
 }
 
 // ListDedicatedRateLimitInfra returns the dedicated rate limit services that exist, found by the
@@ -129,6 +93,7 @@ func (i *Infra) ListDedicatedRateLimitInfra(ctx context.Context) ([]scope.Instan
 		{reader, &corev1.ServiceList{}, opts},
 		{reader, &autoscalingv2.HorizontalPodAutoscalerList{}, opts},
 		{reader, &policyv1.PodDisruptionBudgetList{}, opts},
+		{reader, &corev1.SecretList{}, opts},
 	}
 	if !apihelpers.GatewayNamespaceMode(i.EnvoyGateway) {
 		// Unlike the Deployment and ServiceAccount caches, the Service cache covers
@@ -177,10 +142,6 @@ func (i *Infra) ListDedicatedRateLimitInfra(ctx context.Context) ([]scope.Instan
 	return found, errors.Join(errs...)
 }
 
-func (i *Infra) provisioning() *scope.ProvisioningStore {
-	return i.rateLimitProvisioning
-}
-
 // liveReader returns the uncached API reader, falling back to the cached client.
 func (i *Infra) liveReader() client.Reader {
 	if i.apiReader != nil {
@@ -194,33 +155,6 @@ func (i *Infra) clock() time.Time {
 		return i.now()
 	}
 	return time.Now()
-}
-
-// dedicatedStatus collects the failures of one reconciliation of a dedicated RLS.
-type dedicatedStatus struct {
-	invalid     []string
-	certificate []string
-	failed      []string
-}
-
-func (s *dedicatedStatus) invalidCredentials(msg string) { s.invalid = append(s.invalid, msg) }
-
-func (s *dedicatedStatus) certificateUnavailable(msg string) {
-	s.certificate = append(s.certificate, msg)
-}
-func (s *dedicatedStatus) provisioningFailed(msg string) { s.failed = append(s.failed, msg) }
-
-// result returns the highest priority reason and its messages.
-func (s *dedicatedStatus) result() (string, string) {
-	switch {
-	case len(s.invalid) > 0:
-		return scope.ReasonInvalidCredentials, strings.Join(s.invalid, "; ")
-	case len(s.certificate) > 0:
-		return scope.ReasonCertificateUnavailable, strings.Join(s.certificate, "; ")
-	case len(s.failed) > 0:
-		return scope.ReasonProvisioningFailed, strings.Join(s.failed, "; ")
-	}
-	return "", ""
 }
 
 // writeFailure describes a failed write of kind in namespace, naming the missing permission
@@ -240,8 +174,8 @@ func liveTemplate(d *appsv1.Deployment) ratelimit.DedicatedTemplate {
 	if d == nil {
 		return t
 	}
-	t.CredentialVersion = d.Spec.Template.Annotations[scope.AnnotationCredentialVersion]
-	t.CertificateVersion = d.Spec.Template.Annotations[scope.AnnotationCertificateVersion]
+	annotations := d.Spec.Template.Annotations
+	t.CertificateVersion = annotations[scope.AnnotationCertificateVersion]
 	for ci := range d.Spec.Template.Spec.Containers {
 		c := &d.Spec.Template.Spec.Containers[ci]
 		if c.Name != ratelimit.InfraName {
@@ -252,6 +186,7 @@ func liveTemplate(d *appsv1.Deployment) ratelimit.DedicatedTemplate {
 				t.RedisURL = &ratelimit.SecretMount{
 					SecretName: e.ValueFrom.SecretKeyRef.Name,
 					Keys:       []string{e.ValueFrom.SecretKeyRef.Key},
+					Version:    annotations[scope.AnnotationRedisURLVersion],
 				}
 			}
 		}
@@ -259,7 +194,7 @@ func liveTemplate(d *appsv1.Deployment) ratelimit.DedicatedTemplate {
 	for vi := range d.Spec.Template.Spec.Volumes {
 		v := &d.Spec.Template.Spec.Volumes[vi]
 		if v.Name == "redis-certs" && v.Secret != nil {
-			m := &ratelimit.SecretMount{SecretName: v.Secret.SecretName}
+			m := &ratelimit.SecretMount{SecretName: v.Secret.SecretName, Version: annotations[scope.AnnotationRedisTLSVersion]}
 			for _, item := range v.Secret.Items {
 				m.Keys = append(m.Keys, item.Key)
 			}
@@ -269,161 +204,68 @@ func liveTemplate(d *appsv1.Deployment) ratelimit.DedicatedTemplate {
 	return t
 }
 
-// credentialPlan is the desired state of one credential of a dedicated RLS.
-type credentialPlan struct {
-	purpose ir.RateLimitCredentialPurpose
-	// mount is the reference the final pod template carries, or nil.
-	mount *ratelimit.SecretMount
-	// copyName is the controller-owned copy Secret, set when the source Secret is not in the
-	// RLS namespace.
-	copyName string
-	// copyData is the desired content of the copy, or nil when the copy must be deleted.
-	copyData map[string][]byte
-	// keepCopy leaves an existing copy untouched, when the source could not be read.
-	keepCopy bool
-}
-
-func (p *credentialPlan) copyBacked() bool {
-	return p.copyName != "" && p.mount != nil && p.mount.SecretName == p.copyName
-}
-
-func copySecretName(id scope.Identity, purpose ir.RateLimitCredentialPurpose) string {
-	if purpose == ir.RateLimitCredentialRedisTLS {
-		return id.RedisTLSSecretName()
-	}
-	return id.RedisURLSecretName()
-}
-
-func liveMount(t ratelimit.DedicatedTemplate, purpose ir.RateLimitCredentialPurpose) *ratelimit.SecretMount {
-	if purpose == ir.RateLimitCredentialRedisTLS {
-		return t.RedisTLS
-	}
-	return t.RedisURL
-}
-
-func describeCredential(c *ir.RateLimitCredential) string {
-	what := "Redis URL"
-	if c.Purpose == ir.RateLimitCredentialRedisTLS {
-		what = "Redis TLS certificate"
-	}
-	return fmt.Sprintf("%s Secret reference %s/%s", what, c.SecretNamespace, c.SecretName)
-}
-
-// planCredentials resolves where each credential is read from. An invalid reference is never
-// newly added to the pod template, but a reference the live Deployment already carries for it is
-// retained.
-func (i *Infra) planCredentials(ctx context.Context, rl *ir.RateLimitInfra, id scope.Identity,
-	live ratelimit.DedicatedTemplate, st *dedicatedStatus,
-) []*credentialPlan {
-	var plans []*credentialPlan
+// applyRedisCredentialMounts applies the translator's credential states to the pod template. A
+// credential left without a mount makes the renderer reference a placeholder key, so new pods wait.
+func applyRedisCredentialMounts(rl *ir.RateLimitInfra, live ratelimit.DedicatedTemplate, template *ratelimit.DedicatedTemplate) {
 	for _, c := range rl.Credentials {
-		if c == nil {
-			continue
-		}
-		p := &credentialPlan{purpose: c.Purpose}
-		direct := c.SecretNamespace == rl.Namespace
-		source := c.SecretName
-		if !direct {
-			p.copyName = copySecretName(id, c.Purpose)
-			source = p.copyName
-		}
-		retain := func() {
-			if m := liveMount(live, c.Purpose); m != nil && m.SecretName == source {
-				p.mount = m
-			}
-		}
-
-		if !c.Valid {
-			st.invalidCredentials(describeCredential(c) + " is invalid: the Secret or a key is missing, or the reference is not allowed")
-			retain()
-			plans = append(plans, p)
-			continue
-		}
-		if direct {
-			p.mount = &ratelimit.SecretMount{SecretName: c.SecretName, Keys: slices.Clone(c.Keys)}
-			plans = append(plans, p)
+		if c == nil || c.SecretNamespace != rl.Namespace {
 			continue
 		}
 
-		secret := &corev1.Secret{}
-		err := i.Client.Get(ctx, types.NamespacedName{Namespace: c.SecretNamespace, Name: c.SecretName}, secret)
-		switch {
-		case apierrors.IsNotFound(err):
-			st.invalidCredentials(describeCredential(c) + " is invalid: the Secret does not exist")
-			retain()
-		case err != nil:
-			st.provisioningFailed(fmt.Sprintf("failed to read %s: %v", describeCredential(c), err))
-			p.keepCopy = true
-			retain()
-		default:
-			data := make(map[string][]byte, len(c.Keys))
-			var missing []string
-			for _, k := range c.Keys {
-				v, ok := secret.Data[k]
-				if !ok {
-					missing = append(missing, k)
-					continue
-				}
-				data[k] = v
+		var mount *ratelimit.SecretMount
+		switch c.State {
+		case ir.RateLimitCredentialValid:
+			mount = &ratelimit.SecretMount{SecretName: c.SecretName, Keys: slices.Clone(c.Keys), Version: c.Version}
+		case ir.RateLimitCredentialMissing:
+			// Keep the live mount, so a temporarily missing Secret does not roll the RLS. Otherwise
+			// reference the configured Secret keys, so new pods wait for them, including after a
+			// key change.
+			if previous := live.Mount(c.Purpose); previous != nil &&
+				previous.SecretName == c.SecretName && slices.Equal(previous.Keys, c.Keys) {
+				mount = previous
+			} else {
+				mount = &ratelimit.SecretMount{SecretName: c.SecretName, Keys: slices.Clone(c.Keys)}
 			}
-			if len(missing) > 0 {
-				st.invalidCredentials(fmt.Sprintf("%s is invalid: missing key(s) %s", describeCredential(c), strings.Join(missing, ", ")))
-				retain()
-				break
-			}
-			p.copyData = data
-			p.mount = &ratelimit.SecretMount{SecretName: p.copyName, Keys: slices.Clone(c.Keys)}
 		}
-		plans = append(plans, p)
+		// Invalid and Denied credentials get no mount: the Secret exists but must not be used.
+		template.SetMount(c.Purpose, mount)
 	}
-	return plans
 }
 
 // certificatePlan is the desired content of the certificate Secret of a dedicated RLS.
 type certificatePlan struct {
+	// secret is the existing certificate Secret, or nil.
+	secret *corev1.Secret
+	// data is the content the Secret must hold, or nil when there is none.
 	data    map[string][]byte
 	version string
-	// write is true when data must be written to the Secret.
-	write bool
-	// usable is true when the Secret will hold data once written.
-	usable bool
 }
 
 // planCertificates computes the certificate Secret content, reusing existing certificates that
-// still match the RLS CA, the identity and the Service names.
-func (i *Infra) planCertificates(ctx context.Context, r *ratelimit.DedicatedResourceRender, st *dedicatedStatus) certificatePlan {
+// still match the RLS CA ca, the identity and the Service names. caErr is why ca is nil.
+func (i *Infra) planCertificates(ctx context.Context, r *ratelimit.DedicatedResourceRender, ca *crypto.CA, caErr error, now time.Time) (certificatePlan, error) {
 	id := r.Identity()
+	secret, err := i.readOwnedSecret(ctx, r, id.CertificateSecretName())
+	if err != nil {
+		return certificatePlan{}, err
+	}
 	var existing map[string][]byte
-	secret := &corev1.Secret{}
-	err := i.liveReader().Get(ctx, types.NamespacedName{Namespace: r.Namespace(), Name: id.CertificateSecretName()}, secret)
-	switch {
-	case apierrors.IsNotFound(err):
-	case err != nil:
-		st.provisioningFailed(fmt.Sprintf("failed to read certificate Secret %s/%s: %v", r.Namespace(), id.CertificateSecretName(), err))
-		return certificatePlan{}
-	case !ownedByDedicatedRLS(secret, id):
-		st.provisioningFailed(fmt.Sprintf("certificate Secret %s/%s already exists and is not owned by this rate limit service", r.Namespace(), id.CertificateSecretName()))
-		return certificatePlan{}
-	default:
+	if secret != nil {
 		existing = secret.Data
 	}
 	keep := func() certificatePlan {
 		if existing == nil {
 			return certificatePlan{}
 		}
-		return certificatePlan{data: existing, version: certificateVersion(existing), usable: true}
+		return certificatePlan{secret: secret, data: existing, version: certificateVersion(existing)}
 	}
 
-	now := i.clock()
-	ca, err := i.loadRateLimitCA(ctx, now)
-	if err != nil {
-		st.certificateUnavailable(err.Error())
-		return keep()
+	if caErr != nil {
+		return keep(), caErr
 	}
 	cpCA, err := i.controlPlaneCA(ctx)
 	if err != nil {
-		st.certificateUnavailable(err.Error())
-		return keep()
+		return keep(), err
 	}
 
 	lifetime := 24 * time.Duration(crypto.DefaultCertificateLifetime) * time.Hour
@@ -457,6 +299,7 @@ func (i *Infra) planCertificates(ctx context.Context, r *ratelimit.DedicatedReso
 		ratelimit.CertSecretCAKey:             ca.CertPEM,
 		ratelimit.CertSecretConfigServerCAKey: cpCA,
 	}
+	var errs []error
 	for _, leaf := range leaves {
 		certPEM, keyPEM := existing[leaf.certKey], existing[leaf.keyKey]
 		switch {
@@ -464,13 +307,12 @@ func (i *Infra) planCertificates(ctx context.Context, r *ratelimit.DedicatedReso
 			// Reuse: certificates are never renewed periodically.
 		case existing != nil && leafExpired(ca, certPEM, keyPEM, &leaf.req, now):
 			// Expiry alone does not trigger replacement.
-			st.certificateUnavailable(fmt.Sprintf("certificate %q in Secret %s/%s is expired or not yet valid",
+			errs = append(errs, fmt.Errorf("certificate %q in Secret %s/%s is expired or not yet valid",
 				leaf.certKey, r.Namespace(), id.CertificateSecretName()))
 		default:
 			certPEM, keyPEM, err = ca.Issue(&leaf.req, now)
 			if err != nil {
-				st.certificateUnavailable(fmt.Sprintf("failed to issue certificate %q: %v", leaf.certKey, err))
-				return keep()
+				return keep(), errors.Join(append(errs, fmt.Errorf("failed to issue certificate %q: %w", leaf.certKey, err))...)
 			}
 		}
 		data[leaf.certKey] = certPEM
@@ -478,11 +320,56 @@ func (i *Infra) planCertificates(ctx context.Context, r *ratelimit.DedicatedReso
 	}
 
 	return certificatePlan{
+		secret:  secret,
 		data:    data,
 		version: certificateVersion(data),
-		write:   existing == nil || !equality.Semantic.DeepEqual(existing, data),
-		usable:  true,
+	}, errors.Join(errs...)
+}
+
+// proxyClientPlan is the desired content of the proxy client certificate Secret of a dedicated
+// RLS: the client certificate the Gateway's proxies present to it.
+type proxyClientPlan struct {
+	// secret is the existing proxy client certificate Secret, or nil.
+	secret *corev1.Secret
+	// data is the content the Secret must hold, or nil when there is none.
+	data map[string][]byte
+}
+
+// planProxyClientCertificate computes the proxy client certificate Secret content, reusing the
+// existing certificate while it still matches the RLS CA and the Gateway identity. The
+// translator reads the Secret and delivers the certificate to the proxies, so it stays stable
+// across translations, controller restarts and replicas. A missing or invalid RLS CA is already
+// reported by planCertificates.
+func (i *Infra) planProxyClientCertificate(ctx context.Context, r *ratelimit.DedicatedResourceRender, ca *crypto.CA, now time.Time) (proxyClientPlan, error) {
+	name := r.Identity().ProxyClientSecretName()
+	secret, err := i.readOwnedSecret(ctx, r, name)
+	if err != nil {
+		return proxyClientPlan{}, err
 	}
+	if ca == nil {
+		return proxyClientPlan{}, nil
+	}
+	var existing map[string][]byte
+	if secret != nil {
+		existing = secret.Data
+	}
+	req := crypto.ProxyClientLeafRequest(r.ServiceFQDN())
+	certPEM, keyPEM := existing[corev1.TLSCertKey], existing[corev1.TLSPrivateKeyKey]
+	switch {
+	case existing != nil && ca.LeafMatches(certPEM, keyPEM, req, now):
+		return proxyClientPlan{secret: secret, data: existing}, nil
+	case existing != nil && leafExpired(ca, certPEM, keyPEM, req, now):
+		// Like the RLS certificates, expiry alone does not trigger replacement.
+		return proxyClientPlan{}, fmt.Errorf("proxy client certificate in Secret %s/%s is expired or not yet valid", r.Namespace(), name)
+	}
+	certPEM, keyPEM, err = ca.Issue(req, now)
+	if err != nil {
+		return proxyClientPlan{}, fmt.Errorf("failed to issue proxy client certificate: %w", err)
+	}
+	return proxyClientPlan{
+		secret: secret,
+		data:   map[string][]byte{corev1.TLSCertKey: certPEM, corev1.TLSPrivateKeyKey: keyPEM},
+	}, nil
 }
 
 // leafExpired reports whether certPEM and keyPEM match req and ca except that they are outside
@@ -530,6 +417,8 @@ func (i *Infra) loadRateLimitCA(ctx context.Context, now time.Time) (*crypto.CA,
 
 // controlPlaneCA returns the control plane CA certificate, which the RLS uses to verify the
 // configuration server.
+// TODO: Watch changes to the public CA bundle in the envoy-gateway Secret and include its version
+// in the infrastructure IR so existing dedicated RLS pods refresh their trust after CA rotation.
 func (i *Infra) controlPlaneCA(ctx context.Context) ([]byte, error) {
 	secret := &corev1.Secret{}
 	key := types.NamespacedName{Namespace: i.ControllerNamespace, Name: controlPlaneCASecretName}
@@ -554,21 +443,34 @@ func ownedByDedicatedRLS(obj client.Object, id scope.Identity) bool {
 	return true
 }
 
-// writeOwnedSecret creates or updates desired. It never modifies a Secret it did not create.
-func (i *Infra) writeOwnedSecret(ctx context.Context, r *ratelimit.DedicatedResourceRender, desired *corev1.Secret) error {
-	existing := &corev1.Secret{}
-	err := i.liveReader().Get(ctx, client.ObjectKeyFromObject(desired), existing)
+// errSecretNotOwned is returned for a Secret of a dedicated RLS that exists but was not created by
+// it.
+var errSecretNotOwned = errors.New("already exists and is not owned by this rate limit service")
+
+// readOwnedSecret reads the Secret name of the dedicated RLS r. It returns nil when the Secret does
+// not exist, and an error when it can't be read or was not created by r.
+func (i *Infra) readOwnedSecret(ctx context.Context, r *ratelimit.DedicatedResourceRender, name string) (*corev1.Secret, error) {
+	secret := &corev1.Secret{}
+	err := i.liveReader().Get(ctx, types.NamespacedName{Namespace: r.Namespace(), Name: name}, secret)
 	switch {
 	case apierrors.IsNotFound(err):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("failed to read Secret %s/%s: %w", r.Namespace(), name, err)
+	case !ownedByDedicatedRLS(secret, r.Identity()):
+		return nil, fmt.Errorf("the Secret %s/%s %w", r.Namespace(), name, errSecretNotOwned)
+	}
+	return secret, nil
+}
+
+// writeSecret creates desired when existing, the Secret read from the cluster, is nil, and
+// otherwise updates existing to desired.
+func (i *Infra) writeSecret(ctx context.Context, existing, desired *corev1.Secret) error {
+	if existing == nil {
 		if err := i.Client.Create(ctx, desired); err != nil {
 			return errors.New(writeFailure("create", "Secret", desired.Namespace, desired.Name, err))
 		}
 		return nil
-	case err != nil:
-		return fmt.Errorf("failed to read Secret %s/%s: %w", desired.Namespace, desired.Name, err)
-	}
-	if !ownedByDedicatedRLS(existing, r.Identity()) {
-		return fmt.Errorf("the Secret %s/%s already exists and is not owned by this rate limit service", desired.Namespace, desired.Name)
 	}
 	if equality.Semantic.DeepEqual(existing.Data, desired.Data) &&
 		equality.Semantic.DeepEqual(existing.OwnerReferences, desired.OwnerReferences) &&
@@ -586,15 +488,13 @@ func (i *Infra) writeOwnedSecret(ctx context.Context, r *ratelimit.DedicatedReso
 
 // deleteOwnedSecret deletes the Secret name of the dedicated RLS, if it exists and is owned by it.
 func (i *Infra) deleteOwnedSecret(ctx context.Context, r *ratelimit.DedicatedResourceRender, name string) error {
-	existing := &corev1.Secret{}
-	err := i.liveReader().Get(ctx, types.NamespacedName{Namespace: r.Namespace(), Name: name}, existing)
+	existing, err := i.readOwnedSecret(ctx, r, name)
 	switch {
-	case apierrors.IsNotFound(err):
+	case errors.Is(err, errSecretNotOwned):
 		return nil
 	case err != nil:
-		return fmt.Errorf("failed to read Secret %s/%s: %w", r.Namespace(), name, err)
-	}
-	if !ownedByDedicatedRLS(existing, r.Identity()) {
+		return err
+	case existing == nil:
 		return nil
 	}
 	if err := i.Client.Delete(ctx, existing); err != nil {
@@ -603,10 +503,11 @@ func (i *Infra) deleteOwnedSecret(ctx context.Context, r *ratelimit.DedicatedRes
 	return nil
 }
 
-// reconcileDedicatedRateLimit reconciles the dedicated RLS of rl and returns the certificate
-// version the pod template must carry. Failures that are reported through st only are not
-// returned as errors.
-func (i *Infra) reconcileDedicatedRateLimit(ctx context.Context, rl *ir.RateLimitInfra, st *dedicatedStatus) (string, error) {
+// CreateOrUpdateDedicatedRateLimitInfra reconciles the dedicated RLS and returns provisioning errors.
+func (i *Infra) CreateOrUpdateDedicatedRateLimitInfra(ctx context.Context, rl *ir.RateLimitInfra) error {
+	if rl == nil {
+		return errors.New("rate limit infra ir is nil")
+	}
 	opts := ratelimit.DedicatedOptions{
 		Infra:               rl,
 		EnvoyGateway:        i.EnvoyGateway,
@@ -617,8 +518,7 @@ func (i *Infra) reconcileDedicatedRateLimit(ctx context.Context, rl *ir.RateLimi
 	if rl.OwnerReference != nil {
 		uid, err := i.Client.GetUID(ctx, types.NamespacedName{Namespace: rl.GatewayNamespace, Name: rl.OwnerReference.Name}, &gwapiv1.Gateway{})
 		if err != nil {
-			st.provisioningFailed(fmt.Sprintf("failed to get owning Gateway %s/%s: %v", rl.GatewayNamespace, rl.OwnerReference.Name, err))
-			return "", err
+			return fmt.Errorf("failed to get owning Gateway %s/%s: %w", rl.GatewayNamespace, rl.OwnerReference.Name, err)
 		}
 		opts.GatewayUID = uid
 	}
@@ -632,107 +532,46 @@ func (i *Infra) reconcileDedicatedRateLimit(ctx context.Context, rl *ir.RateLimi
 	if err := i.liveReader().Get(ctx, types.NamespacedName{Namespace: ns, Name: id.ResourceName()}, d); err == nil {
 		liveDeploy = d
 	} else if !apierrors.IsNotFound(err) {
-		st.provisioningFailed(fmt.Sprintf("failed to read Deployment %s/%s: %v", ns, id.ResourceName(), err))
-		return "", err
+		return fmt.Errorf("failed to read Deployment %s/%s: %w", ns, id.ResourceName(), err)
 	}
 	live := liveTemplate(liveDeploy)
 
-	certs := i.planCertificates(ctx, base, st)
-	creds := i.planCredentials(ctx, rl, id, live, st)
+	now := i.clock()
+	ca, caErr := i.loadRateLimitCA(ctx, now)
+	certs, certErr := i.planCertificates(ctx, base, ca, caErr, now)
+	proxyClient, proxyClientErr := i.planProxyClientCertificate(ctx, base, ca, now)
+	errs := []error{certErr, proxyClientErr}
 
-	// Stage 1: everything except the parts of the pod template that depend on Secrets the
-	// controller has not written yet, which keep their live values.
-	staged := ratelimit.DedicatedTemplate{
-		CredentialVersion:  live.CredentialVersion,
-		CertificateVersion: live.CertificateVersion,
-	}
-	for _, p := range creds {
-		m := p.mount
-		if p.copyBacked() {
-			m = liveMount(live, p.purpose)
+	// Write certificates before applying the pod template.
+	template := ratelimit.DedicatedTemplate{CertificateVersion: live.CertificateVersion}
+	// Secrets whose data is unchanged are still written, so their labels and owner references
+	// follow the RLS, for example when its Gateway is recreated; writeSecret skips identical ones.
+	if certs.data != nil {
+		if err := i.writeSecret(ctx, certs.secret, base.OwnedSecret(id.CertificateSecretName(), certs.data)); err != nil {
+			errs = append(errs, err)
+		} else {
+			template.CertificateVersion = certs.version
 		}
-		setMount(&staged, p.purpose, m)
 	}
-	opts.Template = staged
-	stagedRender := ratelimit.NewDedicatedResourceRender(&opts)
-	if err := i.createOrUpdate(ctx, stagedRender); err != nil {
-		st.provisioningFailed(err.Error())
-		return certs.version, err
-	}
-	if cm, _ := stagedRender.ConfigMap(""); cm == nil {
-		if err := i.deleteConfigMap(ctx, stagedRender); err != nil {
-			i.logger.Error(err, "failed to delete statsd ConfigMap of dedicated rate limit service", "namespace", ns, "name", id.StatsdConfigMapName())
+	// The proxy client certificate is used by the proxies, not the RLS pods, so it is not part of
+	// the pod template.
+	if proxyClient.data != nil {
+		if err := i.writeSecret(ctx, proxyClient.secret, base.OwnedSecret(id.ProxyClientSecretName(), proxyClient.data)); err != nil {
+			errs = append(errs, err)
 		}
 	}
 
-	deploy := &appsv1.Deployment{}
-	if err := i.liveReader().Get(ctx, types.NamespacedName{Namespace: ns, Name: id.ResourceName()}, deploy); err != nil {
-		st.provisioningFailed(fmt.Sprintf("failed to read Deployment %s/%s: %v", ns, id.ResourceName(), err))
-		return certs.version, err
-	}
+	applyRedisCredentialMounts(rl, live, &template)
 
-	// Stage 2: write the Secrets, owned by the Deployment.
-	final := staged
-	if certs.usable {
-		certsWritten := true
-		if certs.write {
-			if err := i.writeOwnedSecret(ctx, base, base.OwnedSecret(id.CertificateSecretName(), certs.data, deploy.UID)); err != nil {
-				st.provisioningFailed(err.Error())
-				certsWritten = false
-			}
-		}
-		if certsWritten {
-			final.CertificateVersion = certs.version
+	opts.Template = template
+	render := ratelimit.NewDedicatedResourceRender(&opts)
+	if err := i.createOrUpdate(ctx, render); err != nil {
+		return errors.Join(append(errs, err)...)
+	}
+	if cm, _ := render.ConfigMap(""); cm == nil {
+		if err := i.deleteConfigMap(ctx, render); err != nil {
+			errs = append(errs, fmt.Errorf("failed to delete statsd ConfigMap %s/%s: %w", ns, id.StatsdConfigMapName(), err))
 		}
 	}
-
-	credentialsWritten := true
-	wantedCopies := map[string]bool{}
-	for _, p := range creds {
-		switch {
-		case p.copyName == "":
-		case p.keepCopy:
-			wantedCopies[p.copyName] = true
-			credentialsWritten = false
-		case p.copyData != nil:
-			wantedCopies[p.copyName] = true
-			if err := i.writeOwnedSecret(ctx, base, base.OwnedSecret(p.copyName, p.copyData, deploy.UID)); err != nil {
-				st.provisioningFailed(err.Error())
-				credentialsWritten = false
-				continue
-			}
-			setMount(&final, p.purpose, p.mount)
-		}
-	}
-	for _, name := range []string{id.RedisURLSecretName(), id.RedisTLSSecretName()} {
-		if wantedCopies[name] {
-			continue
-		}
-		if err := i.deleteOwnedSecret(ctx, base, name); err != nil {
-			st.provisioningFailed(err.Error())
-			credentialsWritten = false
-		}
-	}
-	if credentialsWritten {
-		final.CredentialVersion = rl.CredentialVersion
-	}
-
-	// Stage 3: point the pod template at the written Secrets and their versions.
-	if equality.Semantic.DeepEqual(final, staged) {
-		return certs.version, nil
-	}
-	opts.Template = final
-	if err := i.createOrUpdateDeployment(ctx, ratelimit.NewDedicatedResourceRender(&opts)); err != nil {
-		st.provisioningFailed(fmt.Sprintf("failed to update Deployment %s/%s: %v", ns, id.ResourceName(), err))
-		return certs.version, err
-	}
-	return certs.version, nil
-}
-
-func setMount(t *ratelimit.DedicatedTemplate, purpose ir.RateLimitCredentialPurpose, m *ratelimit.SecretMount) {
-	if purpose == ir.RateLimitCredentialRedisTLS {
-		t.RedisTLS = m
-		return
-	}
-	t.RedisURL = m
+	return errors.Join(errs...)
 }

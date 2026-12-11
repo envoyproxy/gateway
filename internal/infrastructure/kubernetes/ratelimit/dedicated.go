@@ -11,6 +11,7 @@ import (
 	"net"
 	"path"
 	"strconv"
+	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
@@ -31,7 +32,7 @@ import (
 )
 
 // Keys of the certificate Secret of a dedicated rate limit service. The Secret is mounted at
-// DedicatedCertsMountPath.
+// certsMountPath.
 const (
 	// CertSecretServingCertKey and CertSecretServingKeyKey hold the serving certificate and key
 	// (serverAuth, DNS SANs of the RLS Service).
@@ -47,16 +48,10 @@ const (
 	// the configuration server.
 	CertSecretConfigServerCAKey = "config-server-ca.crt" // #nosec G101 -- a Secret key name, not a credential
 
-	// DedicatedCertsMountPath is where the certificate Secret is mounted.
-	DedicatedCertsMountPath = "/certs"
-
 	// ConfigGRPCXDSServerTLSSANEnvVar is the name the configuration server certificate is verified against.
 	ConfigGRPCXDSServerTLSSANEnvVar = "CONFIG_GRPC_XDS_SERVER_TLS_SAN"
 	// CacheKeyPrefixEnvVar is prepended to every Redis key the RLS reads or writes.
 	CacheKeyPrefixEnvVar = "CACHE_KEY_PREFIX"
-
-	// redisCertsMountPath is where the Redis client certificate is mounted.
-	redisCertsMountPath = "/redis-certs"
 )
 
 // SecretMount is a Secret referenced by the pod template of a dedicated rate limit service.
@@ -65,21 +60,49 @@ type SecretMount struct {
 	SecretName string
 	// Keys are the keys of the Secret used by the RLS. The Redis URL uses the first key.
 	Keys []string
+	// Version is the version of the credential the Secret holds, set as a pod template annotation
+	// when not empty, so a change to it rolls the RLS.
+	Version string
 }
 
 // DedicatedTemplate is the state of the pod template of a dedicated rate limit service that
-// depends on Secrets written by the controller: which credential Secrets it references, and the
-// credential and certificate version annotations. The controller changes it only after the
-// Secrets it depends on have been written.
+// depends on Secrets: which credential Secrets it references, and their version annotations. A
+// required reference can point to a Secret that is still pending.
+//
+// When a credential is configured but its mount is nil, the pod template references a key of the
+// RLS certificate Secret that never exists, so new pods wait instead of starting without it.
 type DedicatedTemplate struct {
-	// RedisURL is the Secret holding the Redis URL, or nil to set no Redis URL from a Secret.
+	// RedisURL is the Secret holding the Redis URL.
 	RedisURL *SecretMount
-	// RedisTLS is the Secret holding the Redis client certificate, or nil to mount none.
+	// RedisTLS is the Secret holding the Redis client certificate.
 	RedisTLS *SecretMount
-	// CredentialVersion and CertificateVersion are set as pod template annotations when not empty.
-	CredentialVersion  string
+	// CertificateVersion is set as a pod template annotation when not empty.
 	CertificateVersion string
 }
+
+// Mount returns the mount of the credential purpose.
+func (t *DedicatedTemplate) Mount(purpose ir.RateLimitCredentialPurpose) *SecretMount {
+	if purpose == ir.RateLimitCredentialRedisTLS {
+		return t.RedisTLS
+	}
+	return t.RedisURL
+}
+
+// SetMount sets the mount of the credential purpose.
+func (t *DedicatedTemplate) SetMount(purpose ir.RateLimitCredentialPurpose, m *SecretMount) {
+	if purpose == ir.RateLimitCredentialRedisTLS {
+		t.RedisTLS = m
+		return
+	}
+	t.RedisURL = m
+}
+
+// Keys that the certificate Secret of a dedicated RLS never holds. A configured credential without
+// a usable Secret references them, so new pods wait instead of starting without it.
+const (
+	unavailableRedisURLKey = "redis-url-unavailable"
+	unavailableRedisTLSKey = "redis-tls-unavailable"
+)
 
 // DedicatedOptions holds the inputs of a DedicatedResourceRender.
 type DedicatedOptions struct {
@@ -111,7 +134,6 @@ type DedicatedResourceRender struct {
 	deployment    *egv1a1.KubernetesDeploymentSpec
 	hpa           *egv1a1.KubernetesHorizontalPodAutoscalerSpec
 	pdb           *egv1a1.KubernetesPodDisruptionBudgetSpec
-	inherited     inheritedImage
 	patchDisabled bool
 }
 
@@ -119,7 +141,7 @@ type DedicatedResourceRender struct {
 func NewDedicatedResourceRender(opts *DedicatedOptions) *DedicatedResourceRender {
 	rl := opts.Infra
 	r := &DedicatedResourceRender{
-		id:                  scope.Gateway(types.NamespacedName{Namespace: rl.GatewayNamespace, Name: rl.GatewayName}),
+		id:                  scope.GatewayIdentity(types.NamespacedName{Namespace: rl.GatewayNamespace, Name: rl.GatewayName}),
 		infra:               rl,
 		namespace:           rl.Namespace,
 		controllerNamespace: opts.ControllerNamespace,
@@ -127,19 +149,18 @@ func NewDedicatedResourceRender(opts *DedicatedOptions) *DedicatedResourceRender
 		gatewayUID:          opts.GatewayUID,
 		template:            opts.Template,
 	}
+	var shared *egv1a1.KubernetesDeploymentSpec
 	if opts.EnvoyGateway != nil {
-		r.inherited = inheritedImageSettings(opts.EnvoyGateway)
 		r.patchDisabled = !apihelpers.IsRuntimeFlagEnabled(opts.EnvoyGateway.RuntimeFlags, egv1a1.EnvoyProxyPatch)
-	} else {
-		r.inherited = inheritedImage{image: egv1a1.DefaultRateLimitImage}
+		if p := opts.EnvoyGateway.Provider; p != nil && p.Kubernetes != nil {
+			shared = p.Kubernetes.RateLimitDeployment
+		}
 	}
-	r.deployment = dedicatedDeploymentSpec(rl.Deployment, r.inherited)
+	r.deployment = dedicatedDeploymentSpec(rl.Deployment, shared)
 	if rl.HPA != nil {
 		r.hpa = rl.HPA.DeepCopy()
 		r.hpa.Name = nil
-		if len(r.hpa.Metrics) == 0 {
-			r.hpa.Metrics = apihelpers.DefaultEnvoyProxyHpaMetrics()
-		}
+		apihelpers.SetHPADefaults(r.hpa)
 	}
 	if rl.PDB != nil {
 		r.pdb = rl.PDB.DeepCopy()
@@ -148,95 +169,31 @@ func NewDedicatedResourceRender(opts *DedicatedOptions) *DedicatedResourceRender
 	return r
 }
 
-// inheritedImage holds the image settings a dedicated RLS inherits from the shared RLS settings.
-type inheritedImage struct {
-	image            string
-	imagePullPolicy  corev1.PullPolicy
-	imagePullSecrets []corev1.LocalObjectReference
-}
-
-// inheritedImageSettings returns the image, image pull policy and image pull secrets configured
-// for the shared RLS in EnvoyGateway.provider.kubernetes.rateLimitDeployment, including those set
-// through its patch, as the Helm chart does for the pull policy. They apply even when
-// EnvoyGateway.rateLimit is not set.
-func inheritedImageSettings(eg *egv1a1.EnvoyGateway) inheritedImage {
-	out := inheritedImage{image: egv1a1.DefaultRateLimitImage}
-	if eg.Provider == nil || eg.Provider.Kubernetes == nil || eg.Provider.Kubernetes.RateLimitDeployment == nil {
-		return out
-	}
-	shared := eg.Provider.Kubernetes.RateLimitDeployment
-	if shared.Container != nil && shared.Container.Image != nil && *shared.Container.Image != "" {
-		out.image = *shared.Container.Image
-	}
-	if shared.Pod != nil && shared.Pod.ImagePullSecrets != nil {
-		out.imagePullSecrets = shared.Pod.ImagePullSecrets
-	}
-	if shared.Patch == nil {
-		return out
-	}
-
-	// Apply the shared patch to a minimal shared Deployment to see what it sets.
-	probe := &appsv1.Deployment{
-		TypeMeta: metav1.TypeMeta{Kind: ResourceKindDeployment, APIVersion: appsAPIVersion},
-		Spec: appsv1.DeploymentSpec{
-			Template: corev1.PodTemplateSpec{
-				Spec: corev1.PodSpec{
-					ImagePullSecrets: out.imagePullSecrets,
-					Containers: []corev1.Container{{
-						Name:            InfraName,
-						Image:           out.image,
-						ImagePullPolicy: corev1.PullIfNotPresent,
-					}},
-				},
-			},
-		},
-	}
-	patched, err := utils.MergeWithPatch(probe, shared.Patch, false)
-	if err != nil {
-		return out
-	}
-	out.imagePullSecrets = patched.Spec.Template.Spec.ImagePullSecrets
-	for idx := range patched.Spec.Template.Spec.Containers {
-		c := &patched.Spec.Template.Spec.Containers[idx]
-		if c.Name != InfraName {
-			continue
-		}
-		if c.Image != "" {
-			out.image = c.Image
-		}
-		if c.ImagePullPolicy != corev1.PullIfNotPresent {
-			out.imagePullPolicy = c.ImagePullPolicy
-		}
-	}
-	return out
-}
-
 // dedicatedDeploymentSpec returns the workload settings of a dedicated RLS: the Gateway's
-// settings on top of built-in defaults, with the image settings inherited from the shared RLS
-// as defaults. Any name is ignored.
-func dedicatedDeploymentSpec(user *egv1a1.KubernetesDeploymentSpec, inherited inheritedImage) *egv1a1.KubernetesDeploymentSpec {
+// settings on top of built-in defaults. The image and image pull secrets of the shared RLS
+// (EnvoyGateway.provider.kubernetes.rateLimitDeployment) are the defaults for the Gateway's, even
+// when EnvoyGateway.rateLimit is not set; the shared patch is not inherited. Any name is ignored.
+func dedicatedDeploymentSpec(user, shared *egv1a1.KubernetesDeploymentSpec) *egv1a1.KubernetesDeploymentSpec {
 	d := &egv1a1.KubernetesDeploymentSpec{}
 	if user != nil {
 		d = user.DeepCopy()
 	}
 	d.Name = nil
-	if d.Strategy == nil {
-		d.Strategy = apihelpers.DefaultKubernetesDeploymentStrategy()
+	if d.Container != nil && d.Container.Image != nil && *d.Container.Image == "" {
+		d.Container.Image = nil
 	}
-	if d.Pod == nil {
-		d.Pod = apihelpers.DefaultKubernetesPod()
+	image := egv1a1.DefaultRateLimitImage
+	if shared != nil && shared.Container != nil && shared.Container.Image != nil && *shared.Container.Image != "" {
+		image = *shared.Container.Image
 	}
-	if d.Container == nil {
-		d.Container = &egv1a1.KubernetesContainerSpec{}
+	if d.Container != nil && d.Container.Image == nil && d.Container.ImageRepository != nil && *d.Container.ImageRepository != "" {
+		// Like the proxy, a repository override uses the tag of the built-in image.
+		// TODO: share this logic with resolveProxyImage in the proxy package.
+		image = *d.Container.ImageRepository + egv1a1.DefaultRateLimitImage[strings.LastIndex(egv1a1.DefaultRateLimitImage, ":"):]
 	}
-	if d.Container.Resources == nil {
-		d.Container.Resources = apihelpers.DefaultResourceRequirements()
-	}
-	if d.Container.Image == nil || *d.Container.Image == "" {
-		d.Container.Image = new(inherited.image)
-	}
-	if d.Pod.ImagePullSecrets == nil && inherited.imagePullSecrets != nil {
-		d.Pod.ImagePullSecrets = append([]corev1.LocalObjectReference(nil), inherited.imagePullSecrets...)
+	apihelpers.SetKubernetesDeploymentSpecDefaults(d, image)
+	if d.Pod.ImagePullSecrets == nil && shared != nil && shared.Pod != nil && shared.Pod.ImagePullSecrets != nil {
+		d.Pod.ImagePullSecrets = append([]corev1.LocalObjectReference(nil), shared.Pod.ImagePullSecrets...)
 	}
 	return d
 }
@@ -290,8 +247,8 @@ func (r *DedicatedResourceRender) prometheus() bool {
 	return enablePrometheus(r.rateLimit())
 }
 
-// ownerReferences returns the owner references of every resource except Secrets: the Gateway in
-// Gateway namespace mode, none otherwise.
+// ownerReferences returns the owner references of every resource of the dedicated RLS: the Gateway
+// in Gateway namespace mode, none otherwise.
 func (r *DedicatedResourceRender) ownerReferences() []metav1.OwnerReference {
 	owner := r.infra.OwnerReference
 	if owner == nil || r.gatewayUID == "" {
@@ -307,19 +264,7 @@ func (r *DedicatedResourceRender) ownerReferences() []metav1.OwnerReference {
 
 // ServiceAccount returns the ServiceAccount of the dedicated RLS.
 func (r *DedicatedResourceRender) ServiceAccount() (*corev1.ServiceAccount, error) {
-	return &corev1.ServiceAccount{
-		TypeMeta: metav1.TypeMeta{
-			Kind:       ResourceKindServiceAccount,
-			APIVersion: "v1",
-		},
-		AutomountServiceAccountToken: new(false),
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace:       r.Namespace(),
-			Name:            r.Name(),
-			Labels:          r.id.Labels(),
-			OwnerReferences: r.ownerReferences(),
-		},
-	}, nil
+	return newServiceAccount(r.Namespace(), r.Name(), r.id.Labels(), r.ownerReferences()), nil
 }
 
 // ConfigMap returns the statsd exporter ConfigMap of the dedicated RLS, or nil when Prometheus
@@ -328,21 +273,7 @@ func (r *DedicatedResourceRender) ConfigMap(_ string) (*corev1.ConfigMap, error)
 	if !r.prometheus() {
 		return nil, nil
 	}
-	return &corev1.ConfigMap{
-		TypeMeta: metav1.TypeMeta{
-			Kind:       "ConfigMap",
-			APIVersion: "v1",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace:       r.Namespace(),
-			Name:            r.id.StatsdConfigMapName(),
-			Labels:          r.id.Labels(),
-			OwnerReferences: r.ownerReferences(),
-		},
-		Data: map[string]string{
-			"conf.yaml": statsConf,
-		},
-	}, nil
+	return newStatsdConfigMap(r.Namespace(), r.id.StatsdConfigMapName(), r.id.Labels(), r.ownerReferences()), nil
 }
 
 // Service returns the Service of the dedicated RLS.
@@ -355,14 +286,14 @@ func (r *DedicatedResourceRender) Service() (*corev1.Service, error) {
 // Deployment returns the Deployment of the dedicated RLS.
 func (r *DedicatedResourceRender) Deployment() (*appsv1.Deployment, error) {
 	rateLimit := r.rateLimit()
-	containers := rateLimitContainers(rateLimit, r.deployment, r.containerEnv(), r.volumeMounts())
-	if r.inherited.imagePullPolicy != "" {
-		containers[0].ImagePullPolicy = r.inherited.imagePullPolicy
-	}
+	containers := rateLimitContainers(rateLimit, r.deployment, r.containerEnv(), rateLimitVolumeMounts(r.volumeParams(), r.deployment.Container))
 
 	annotations := map[string]string{}
-	if r.template.CredentialVersion != "" {
-		annotations[scope.AnnotationCredentialVersion] = r.template.CredentialVersion
+	if m := r.template.RedisURL; m != nil && m.Version != "" {
+		annotations[scope.AnnotationRedisURLVersion] = m.Version
+	}
+	if m := r.template.RedisTLS; m != nil && m.Version != "" {
+		annotations[scope.AnnotationRedisTLSVersion] = m.Version
 	}
 	if r.template.CertificateVersion != "" {
 		annotations[scope.AnnotationCertificateVersion] = r.template.CertificateVersion
@@ -377,7 +308,7 @@ func (r *DedicatedResourceRender) Deployment() (*appsv1.Deployment, error) {
 		prometheus:         r.prometheus(),
 		serviceAccountName: r.Name(),
 		containers:         containers,
-		volumes:            r.volumes(),
+		volumes:            rateLimitVolumes(r.volumeParams(), r.deployment.Pod),
 		podAnnotations:     annotations,
 	})
 	deployment.OwnerReferences = r.ownerReferences()
@@ -411,7 +342,7 @@ func (r *DedicatedResourceRender) PodDisruptionBudget() (*policyv1.PodDisruption
 }
 
 func certPath(key string) string {
-	return path.Join(DedicatedCertsMountPath, key)
+	return path.Join(certsMountPath, key)
 }
 
 // containerEnv returns the env of the dedicated RLS container.
@@ -481,21 +412,24 @@ func (r *DedicatedResourceRender) containerEnv() []corev1.EnvVar {
 		redisURLEnv := corev1.EnvVar{Name: RedisURLEnvVar}
 		switch {
 		case redis.URLRef != nil:
+			ref := &corev1.SecretKeySelector{
+				LocalObjectReference: corev1.LocalObjectReference{Name: r.id.CertificateSecretName()},
+				Key:                  unavailableRedisURLKey,
+			}
 			if m := r.template.RedisURL; m != nil && len(m.Keys) > 0 {
-				redisURLEnv.ValueFrom = &corev1.EnvVarSource{
-					SecretKeyRef: &corev1.SecretKeySelector{
-						LocalObjectReference: corev1.LocalObjectReference{Name: m.SecretName},
-						Key:                  m.Keys[0],
-					},
+				ref = &corev1.SecretKeySelector{
+					LocalObjectReference: corev1.LocalObjectReference{Name: m.SecretName},
+					Key:                  m.Keys[0],
 				}
 			}
+			redisURLEnv.ValueFrom = &corev1.EnvVarSource{SecretKeyRef: ref}
 		case redis.URL != nil:
 			redisURLEnv.Value = *redis.URL
 		}
 		env = append(env, redisURLEnvs(redisURLEnv)...)
 
 		if redis.TLS != nil {
-			env = append(env, redisTLSEnvs(r.template.RedisTLS != nil)...)
+			env = append(env, redisTLSEnvs(redis.TLS.CertificateRef != nil)...)
 		}
 	}
 
@@ -510,90 +444,44 @@ func (r *DedicatedResourceRender) containerEnv() []corev1.EnvVar {
 	return resource.ExpectedContainerEnv(r.deployment.Container, env)
 }
 
-// volumeMounts returns the volume mounts of the dedicated RLS container.
-func (r *DedicatedResourceRender) volumeMounts() []corev1.VolumeMount {
-	mounts := []corev1.VolumeMount{{
-		Name:      "certs",
-		MountPath: DedicatedCertsMountPath,
-		ReadOnly:  true,
-	}}
+// volumeParams returns the volume parameters of the dedicated RLS.
+func (r *DedicatedResourceRender) volumeParams() *volumeParams {
+	p := &volumeParams{certsSecret: r.id.CertificateSecretName()}
 	if r.prometheus() {
-		mounts = append(mounts, corev1.VolumeMount{
-			Name:      "statsd-exporter-config",
-			MountPath: "/etc/statsd-exporter",
-			ReadOnly:  true,
-		})
+		p.statsdConfigMap = r.id.StatsdConfigMapName()
 	}
-	if r.template.RedisTLS != nil {
-		mounts = append(mounts, corev1.VolumeMount{
-			Name:      "redis-certs",
-			MountPath: redisCertsMountPath,
-			ReadOnly:  true,
-		})
+	redis := r.rateLimit().Backend.Redis
+	if redis == nil || redis.TLS == nil || redis.TLS.CertificateRef == nil {
+		return p
 	}
-	return resource.ExpectedContainerVolumeMounts(r.deployment.Container, mounts)
-}
-
-// volumes returns the volumes of the dedicated RLS pods.
-func (r *DedicatedResourceRender) volumes() []corev1.Volume {
-	var volumes []corev1.Volume
-	if m := r.template.RedisTLS; m != nil {
-		src := &corev1.SecretVolumeSource{
-			SecretName:  m.SecretName,
-			DefaultMode: new(int32(420)),
-		}
+	p.redisCerts = &corev1.SecretVolumeSource{
+		SecretName:  r.id.CertificateSecretName(),
+		Items:       []corev1.KeyToPath{{Key: unavailableRedisTLSKey, Path: corev1.TLSCertKey}},
+		DefaultMode: new(int32(420)),
+	}
+	if m := r.template.RedisTLS; m != nil && len(m.Keys) > 0 {
+		p.redisCerts.SecretName = m.SecretName
+		p.redisCerts.Items = nil
 		for _, k := range m.Keys {
-			src.Items = append(src.Items, corev1.KeyToPath{Key: k, Path: k})
+			p.redisCerts.Items = append(p.redisCerts.Items, corev1.KeyToPath{Key: k, Path: k})
 		}
-		volumes = append(volumes, corev1.Volume{
-			Name:         "redis-certs",
-			VolumeSource: corev1.VolumeSource{Secret: src},
-		})
 	}
-	volumes = append(volumes, corev1.Volume{
-		Name: "certs",
-		VolumeSource: corev1.VolumeSource{
-			Secret: &corev1.SecretVolumeSource{
-				SecretName:  r.id.CertificateSecretName(),
-				DefaultMode: new(int32(420)),
-			},
-		},
-	})
-	if r.prometheus() {
-		volumes = append(volumes, corev1.Volume{
-			Name: "statsd-exporter-config",
-			VolumeSource: corev1.VolumeSource{
-				ConfigMap: &corev1.ConfigMapVolumeSource{
-					LocalObjectReference: corev1.LocalObjectReference{
-						Name: r.id.StatsdConfigMapName(),
-					},
-					Optional:    new(true),
-					DefaultMode: new(int32(420)),
-				},
-			},
-		})
-	}
-	return resource.ExpectedVolumes(r.deployment.Pod, volumes)
+	return p
 }
 
-// OwnedSecret returns a Secret of the dedicated RLS named name with data. Its only owner is the
-// RLS Deployment with deploymentUID, so it is garbage-collected with the Deployment.
-func (r *DedicatedResourceRender) OwnedSecret(name string, data map[string][]byte, deploymentUID types.UID) *corev1.Secret {
+// OwnedSecret returns a Secret of the dedicated RLS named name with data. It has the same owner as
+// the other RLS resources: the Gateway in Gateway namespace mode, none otherwise.
+func (r *DedicatedResourceRender) OwnedSecret(name string, data map[string][]byte) *corev1.Secret {
 	return &corev1.Secret{
 		TypeMeta: metav1.TypeMeta{
 			Kind:       "Secret",
 			APIVersion: "v1",
 		},
 		ObjectMeta: metav1.ObjectMeta{
-			Namespace: r.Namespace(),
-			Name:      name,
-			Labels:    r.id.Labels(),
-			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: appsAPIVersion,
-				Kind:       ResourceKindDeployment,
-				Name:       r.Name(),
-				UID:        deploymentUID,
-			}},
+			Namespace:       r.Namespace(),
+			Name:            name,
+			Labels:          r.id.Labels(),
+			OwnerReferences: r.ownerReferences(),
 		},
 		Type: corev1.SecretTypeOpaque,
 		Data: maps.Clone(data),
@@ -604,7 +492,6 @@ func (r *DedicatedResourceRender) OwnedSecret(name string, data map[string][]byt
 func (r *DedicatedResourceRender) OwnedSecretNames() []string {
 	return []string{
 		r.id.CertificateSecretName(),
-		r.id.RedisURLSecretName(),
-		r.id.RedisTLSSecretName(),
+		r.id.ProxyClientSecretName(),
 	}
 }

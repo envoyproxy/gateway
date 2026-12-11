@@ -18,7 +18,6 @@ import (
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/apihelpers"
 	"github.com/envoyproxy/gateway/internal/deprecation"
-	"github.com/envoyproxy/gateway/internal/globalratelimit/scope"
 	"github.com/envoyproxy/gateway/internal/logging"
 	"github.com/envoyproxy/gateway/internal/utils/env"
 	"github.com/envoyproxy/gateway/internal/validation"
@@ -71,15 +70,11 @@ type Server struct {
 	// KubernetesClient holds the controller-runtime client created by the Kubernetes provider.
 	// This is used by the infrastructure runner to create the envoy proxy and rate limit infra resources.
 	KubernetesClient *KubernetesClientHolder
-	// RateLimitProvisioning holds the provisioning results of dedicated rate limit services,
-	// reported by the infrastructure runner and read when computing Gateway status.
-	RateLimitProvisioning *scope.ProvisioningStore
 }
 
 // DedicatedRateLimitEnabled reports whether dedicated rate limit services are enabled.
 func (s *Server) DedicatedRateLimitEnabled() bool {
-	return s != nil && s.EnvoyGateway != nil && s.EnvoyGateway.ExtensionAPIs != nil &&
-		s.EnvoyGateway.ExtensionAPIs.EnableDedicatedRateLimit
+	return s != nil && apihelpers.DedicatedRateLimitEnabled(s.EnvoyGateway)
 }
 
 // DedicatedRateLimitSupported reports whether the configured infrastructure can provision
@@ -154,7 +149,6 @@ func New(stdout, stderr io.Writer) (*Server, error) {
 		ProviderReady:                make(chan struct{}),
 		RunnersReady:                 make(chan struct{}),
 		KubernetesClient:             NewKubernetesClientHolder(),
-		RateLimitProvisioning:        scope.NewProvisioningStore(),
 	}, nil
 }
 

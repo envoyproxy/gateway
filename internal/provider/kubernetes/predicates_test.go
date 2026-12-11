@@ -422,7 +422,7 @@ func TestProxyLookupsSkipDedicatedRateLimit(t *testing.T) {
 	const ns = "envoy-gateway-system"
 	gtw := test.GetGateway(types.NamespacedName{Namespace: "team-a", Name: "gateway"}, "gc-name", 80)
 	proxyLabels := gatewayapi.OwnerLabels(gtw, false)
-	rls := scope.Gateway(types.NamespacedName{Namespace: gtw.Namespace, Name: gtw.Name})
+	rls := scope.GatewayIdentity(types.NamespacedName{Namespace: gtw.Namespace, Name: gtw.Name})
 	// The dedicated RLS name sorts before the proxy name, so the first match would be the RLS.
 	proxyName := "envoy-team-a-gateway-12345678"
 	require.Less(t, rls.ResourceName(), proxyName)

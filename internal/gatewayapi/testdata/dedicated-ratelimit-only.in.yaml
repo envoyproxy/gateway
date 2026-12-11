@@ -54,20 +54,6 @@ httpRoutes:
       parentRefs:
         - namespace: envoy-gateway
           name: gateway-1
-      rules:
-        - matches:
-            - path:
-                value: /
-          backendRefs:
-            - name: service-1
-              port: 8080
-  - apiVersion: gateway.networking.k8s.io/v1
-    kind: HTTPRoute
-    metadata:
-      namespace: default
-      name: httproute-2
-    spec:
-      parentRefs:
         - namespace: envoy-gateway
           name: gateway-2
       rules:
@@ -98,27 +84,20 @@ backendTrafficPolicies:
               limit:
                 requests: 5
                 unit: Hour
-  - apiVersion: gateway.envoyproxy.io/v1alpha1
-    kind: BackendTrafficPolicy
-    metadata:
-      namespace: default
-      name: policy-2
-    spec:
-      targetRefs:
-        - group: gateway.networking.k8s.io
-          kind: HTTPRoute
-          name: httproute-2
-      rateLimit:
-        global:
-          rules:
-            - clientSelectors:
-                - headers:
-                    - name: x-user-id
-                      value: one
-              limit:
-                requests: 5
-                unit: Hour
 secrets:
+  - apiVersion: v1
+    kind: Secret
+    metadata:
+      namespace: envoy-gateway-system
+      name: envoy-ratelimit-gw-196ae06935a5c752049cfb36c95682-proxy-client
+      labels:
+        gateway.envoyproxy.io/ratelimit-scope: gateway
+        gateway.envoyproxy.io/owning-gateway-namespace: envoy-gateway
+        gateway.envoyproxy.io/owning-gateway-name: gateway-1
+    type: Opaque
+    data:
+      tls.crt: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUNSVENDQWV5Z0F3SUJBZ0lSQUlwaW9KMWdaeHFEcXI1K1lQQ2xZSXd3Q2dZSUtvWkl6ajBFQXdJd0pURWoKTUNFR0ExVUVBd3dhWlc1MmIza3RaMkYwWlhkaGVTMXlZWFJsYkdsdGFYUXRZMkV3SUJjTk1qWXhNakV4TURjeQpOVE16V2hnUE1qRXlOakV4TVRBd01qRTNNVGxhTUdNeFlUQmZCZ05WQkFNVFdHVnVkbTk1TFhKaGRHVnNhVzFwCmRDMW5keTB4T1RaaFpUQTJPVE0xWVRWak56VXlNRFE1WTJaaU16WmpPVFUyT0RJdVpXNTJiM2t0WjJGMFpYZGgKZVMxemVYTjBaVzB1YzNaakxtTnNkWE4wWlhJdWJHOWpZV3d3V1RBVEJnY3Foa2pPUFFJQkJnZ3Foa2pPUFFNQgpCd05DQUFRZk1FbUdzakF5d1pzYTNWNmo2RzI3ZUV1cWdhdlo0dWNnQXpFQXhPdzBjak5wTmUvSmd6dnA2MVUwCjlmeGNqSkRjVTNWdWNTcHpVSHh2c2IwTXhsaERvNEc4TUlHNU1BNEdBMVVkRHdFQi93UUVBd0lGb0RBVEJnTlYKSFNVRUREQUtCZ2dyQmdFRkJRY0RBakFNQmdOVkhSTUJBZjhFQWpBQU1COEdBMVVkSXdRWU1CYUFGS0FuMlJUWQpVQmRBOEhsbEs1RnVVRU5UUFJPSE1HTUdBMVVkRVFSY01GcUNXR1Z1ZG05NUxYSmhkR1ZzYVcxcGRDMW5keTB4Ck9UWmhaVEEyT1RNMVlUVmpOelV5TURRNVkyWmlNelpqT1RVMk9ESXVaVzUyYjNrdFoyRjBaWGRoZVMxemVYTjAKWlcwdWMzWmpMbU5zZFhOMFpYSXViRzlqWVd3d0NnWUlLb1pJemowRUF3SURSd0F3UkFJZ0lwUEFvMExFdHFjOApQby9RVElIYm5rMUFkbk5DL1ZqWExRMStVTTlzSlI4Q0lCandyUjRPeFUyRUo4YnJiNUtYN1ZMSVRsTmNlUzRJCnZ6OWMwaFBJZnM1MAotLS0tLUVORCBDRVJUSUZJQ0FURS0tLS0tCg==
+      tls.key: LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0tCk1JR0hBZ0VBTUJNR0J5cUdTTTQ5QWdFR0NDcUdTTTQ5QXdFSEJHMHdhd0lCQVFRZ3lMYWxZMG45NmdGS08rM28KYlIzOElkc2JHYjU2TjhDNWJPNnNzaG9uOVdxaFJBTkNBQVFmTUVtR3NqQXl3WnNhM1Y2ajZHMjdlRXVxZ2F2Wgo0dWNnQXpFQXhPdzBjak5wTmUvSmd6dnA2MVUwOWZ4Y2pKRGNVM1Z1Y1NwelVIeHZzYjBNeGxoRAotLS0tLUVORCBQUklWQVRFIEtFWS0tLS0tCg==
   - apiVersion: v1
     kind: Secret
     metadata:

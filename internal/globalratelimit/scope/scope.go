@@ -38,18 +38,18 @@ const (
 	LabelOwningGatewayNamespace = "gateway.envoyproxy.io/owning-gateway-namespace"
 	LabelOwningGatewayName      = "gateway.envoyproxy.io/owning-gateway-name"
 
-	// gatewayResourcePrefix is the prefix of every generated dedicated RLS name. It includes
+	// GatewayResourcePrefix is the prefix of every generated dedicated RLS name. It includes
 	// the scope kind, so a future scope kind can't collide with it, and it never equals
 	// SharedName.
-	gatewayResourcePrefix = SharedName + "-gw-"
+	GatewayResourcePrefix = SharedName + "-gw-"
 
 	// nodeIDPrefix is the prefix of the configuration snapshot node ID, which is also the URI
 	// SAN of the configuration client certificate of a dedicated RLS.
 	nodeIDPrefix = "urn:envoy-gateway:ratelimit:"
 )
 
-// Gateway returns the scope identity of the dedicated RLS of the Gateway nn.
-func Gateway(nn types.NamespacedName) Identity {
+// GatewayIdentity returns the scope identity of the dedicated RLS of the Gateway nn.
+func GatewayIdentity(nn types.NamespacedName) Identity {
 	return Identity{Kind: KindGateway, Gateway: nn}
 }
 
@@ -62,9 +62,10 @@ type Identity struct {
 }
 
 // ResourceName returns the name of the Deployment, Service, ServiceAccount, HPA and PDB of the
-// dedicated RLS. It is a valid DNS label.
+// dedicated RLS. Its 120-bit digest makes it infeasible to choose another Gateway whose names
+// collide with it, and the names derived from it are still valid DNS labels.
 func (id Identity) ResourceName() string {
-	return gatewayResourcePrefix + utils.Digest256(id.Gateway.String())[:16]
+	return GatewayResourcePrefix + utils.Digest256(id.Gateway.String())[:30]
 }
 
 // StatsdConfigMapName returns the name of the statsd exporter ConfigMap of the dedicated RLS.
@@ -78,17 +79,12 @@ func (id Identity) CertificateSecretName() string {
 	return id.ResourceName() + "-certs"
 }
 
-// RedisURLSecretName returns the name of the Secret that holds the controller-owned copy of the
-// Redis URL of the dedicated RLS, used when the source Secret is not in the RLS namespace.
-func (id Identity) RedisURLSecretName() string {
-	return id.ResourceName() + "-redis-url"
-}
-
-// RedisTLSSecretName returns the name of the Secret that holds the controller-owned copy of the
-// Redis client certificate of the dedicated RLS, used when the source Secret is not in the RLS
-// namespace.
-func (id Identity) RedisTLSSecretName() string {
-	return id.ResourceName() + "-redis-tls"
+// ProxyClientSecretName returns the name of the Secret that holds the client certificate the
+// Gateway's proxies present to the dedicated RLS. It is written by the infrastructure and read
+// by the translator, so the certificate stays stable across translations, controller restarts
+// and replicas.
+func (id Identity) ProxyClientSecretName() string {
+	return id.ResourceName() + "-proxy-client"
 }
 
 // NodeID returns the configuration snapshot node ID of the dedicated RLS. It is also the URI SAN
@@ -132,6 +128,16 @@ func (id Identity) ServiceFQDN(namespace, dnsDomain string) string {
 	return fmt.Sprintf("%s.%s.svc.%s", id.ResourceName(), namespace, dnsDomain)
 }
 
+// Namespace returns the namespace where the dedicated RLS of a Gateway in gatewayNamespace runs: next
+// to the Gateway's proxies, in the controller namespace, or in the Gateway's namespace in Gateway
+// Namespace Mode.
+func Namespace(gatewayNamespaceMode bool, controllerNamespace, gatewayNamespace string) string {
+	if gatewayNamespaceMode {
+		return gatewayNamespace
+	}
+	return controllerNamespace
+}
+
 // Instance is a dedicated RLS found in the cluster.
 type Instance struct {
 	// Gateway is the Gateway the dedicated RLS serves.
@@ -153,5 +159,5 @@ func ParseNodeID(nodeID string) (Identity, bool) {
 	if !ok || ns == "" || name == "" || strings.Contains(name, ":") {
 		return Identity{}, false
 	}
-	return Gateway(types.NamespacedName{Namespace: ns, Name: name}), true
+	return GatewayIdentity(types.NamespacedName{Namespace: ns, Name: name}), true
 }

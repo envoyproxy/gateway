@@ -49,7 +49,7 @@ type Manager interface {
 	// running in namespace, if any.
 	DeleteDedicatedRateLimitInfra(ctx context.Context, gateway types.NamespacedName, namespace string) error
 	// ListDedicatedRateLimitInfra returns the dedicated rate limit services that exist, so they
-	// can be tracked, or removed, across restarts. On error, it also returns those it found.
+	// can be removed after a restart. On error, it also returns those it found.
 	ListDedicatedRateLimitInfra(ctx context.Context) ([]scope.Instance, error)
 }
 

@@ -14,20 +14,21 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
-func TestIdentity(t *testing.T) {
-	a := Gateway(types.NamespacedName{Namespace: "team-a", Name: "gw"})
-	b := Gateway(types.NamespacedName{Namespace: "team-a", Name: "gw2"})
+func TestGatewayIdentity(t *testing.T) {
+	a := GatewayIdentity(types.NamespacedName{Namespace: "team-a", Name: "gw"})
+	b := GatewayIdentity(types.NamespacedName{Namespace: "team-a", Name: "gw2"})
 
 	require.NotEqual(t, a.ResourceName(), b.ResourceName())
 	require.NotEqual(t, SharedName, a.ResourceName())
 	require.True(t, strings.HasPrefix(a.ResourceName(), SharedName+"-gw-"))
 	for _, name := range []string{
-		a.ResourceName(), a.StatsdConfigMapName(), a.CertificateSecretName(),
-		a.RedisURLSecretName(), a.RedisTLSSecretName(),
+		a.ResourceName(), a.StatsdConfigMapName(), a.CertificateSecretName(), a.ProxyClientSecretName(),
 	} {
 		require.Empty(t, validation.IsDNS1123Label(name), name)
 	}
 	require.Equal(t, "team-a/gw:", a.CacheKeyPrefix())
+	require.Equal(t, "envoy-gateway-system", Namespace(false, "envoy-gateway-system", "team-a"))
+	require.Equal(t, "team-a", Namespace(true, "envoy-gateway-system", "team-a"))
 	require.Equal(t, a.ResourceName()+".ns.svc.cluster.local", a.ServiceFQDN("ns", "cluster.local"))
 
 	require.Equal(t, "urn:envoy-gateway:ratelimit:team-a:gw", a.NodeID())

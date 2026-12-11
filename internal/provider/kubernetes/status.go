@@ -828,7 +828,6 @@ func (r *gatewayAPIReconciler) updateStatusForGateway(ctx context.Context, gtw *
 		status.UpdateGatewayStatusAccepted(gtw)
 		// update address field and programmed condition
 		status.UpdateGatewayStatusProgrammedCondition(gtw, svc, envoyObj, r.nodeAddressesForGateway(ctx, gtw, svc), apihelpers.IsInfraManagedRemotely(r.envoyGateway.Provider))
-		r.updateRateLimitReadyCondition(ctx, gtw)
 	}
 
 	key := utils.NamespacedName(gtw)

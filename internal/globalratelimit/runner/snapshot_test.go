@@ -27,7 +27,7 @@ import (
 )
 
 func gatewayNodeID(name string) string {
-	return scope.Gateway(types.NamespacedName{Namespace: "default", Name: name}).NodeID()
+	return scope.GatewayIdentity(types.NamespacedName{Namespace: "default", Name: name}).NodeID()
 }
 
 // rateLimitedXds returns an xds IR of Gateway gwName with one globally rate limited route,

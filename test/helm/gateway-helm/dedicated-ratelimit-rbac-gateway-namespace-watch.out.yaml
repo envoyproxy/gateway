@@ -489,19 +489,7 @@ rules:
   verbs:
   - create
   - delete
-  - get
-  - list
-  - patch
   - update
-  - watch
-- apiGroups:
-  - gateway.networking.k8s.io
-  resources:
-  - referencegrants
-  verbs:
-  - get
-  - list
-  - watch
 ---
 # Source: gateway-helm/templates/leader-election-rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -627,11 +615,7 @@ rules:
   verbs:
   - create
   - delete
-  - get
-  - list
-  - patch
   - update
-  - watch
 ---
 # Source: gateway-helm/templates/namespaced-infra-manager-rbac.yaml
 ---
@@ -713,11 +697,7 @@ rules:
   verbs:
   - create
   - delete
-  - get
-  - list
-  - patch
   - update
-  - watch
 ---
 # Source: gateway-helm/templates/envoy-gateway-rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1

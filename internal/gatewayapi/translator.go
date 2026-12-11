@@ -131,10 +131,6 @@ type Translator struct {
 	// limit services: only the built-in Kubernetes infrastructure can.
 	DedicatedRateLimitSupported bool
 
-	// RateLimitClientCerts caches the client certificates that proxies present to dedicated rate
-	// limit services. It outlives a single translation.
-	RateLimitClientCerts *RateLimitClientCertCache
-
 	// DNSDomain is the DNS domain of Kubernetes Services, used for the identities of dedicated
 	// rate limit services.
 	DNSDomain string
@@ -527,7 +523,6 @@ func (t *Translator) Translate(ctx context.Context, resources *resource.Resource
 		attribute.Int("relevant-routes.count", len(routes)),
 	)
 	backendTrafficPolicies := t.ProcessBackendTrafficPolicies(resources, acceptedGateways, routes, xdsIR)
-	t.setSharedRateLimitCrossScopeConditions(backendTrafficPolicies, xdsIR)
 	phases.End()
 
 	// Check for overlapping route matches across all listeners. This must run
@@ -596,12 +591,13 @@ func (t *Translator) Translate(ctx context.Context, resources *resource.Resource
 	allGateways = append(allGateways, acceptedGateways...)
 	allGateways = append(allGateways, failedGateways...)
 
-	return newTranslateResult(resources.GatewayClass,
+	result := newTranslateResult(resources.GatewayClass,
 		resources.EnvoyProxyForGatewayClass,
 		allGateways, httpRoutes, grpcRoutes, tlsRoutes,
 		tcpRoutes, udpRoutes, clientTrafficPolicies, backendTrafficPolicies,
 		securityPolicies, resources.BackendTLSPolicies, envoyExtensionPolicies,
-		envoyPatchPolicies, extServerPolicies, backends, resources.ListenerSets, xdsIR, infraIR), errs
+		envoyPatchPolicies, extServerPolicies, backends, resources.ListenerSets, xdsIR, infraIR)
+	return result, errs
 }
 
 // GetRelevantGateways returns GatewayContexts, containing a copy of the original
@@ -658,8 +654,8 @@ func (t *Translator) GetRelevantGateways(resources *resource.Resources) (
 			// TODO: remove this nil check after we update all the testdata.
 			if resources.GatewayClass != nil {
 				msg := status.MsgValidGatewayClass
-				if fields := dedicatedRateLimitFieldsSet(&ep.Spec); len(fields) > 0 {
-					msg = fmt.Sprintf("%s. "+msgDedicatedRateLimitGatewayClass+".", msg, joinFields(fields))
+				if hasDedicatedRateLimit(&ep.Spec) {
+					msg += ". " + msgDedicatedRateLimitGatewayClass + "."
 				}
 				status.SetGatewayClassAccepted(
 					resources.GatewayClass,
@@ -770,11 +766,14 @@ func (t *Translator) GetRelevantGateways(resources *resource.Resources) (
 			}
 		}
 
-		if err := t.resolveDedicatedRateLimit(gCtx, resources); err != nil {
+		if err := t.resolveDedicatedRateLimit(gCtx); err != nil {
 			failedGateways = append(failedGateways, gCtx)
 			t.Logger.Info("Gateway has an invalid dedicated rate limit service", append(logKeysAndValues, "error", err.Error())...)
 			status.UpdateGatewayStatusNotAccepted(gCtx.Gateway, gwapiv1.GatewayReasonInvalidParameters,
 				fmt.Sprintf("%s: %v", "Invalid parametersRef:", err.Error()))
+			status.UpdateEnvoyProxyStatusAccepted(gCtx.gatewayEnvoyProxy, ancestor,
+				egv1a1.EnvoyProxyReasonInvalidParameters, err.Error())
+			status.SetEnvoyProxyWarnings(gCtx.gatewayEnvoyProxy, ancestor)
 			continue
 		}
 
@@ -854,10 +853,22 @@ func deprecatedFieldsUsedInEnvoyProxy(ep *egv1a1.EnvoyProxy) map[string]status.D
 }
 
 // disabledPatchFieldsUsedInEnvoyProxy returns the Kubernetes resource `patch`
-// fields configured on the given EnvoyProxy's Kubernetes provider settings, so
-// callers can surface which ones were ignored when patching is disabled.
+// fields configured on the given EnvoyProxy's Kubernetes provider and dedicated
+// rate limit service settings, so callers can surface which ones were ignored
+// when patching is disabled.
 func disabledPatchFieldsUsedInEnvoyProxy(ep *egv1a1.EnvoyProxy) []string {
 	var fields []string
+	if rl := ep.Spec.RateLimit; rl != nil {
+		if rl.Deployment != nil && rl.Deployment.Patch != nil {
+			fields = append(fields, "spec.rateLimit.deployment.patch")
+		}
+		if rl.HPA != nil && rl.HPA.Patch != nil {
+			fields = append(fields, "spec.rateLimit.hpa.patch")
+		}
+		if rl.PDB != nil && rl.PDB.Patch != nil {
+			fields = append(fields, "spec.rateLimit.pdb.patch")
+		}
+	}
 	if ep.Spec.Provider == nil || ep.Spec.Provider.Kubernetes == nil {
 		return fields
 	}
@@ -903,6 +914,11 @@ func (t *Translator) InitIRs(acceptedGateways, failedGateways []*GatewayContext)
 		// ProcessListeners only populates it for accepted gateways.
 		if t.GatewayNamespaceMode {
 			gwInfraIR.Proxy.Config = gtw.envoyProxy
+		}
+		// Likewise keep its dedicated rate limit service when it could not be resolved, for
+		// example because its EnvoyProxy is invalid.
+		if t.DedicatedRateLimitEnabled && gwInfraIR.RateLimit == nil {
+			gwInfraIR.KeepRateLimit = true
 		}
 		// save the IR references in the map before the translation starts
 		xdsIR[irKey] = gwXdsIR

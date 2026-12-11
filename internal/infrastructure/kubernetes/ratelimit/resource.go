@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/globalratelimit/scope"
 	"github.com/envoyproxy/gateway/internal/infrastructure/kubernetes/resource"
 	"github.com/envoyproxy/gateway/internal/kubernetes"
 	"github.com/envoyproxy/gateway/internal/validation"
@@ -101,8 +102,9 @@ const (
 	// OTELExporterOTLPTraceEndpointVar is target url to which the trace exporter is going to send
 	OTELExporterOTLPTraceEndpointVar = "OTEL_EXPORTER_OTLP_ENDPOINT"
 
-	// InfraName is the name for rate-limit resources.
-	InfraName = "envoy-ratelimit"
+	// InfraName is the name for rate-limit resources: the shared RLS's, also its configuration
+	// snapshot node ID.
+	InfraName = scope.SharedName
 	// InfraGRPCPort is the grpc port that the rate limit service listens on.
 	InfraGRPCPort = 8081
 	// XdsGrpcSotwConfigServerPort is the listening port of the ratelimit xDS config server.
@@ -150,11 +152,13 @@ func expectedRateLimitContainers(rateLimit *egv1a1.RateLimit, rateLimitDeploymen
 ) []corev1.Container {
 	return rateLimitContainers(rateLimit, rateLimitDeployment,
 		expectedRateLimitContainerEnv(rateLimit, rateLimitDeployment, namespace),
-		expectedContainerVolumeMounts(rateLimit, rateLimitDeployment))
+		rateLimitVolumeMounts(sharedVolumeParams(rateLimit), rateLimitDeployment.Container))
 }
 
 // rateLimitContainers returns the rate limit container with the given env and volume mounts,
 // shared by the shared and the dedicated rate limit services.
+// TODO: Restrict unauthenticated access to the default image's HTTP /json endpoint
+// in both modes while preserving kubelet access to /healthcheck.
 func rateLimitContainers(rateLimit *egv1a1.RateLimit, rateLimitDeployment *egv1a1.KubernetesDeploymentSpec,
 	env []corev1.EnvVar, volumeMounts []corev1.VolumeMount,
 ) []corev1.Container {
@@ -234,72 +238,75 @@ func rateLimitContainers(rateLimit *egv1a1.RateLimit, rateLimitDeployment *egv1a
 	return containers
 }
 
-// expectedContainerVolumeMounts returns expected rateLimit container volume mounts.
-func expectedContainerVolumeMounts(rateLimit *egv1a1.RateLimit, rateLimitDeployment *egv1a1.KubernetesDeploymentSpec) []corev1.VolumeMount {
-	var volumeMounts []corev1.VolumeMount
+const (
+	// certsMountPath is where the RLS certificate Secret is mounted.
+	certsMountPath = "/certs"
+	// redisCertsMountPath is where the Redis TLS client certificate is mounted.
+	redisCertsMountPath = "/redis-certs"
+)
 
-	// mount the cert
-	volumeMounts = append(volumeMounts, corev1.VolumeMount{
+// volumeParams holds the parts of the RLS pod volumes that differ between the shared and the
+// dedicated RLS.
+type volumeParams struct {
+	// certsSecret is the Secret mounted at /certs.
+	certsSecret string
+	// statsdConfigMap is the statsd exporter ConfigMap, or empty when Prometheus metrics are
+	// disabled.
+	statsdConfigMap string
+	// redisCerts is the volume source of the Redis TLS client certificate, mounted at
+	// redisCertsMountPath, or nil without one.
+	redisCerts *corev1.SecretVolumeSource
+}
+
+// rateLimitVolumeMounts returns the RLS container volume mounts, merged with those of container.
+func rateLimitVolumeMounts(p *volumeParams, container *egv1a1.KubernetesContainerSpec) []corev1.VolumeMount {
+	mounts := []corev1.VolumeMount{{
 		Name:      "certs",
-		MountPath: "/certs",
+		MountPath: certsMountPath,
 		ReadOnly:  true,
-	})
-
-	if enablePrometheus(rateLimit) {
-		volumeMounts = append(volumeMounts, corev1.VolumeMount{
+	}}
+	if p.statsdConfigMap != "" {
+		mounts = append(mounts, corev1.VolumeMount{
 			Name:      "statsd-exporter-config",
 			MountPath: "/etc/statsd-exporter",
 			ReadOnly:  true,
 		})
 	}
-
-	if rateLimit.Backend.Redis.TLS != nil {
-		volumeMounts = append(volumeMounts, corev1.VolumeMount{
+	if p.redisCerts != nil {
+		mounts = append(mounts, corev1.VolumeMount{
 			Name:      "redis-certs",
-			MountPath: "/redis-certs",
+			MountPath: redisCertsMountPath,
 			ReadOnly:  true,
 		})
 	}
-
-	return resource.ExpectedContainerVolumeMounts(rateLimitDeployment.Container, volumeMounts)
+	return resource.ExpectedContainerVolumeMounts(container, mounts)
 }
 
-// expectedDeploymentVolumes returns expected rateLimit deployment volumes.
-func expectedDeploymentVolumes(rateLimit *egv1a1.RateLimit, rateLimitDeployment *egv1a1.KubernetesDeploymentSpec) []corev1.Volume {
+// rateLimitVolumes returns the RLS pod volumes, merged with those of pod.
+func rateLimitVolumes(p *volumeParams, pod *egv1a1.KubernetesPodSpec) []corev1.Volume {
 	var volumes []corev1.Volume
-
-	if rateLimit.Backend.Redis != nil &&
-		rateLimit.Backend.Redis.TLS != nil &&
-		rateLimit.Backend.Redis.TLS.CertificateRef != nil {
+	if p.redisCerts != nil {
 		volumes = append(volumes, corev1.Volume{
-			Name: "redis-certs",
-			VolumeSource: corev1.VolumeSource{
-				Secret: &corev1.SecretVolumeSource{
-					SecretName:  string(rateLimit.Backend.Redis.TLS.CertificateRef.Name),
-					DefaultMode: new(int32(420)),
-				},
-			},
+			Name:         "redis-certs",
+			VolumeSource: corev1.VolumeSource{Secret: p.redisCerts},
 		})
 	}
-
 	volumes = append(volumes, corev1.Volume{
 		Name: "certs",
 		VolumeSource: corev1.VolumeSource{
-			// #nosec G101 - This refers to a Kubernetes secret volume, not a credential
 			Secret: &corev1.SecretVolumeSource{
-				SecretName:  "envoy-rate-limit",
+				SecretName:  p.certsSecret,
 				DefaultMode: new(int32(420)),
 			},
 		},
 	})
-
-	if enablePrometheus(rateLimit) {
+	if p.statsdConfigMap != "" {
 		volumes = append(volumes, corev1.Volume{
 			Name: "statsd-exporter-config",
 			VolumeSource: corev1.VolumeSource{
 				ConfigMap: &corev1.ConfigMapVolumeSource{
 					LocalObjectReference: corev1.LocalObjectReference{
-						Name: "statsd-exporter-config",
+						Name: p.statsdConfigMap,
 					},
 					Optional:    new(true),
 					DefaultMode: new(int32(420)),
@@ -307,8 +314,24 @@ func expectedDeploymentVolumes(rateLimit *egv1a1.RateLimit, rateLimitDeployment 
 			},
 		})
 	}
+	return resource.ExpectedVolumes(pod, volumes)
+}
 
-	return resource.ExpectedVolumes(rateLimitDeployment.Pod, volumes)
+// sharedVolumeParams returns the volume parameters of the shared RLS.
+func sharedVolumeParams(rateLimit *egv1a1.RateLimit) *volumeParams {
+	p := &volumeParams{certsSecret: "envoy-rate-limit"} // #nosec G101 -- a Secret name, not a credential
+	if enablePrometheus(rateLimit) {
+		p.statsdConfigMap = "statsd-exporter-config"
+	}
+	// Redis TLS without a client certificate has nothing to mount, and no env var refers to the
+	// mount path then.
+	if tls := rateLimit.Backend.Redis.TLS; tls != nil && tls.CertificateRef != nil {
+		p.redisCerts = &corev1.SecretVolumeSource{
+			SecretName:  string(tls.CertificateRef.Name),
+			DefaultMode: new(int32(420)),
+		}
+	}
+	return p
 }
 
 // expectedRateLimitContainerEnv returns expected rateLimit container envs.
@@ -359,6 +382,8 @@ func expectedRateLimitContainerEnv(rateLimit *egv1a1.RateLimit, rateLimitDeploym
 			Value: GRPCTLSKeyFilename,
 		},
 		{
+			// TODO: Coordinate control-plane CA rotation with updates to the envoy-rate-limit
+			// Secret and roll shared RLS pods so the xDS client loads the new trust bundle.
 			Name:  ConfigGRPCXDSServerTLSCACertEnvVar,
 			Value: GRPCTLSCACertFilename,
 		},

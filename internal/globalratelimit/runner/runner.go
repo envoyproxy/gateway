@@ -31,6 +31,7 @@ import (
 	"github.com/envoyproxy/gateway/internal/apihelpers"
 	"github.com/envoyproxy/gateway/internal/crypto"
 	"github.com/envoyproxy/gateway/internal/envoygateway/config"
+	"github.com/envoyproxy/gateway/internal/globalratelimit/auth"
 	"github.com/envoyproxy/gateway/internal/globalratelimit/scope"
 	"github.com/envoyproxy/gateway/internal/infrastructure/host"
 	"github.com/envoyproxy/gateway/internal/infrastructure/kubernetes/ratelimit"
@@ -103,18 +104,18 @@ func (r *Runner) Start(ctx context.Context) error {
 
 	// Dedicated rate limit services authenticate with configuration client certificates
 	// signed by the RLS CA, which is read from its Secret and followed without a restart.
-	var rlsCA rlsCASource
-	if r.DedicatedRateLimitEnabled() {
-		rlsCA = newSecretRLSCASource(r.kubernetesReader, r.ControllerNamespace, r.Logger)
+	var rlsCA auth.RLSCASource
+	if r.DedicatedRateLimitEnabled() && r.DedicatedRateLimitSupported() {
+		rlsCA = auth.NewSecretRLSCASource(r.kubernetesReader, r.ControllerNamespace, r.Logger)
 	}
 
-	r.grpc = grpc.NewServer(grpc.Creds(newConfigServerCredentials(tlsConfig, rlsCA)))
+	r.grpc = grpc.NewServer(grpc.Creds(auth.NewServerCredentials(tlsConfig, rlsCA)))
 
 	r.cache = cachev3.NewSnapshotCache(false, cachev3.IDHash{}, r.Logger.Sugar())
 
 	// Register xDS Config server. The callbacks authorize every request against the identity
 	// of the client certificate.
-	discoveryv3.RegisterAggregatedDiscoveryServiceServer(r.grpc, serverv3.NewServer(ctx, r.cache, newAuthorizer(r.Logger).callbacks()))
+	discoveryv3.RegisterAggregatedDiscoveryServiceServer(r.grpc, serverv3.NewServer(ctx, r.cache, auth.ServerCallbacks(r.Logger)))
 
 	// Bind the config server port before returning, so a bind failure stops
 	// startup and the readiness probe only passes once the port is open.
@@ -321,10 +322,7 @@ func (r *Runner) kubernetesReader() client.Reader {
 	if reader := r.KubernetesClient.GetAPIReader(); reader != nil {
 		return reader
 	}
-	if c := r.KubernetesClient.Get(); c != nil {
-		return c
-	}
-	return nil
+	return r.KubernetesClient.Get()
 }
 
 func (r *Runner) loadTLSConfig() (*tls.Config, error) {

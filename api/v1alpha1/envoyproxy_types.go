@@ -274,9 +274,11 @@ type EnvoyProxySpec struct {
 	// EnvoyGateway configuration, and only on an EnvoyProxy referenced by a Gateway. It is
 	// ignored, with a warning, on an EnvoyProxy referenced by a GatewayClass, and it is never
 	// inherited from the GatewayClass through mergeType. Merged Gateways (mergeGateways)
-	// always use the shared rate limit service.
+	// always use the shared rate limit service, and it is ignored for them without a warning.
 	//
-	// Secrets referenced by the Redis settings must be in the namespace of this EnvoyProxy.
+	// Secrets referenced by the Redis settings must be in the namespace where the
+	// dedicated RLS runs: the controller namespace by default, or the Gateway namespace
+	// in Gateway Namespace Mode.
 	//
 	// +optional
 	RateLimit *EnvoyProxyRateLimit `json:"rateLimit,omitempty"`
@@ -329,8 +331,8 @@ type EnvoyProxyRateLimit struct {
 	RateLimit `json:",inline"`
 
 	// Deployment defines the desired state of the dedicated rate limit service Deployment.
-	// Omitted settings use built-in defaults; the container image, image pull secrets and
-	// image pull policy default to those of the shared rate limit deployment.
+	// Omitted settings use built-in defaults; the container image and image pull secrets
+	// default to those of the shared rate limit deployment.
 	// The name field is not supported and is ignored.
 	//
 	// +optional

@@ -106,7 +106,7 @@ func GetEnvoyProxyKubeProvider(r *egv1a1.EnvoyProxyProvider) *egv1a1.EnvoyProxyK
 
 	// if use EnvoyDeployment, set default values
 	if r.Kubernetes.EnvoyDeployment != nil {
-		defaultKubernetesDeploymentSpec(r.Kubernetes.EnvoyDeployment, egv1a1.DefaultEnvoyProxyImage)
+		SetKubernetesDeploymentSpecDefaults(r.Kubernetes.EnvoyDeployment, egv1a1.DefaultEnvoyProxyImage)
 	}
 
 	// if use EnvoyDaemonSet, set default values
@@ -123,7 +123,7 @@ func GetEnvoyProxyKubeProvider(r *egv1a1.EnvoyProxyProvider) *egv1a1.EnvoyProxyK
 	}
 
 	if r.Kubernetes.EnvoyHpa != nil {
-		setHPADefaults(r.Kubernetes.EnvoyHpa)
+		SetHPADefaults(r.Kubernetes.EnvoyHpa)
 	}
 
 	return r.Kubernetes

@@ -132,6 +132,11 @@ func WatchesNamespaces(e *egv1a1.EnvoyGateway) bool {
 		len(cfg.Watch.Namespaces) > 0
 }
 
+// DedicatedRateLimitEnabled reports whether dedicated rate limit services are enabled.
+func DedicatedRateLimitEnabled(e *egv1a1.EnvoyGateway) bool {
+	return e != nil && e.ExtensionAPIs != nil && e.ExtensionAPIs.EnableDedicatedRateLimit
+}
+
 // GatewayNamespaceMode returns true if controller uses gateway namespace mode for infra deployments.
 func GatewayNamespaceMode(e *egv1a1.EnvoyGateway) bool {
 	return e.Provider != nil &&
@@ -437,10 +442,10 @@ func GetEnvoyGatewayKubeProvider(r *egv1a1.EnvoyGatewayProvider) *egv1a1.EnvoyGa
 		r.Kubernetes.RateLimitDeployment = DefaultKubernetesDeployment(egv1a1.DefaultRateLimitImage)
 	}
 
-	defaultKubernetesDeploymentSpec(r.Kubernetes.RateLimitDeployment, egv1a1.DefaultRateLimitImage)
+	SetKubernetesDeploymentSpecDefaults(r.Kubernetes.RateLimitDeployment, egv1a1.DefaultRateLimitImage)
 
 	if r.Kubernetes.RateLimitHpa != nil {
-		setHPADefaults(r.Kubernetes.RateLimitHpa)
+		SetHPADefaults(r.Kubernetes.RateLimitHpa)
 	}
 
 	if r.Kubernetes.ShutdownManager == nil {

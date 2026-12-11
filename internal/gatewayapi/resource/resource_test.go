@@ -428,7 +428,7 @@ func TestGetServiceByLabelsSkipsDedicatedRateLimit(t *testing.T) {
 		scope.LabelOwningGatewayNamespace: "team-a",
 		scope.LabelOwningGatewayName:      "gateway",
 	}
-	rls := scope.Gateway(types.NamespacedName{Namespace: "team-a", Name: "gateway"})
+	rls := scope.GatewayIdentity(types.NamespacedName{Namespace: "team-a", Name: "gateway"})
 	proxy := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "envoy-gateway-system", Name: "envoy-team-a-gateway", Labels: owner}}
 	r := &Resources{Services: []*corev1.Service{
 		{ObjectMeta: metav1.ObjectMeta{Namespace: "envoy-gateway-system", Name: rls.ResourceName(), Labels: rls.Labels()}},

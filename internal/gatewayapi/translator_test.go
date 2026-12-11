@@ -84,9 +84,24 @@ func TestTranslate(t *testing.T) {
 			SharedRateLimitDisabled:   true,
 		},
 		{
+			// Without the shared RLS, global rate limits fail with the message used when the
+			// feature is disabled, since a dedicated RLS can't be used either.
 			name:                          "dedicated-ratelimit-unsupported",
 			DedicatedRateLimitEnabled:     true,
 			DedicatedRateLimitUnsupported: true,
+			SharedRateLimitDisabled:       true,
+		},
+		{
+			// A Gateway rejected for invalid dedicated rate limit settings keeps its existing
+			// dedicated rate limit service.
+			name:                      "dedicated-ratelimit-invalid",
+			DedicatedRateLimitEnabled: true,
+		},
+		{
+			// RLS patches are reported as ignored when patching is disabled.
+			name:                      "dedicated-ratelimit-patch-disabled",
+			DedicatedRateLimitEnabled: true,
+			EnvoyProxyPatchDisabled:   true,
 		},
 		{
 			name:                      "dedicated-ratelimit-credentials",
@@ -669,12 +684,6 @@ func TestTranslate(t *testing.T) {
 
 			got, _ := translator.Translate(t.Context(), resources)
 			require.NoError(t, field.SetValue(got, "LastTransitionTime", metav1.NewTime(time.Time{})))
-			// Client certificates for dedicated rate limit services are issued at random.
-			for _, x := range got.XdsIR {
-				if x.DedicatedRateLimit != nil && x.DedicatedRateLimit.ClientCertificate != nil {
-					x.DedicatedRateLimit.ClientCertificate.Certificate = []byte("[issued]")
-				}
-			}
 
 			outputFilePath := strings.ReplaceAll(inputFile, ".in.yaml", ".out.yaml")
 			out, err := yaml.Marshal(got)

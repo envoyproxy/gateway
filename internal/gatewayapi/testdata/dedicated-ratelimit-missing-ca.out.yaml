@@ -82,10 +82,10 @@ gateways:
   status:
     conditions:
     - lastTransitionTime: null
-      message: RLS CA Secret envoy-gateway-system/envoy-rate-limit-ca not found
-      reason: CertificateUnavailable
-      status: "False"
-      type: RateLimitReady
+      message: The Redis credentials are valid.
+      reason: ValidCredentials
+      status: "True"
+      type: RateLimitCredentialsValid
     listeners:
     - attachedRoutes: 1
       conditions:
@@ -178,7 +178,6 @@ infraIR:
           redis:
             url: team-a-redis.redis.svc:6379
           type: Redis
-      envoyProxyNamespace: envoy-gateway
       gatewayName: gateway-1
       gatewayNamespace: envoy-gateway
       namespace: envoy-gateway-system
@@ -188,7 +187,7 @@ xdsIR:
       json:
       - path: /dev/stdout
     dedicatedRateLimit:
-      host: envoy-ratelimit-gw-196ae06935a5c752.envoy-gateway-system.svc.cluster.local
+      host: envoy-ratelimit-gw-196ae06935a5c752049cfb36c95682.envoy-gateway-system.svc.cluster.local
       nodeID: urn:envoy-gateway:ratelimit:envoy-gateway:gateway-1
       port: 8081
     globalResources:

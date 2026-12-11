@@ -30,10 +30,9 @@ const (
 
 func dedicatedTestInfra(namespace string) *ir.RateLimitInfra {
 	return &ir.RateLimitInfra{
-		GatewayNamespace:    "team-a",
-		GatewayName:         "gw",
-		Namespace:           namespace,
-		EnvoyProxyNamespace: "team-a",
+		GatewayNamespace: "team-a",
+		GatewayName:      "gw",
+		Namespace:        namespace,
 		Config: &egv1a1.RateLimit{
 			Backend: egv1a1.RateLimitDatabaseBackend{
 				Type: egv1a1.RedisBackendType,
@@ -59,7 +58,7 @@ func envValue(t *testing.T, d *appsv1.Deployment, name string) *corev1.EnvVar {
 }
 
 func TestDedicatedRender(t *testing.T) {
-	id := scope.Gateway(types.NamespacedName{Namespace: "team-a", Name: "gw"})
+	id := scope.GatewayIdentity(types.NamespacedName{Namespace: "team-a", Name: "gw"})
 
 	cases := []struct {
 		caseName string
@@ -69,8 +68,8 @@ func TestDedicatedRender(t *testing.T) {
 		template DedicatedTemplate
 	}{
 		{
-			// Default mode: the Redis URL Secret is in the EnvoyProxy namespace, so the RLS reads the copy.
-			caseName: "default-mode-url-ref-copy",
+			// Default mode: the pod reads the Redis URL Secret directly in the controller namespace.
+			caseName: "default-mode-url-ref",
 			infra: func() *ir.RateLimitInfra {
 				rl := dedicatedTestInfra(testControllerNamespace)
 				rl.Config.Backend.Redis = &egv1a1.RateLimitRedisSettings{
@@ -82,16 +81,15 @@ func TestDedicatedRender(t *testing.T) {
 				rl.Config.Timeout = new(gwapiv1.Duration("50ms"))
 				rl.Credentials = []*ir.RateLimitCredential{{
 					Purpose:         ir.RateLimitCredentialRedisURL,
-					SecretNamespace: "team-a",
+					SecretNamespace: testControllerNamespace,
 					SecretName:      "team-a-redis",
 					Keys:            []string{"url"},
-					Valid:           true,
+					State:           ir.RateLimitCredentialValid,
 				}}
 				return rl
 			},
 			template: DedicatedTemplate{
-				RedisURL:           &SecretMount{SecretName: id.RedisURLSecretName(), Keys: []string{"url"}},
-				CredentialVersion:  "cred-v1",
+				RedisURL:           &SecretMount{SecretName: "team-a-redis", Keys: []string{"url"}, Version: "cred-v1"},
 				CertificateVersion: "cert-v1",
 			},
 		},
@@ -139,19 +137,38 @@ func TestDedicatedRender(t *testing.T) {
 					SecretNamespace: "team-a",
 					SecretName:      "redis-client",
 					Keys:            []string{"tls.crt", "tls.key"},
-					Valid:           true,
+					State:           ir.RateLimitCredentialValid,
 				}}
 				return rl
 			},
 			template: DedicatedTemplate{
-				RedisTLS:           &SecretMount{SecretName: "redis-client", Keys: []string{"tls.crt", "tls.key"}},
-				CredentialVersion:  "cred-v1",
+				RedisTLS:           &SecretMount{SecretName: "redis-client", Keys: []string{"tls.crt", "tls.key"}, Version: "cred-v1"},
 				CertificateVersion: "cert-v1",
 			},
 		},
 		{
-			// Image, pull secrets and pull policy (set through a patch, as the Helm chart does) are
-			// inherited from the shared RLS settings, without EnvoyGateway.rateLimit.
+			// A Redis TLS client certificate without a usable Secret: new pods wait for a key that
+			// never exists.
+			caseName: "redis-tls-unavailable",
+			infra: func() *ir.RateLimitInfra {
+				rl := dedicatedTestInfra("team-a")
+				rl.Config.Backend.Redis.TLS = &egv1a1.RedisTLSSettings{
+					CertificateRef: &gwapiv1.SecretObjectReference{Name: "redis-client"},
+				}
+				rl.Credentials = []*ir.RateLimitCredential{{
+					Purpose:         ir.RateLimitCredentialRedisTLS,
+					SecretNamespace: "team-a",
+					SecretName:      "redis-client",
+					Keys:            []string{"tls.crt", "tls.key"},
+					State:           ir.RateLimitCredentialInvalid,
+				}}
+				return rl
+			},
+			template: DedicatedTemplate{CertificateVersion: "cert-v1"},
+		},
+		{
+			// The image and pull secrets are inherited from the shared RLS settings, without
+			// EnvoyGateway.rateLimit; other settings and the shared patch are not.
 			caseName: "inherit-image-settings",
 			infra:    func() *ir.RateLimitInfra { return dedicatedTestInfra(testControllerNamespace) },
 			eg: &egv1a1.EnvoyGateway{EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{
@@ -297,6 +314,23 @@ func TestDedicatedRender(t *testing.T) {
 	}
 }
 
+func TestDedicatedInitContainers(t *testing.T) {
+	rl := dedicatedTestInfra(testControllerNamespace)
+	initContainers := []corev1.Container{{
+		Name:    "prepare",
+		Image:   "busybox:1.37",
+		Command: []string{"true"},
+	}}
+	rl.Deployment = &egv1a1.KubernetesDeploymentSpec{InitContainers: initContainers}
+
+	eg := &egv1a1.EnvoyGateway{EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{
+		RuntimeFlags: &egv1a1.RuntimeFlags{Disabled: []egv1a1.RuntimeFlag{egv1a1.EnvoyProxyPatch}},
+	}}
+	d, err := NewDedicatedResourceRender(&DedicatedOptions{Infra: rl, EnvoyGateway: eg}).Deployment()
+	require.NoError(t, err)
+	require.Equal(t, initContainers, d.Spec.Template.Spec.InitContainers)
+}
+
 func TestDedicatedInheritedImageSettings(t *testing.T) {
 	eg := &egv1a1.EnvoyGateway{EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{
 		Provider: &egv1a1.EnvoyGatewayProvider{
@@ -332,17 +366,37 @@ func TestDedicatedInheritedImageSettings(t *testing.T) {
 		require.Equal(t, egv1a1.DefaultRateLimitImage, d.Spec.Template.Spec.Containers[0].Image)
 		require.Empty(t, d.Spec.Template.Spec.ImagePullSecrets)
 	})
+
+	t.Run("repository override uses the built-in tag", func(t *testing.T) {
+		rl := dedicatedTestInfra(testControllerNamespace)
+		rl.Deployment = &egv1a1.KubernetesDeploymentSpec{
+			Container: &egv1a1.KubernetesContainerSpec{ImageRepository: new("mirror.example.com:5000/ratelimit")},
+		}
+		d, err := NewDedicatedResourceRender(&DedicatedOptions{Infra: rl, EnvoyGateway: eg}).Deployment()
+		require.NoError(t, err)
+		require.Equal(t, "mirror.example.com:5000/ratelimit:master", d.Spec.Template.Spec.Containers[0].Image)
+	})
 }
 
 func TestDedicatedOwnedSecret(t *testing.T) {
-	r := NewDedicatedResourceRender(&DedicatedOptions{Infra: dedicatedTestInfra("team-a")})
-	s := r.OwnedSecret("x", map[string][]byte{"k": []byte("v")}, "deploy-uid")
-	require.Equal(t, []metav1.OwnerReference{{
-		APIVersion: "apps/v1",
-		Kind:       "Deployment",
-		Name:       r.Name(),
-		UID:        "deploy-uid",
-	}}, s.OwnerReferences)
+	// Default mode: no owner, like the other RLS resources.
+	r := NewDedicatedResourceRender(&DedicatedOptions{Infra: dedicatedTestInfra(testControllerNamespace)})
+	s := r.OwnedSecret("x", map[string][]byte{"k": []byte("v")})
+	require.Empty(t, s.OwnerReferences)
 	require.Equal(t, r.Identity().Labels(), s.Labels)
+	require.Equal(t, testControllerNamespace, s.Namespace)
+	require.Equal(t, map[string][]byte{"k": []byte("v")}, s.Data)
+
+	// Gateway namespace mode: owned by the Gateway, like the other RLS resources.
+	infra := dedicatedTestInfra("team-a")
+	infra.OwnerReference = &ir.ResourceMetadata{Kind: "Gateway", Name: "gw"}
+	r = NewDedicatedResourceRender(&DedicatedOptions{Infra: infra, GatewayUID: "gateway-uid"})
+	s = r.OwnedSecret("x", nil)
+	require.Equal(t, []metav1.OwnerReference{{
+		APIVersion: "gateway.networking.k8s.io/v1",
+		Kind:       "Gateway",
+		Name:       "gw",
+		UID:        "gateway-uid",
+	}}, s.OwnerReferences)
 	require.Equal(t, "team-a", s.Namespace)
 }

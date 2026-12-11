@@ -22,6 +22,9 @@ func TestRLSCA(t *testing.T) {
 	ca, err := ParseCA(certPEM, keyPEM, now)
 	require.NoError(t, err)
 	require.NotEmpty(t, ca.Fingerprint())
+	// The CA can only sign end certificates.
+	require.True(t, ca.Cert.MaxPathLenZero)
+	require.Zero(t, ca.Cert.MaxPathLen)
 
 	// The CA is rejected outside its validity period.
 	_, err = ParseCA(certPEM, keyPEM, now.Add(48*time.Hour))
@@ -44,10 +47,21 @@ func TestRLSCA(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ca.LeafMatches(leafCert, leafKey, &req, now))
 
-	// The leaf expiry is capped at the CA expiry.
-	_, notAfter, err := CertificateValidity(leafCert)
+	// The leaf expiry is capped at the CA expiry, and it is valid for replicas whose clocks run
+	// behind.
+	notBefore, notAfter, err := CertificateValidity(leafCert)
 	require.NoError(t, err)
 	require.False(t, notAfter.After(ca.Cert.NotAfter))
+	require.True(t, ca.LeafMatches(leafCert, leafKey, &req, now.Add(-30*time.Minute)))
+	require.False(t, notBefore.Before(ca.Cert.NotBefore))
+
+	// A CA parsed from its certificate alone verifies leaves but can't issue them.
+	verifier, err := ParseCACertificate(certPEM, now)
+	require.NoError(t, err)
+	require.Nil(t, verifier.Key)
+	require.True(t, verifier.LeafMatches(leafCert, leafKey, &req, now))
+	_, _, err = verifier.Issue(&req, now)
+	require.Error(t, err)
 
 	// A different SAN, usage or URI doesn't match.
 	other := req

@@ -49,9 +49,10 @@ func dedicatedRateLimitCASecretName(d *ir.DedicatedRateLimitService) string {
 // the rate limit filters and route actions are unchanged.
 //
 // The proxies present the client certificate issued for the Gateway, and verify that the service
-// certificate is issued by the RLS CA for the service's DNS name. Without a usable RLS CA, no
-// client certificate or CA is delivered: the cluster waits for its validation context and can't
-// make calls, which then follow the failure mode of the rate limit filter.
+// certificate is issued by the RLS CA for the service's DNS name. Without a usable RLS CA, or
+// before the infrastructure has issued the client certificate, no client certificate or CA is
+// delivered: the cluster waits for its validation context and can't make calls, which then follow
+// the failure mode of the rate limit filter.
 func (t *Translator) createDedicatedRateLimitServiceCluster(tCtx *types.ResourceVersionTable, d *ir.DedicatedRateLimitService, metrics *ir.Metrics) error {
 	if d.ClientCertificate != nil {
 		if err := tCtx.AddXdsResource(resourcev3.SecretType, buildXdsTLSCertSecret(d.ClientCertificate)); err != nil {
@@ -60,16 +61,8 @@ func (t *Translator) createDedicatedRateLimitServiceCluster(tCtx *types.Resource
 	}
 	caSecretName := dedicatedRateLimitCASecretName(d)
 	if len(d.CACertificate) > 0 {
-		if err := tCtx.AddXdsResource(resourcev3.SecretType, &tlsv3.Secret{
-			Name: caSecretName,
-			Type: &tlsv3.Secret_ValidationContext{
-				ValidationContext: &tlsv3.CertificateValidationContext{
-					TrustedCa: &corev3.DataSource{
-						Specifier: &corev3.DataSource_InlineBytes{InlineBytes: d.CACertificate},
-					},
-				},
-			},
-		}); err != nil {
+		caSecret := buildXdsTLSCaCertSecret(&ir.TLSCACertificate{Name: caSecretName, Certificate: d.CACertificate}, nil)
+		if err := tCtx.AddXdsResource(resourcev3.SecretType, caSecret); err != nil {
 			return err
 		}
 	}

@@ -49,7 +49,6 @@ import (
 	"github.com/envoyproxy/gateway/internal/gatewayapi"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/status"
-	"github.com/envoyproxy/gateway/internal/globalratelimit/scope"
 	"github.com/envoyproxy/gateway/internal/infrastructure/kubernetes/proxy"
 	"github.com/envoyproxy/gateway/internal/logging"
 	"github.com/envoyproxy/gateway/internal/message"
@@ -88,10 +87,6 @@ type gatewayAPIReconciler struct {
 	extBackendGVKs       []schema.GroupVersionKind
 	extSecretGVKs        []schema.GroupVersionKind
 	gatewayNamespaceMode bool
-
-	// rateLimitProvisioning holds the provisioning results of dedicated rate limit services,
-	// used for the Gateway RateLimitReady condition.
-	rateLimitProvisioning *scope.ProvisioningStore
 
 	backendCRDExists       bool
 	btlsCRDExists          bool
@@ -219,10 +214,7 @@ func newGatewayAPIController(ctx context.Context, mgr manager.Manager, cfg *conf
 		extSecretGVKs:        extSecretGVKs,
 		extSecretCRDExists:   make(map[schema.GroupVersionKind]bool),
 		gatewayNamespaceMode: apihelpers.GatewayNamespaceMode(cfg.EnvoyGateway),
-
-		rateLimitProvisioning: cfg.RateLimitProvisioning,
 	}
-	r.watchRateLimitProvisioning()
 
 	if byNamespaceSelectorEnabled(cfg.EnvoyGateway) {
 		r.namespaceLabel = apihelpers.GetKubernetesConfiguration(cfg.EnvoyGateway.Provider).Watch.NamespaceSelector
@@ -2548,7 +2540,7 @@ func (r *gatewayAPIReconciler) watchResources(ctx context.Context, mgr manager.M
 				epPredicates...)); err != nil {
 			return err
 		}
-		if err := addEnvoyProxyIndexers(ctx, mgr); err != nil {
+		if err := addEnvoyProxyIndexers(ctx, mgr, r.secretEnvoyProxyIndex); err != nil {
 			return err
 		}
 	}
@@ -2903,7 +2895,7 @@ func (r *gatewayAPIReconciler) watchResources(ctx context.Context, mgr manager.M
 	}
 	if r.namespaceLabel != nil {
 		secretPredicates = append(secretPredicates, predicate.NewTypedPredicateFuncs(func(s *corev1.Secret) bool {
-			return r.hasMatchingNamespaceLabels(s)
+			return r.watchesControllerRedisSecrets(s.Namespace) || r.hasMatchingNamespaceLabels(s)
 		}))
 	}
 	if err := c.Watch(
@@ -3354,6 +3346,7 @@ func (r *gatewayAPIReconciler) processGatewayParamsRef(ctx context.Context, gtw 
 	}
 
 	r.processDedicatedRateLimitSecrets(ctx, ep, resourceMap, resourceTree)
+	r.processRateLimitProxyClientSecret(ctx, gtw, ep, resourceMap, resourceTree)
 
 	resourceTree.EnvoyProxiesForGateways = append(resourceTree.EnvoyProxiesForGateways, ep)
 	return nil

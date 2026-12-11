@@ -33,13 +33,6 @@ backendTrafficPolicies:
         reason: Accepted
         status: "True"
         type: Accepted
-      - lastTransitionTime: null
-        message: Shared rate limit rules apply to targets on 2 rate limit services
-          (the dedicated rate limit service of Gateway envoy-gateway/gateway-1, the
-          shared rate limit service); each enforces the limit separately.
-        reason: MultipleRLSScopes
-        status: "True"
-        type: SharedRateLimitCrossScope
       controllerName: gateway.envoyproxy.io/gatewayclass-controller
     - ancestorRef:
         group: gateway.networking.k8s.io
@@ -52,13 +45,6 @@ backendTrafficPolicies:
         reason: Accepted
         status: "True"
         type: Accepted
-      - lastTransitionTime: null
-        message: Shared rate limit rules apply to targets on 2 rate limit services
-          (the dedicated rate limit service of Gateway envoy-gateway/gateway-1, the
-          shared rate limit service); each enforces the limit separately.
-        reason: MultipleRLSScopes
-        status: "True"
-        type: SharedRateLimitCrossScope
       controllerName: gateway.envoyproxy.io/gatewayclass-controller
 envoyProxiesForGateways:
 - apiVersion: gateway.envoyproxy.io/v1alpha1
@@ -149,11 +135,10 @@ gateways:
   status:
     conditions:
     - lastTransitionTime: null
-      message: Waiting for the dedicated rate limit service envoy-gateway-system/envoy-ratelimit-gw-196ae06935a5c752
-        to be observed.
-      reason: PendingObservation
-      status: Unknown
-      type: RateLimitReady
+      message: The Redis credentials are valid.
+      reason: ValidCredentials
+      status: "True"
+      type: RateLimitCredentialsValid
     listeners:
     - attachedRoutes: 1
       conditions:
@@ -342,7 +327,7 @@ infraIR:
       name: envoy-gateway/gateway-1
       namespace: envoy-gateway-system
     rateLimit:
-      caVersion: f613b816290cc24f
+      caVersion: 456fd5988d33e873
       config:
         backend:
           redis:
@@ -356,7 +341,6 @@ infraIR:
       deployment:
         name: custom-name
         replicas: 3
-      envoyProxyNamespace: envoy-gateway
       gatewayName: gateway-1
       gatewayNamespace: envoy-gateway
       namespace: envoy-gateway-system
@@ -439,11 +423,11 @@ xdsIR:
     dedicatedRateLimit:
       caCertificate: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUJzRENDQVZlZ0F3SUJBZ0lVWEh1L1g5bkFmenM0MjFRYnZDZ3c2bnY5OFZ3d0NnWUlLb1pJemowRUF3SXcKSlRFak1DRUdBMVVFQXd3YVpXNTJiM2t0WjJGMFpYZGhlUzF5WVhSbGJHbHRhWFF0WTJFd0lCY05Nall4TWpBMApNREl4TnpFNVdoZ1BNakV5TmpFeE1UQXdNakUzTVRsYU1DVXhJekFoQmdOVkJBTU1HbVZ1ZG05NUxXZGhkR1YzCllYa3RjbUYwWld4cGJXbDBMV05oTUZrd0V3WUhLb1pJemowQ0FRWUlLb1pJemowREFRY0RRZ0FFU0gxWm5GRmEKZzlOaVl5Unk4akpZeDBKeUU2UW9FNHprRE8wbUNzaW9xWnNoMnVLQlMxQXkza085U0pvK2tHR3F4aDVTc2x4bQplTTBYYzA3MWdJbS80YU5qTUdFd0hRWURWUjBPQkJZRUZLQW4yUlRZVUJkQThIbGxLNUZ1VUVOVFBST0hNQjhHCkExVWRJd1FZTUJhQUZLQW4yUlRZVUJkQThIbGxLNUZ1VUVOVFBST0hNQThHQTFVZEV3RUIvd1FGTUFNQkFmOHcKRGdZRFZSMFBBUUgvQkFRREFnRUdNQW9HQ0NxR1NNNDlCQU1DQTBjQU1FUUNJRTAxTWVMbUFsWEtWUUNSTUFxcQppbUlOaWRuNnQza2VNSFRhYldTWnZpOVZBaUJUVE5hVmUrYUczOHJqcnVNV0g3MGxHcEZod1dIdlBXM0RRczdpCnBZQnN1dz09Ci0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K
       clientCertificate:
-        certificate: W2lzc3VlZF0=
+        certificate: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUNSakNDQWV5Z0F3SUJBZ0lSQU5KT2wzNmhlVmJnRE5aT3krME1wRWt3Q2dZSUtvWkl6ajBFQXdJd0pURWoKTUNFR0ExVUVBd3dhWlc1MmIza3RaMkYwWlhkaGVTMXlZWFJsYkdsdGFYUXRZMkV3SUJjTk1qWXhNakV4TURjeQpOVE16V2hnUE1qRXlOakV4TVRBd01qRTNNVGxhTUdNeFlUQmZCZ05WQkFNVFdHVnVkbTk1TFhKaGRHVnNhVzFwCmRDMW5keTB4T1RaaFpUQTJPVE0xWVRWak56VXlNRFE1WTJaaU16WmpPVFUyT0RJdVpXNTJiM2t0WjJGMFpYZGgKZVMxemVYTjBaVzB1YzNaakxtTnNkWE4wWlhJdWJHOWpZV3d3V1RBVEJnY3Foa2pPUFFJQkJnZ3Foa2pPUFFNQgpCd05DQUFRTHVmYnVNcVMxVVR1VlV0VGd4WVpuWjdDSEkxWUI3ZnBKcUFUejd6ZTBxODVJY1krdVg0NjNnVVMzCjVZRHBTV1RIR0xwYW9IamllQ3g4R3NIcEEyTFBvNEc4TUlHNU1BNEdBMVVkRHdFQi93UUVBd0lGb0RBVEJnTlYKSFNVRUREQUtCZ2dyQmdFRkJRY0RBakFNQmdOVkhSTUJBZjhFQWpBQU1COEdBMVVkSXdRWU1CYUFGS0FuMlJUWQpVQmRBOEhsbEs1RnVVRU5UUFJPSE1HTUdBMVVkRVFSY01GcUNXR1Z1ZG05NUxYSmhkR1ZzYVcxcGRDMW5keTB4Ck9UWmhaVEEyT1RNMVlUVmpOelV5TURRNVkyWmlNelpqT1RVMk9ESXVaVzUyYjNrdFoyRjBaWGRoZVMxemVYTjAKWlcwdWMzWmpMbU5zZFhOMFpYSXViRzlqWVd3d0NnWUlLb1pJemowRUF3SURTQUF3UlFJaEFOV08xQ0FlOGVucwpYd1Z2NG1vQWZSRFlaVXdEWnI4WEJXN1ZheFRoaEtpeUFpQVU3cXZnQm5yWXFIM1YwT3lmTUdSR1FudUFDQ0g1CkVYM1hUaGhFVjZPblV3PT0KLS0tLS1FTkQgQ0VSVElGSUNBVEUtLS0tLQo=
         name: ratelimit-client/envoy-gateway/gateway-1
         privateKey: '[redacted]'
       failClosed: true
-      host: envoy-ratelimit-gw-196ae06935a5c752.envoy-gateway-system.svc.cluster.local
+      host: envoy-ratelimit-gw-196ae06935a5c752049cfb36c95682.envoy-gateway-system.svc.cluster.local
       nodeID: urn:envoy-gateway:ratelimit:envoy-gateway:gateway-1
       port: 8081
       timeout: 50ms
