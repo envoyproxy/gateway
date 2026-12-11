@@ -1,1 +1,0 @@
-Fixed BackendTrafficPolicy `connection` settings (buffer limit and preconnect) being ignored for TCPRoute and TLSRoute backends when the policy targets a Gateway or listener, and for merged TCP clusters. They now apply as they already did for route-level policies.

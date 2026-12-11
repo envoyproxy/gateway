@@ -1,1 +1,0 @@
-Fixed certificate verification for HTTPS JWKS downloads, OIDC token exchanges, and remote dynamic module downloads that use a URL without an explicit backend. Envoy Gateway now requires the server certificate to cover the DNS name or IP address in the URL.
