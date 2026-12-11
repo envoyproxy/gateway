@@ -5,9 +5,11 @@
     {{ range $adopters }}
     <a class="adopter" href="{{ .url }}" target="_blank" rel="noopener noreferrer">
       <img src="{{ .logo | relURL }}" alt="{{ .name }} logo" loading="lazy">
+      {{ with .description }}
       <div class="adopter-info">
-        <p>{{ .description }}</p>
+        <p>{{ . }}</p>
       </div>
+      {{ end }}
     </a>
     {{ end }}
     <a class="adopter" href="https://github.com/envoyproxy/gateway/blob/main/site/content/en/community/ENTERPRISE_SUPPORT.md" target="_blank" rel="noopener noreferrer">
