@@ -1264,12 +1264,14 @@ func (r *gatewayAPIReconciler) processSecurityPolicyObjectRefs(
 }
 
 func getBackendRefs(backendCluster egv1a1.BackendCluster) []gwapiv1.BackendObjectReference {
-	backendRefs := make([]gwapiv1.BackendObjectReference, 0, 1+len(backendCluster.BackendRefs))
+	// There is a CEL validation rule to ensure that backendRefs and backendRef
+	// cannot both be set at the same time, so at most one of them contributes.
+	// Size the slice from BackendRefs alone (avoiding len+1 arithmetic); append
+	// grows it if BackendRef is set.
+	backendRefs := make([]gwapiv1.BackendObjectReference, 0, len(backendCluster.BackendRefs))
 	if backendCluster.BackendRef != nil {
 		backendRefs = append(backendRefs, *backendCluster.BackendRef)
 	}
-	// There is a CEL validation rule to ensure that backendRefs and backendRef
-	// cannot both be set at the same time.
 	for _, ref := range backendCluster.BackendRefs {
 		backendRefs = append(backendRefs, ref.BackendObjectReference)
 	}
