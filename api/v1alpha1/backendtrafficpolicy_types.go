@@ -61,6 +61,7 @@ type BackendTrafficPolicy struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.targetRef) || !(self.targetRef.kind in ['Service', 'ServiceImport', 'Backend']) || !has(self.targetRef.sectionName)", message="sectionName is not supported when targeting a backend"
 // +kubebuilder:validation:XValidation:rule="!has(self.targetRefs) || self.targetRefs.all(ref, !(ref.kind in ['Service', 'ServiceImport', 'Backend']) || !has(ref.sectionName))", message="sectionName is not supported when targeting a backend"
 // +kubebuilder:validation:XValidation:rule="!has(self.compression) || !has(self.compressor)", message="either compression or compressor can be set, not both"
+// +kubebuilder:validation:XValidation:rule="!has(self.compressor) || self.compressor.all(c, (c.type == 'Gzip' && !has(c.brotli) && !has(c.zstd) && (has(c.gzip) || has(self.mergeType))) || (c.type == 'Brotli' && !has(c.gzip) && !has(c.zstd) && (has(c.brotli) || has(self.mergeType))) || (c.type == 'Zstd' && !has(c.brotli) && !has(c.gzip) && (has(c.zstd) || has(self.mergeType))))", message="compressor type must match its configuration; merge policies may omit the configuration to disable that compressor"
 // +kubebuilder:validation:XValidation:rule="!has(self.http3) || !has(self.useClientProtocol) || !self.useClientProtocol", message="useClientProtocol cannot be used together with http3"
 // +kubebuilder:validation:XValidation:rule="!has(self.requestBuffer) || self.requestBuffer.mode == 'LimitOnly' || !has(self.httpUpgrade) || self.httpUpgrade.size() == 0", message="requestBuffer with mode BufferAndLimit cannot be used together with httpUpgrade"
 // +kubebuilder:validation:XValidation:rule="!has(self.admissionControl) || ((!has(self.targetRef) || self.targetRef.kind in ['Gateway', 'ListenerSet', 'HTTPRoute', 'GRPCRoute', 'Service', 'ServiceImport', 'Backend']) && (!has(self.targetRefs) || self.targetRefs.all(ref, ref.kind in ['Gateway', 'ListenerSet', 'HTTPRoute', 'GRPCRoute', 'Service', 'ServiceImport', 'Backend'])) && (!has(self.targetSelectors) || self.targetSelectors.all(sel, sel.kind in ['Gateway', 'ListenerSet', 'HTTPRoute', 'GRPCRoute'])))", message="admissionControl can only be used with HTTPRoute, GRPCRoute, Gateway, or ListenerSet targets, or with Service, ServiceImport, or Backend targets via targetRef/targetRefs (targetSelectors is not supported for those kinds)"
@@ -124,6 +125,8 @@ type BackendTrafficPolicySpec struct {
 	// The compressor config for the http streams.
 	// This provides more granular control over compression configuration.
 	// Order matters: The first compressor in the list is preferred when q-values in Accept-Encoding are equal.
+	// Each entry must configure the codec matching its type, for example, type: Gzip with gzip: {}.
+	// A merge policy may omit the matching codec configuration to disable an inherited compressor.
 	//
 	// +patchMergeKey=type
 	// +patchStrategy=merge
