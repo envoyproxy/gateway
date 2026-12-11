@@ -48,6 +48,7 @@ func init() {
 		RateLimitHeaderMatchTest,
 		RateLimitMethodMatchTest,
 		RateLimitPathMatchTest,
+		RateLimitPathExactMatchTest,
 		GlobalRateLimitHeaderInvertMatchTest,
 		RateLimitHeadersDisabled,
 		RateLimitDisableRetryAfterHeaderTest,
@@ -358,6 +359,80 @@ var RateLimitMethodMatchTest = suite.ConformanceTest{
 			// fire the rest of the requests
 			if err := GotExactExpectedResponseExceptErrors(t, 3, suite.RoundTripper, expectOkReq, expectOkResp); err != nil {
 				tlog.Fatalf(t, "failed to get expected responses for the request: %v", err)
+			}
+		})
+	},
+}
+
+var RateLimitPathExactMatchTest = suite.ConformanceTest{
+	ShortName:   "RateLimitPathExactMatch",
+	Description: "Limit requests that exactly match path, ignoring the query string",
+	Manifests:   []string{"testdata/ratelimit-path-exact.yaml"},
+	Test: func(t *testing.T, suite *suite.ConformanceTestSuite) {
+		ns := "gateway-conformance-infra"
+		routeNN := types.NamespacedName{Name: "path-exact-ratelimit", Namespace: ns}
+		gwNN := types.NamespacedName{Name: "ratelimit-path-exact", Namespace: ns}
+		gwAddr := kubernetes.GatewayAndHTTPRoutesMustBeAccepted(t, suite.Client, suite.TimeoutConfig, suite.ControllerName, kubernetes.NewGatewayRef(gwNN), routeNN)
+		WaitForGatewayPodsReady(t, suite.Client, gwNN)
+
+		BackendTrafficPolicyMustBeAccepted(t, suite.Client,
+			types.NamespacedName{Name: "ratelimit-path-exact", Namespace: ns},
+			suite.ControllerName, gwapiv1.ParentReference{
+				Group:     gatewayapi.GroupPtr(gwapiv1.GroupName),
+				Kind:      gatewayapi.KindPtr(resource.KindGateway),
+				Namespace: gatewayapi.NamespacePtr(gwNN.Namespace),
+				Name:      gwapiv1.ObjectName(gwNN.Name),
+			})
+		WaitForRateLimitDomainToBeLoaded(t, suite, RateLimitListenerDomain(gwNN, "http"))
+
+		t.Run("exact path with query string is limited", func(t *testing.T) {
+			expectOkResp := http.ExpectedResponse{
+				Request:   http.Request{Path: "/ratelimit-exact?foo=bar"},
+				Response:  http.Response{StatusCode: 200},
+				Namespace: ns,
+			}
+			expectOkReq := http.MakeRequest(t, &expectOkResp, gwAddr, "HTTP", "http")
+
+			expectLimitResp := http.ExpectedResponse{
+				Request:   http.Request{Path: "/ratelimit-exact?foo=bar"},
+				Response:  http.Response{StatusCode: 429},
+				Namespace: ns,
+			}
+			expectLimitReq := http.MakeRequest(t, &expectLimitResp, gwAddr, "HTTP", "http")
+
+			// keep sending requests till get 200 first, that will cost one 200
+			MakeRequestAndExpectEventuallyConsistentResponseExceptErrors(t, suite.RoundTripper, &suite.TimeoutConfig, gwAddr, &expectOkResp)
+
+			if err := GotExactExpectedResponseExceptErrors(t, 2, suite.RoundTripper, expectOkReq, expectOkResp); err != nil {
+				tlog.Fatalf(t, "failed to get expected response for the first three requests: %v", err)
+			}
+			if err := GotExactExpectedResponseExceptErrors(t, 1, suite.RoundTripper, expectLimitReq, expectLimitResp); err != nil {
+				tlog.Fatalf(t, "failed to get expected response for the last (fourth) request: %v", err)
+			}
+
+			// The plain path shares the same limit bucket, so it is limited too.
+			expectLimitResp = http.ExpectedResponse{
+				Request:   http.Request{Path: "/ratelimit-exact"},
+				Response:  http.Response{StatusCode: 429},
+				Namespace: ns,
+			}
+			expectLimitReq = http.MakeRequest(t, &expectLimitResp, gwAddr, "HTTP", "http")
+			if err := GotExactExpectedResponseExceptErrors(t, 1, suite.RoundTripper, expectLimitReq, expectLimitResp); err != nil {
+				tlog.Fatalf(t, "failed to get expected response for the plain path: %v", err)
+			}
+		})
+
+		t.Run("different path is not limited", func(t *testing.T) {
+			for _, path := range []string{"/ratelimit-exact/other", "/ratelimit-exact/other?foo=bar"} {
+				expectOkResp := http.ExpectedResponse{
+					Request:   http.Request{Path: path},
+					Response:  http.Response{StatusCode: 200},
+					Namespace: ns,
+				}
+				expectOkReq := http.MakeRequest(t, &expectOkResp, gwAddr, "HTTP", "http")
+				if err := GotExactExpectedResponseExceptErrors(t, 5, suite.RoundTripper, expectOkReq, expectOkResp); err != nil {
+					tlog.Fatalf(t, "failed to get expected response for %s: %v", path, err)
+				}
 			}
 		})
 	},

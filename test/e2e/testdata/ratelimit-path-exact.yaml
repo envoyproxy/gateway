@@ -1,0 +1,50 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: ratelimit-path-exact
+  namespace: gateway-conformance-infra
+spec:
+  gatewayClassName: "{GATEWAY_CLASS_NAME}"
+  listeners:
+    - name: http
+      port: 8080
+      protocol: HTTP
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: ratelimit-path-exact
+  namespace: gateway-conformance-infra
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: path-exact-ratelimit
+  rateLimit:
+    type: Global
+    global:
+      rules:
+        - clientSelectors:
+            - path:
+                type: Exact
+                value: "/ratelimit-exact"
+          limit:
+            requests: 3
+            unit: Hour
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: path-exact-ratelimit
+  namespace: gateway-conformance-infra
+spec:
+  parentRefs:
+    - name: ratelimit-path-exact
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /ratelimit-exact
+      backendRefs:
+        - name: infra-backend-v1
+          port: 8080
