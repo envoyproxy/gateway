@@ -3798,6 +3798,33 @@ func (r *gatewayAPIReconciler) processEnvoyExtensionPolicyObjectRefs(
 			}
 		}
 
+		// Add referenced ConfigMaps in Wasm configurations to the resource tree
+		for _, wasm := range policy.Spec.Wasm {
+			if wasm.ConfigRef == nil || string(wasm.ConfigRef.Kind) != resource.KindConfigMap {
+				continue
+			}
+			if err := r.processConfigMapRef(
+				ctx,
+				resourceMap,
+				resourceTree,
+				resource.KindEnvoyExtensionPolicy,
+				policy.Namespace,
+				policy.Name,
+				gwapiv1.SecretObjectReference{
+					Group: &wasm.ConfigRef.Group,
+					Kind:  &wasm.ConfigRef.Kind,
+					Name:  wasm.ConfigRef.Name,
+				}); err != nil {
+				// If the error is transient, we return it to retry later
+				if isTransientError(err) {
+					return err
+				}
+				r.log.Error(err,
+					"failed to process Wasm ConfigRef for EnvoyExtensionPolicy",
+					"policy", policy, "configRef", wasm.ConfigRef.Name)
+			}
+		}
+
 		// Add referenced ConfigMaps in Lua EnvoyExtensionPolicies to the resource tree
 		for _, lua := range policy.Spec.Lua {
 			if lua.Type == egv1a1.LuaValueTypeValueRef {

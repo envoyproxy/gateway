@@ -574,6 +574,30 @@ func TestWasmTLSIndexerFunctions(t *testing.T) {
 			expectedCTBs:    []string{},
 		},
 		{
+			name: "WASM with ConfigMap config reference and no code",
+			eep: &egv1a1.EnvoyExtensionPolicy{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-eep",
+					Namespace: "default",
+				},
+				Spec: egv1a1.EnvoyExtensionPolicySpec{
+					Wasm: []egv1a1.Wasm{
+						{
+							Name: new("security-filter"),
+							ConfigRef: &gwapiv1.LocalObjectReference{
+								Kind:  gwapiv1.Kind("ConfigMap"),
+								Name:  gwapiv1.ObjectName("wasm-config"),
+								Group: gwapiv1.Group("v1"),
+							},
+						},
+					},
+				},
+			},
+			expectedSecrets: []string{},
+			expectedCMs:     []string{"default/wasm-config"},
+			expectedCTBs:    []string{},
+		},
+		{
 			name: "WASM without TLS config",
 			eep: &egv1a1.EnvoyExtensionPolicy{
 				ObjectMeta: metav1.ObjectMeta{

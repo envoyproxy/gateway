@@ -6,6 +6,7 @@
 package gatewayapi
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -16,6 +17,7 @@ import (
 
 	perr "github.com/pkg/errors"
 	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -39,6 +41,8 @@ const (
 	ociURLPrefix = "oci://"
 	// LuaConfigMapKey is the key used in ConfigMaps to store Lua scripts
 	LuaConfigMapKey = "lua"
+	// WasmConfigMapKey is the key used in ConfigMaps to store Wasm extension configurations
+	WasmConfigMapKey = "config"
 )
 
 // deprecatedFieldsUsedInEnvoyExtensionPolicy returns a map of deprecated field paths to their alternatives.
@@ -1418,6 +1422,34 @@ func (t *Translator) getLuaBodyFromLocalObjectReference(
 	}
 }
 
+// getWasmConfigFromLocalObjectReference assumes the local object reference points to a Kubernetes ConfigMap
+func (t *Translator) getWasmConfigFromLocalObjectReference(
+	valueRef *gwapiv1.LocalObjectReference,
+	policyNs string,
+) (*apiextensionsv1.JSON, error) {
+	cm := t.GetConfigMap(policyNs, string(valueRef.Name))
+	if cm == nil {
+		return nil, fmt.Errorf("can't find the referenced configmap %s in namespace %s", valueRef.Name, policyNs)
+	}
+
+	b, dataOk := cm.Data[WasmConfigMapKey]
+	if !dataOk {
+		// Fallback to the only key if config is not found. Picking one of several keys
+		// would make the generated configuration depend on map iteration order.
+		if len(cm.Data) != 1 {
+			return nil, fmt.Errorf("can't find the key %s in the referenced configmap %s", WasmConfigMapKey, valueRef.Name)
+		}
+		for _, value := range cm.Data {
+			b = value
+		}
+	}
+
+	if !json.Valid([]byte(b)) {
+		return nil, fmt.Errorf("the value in the referenced configmap %s is not valid JSON", valueRef.Name)
+	}
+	return &apiextensionsv1.JSON{Raw: []byte(b)}, nil
+}
+
 func (t *Translator) buildExtProcs(
 	policy *egv1a1.EnvoyExtensionPolicy,
 	owners *envoyExtensionPolicyOwners,
@@ -1651,6 +1683,17 @@ func (t *Translator) buildWasm(
 		failOpen = *config.FailOpen
 	}
 
+	wasmConfig := config.Config
+	if config.ConfigRef != nil {
+		// Config can't be referenced by CEL because it's schemaless, so the check is done here
+		if config.Config != nil {
+			return nil, errors.New("only one of config or configRef can be set")
+		}
+		if wasmConfig, err = t.getWasmConfigFromLocalObjectReference(config.ConfigRef, policy.Namespace); err != nil {
+			return nil, err
+		}
+	}
+
 	if config.Code == nil {
 		// Name is the wasmModules registry key when code is omitted
 		if config.Name == nil || *config.Name == "" {
@@ -1821,7 +1864,7 @@ func (t *Translator) buildWasm(
 		Name:     name,
 		RootID:   config.RootID,
 		WasmName: wasmName,
-		Config:   config.Config,
+		Config:   wasmConfig,
 		FailOpen: failOpen,
 		Code:     code,
 		Path:     localPath,

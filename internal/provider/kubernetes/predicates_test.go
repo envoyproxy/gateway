@@ -522,6 +522,43 @@ func TestValidateConfigMapForReconcile(t *testing.T) {
 			expect:    false,
 		},
 		{
+			name: "references EnvoyExtensionPolicy Wasm config map",
+			configs: []client.Object{
+				test.GetGatewayClass("test-gc", egv1a1.GatewayControllerName, nil),
+				test.GetGateway(types.NamespacedName{Name: "scheduled-status-test"}, "test-gc", 8080),
+				&egv1a1.EnvoyExtensionPolicy{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "wasm-cm",
+						Namespace: "test",
+					},
+					Spec: egv1a1.EnvoyExtensionPolicySpec{
+						PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+							TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+								{
+									LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+										Kind: "Gateway",
+										Name: "scheduled-status-test",
+									},
+								},
+							},
+						},
+						Wasm: []egv1a1.Wasm{
+							{
+								Name: new("security-filter"),
+								ConfigRef: &gwapiv1.LocalObjectReference{
+									Kind:  gwapiv1.Kind("ConfigMap"),
+									Name:  gwapiv1.ObjectName("wasm-config"),
+									Group: gwapiv1.Group("v1"),
+								},
+							},
+						},
+					},
+				},
+			},
+			configMap: test.GetConfigMap(types.NamespacedName{Name: "wasm-config", Namespace: "test"}, make(map[string]string), make(map[string]string)),
+			expect:    true,
+		},
+		{
 			name: "references SecurityPolicy Ext Auth context extensions config map",
 			configs: []client.Object{
 				&egv1a1.SecurityPolicy{
