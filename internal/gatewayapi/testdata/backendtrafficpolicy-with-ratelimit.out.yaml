@@ -1065,7 +1065,7 @@ xdsIR:
                 pathMatch:
                   distinct: false
                   name: ""
-                  safeRegex: ^/test(\?.*|#.*|;.*|$)
+                  safeRegex: ^/test(;[^/?#]*)?(\?.*|#.*)?$
                 shadowMode: true
     readyListener:
       address: 0.0.0.0

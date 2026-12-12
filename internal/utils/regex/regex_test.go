@@ -74,8 +74,20 @@ func TestPathExactRegex(t *testing.T) {
 			testPath: "/admin;sessionid=123",
 			want:     true,
 		},
+		{
+			name:     "with semicolon parameter and query string",
+			path:     "/admin",
+			testPath: "/admin;p=1?x=1",
+			want:     true,
+		},
 
 		// Should NOT match
+		{
+			name:     "semicolon parameter followed by descendant path",
+			path:     "/admin",
+			testPath: "/admin;p=1/child",
+			want:     false,
+		},
 		{
 			name:     "sub-path",
 			path:     "/admin",
