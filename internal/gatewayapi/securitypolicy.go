@@ -3361,9 +3361,25 @@ func (t *Translator) buildExtAuth(
 			HeadersToBackend: http.HeadersToBackend,
 		}
 	} else {
+		hashHeaders := extAuthGRPCHashHeaders(traffic)
+		if len(hashHeaders) > 0 {
+			// Envoy hash policy reads Check call headers, not CheckRequest body; copy to a prefixed key so transport headers like content-type are not stripped.
+			internalNames := make([]string, 0, len(hashHeaders))
+			for _, name := range hashHeaders {
+				internalNames = append(internalNames, extAuthGRPCInternalHashHeader(name))
+			}
+			for _, setting := range rd.Settings {
+				if setting.Filters == nil {
+					setting.Filters = &ir.DestinationFilters{}
+				}
+				setting.Filters.RemoveRequestHeaders = append(setting.Filters.RemoveRequestHeaders, internalNames...)
+			}
+			rewriteConsistentHashHeaders(traffic)
+		}
 		extAuth.GRPC = &ir.GRPCExtAuthService{
-			Destination: *rd,
-			Authority:   authority,
+			Destination:     *rd,
+			Authority:       authority,
+			InitialMetadata: hashHeadersInitialMetadata(hashHeaders),
 		}
 	}
 
@@ -3798,4 +3814,59 @@ func buildExtAuthContextExtensionOwners(route, parent *egv1a1.SecurityPolicy) ma
 		}
 	}
 	return owners
+}
+
+const extAuthGRPCHashHeaderPrefix = "x-eg-hash-"
+
+// gRPC ext_authz carries client headers in the CheckRequest body, while the cluster hash policy
+// only reads headers on the Check call itself.
+func extAuthGRPCHashHeaders(traffic *ir.TrafficFeatures) []string {
+	if traffic == nil || traffic.LoadBalancer == nil || traffic.LoadBalancer.ConsistentHash == nil {
+		return nil
+	}
+
+	var names []string
+	for _, header := range traffic.LoadBalancer.ConsistentHash.Headers {
+		name := strings.ToLower(header.Name)
+		// Envoy passes config validation but asserts at runtime when initial_metadata has pseudo-headers or host.
+		if strings.HasPrefix(name, ":") || name == "host" {
+			continue
+		}
+		names = append(names, name)
+	}
+	return names
+}
+
+func extAuthGRPCInternalHashHeader(name string) string {
+	return extAuthGRPCHashHeaderPrefix + name
+}
+
+func rewriteConsistentHashHeaders(traffic *ir.TrafficFeatures) {
+	lb := *traffic.LoadBalancer
+	ch := *lb.ConsistentHash
+	ch.Headers = make([]*egv1a1.Header, 0, len(lb.ConsistentHash.Headers))
+	for _, header := range lb.ConsistentHash.Headers {
+		name := strings.ToLower(header.Name)
+		if strings.HasPrefix(name, ":") || name == "host" {
+			ch.Headers = append(ch.Headers, header)
+			continue
+		}
+		ch.Headers = append(ch.Headers, &egv1a1.Header{Name: extAuthGRPCInternalHashHeader(name)})
+	}
+	lb.ConsistentHash = &ch
+	traffic.LoadBalancer = &lb
+}
+
+func hashHeadersInitialMetadata(names []string) []gwapiv1.HTTPHeader {
+	if len(names) == 0 {
+		return nil
+	}
+	metadata := make([]gwapiv1.HTTPHeader, 0, len(names))
+	for _, name := range names {
+		metadata = append(metadata, gwapiv1.HTTPHeader{
+			Name:  gwapiv1.HTTPHeaderName(extAuthGRPCInternalHashHeader(name)),
+			Value: fmt.Sprintf("%%REQ(%s)%%", name),
+		})
+	}
+	return metadata
 }

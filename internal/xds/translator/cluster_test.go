@@ -898,3 +898,28 @@ func TestGetHealthCheckOverridesHostnameWithGRPCAuthority(t *testing.T) {
 		})
 	}
 }
+
+func TestNonRouteRequestHeaderFilters(t *testing.T) {
+	removeOnly := &ir.DestinationFilters{RemoveRequestHeaders: []string{"authorization"}}
+	addOnly := &ir.DestinationFilters{AddRequestHeaders: []ir.AddHeader{{Name: "x-tenant", Value: []string{"a"}}}}
+	responseOnly := &ir.DestinationFilters{RemoveResponseHeaders: []string{"x-debug"}}
+
+	tests := []struct {
+		name string
+		args *xdsClusterArgs
+		want *ir.DestinationFilters
+	}{
+		{name: "route cluster", args: &xdsClusterArgs{isRoute: true, settings: []*ir.DestinationSetting{{Filters: removeOnly}}}, want: nil},
+		{name: "no settings", args: &xdsClusterArgs{}, want: nil},
+		{name: "nil filters", args: &xdsClusterArgs{settings: []*ir.DestinationSetting{{}}}, want: nil},
+		{name: "empty filters", args: &xdsClusterArgs{settings: []*ir.DestinationSetting{{Filters: &ir.DestinationFilters{}}}}, want: nil},
+		{name: "response headers only", args: &xdsClusterArgs{settings: []*ir.DestinationSetting{{Filters: responseOnly}}}, want: nil},
+		{name: "remove request headers", args: &xdsClusterArgs{settings: []*ir.DestinationSetting{{Filters: removeOnly}}}, want: removeOnly},
+		{name: "add request headers", args: &xdsClusterArgs{settings: []*ir.DestinationSetting{{Filters: addOnly}}}, want: addOnly},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, nonRouteRequestHeaderFilters(tc.args))
+		})
+	}
+}
