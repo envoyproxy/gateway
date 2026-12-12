@@ -154,3 +154,7 @@ adopters:
     logo: "/logos/aws.svg"
     url: "https://aws.amazon.com"
     description: ""
+  - name: "Simafri"
+    logo: "/logos/simafri.svg"
+    url: "https://www.simafri.com/en/"
+    description: "Simafri uses Envoy Gateway in front of the status page of its external uptime monitoring cluster, with Gateway API routes kept in Git and synced by Argo CD."
