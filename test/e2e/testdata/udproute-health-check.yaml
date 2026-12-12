@@ -1,0 +1,192 @@
+# The backend is a standalone Envoy whose DNS filter answers health.local with
+# a fixed record. Its reply only depends on the query, so the same DNS query
+# works both as the UDP health check probe and as the expected reply.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: udp-hc-backend-envoy
+  namespace: gateway-conformance-infra
+data:
+  envoy.yaml: |
+    admin:
+      address:
+        socket_address: {address: 0.0.0.0, port_value: 9901}
+    static_resources:
+      listeners:
+        - name: dns
+          address:
+            socket_address: {protocol: UDP, address: 0.0.0.0, port_value: 5353}
+          listener_filters:
+            - name: envoy.filters.udp_listener.dns_filter
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.udp.dns_filter.v3.DnsFilterConfig
+                stat_prefix: dns
+                server_config:
+                  inline_dns_table:
+                    virtual_domains:
+                      - name: health.local
+                        endpoint:
+                          address_list:
+                            address: ["10.0.0.1"]
+                        answer_ttl: 30s
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: udp-hc-backend
+  namespace: gateway-conformance-infra
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: udp-hc-backend
+  template:
+    metadata:
+      labels:
+        app: udp-hc-backend
+    spec:
+      containers:
+        - name: envoy
+          image: docker.io/envoyproxy/envoy:distroless-v1.40.0
+          imagePullPolicy: IfNotPresent
+          args:
+            - --config-path
+            - /etc/envoy/envoy.yaml
+            - --log-level
+            - warn
+          ports:
+            - name: dns
+              containerPort: 5353
+              protocol: UDP
+          readinessProbe:
+            initialDelaySeconds: 2
+            periodSeconds: 2
+            httpGet:
+              path: /ready
+              port: 9901
+          volumeMounts:
+            - name: envoy-config
+              mountPath: /etc/envoy
+      volumes:
+        - name: envoy-config
+          configMap:
+            name: udp-hc-backend-envoy
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: udp-hc-backend
+  namespace: gateway-conformance-infra
+spec:
+  selector:
+    app: udp-hc-backend
+  ports:
+    - name: dns
+      port: 53
+      targetPort: 5353
+      protocol: UDP
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: udp-hc-gateway
+  namespace: gateway-conformance-infra
+spec:
+  gatewayClassName: "{GATEWAY_CLASS_NAME}"
+  listeners:
+    - name: pass
+      protocol: UDP
+      port: 5320
+      allowedRoutes:
+        kinds:
+          - kind: UDPRoute
+    - name: fail
+      protocol: UDP
+      port: 5321
+      allowedRoutes:
+        kinds:
+          - kind: UDPRoute
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: UDPRoute
+metadata:
+  name: udp-health-check-pass
+  namespace: gateway-conformance-infra
+spec:
+  parentRefs:
+    - name: udp-hc-gateway
+      sectionName: pass
+  rules:
+    - backendRefs:
+        - name: udp-hc-backend
+          port: 53
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: UDPRoute
+metadata:
+  name: udp-health-check-fail
+  namespace: gateway-conformance-infra
+spec:
+  parentRefs:
+    - name: udp-hc-gateway
+      sectionName: fail
+  rules:
+    - backendRefs:
+        - name: udp-hc-backend
+          port: 53
+---
+# The probe is an A query for health.local with ID 0x1234, and the expected
+# reply is the backend's answer to it: 10.0.0.1 with a 30s TTL.
+# panicThreshold 0 keeps Envoy from sending traffic to an unhealthy backend.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: udp-health-check-pass-btp
+  namespace: gateway-conformance-infra
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: UDPRoute
+      name: udp-health-check-pass
+  healthCheck:
+    panicThreshold: 0
+    active:
+      type: UDP
+      timeout: 1s
+      interval: 3s
+      unhealthyThreshold: 1
+      healthyThreshold: 1
+      udp:
+        send:
+          type: Binary
+          binary: EjQBAAABAAAAAAAABmhlYWx0aAVsb2NhbAAAAQAB
+        receive:
+          type: Binary
+          binary: EjSBAAABAAEAAAAABmhlYWx0aAVsb2NhbAAAAQABBmhlYWx0aAVsb2NhbAAAAQABAAAAHgAECgAAAQ==
+---
+# Same probe, but the expected reply has 10.0.0.2, so the check never passes.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: udp-health-check-fail-btp
+  namespace: gateway-conformance-infra
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: UDPRoute
+      name: udp-health-check-fail
+  healthCheck:
+    panicThreshold: 0
+    active:
+      type: UDP
+      timeout: 1s
+      interval: 3s
+      unhealthyThreshold: 1
+      healthyThreshold: 1
+      udp:
+        send:
+          type: Binary
+          binary: EjQBAAABAAAAAAAABmhlYWx0aAVsb2NhbAAAAQAB
+        receive:
+          type: Binary
+          binary: EjSBAAABAAEAAAAABmhlYWx0aAVsb2NhbAAAAQABBmhlYWx0aAVsb2NhbAAAAQABAAAAHgAECgAAAg==
