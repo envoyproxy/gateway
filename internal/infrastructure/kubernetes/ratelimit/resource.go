@@ -39,6 +39,12 @@ const (
 	RedisTLSClientKeyEnvVar = "REDIS_TLS_CLIENT_KEY"
 	// RedisTLSClientKeyFilename is the redis client key file.
 	RedisTLSClientKeyFilename = "/redis-certs/tls.key"
+	// RedisTLSCACertEnvVar is the redis tls CA cert.
+	RedisTLSCACertEnvVar = "REDIS_TLS_CACERT"
+	// RedisTLSCACertFilename is the redis tls CA cert file.
+	RedisTLSCACertFilename = "/redis-ca-certs/ca.crt"
+	// RedisTLSCACertVolumeName is the volume holding the redis CA cert.
+	RedisTLSCACertVolumeName = "redis-ca-certs"
 	// RuntimeRootEnvVar is the runtime root.
 	RuntimeRootEnvVar = "RUNTIME_ROOT"
 	// RuntimeSubdirectoryEnvVar is the runtime subdirectory.
@@ -243,10 +249,20 @@ func expectedContainerVolumeMounts(rateLimit *egv1a1.RateLimit, rateLimitDeploym
 		})
 	}
 
-	if rateLimit.Backend.Redis.TLS != nil {
+	if rateLimit.Backend.Redis.TLS != nil && rateLimit.Backend.Redis.TLS.CertificateRef != nil {
 		volumeMounts = append(volumeMounts, corev1.VolumeMount{
 			Name:      "redis-certs",
 			MountPath: "/redis-certs",
+			ReadOnly:  true,
+		})
+	}
+
+	if rateLimit.Backend.Redis != nil &&
+		rateLimit.Backend.Redis.TLS != nil &&
+		len(rateLimit.Backend.Redis.TLS.CACertificateRefs) > 0 {
+		volumeMounts = append(volumeMounts, corev1.VolumeMount{
+			Name:      RedisTLSCACertVolumeName,
+			MountPath: "/redis-ca-certs",
 			ReadOnly:  true,
 		})
 	}
@@ -267,6 +283,20 @@ func expectedDeploymentVolumes(rateLimit *egv1a1.RateLimit, rateLimitDeployment 
 				Secret: &corev1.SecretVolumeSource{
 					SecretName:  string(rateLimit.Backend.Redis.TLS.CertificateRef.Name),
 					DefaultMode: new(int32(420)),
+				},
+			},
+		})
+	}
+
+	if rateLimit.Backend.Redis != nil &&
+		rateLimit.Backend.Redis.TLS != nil &&
+		len(rateLimit.Backend.Redis.TLS.CACertificateRefs) > 0 {
+		volumes = append(volumes, corev1.Volume{
+			Name: RedisTLSCACertVolumeName,
+			VolumeSource: corev1.VolumeSource{
+				ConfigMap: &corev1.ConfigMapVolumeSource{
+					LocalObjectReference: corev1.LocalObjectReference{Name: RedisTLSCABundleConfigMapName},
+					DefaultMode:          new(int32(420)),
 				},
 			},
 		})
@@ -421,6 +451,12 @@ func expectedRateLimitContainerEnv(rateLimit *egv1a1.RateLimit, rateLimitDeploym
 				},
 			}...)
 		}
+		if len(rateLimit.Backend.Redis.TLS.CACertificateRefs) > 0 {
+			env = append(env, corev1.EnvVar{
+				Name:  RedisTLSCACertEnvVar,
+				Value: RedisTLSCACertFilename,
+			})
+		}
 	}
 
 	if enablePrometheus(rateLimit) {
@@ -517,8 +553,27 @@ func Validate(ctx context.Context, client client.Client, gateway *egv1a1.EnvoyGa
 	}
 
 	if redis.TLS != nil && redis.TLS.CertificateRef != nil {
-		_, _, err := kubernetes.ValidateSecretObjectReference(ctx, client, redis.TLS.CertificateRef, namespace)
-		return err
+		if _, _, err := kubernetes.ValidateSecretObjectReference(ctx, client, redis.TLS.CertificateRef, namespace); err != nil {
+			return err
+		}
+	}
+
+	if redis.TLS != nil {
+		for _, ref := range redis.TLS.CACertificateRefs {
+			key := types.NamespacedName{Namespace: namespace, Name: string(ref.Name)}
+			switch string(ref.Kind) {
+			case "ConfigMap":
+				if err := client.Get(ctx, key, &corev1.ConfigMap{}); err != nil {
+					return fmt.Errorf("failed to get ConfigMap %s in namespace %s: %w", ref.Name, namespace, err)
+				}
+			case "Secret":
+				if err := client.Get(ctx, key, &corev1.Secret{}); err != nil {
+					return fmt.Errorf("failed to get Secret %s in namespace %s: %w", ref.Name, namespace, err)
+				}
+			default:
+				return fmt.Errorf("unsupported kind %q for redis tls caCertificateRefs; only ConfigMap and Secret are supported", ref.Kind)
+			}
+		}
 	}
 
 	return nil
@@ -566,3 +621,7 @@ func defaultSecurityContext() *corev1.SecurityContext {
 	defaultSC.RunAsUser = new(int64(65534))
 	return defaultSC
 }
+
+// RedisTLSCABundleConfigMapName is the name of the ConfigMap that holds the merged
+// CA bundle built from rateLimit.backend.redis.tls.caCertificateRefs.
+const RedisTLSCABundleConfigMapName = "envoy-ratelimit-redis-ca"
