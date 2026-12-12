@@ -213,7 +213,11 @@ func oauth2Config(securityFeatures *ir.SecurityFeatures) (*oauth2v3.OAuth2PerRou
 		oauth2.Config.RetryPolicy = rp
 	}
 
-	if oidc.PassThroughAuthHeader {
+	// The pass-through matcher makes the oauth2 filter skip the OIDC flow for every request
+	// that carries a JWT extraction header, handing the decision to the jwt_authn filter. That
+	// is only safe while jwt_authn rejects a token it cannot verify, so the matcher is only
+	// emitted for a JWT configuration that enforces the token.
+	if oidc.PassThroughAuthHeader && jwtEnforcesToken(securityFeatures.JWT) {
 		oauth2.Config.PassThroughMatcher = buildHeaderMatchers(securityFeatures.JWT)
 	}
 
@@ -388,6 +392,14 @@ func buildDenyRedirectMatcher(oidc *ir.OIDC) []*routev3.HeaderMatcher {
 	}
 
 	return denyRedirectPathMatchers
+}
+
+// jwtEnforcesToken reports whether the jwt_authn requirement built from jwt rejects a
+// request whose token cannot be verified. A nil JWT, or one without providers, installs
+// nothing that verifies a token, and AllowMissingOrFailed (SecurityPolicy's jwt.failOpen)
+// maps to Envoy's allow_missing_or_failed, which admits a missing or invalid token.
+func jwtEnforcesToken(jwt *ir.JWT) bool {
+	return jwt != nil && len(jwt.Providers) > 0 && !jwt.AllowMissingOrFailed
 }
 
 func buildHeaderMatchers(jwt *ir.JWT) []*routev3.HeaderMatcher {
