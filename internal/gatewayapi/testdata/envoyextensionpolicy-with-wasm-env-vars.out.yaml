@@ -297,7 +297,7 @@ xdsIR:
         envoyExtensions:
           wasms:
           - config: null
-            failOpen: true
+            failurePolicy: FailOpen
             hostKeys:
             - SOME_KEY
             - ANOTHER_KEY
@@ -340,7 +340,7 @@ xdsIR:
         envoyExtensions:
           wasms:
           - config: null
-            failOpen: false
+            failurePolicy: FailClosed
             hostKeys:
             - SOME_KEY
             - ANOTHER_KEY
@@ -351,7 +351,7 @@ xdsIR:
             name: envoyextensionpolicy/envoy-gateway/policy-for-gateway/wasm/0
             wasmName: wasm-filter-1
           - config: null
-            failOpen: false
+            failurePolicy: FailClosed
             hostKeys:
             - SOME_KEY
             - ANOTHER_KEY
@@ -363,7 +363,7 @@ xdsIR:
             rootID: my-root-id
             wasmName: wasm-filter-2
           - config: null
-            failOpen: false
+            failurePolicy: FailClosed
             httpWasmCode:
               originalDownloadingURL: oci://www.example.com:8080/wasm-filter-3:latest
               servingURL: https://envoy-gateway.envoy-gateway-system.svc.cluster.local:18002/42d30b4a4cc631415e6e48c02d244700da327201eb273f752cacf745715b31d9.wasm

@@ -38,7 +38,7 @@ http:
           parameter2:
             key2:
               key3: value3
-        failOpen: true
+        failurePolicy: FailOpen
         httpWasmCode:
           servingURL: https://envoy-gateway:18002/fe571e7b1ef5dc626ceb2c2c86782a134a92989a2643485238951696ae4334c3.wasm
           originalDownloadingURL: https://www.test.com/wasm-filter-4.wasm
@@ -69,7 +69,7 @@ http:
             key1: value1
             key2: value2
           parameter2: value3
-        failOpen: false
+        failurePolicy: FailClosed
         httpWasmCode:
           servingURL: https://envoy-gateway.envoy-gateway-system.svc.cluster.local:18002/5c90b9a82642ce00a7753923fabead306b9d9a54a7c0bd2463a1af3efcfb110b.wasm
           originalDownloadingURL: https://www.example.com/wasm-filter-1.wasm
@@ -80,7 +80,7 @@ http:
       - config:
           parameter1: value1
           parameter2: value2
-        failOpen: false
+        failurePolicy: FailClosed
         httpWasmCode:
           servingURL: https://envoy-gateway.envoy-gateway-system.svc.cluster.local:18002/7abf116e5cd5a20389604a5ba0f3bd04fdf76f92181fe67506b42c2ee596d3fd.wasm
           originalDownloadingURL: oci://www.example.com/wasm-filter-2:v1.0.0
@@ -89,7 +89,7 @@ http:
         wasmName: wasm-filter-2
         rootID: my-root-id
       - config: null
-        failOpen: false
+        failurePolicy: FailClosed
         httpWasmCode:
           servingURL: https://envoy-gateway.envoy-gateway-system.svc.cluster.local:18002/42d30b4a4cc631415e6e48c02d244700da327201eb273f752cacf745715b31d9.wasm
           originalDownloadingURL: oci://www.example.com:8080/wasm-filter-3:latest
