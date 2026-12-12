@@ -268,6 +268,7 @@ xds:
             name: envoy.transport_sockets.tls
             typedConfig:
               '@type': type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+              autoSniSanValidation: true
               commonTlsContext:
                 tlsParams:
                   tlsMaximumProtocolVersion: TLSv1_3
@@ -420,7 +421,7 @@ xds:
                               timeout: 10s
                               uri: https://raw.githubusercontent.com/envoyproxy/gateway/main/examples/kubernetes/jwt/jwks.json
                       requirementMap:
-                        example_610fd14578c340be:
+                        envoy-gateway-system/jwt-example:
                           providerName: example_7815c684b265ae47
                   - name: envoy.filters.http.router
                     typedConfig:
@@ -477,4 +478,4 @@ xds:
               typedPerFilterConfig:
                 envoy.filters.http.jwt_authn:
                   '@type': type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.PerRouteConfig
-                  requirementName: example_610fd14578c340be
+                  requirementName: envoy-gateway-system/jwt-example

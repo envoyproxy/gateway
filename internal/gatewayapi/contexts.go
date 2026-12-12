@@ -6,10 +6,11 @@
 package gatewayapi
 
 import (
-	certificatesv1b1 "k8s.io/api/certificates/v1beta1"
+	certificatesv1 "k8s.io/api/certificates/v1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -17,10 +18,12 @@ import (
 	mcsapiv1a1 "sigs.k8s.io/mcs-api/pkg/apis/v1alpha1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/endpoint"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/status"
 	"github.com/envoyproxy/gateway/internal/ir"
 	"github.com/envoyproxy/gateway/internal/utils"
+	"github.com/envoyproxy/gateway/internal/validation"
 )
 
 // GatewayContext wraps a Gateway and provides helper methods for
@@ -31,6 +34,10 @@ type GatewayContext struct {
 	listeners             []*ListenerContext
 	envoyProxy            *egv1a1.EnvoyProxy
 	envoyProxyFromGateway bool
+	// gatewayEnvoyProxy is the EnvoyProxy referenced by the Gateway itself, as provided by the
+	// user. Unlike envoyProxy, it is neither merged nor stripped of its invalid fields, so it is
+	// the object whose status is updated and that is returned in the TranslateResult.
+	gatewayEnvoyProxy *egv1a1.EnvoyProxy
 
 	backendTLS *egv1a1.BackendTLSConfig
 }
@@ -107,16 +114,21 @@ func (g *GatewayContext) attachEnvoyProxy(resources *resource.Resources, epMap m
 			ep, exists := epMap[types.NamespacedName{Namespace: g.Namespace, Name: ref.Name}]
 			if exists {
 				g.envoyProxyFromGateway = true
-				gatewayProxy = ep
+				g.gatewayEnvoyProxy = ep
+				gatewayProxy = validation.DropInvalidFields(ep)
 			}
 		}
 	}
 
 	// Merge all EnvoyProxy configs. On error, MergeEnvoyProxyConfigs returns a fallback
 	// configuration so the gateway can continue to function.
+	//
+	// Invalid fields are unset on each layer before merging, so an invalid override is ignored
+	// and the valid value it would have overridden in a less specific layer still applies. The
+	// EnvoyGateway default spec is validated strictly when the configuration is loaded.
 	merged, err := MergeEnvoyProxyConfigs(
 		resources.EnvoyProxyDefaultSpec,
-		resources.EnvoyProxyForGatewayClass,
+		validation.DropInvalidFields(resources.EnvoyProxyForGatewayClass),
 		gatewayProxy,
 	)
 	g.envoyProxy = merged
@@ -167,9 +179,17 @@ type ListenerContext struct {
 }
 
 type ListenerTLSConfig struct {
-	secrets               []*corev1.Secret
+	// secrets are the listener's secrets in the configured order.
+	secrets               []listenerSecret
 	certDNSNames          []string
 	frontendTLSValidation *ListenerFrontendTLSValidation
+}
+
+// listenerSecret is a listener secret from a Kubernetes Secret, or from a resource of a kind
+// registered in ExtensionManager.SecretResources. Exactly one field is set.
+type listenerSecret struct {
+	kubernetesSecret *corev1.Secret
+	extensionSecret  *unstructured.Unstructured
 }
 
 type ListenerFrontendTLSValidation struct {
@@ -193,19 +213,6 @@ func (l *ListenerContext) frontendTLSValidationInvalid() bool {
 // isFromListenerSet returns true if the listener belongs to a ListenerSet instead of a Gateway.
 func (l *ListenerContext) isFromListenerSet() bool {
 	return l.listenerSet != nil
-}
-
-// PolicyAncestorRef returns this listener as a policy status ancestorRef: the Gateway or
-// ListenerSet it belongs to, narrowed to the listener by sectionName.
-//
-// TODO: (Robin) securitypolicy.go and envoyextensionpolicy.go still derive this inline; switch them
-// to this method.
-func (l *ListenerContext) PolicyAncestorRef() gwapiv1.ParentReference {
-	if l.isFromListenerSet() {
-		lsNN := types.NamespacedName{Name: l.listenerSet.Name, Namespace: l.listenerSet.Namespace}
-		return getAncestorRefForListenerSetPolicy(lsNN, &l.Name)
-	}
-	return getAncestorRefForPolicy(utils.NamespacedName(l.gateway.Gateway), &l.Name)
 }
 
 func (l *ListenerContext) SetSupportedKinds(kinds ...gwapiv1.RouteGroupKind) {
@@ -343,8 +350,8 @@ func (l *ListenerContext) SetCondition(conditionType gwapiv1.ListenerConditionTy
 	}
 }
 
-func (l *ListenerContext) SetTLSSecrets(tlsSecrets []*corev1.Secret) {
-	l.tls.secrets = tlsSecrets
+func (l *ListenerContext) SetTLSSecrets(secrets []listenerSecret) {
+	l.tls.secrets = secrets
 }
 
 // RouteContext represents a generic Route object (HTTPRoute, TLSRoute, etc.)
@@ -657,6 +664,27 @@ func GetManagedParentReferences(route RouteContext) []gwapiv1.ParentReference {
 	return managed
 }
 
+// GetManagedRouteParentContexts returns the RouteParentContexts of the route in
+// spec.parentRefs order. Iterating the ParentRefs map directly is nondeterministic,
+// which matters when several parentRefs compete for the same listener.
+func GetManagedRouteParentContexts(route RouteContext) []*RouteParentContext {
+	parentRefs := GetParentReferences(route)
+	ctxs := make([]*RouteParentContext, 0, len(parentRefs))
+	seen := make(map[*RouteParentContext]struct{}, len(parentRefs))
+	for _, parentRef := range parentRefs {
+		ctx := route.GetRouteParentContext(parentRef)
+		if ctx == nil {
+			continue
+		}
+		if _, ok := seen[ctx]; ok {
+			continue
+		}
+		seen[ctx] = struct{}{}
+		ctxs = append(ctxs, ctx)
+	}
+	return ctxs
+}
+
 // GetRouteStatus returns the RouteStatus object associated with the Route.
 func GetRouteStatus(route RouteContext) *gwapiv1.RouteStatus {
 	return route.GetRouteStatus()
@@ -824,9 +852,6 @@ func (r *RouteParentContext) GetGateway() *GatewayContext {
 
 // PolicyAncestorRef returns this parent as a policy status ancestorRef, with group, kind
 // and namespace always filled in.
-//
-// TODO (Robin): securitypolicy.go and envoyextensionpolicy.go still derive this inline; switch them
-// to this method.
 func (r *RouteParentContext) PolicyAncestorRef() gwapiv1.ParentReference {
 	parentNN := types.NamespacedName{
 		Namespace: NamespaceDerefOr(r.Namespace, r.routeNamespace()),
@@ -940,6 +965,13 @@ type CACertificateKey struct {
 	Digest       string
 }
 
+// ClientCertificateKey identifies a shared upstream client certificate within a gateway's IR
+// by its Secret's name.
+type ClientCertificateKey struct {
+	GatewayIRKey string
+	Name         string
+}
+
 // ResolvedCAKey identifies a resource whose CA was already resolved. It keys on the resource
 // rather than the CA's secret name, which a Backend and a BackendTLSPolicy of the same name
 // and namespace mint identically.
@@ -950,6 +982,12 @@ type ResolvedCAKey struct {
 	Name         string
 }
 
+// ExtensionBackendKey scopes a generated callout cluster name to its output IR.
+type ExtensionBackendKey struct {
+	GatewayIRKey string
+	Name         string
+}
+
 type TranslatorContext struct {
 	NamespaceMap            map[types.NamespacedName]*corev1.Namespace
 	ServiceMap              map[types.NamespacedName]*corev1.Service
@@ -957,16 +995,25 @@ type TranslatorContext struct {
 	BackendMap              map[types.NamespacedName]*egv1a1.Backend
 	SecretMap               map[types.NamespacedName]*corev1.Secret
 	ConfigMapMap            map[types.NamespacedName]*corev1.ConfigMap
-	ClusterTrustBundleMap   map[types.NamespacedName]*certificatesv1b1.ClusterTrustBundle
+	ClusterTrustBundleMap   map[types.NamespacedName]*certificatesv1.ClusterTrustBundle
 	EndpointSliceMap        map[backendServiceKey][]*discoveryv1.EndpointSlice
+	BackendEndpointsByKey   map[ir.ServiceKey]*endpoint.BackendEndpoints
 	BackendClusterMap       map[BackendClusterKey]*ir.BackendCluster
+	ExtensionBackendMap     map[ExtensionBackendKey]*ir.ExtensionBackend
 	ExtensionResourceMap    map[ExtensionResourceKey]*ir.UnstructuredRef
 	CACertificateMap        map[CACertificateKey]*ir.CACertificateEntry
 	ResolvedCAMap           map[ResolvedCAKey]string
+	ClientCertificateMap    map[ClientCertificateKey]*ir.TLSCertificate
+	protoDescriptors        map[types.NamespacedName]*parsedProtoDescriptor
 	BTPRoutingTypeIndex     *BTPRoutingTypeIndex
 	BTPClusterSettingsIndex *BTPClusterSettingsIndex
+	BTPRejectedPolicies     map[types.NamespacedName]backendPolicyRejection
 	CTPClusterSettingsIndex *CTPClusterSettingsIndex
 	BackendTLSPolicyIndex   BackendTLSPolicyIndex
+	// ExtensionRefIndex is held by value, unlike the policy indexes above: it only holds maps, so
+	// copying it is cheap and shares the entries, and its zero value is an empty index whose
+	// lookups find nothing instead of panicking when a context is built without it.
+	ExtensionRefIndex ExtensionRefIndex
 }
 
 func (t *TranslatorContext) GetNamespace(name string) *corev1.Namespace {
@@ -1059,15 +1106,15 @@ func (t *TranslatorContext) SetConfigMaps(configMaps []*corev1.ConfigMap) {
 	t.ConfigMapMap = configMapMap
 }
 
-func (t *TranslatorContext) GetClusterTrustBundle(name string) *certificatesv1b1.ClusterTrustBundle {
+func (t *TranslatorContext) GetClusterTrustBundle(name string) *certificatesv1.ClusterTrustBundle {
 	if ctb, ok := t.ClusterTrustBundleMap[types.NamespacedName{Name: name}]; ok {
 		return ctb
 	}
 	return nil
 }
 
-func (t *TranslatorContext) SetClusterTrustBundles(ctbs []*certificatesv1b1.ClusterTrustBundle) {
-	ctbMap := make(map[types.NamespacedName]*certificatesv1b1.ClusterTrustBundle, len(ctbs))
+func (t *TranslatorContext) SetClusterTrustBundles(ctbs []*certificatesv1.ClusterTrustBundle) {
+	ctbMap := make(map[types.NamespacedName]*certificatesv1.ClusterTrustBundle, len(ctbs))
 	for _, ctb := range ctbs {
 		ctbMap[types.NamespacedName{Name: ctb.Name}] = ctb
 	}
@@ -1098,6 +1145,19 @@ func (t *TranslatorContext) SetEndpointSlicesForBackend(slices []*discoveryv1.En
 		if name, ok := slice.Labels[mcsapiv1a1.LabelServiceName]; ok {
 			t.addEndpointSliceForBackend(resource.KindServiceImport, name, slice)
 		}
+	}
+}
+
+// SetBackendEndpoints indexes the provider's captured endpoints by backend, so a
+// destination finds its backend's endpoints without a scan. The index stays nil
+// when there are none, which is the case unless EndpointFastPath is enabled.
+func (t *TranslatorContext) SetBackendEndpoints(backendEndpoints []endpoint.BackendEndpoints) {
+	if len(backendEndpoints) == 0 {
+		return
+	}
+	t.BackendEndpointsByKey = make(map[ir.ServiceKey]*endpoint.BackendEndpoints, len(backendEndpoints))
+	for i := range backendEndpoints {
+		t.BackendEndpointsByKey[backendEndpoints[i].Backend] = &backendEndpoints[i]
 	}
 }
 

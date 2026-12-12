@@ -97,6 +97,10 @@
         tlsParams:
           tlsMaximumProtocolVersion: TLSv1_3
         validationContext:
+          matchTypedSubjectAltNames:
+          - matcher:
+              exact: 192.168.1.250
+            sanType: IP_ADDRESS
           trustedCa:
             filename: /etc/ssl/certs/ca-certificates.crt
       sni: 192.168.1.250
@@ -143,6 +147,8 @@
     typedConfig:
       '@type': type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
       commonTlsContext:
+        alpnProtocols:
+        - h2
         tlsCertificateSdsSecretConfigs:
         - name: envoy-gateway-system/envoy
           sdsConfig:

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/apihelpers"
 	"github.com/envoyproxy/gateway/internal/ir"
 	"github.com/envoyproxy/gateway/internal/xds/bootstrap"
 )
@@ -20,6 +21,16 @@ func getIPFamily(infra *ir.ProxyInfra) *egv1a1.IPFamily {
 	}
 
 	return infra.Config.Spec.IPFamily
+}
+
+// drainStrategyArg returns the Envoy --drain-strategy value for the given shutdown config.
+func drainStrategyArg(shutdownConfig *egv1a1.ShutdownConfig) string {
+	if shutdownConfig != nil && shutdownConfig.DrainStrategy != nil &&
+		*shutdownConfig.DrainStrategy == egv1a1.DrainStrategyGradual {
+		return "gradual"
+	}
+	// Defaults to immediate when unset.
+	return "immediate"
 }
 
 // BuildProxyArgs builds command arguments for proxy infrastructure.
@@ -69,8 +80,8 @@ func BuildProxyArgs(
 		"--service-cluster", serviceCluster,
 		"--service-node", serviceNode,
 		"--config-yaml", bootstrapConfigurations,
-		"--log-level", string(logging.DefaultEnvoyProxyLoggingLevel()),
-		"--drain-strategy", "immediate",
+		"--log-level", string(apihelpers.DefaultEnvoyProxyLoggingLevel(&logging)),
+		"--drain-strategy", drainStrategyArg(shutdownConfig),
 	}
 
 	if infra.Config != nil &&
@@ -78,7 +89,7 @@ func BuildProxyArgs(
 		args = append(args, "--concurrency", fmt.Sprintf("%d", *infra.Config.Spec.Concurrency))
 	}
 
-	if componentsLogLevel := logging.GetEnvoyProxyComponentLevel(); componentsLogLevel != "" {
+	if componentsLogLevel := apihelpers.GetEnvoyProxyComponentLevel(&logging); componentsLogLevel != "" {
 		args = append(args, "--component-log-level", componentsLogLevel)
 	}
 

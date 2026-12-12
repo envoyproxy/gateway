@@ -170,7 +170,7 @@ type GatewayAPISettings struct {
 // RuntimeFlag defines a runtime flag used to guard breaking changes or risky experimental features in new Envoy Gateway releases.
 // A runtime flag may be enabled or disabled by default and can be toggled through the EnvoyGateway resource.
 // +enum
-// +kubebuilder:validation:Enum=XDSNameSchemeV2;EndpointSliceIndex;PerResourceSystemCASecret;EnvoyProxyPatch
+// +kubebuilder:validation:Enum=XDSNameSchemeV2;EndpointSliceIndex;EndpointFastPath;PerResourceSystemCASecret;EnvoyProxyPatch;ApplyClientTrafficPolicyHTTP1SettingsToClientsOnly;OIDCTokenCookieChunking;DynamicResolverProtection;DynamicResolverInternalProtection;PermissiveTelemetryReferenceGrant
 type RuntimeFlag string
 
 const (
@@ -183,6 +183,14 @@ const (
 	// If the additional controller memory usage for the indexes becomes a concern,
 	// consider disabling this flag.
 	EndpointSliceIndex RuntimeFlag = "EndpointSliceIndex"
+
+	// EndpointFastPath enables publishing eligible Kubernetes endpoint changes without
+	// waiting for full translation. Full reconciliation remains enabled. Disabled by default;
+	// it is planned to be enabled by default in the next release.
+	// It has no effect while an extension server registers the Endpoints hook, and it skips
+	// any cluster whose endpoints an EnvoyPatchPolicy patches, since fast updates would
+	// rebuild endpoints without calling the hook or applying the patch.
+	EndpointFastPath RuntimeFlag = "EndpointFastPath"
 
 	// PerResourceSystemCASecret restores the pre-1.x behavior of emitting one SDS secret per
 	// BackendTLSPolicy or Backend resource that uses WellKnownCACertificates: System, instead
@@ -199,6 +207,47 @@ const (
 	// Gateway's more privileged ServiceAccount; disable this flag in multi-tenant clusters
 	// where tenants can author their own EnvoyProxy resources.
 	EnvoyProxyPatch RuntimeFlag = "EnvoyProxyPatch"
+
+	// ApplyClientTrafficPolicyHTTP1SettingsToClientsOnly restricts the ClientTrafficPolicy http1 fields
+	// (enableTrailers, preserveHeaderCase, http10) to client connections only.
+	// When enabled, these fields no longer affect backend HTTP/1 protocol settings.
+	// Use BackendTrafficPolicy.http1 to configure backend HTTP/1 protocol settings.
+	//
+	// Disabled by default to preserve existing behavior. Users are encouraged to migrate
+	// to BackendTrafficPolicy.http1 for backend settings and enable this flag to opt in
+	// to the new behavior. This flag will be enabled by default in a future release.
+	ApplyClientTrafficPolicyHTTP1SettingsToClientsOnly RuntimeFlag = "ApplyClientTrafficPolicyHTTP1SettingsToClientsOnly"
+
+	// OIDCTokenCookieChunking splits an OIDC access, ID or refresh token too large for one
+	// browser cookie across several cookies, instead of the browser dropping it and the login
+	// looping back to the OIDC provider. It is enabled by default. Envoy Proxy older than v1.40
+	// can't read the split cookies, so a client that holds such a token in one cookie today, such
+	// as a non-browser client, is sent back to the OIDC provider when it reaches an older proxy.
+	// Disable this flag while proxies of an earlier Envoy Gateway release serve the same
+	// hostnames, for example during an upgrade.
+	OIDCTokenCookieChunking RuntimeFlag = "OIDCTokenCookieChunking"
+
+	// DynamicResolverProtection blocks DynamicResolver backends from resolving to
+	// loopback (127.0.0.0/8, ::1/128), unspecified (0.0.0.0/32, ::/128), link-local
+	// (169.254.0.0/16, fe80::/10), Alibaba Cloud IMDS (100.100.100.200/32), and cloud
+	// IPv6 instance metadata (fd00:ec2::254/128, fd20:ce::254/128, fd00:baba::254/128)
+	// addresses, preventing server-side request forgery (SSRF) attacks.
+	// Enabled by default. Disable only if you have a legitimate need to proxy to these ranges.
+	DynamicResolverProtection RuntimeFlag = "DynamicResolverProtection"
+
+	// DynamicResolverInternalProtection blocks DynamicResolver backends from resolving to
+	// RFC1918 private ranges (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16), IPv6 ULA (fc00::/7),
+	// and CGNAT (100.64.0.0/10), preventing SSRF to in-cluster pods and services.
+	// This flag is disabled by default because routing to in-cluster services is a common
+	// use-case of DynamicResolver; enabling it restricts that to external destinations only.
+	DynamicResolverInternalProtection RuntimeFlag = "DynamicResolverInternalProtection"
+
+	// PermissiveTelemetryReferenceGrant allows a cross-namespace EnvoyProxy Telemetry (accessLog/tracing/
+	// metrics) backendRef to be used even when no ReferenceGrant permits it, logging a warning instead of
+	// rejecting the Gateway. It is enabled by default in patch releases to preserve pre-existing
+	// behavior. Disable this flag to reject such references, matching every other cross-namespace
+	// backendRef in Envoy Gateway (GHSA-w8pq-w3vf-3w7r).
+	PermissiveTelemetryReferenceGrant RuntimeFlag = "PermissiveTelemetryReferenceGrant"
 )
 
 // RuntimeFlags provide a mechanism to guard breaking changes or risky experimental features in new Envoy Gateway releases.
@@ -412,6 +461,14 @@ type ExtensionAPISettings struct {
 	// EnableBackend enables Envoy Gateway to
 	// reconcile and implement the Backend resources.
 	EnableBackend bool `json:"enableBackend"`
+	// EnableExtensionBackends enables HTTP callout backend bindings declared in
+	// EnvoyExtensionPolicy for Lua, Wasm and dynamic modules.
+	// Disabled by default. Backend resources also require EnableBackend.
+	// Bindings can add destinations that Envoy contacts using its network
+	// access and any client certificate selected by the backend TLS configuration.
+	//
+	// +optional
+	EnableExtensionBackends bool `json:"enableExtensionBackends,omitempty"`
 	// DisableLua determines if Lua EnvoyExtensionPolicies should be disabled.
 	// If set to true, the Lua EnvoyExtensionPolicy feature will be disabled.
 	// This field is mutually exclusive with EnableLua.
@@ -729,6 +786,25 @@ type RateLimit struct {
 	// Telemetry defines telemetry configuration for RateLimit.
 	// +optional
 	Telemetry *RateLimitTelemetry `json:"telemetry,omitempty"`
+
+	// ServiceSettings holds configuration for the Envoy cluster that connects the proxies
+	// to the rate limit service, such as circuit breakers, timeouts and health checks.
+	//
+	// The rate limit service is a gRPC (HTTP/2) service reached over mTLS, with no
+	// associated route, so NOT all of the ClusterSettings fields are supported here.
+	// Fields are supported on a best-effort basis: a field that only applies to routes
+	// or to other protocols (e.g. timeout.http.streamIdleTimeout) may have no effect.
+	//
+	// Envoy Gateway fails to start if any of these known-unsupported fields are set:
+	//
+	//   - http1, http3 and proxyProtocol: the rate limit service only accepts gRPC over mTLS.
+	//   - healthCheck.active of type HTTP: the rate limit service only serves its HTTP
+	//     health endpoint in plaintext; use the GRPC or TCP type instead.
+	//   - timeout.http.requestTimeout: use RateLimit.Timeout instead.
+	//   - loadBalancer of type ConsistentHash: there is no route to compute the hash from.
+	//
+	// +optional
+	ServiceSettings *ClusterSettings `json:"serviceSettings,omitempty"`
 }
 
 type RateLimitTelemetry struct {
@@ -874,8 +950,24 @@ type ExtensionManager struct {
 	// backendRefs to enable support for custom backend types (e.g., S3, Lambda, etc.)
 	// that are not natively supported by Envoy Gateway.
 	//
+	// The backend kinds Envoy Gateway resolves itself (core Service,
+	// multicluster.x-k8s.io/ServiceImport and gateway.envoyproxy.io/Backend) are not allowed:
+	// backendRefs are matched by group and kind, so listing one of them would hand every backendRef
+	// of that kind in the cluster to the extension, bypassing Envoy Gateway's own validation and
+	// endpoint resolution for it. Use the xDS translator hooks to adjust the clusters Envoy Gateway
+	// generates for those backends instead.
+	//
 	// +optional
 	BackendResources []GroupVersionKind `json:"backendResources,omitempty"`
+
+	// SecretResources defines the set of K8s resources the extension will handle as secret
+	// sources. These resources can be referenced in place of a Kubernetes Secret by group
+	// and kind, allowing Envoy to use a secret held by an external provider. Currently this
+	// covers a Gateway or ListenerSet listener's tls.certificateRefs; other secret consumers
+	// may be added over time.
+	//
+	// +optional
+	SecretResources []GroupVersionKind `json:"secretResources,omitempty"`
 
 	// Hooks defines the set of hooks the extension supports
 	//
@@ -896,6 +988,8 @@ type ExtensionManager struct {
 	// When set to true, if the Extension Service hooks return an error, no changes will be applied to the
 	// source of the configuration which was sent to the extension server. The errors are ignored and the resulting
 	// xDS configuration is updated in the xDS snapshot.
+	//
+	// FailOpen does not apply to the Secret hook: its errors are never ignored.
 	//
 	// Default: false
 	//
@@ -986,14 +1080,14 @@ type ExtensionService struct {
 
 	// Host define the extension service hostname.
 	//
-	// Deprecated: use the appropriate transport attribute instead (FQDN,IP,Unix)
+	// Deprecated: use the appropriate transport attribute instead (FQDN,IP,Unix). This field will be removed in v1.11.
 	//
 	// +optional
 	Host string `json:"host,omitempty"`
 
 	// Port defines the port the extension service is exposed on.
 	//
-	// Deprecated: use the appropriate transport attribute instead (FQDN,IP,Unix)
+	// Deprecated: use the appropriate transport attribute instead (FQDN,IP,Unix). This field will be removed in v1.11.
 	//
 	// +optional
 	// +kubebuilder:validation:Minimum=0

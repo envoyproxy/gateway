@@ -8,12 +8,16 @@
 package tests
 
 import (
+	"net/url"
 	"testing"
+	"time"
 
+	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/types"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 	"sigs.k8s.io/gateway-api/conformance/utils/http"
 	"sigs.k8s.io/gateway-api/conformance/utils/kubernetes"
+	"sigs.k8s.io/gateway-api/conformance/utils/roundtripper"
 	"sigs.k8s.io/gateway-api/conformance/utils/suite"
 	"sigs.k8s.io/gateway-api/pkg/features"
 )
@@ -65,34 +69,34 @@ var DynamicResolverBackendTest = suite.ConformanceTest{
 
 			http.MakeRequestAndExpectEventuallyConsistentResponse(t, suite.RoundTripper, suite.TimeoutConfig, gwAddr, expectedResponse)
 		})
-		t.Run("route to external service with app protocol", func(t *testing.T) {
+		t.Run("route to service with h2c app protocol", func(t *testing.T) {
 			routeNN := types.NamespacedName{Name: "httproute-with-dynamic-resolver-backend-with-app-protocol", Namespace: ConformanceInfraNamespace}
 			gwAddr := kubernetes.GatewayAndRoutesMustBeAccepted(t, suite.Client, suite.TimeoutConfig, suite.ControllerName, kubernetes.NewGatewayRef(gwNN), &gwapiv1.HTTPRoute{}, false, routeNN)
 			BackendMustBeAccepted(t, suite.Client, types.NamespacedName{Name: "backend-dynamic-resolver-with-app-protocol", Namespace: ConformanceInfraNamespace})
 
+			// test-service-foo fronts the echo server's HTTP/1.1 port, so the h2c
+			// request the Backend forces ends in an upstream protocol error.
 			http.MakeRequestAndExpectEventuallyConsistentResponse(t, suite.RoundTripper, suite.TimeoutConfig, gwAddr, http.ExpectedResponse{
 				Request: http.Request{
-					Host: "httpbin.org",
-					Path: "/status/200",
+					Host: "test-service-foo.gateway-conformance-infra.svc.cluster.local",
+					Path: "/status",
 				},
 				Response: http.Response{
-					StatusCodes: []int{502}, // request will fail because httpbin.org doesn't support http2.0
+					StatusCodes: []int{502},
 				},
 			})
 
-			req := http.MakeRequest(t, &http.ExpectedResponse{
+			// test-service-h2c fronts the echo server's h2c port, which rejects anything but HTTP/2.
+			http.MakeRequestAndExpectEventuallyConsistentResponse(t, suite.RoundTripper, suite.TimeoutConfig, gwAddr, http.ExpectedResponse{
 				Request: http.Request{
-					Host: "gateway.envoyproxy.io", // gateway website supports http2.0
+					Host: "test-service-h2c.gateway-conformance-infra.svc.cluster.local",
+					Path: "/status",
 				},
 				Response: http.Response{
 					StatusCodes: []int{200},
 				},
-			}, gwAddr, "HTTP", "http")
-			http.WaitForConsistentResponse(t, suite.RoundTripper, req, http.ExpectedResponse{
-				Response: http.Response{
-					StatusCodes: []int{200},
-				},
-			}, suite.TimeoutConfig.RequiredConsecutiveSuccesses, suite.TimeoutConfig.MaxTimeToConsistency)
+				Namespace: ConformanceInfraNamespace,
+			})
 		})
 		t.Run("route to loopback address should be blocked", func(t *testing.T) {
 			expectedResponse := http.ExpectedResponse{
@@ -224,6 +228,89 @@ var DynamicResolverBackendTest = suite.ConformanceTest{
 			}
 
 			http.MakeRequestAndExpectEventuallyConsistentResponse(t, suite.RoundTripper, suite.TimeoutConfig, gwAddr, expectedResponse)
+		})
+		for _, target := range []struct {
+			name   string
+			path   string
+			header string
+		}{
+			{name: "authority", path: "/"},
+			{name: "default DNS cache rewrite", path: "/host-rewrite-default-dns-cache", header: "x-dynamic-host-header-1"},
+			{name: "custom DNS cache rewrite", path: "/host-rewrite-custom-dns-cache", header: "x-dynamic-host-header-2"},
+		} {
+			t.Run(target.name, func(t *testing.T) {
+				for _, host := range []string{
+					"LOCALHOST",
+					"localhost.",
+					"localhost.:19000",
+					"LoCaLhOsT.:19000",
+					"probe.localhost",
+					"probe.localhost.",
+					"probe.localhost:19000",
+					"probe.localhost.:19000",
+					"nested.probe.LoCaLhOsT.:19000",
+				} {
+					t.Run(host, func(t *testing.T) {
+						request := http.Request{Host: host, Path: target.path}
+						if target.header != "" {
+							request.Host = "non-existent-host"
+							request.Headers = map[string]string{target.header: host}
+						}
+						expectedResponse := http.ExpectedResponse{
+							Request:   request,
+							Response:  http.Response{StatusCodes: []int{403}},
+							Namespace: ConformanceInfraNamespace,
+						}
+						http.MakeRequestAndExpectEventuallyConsistentResponse(t, suite.RoundTripper, suite.TimeoutConfig, gwAddr, expectedResponse)
+					})
+				}
+			})
+		}
+		t.Run("host rewrite header sent twice with loopback value should be blocked", func(t *testing.T) {
+			reqURL := url.URL{
+				Scheme: "http",
+				Host:   http.CalculateHost(t, gwAddr, "http"),
+				Path:   "/host-rewrite-default-dns-cache",
+			}
+			req := roundtripper.Request{
+				T:      t,
+				URL:    reqURL,
+				Host:   "non-existent-host",
+				Method: "GET",
+				Headers: map[string][]string{
+					"x-dynamic-host-header-1": {"127.0.0.1:19000", "127.0.0.1:19000"},
+				},
+			}
+			require.Eventually(t, func() bool {
+				_, cRes, err := suite.RoundTripper.CaptureRoundTrip(req)
+				if err != nil {
+					return false
+				}
+				return cRes.StatusCode == 403
+			}, suite.TimeoutConfig.MaxTimeToConsistency, time.Second)
+		})
+		t.Run("host rewrite header sent twice with localhost value should be blocked", func(t *testing.T) {
+			reqURL := url.URL{
+				Scheme: "http",
+				Host:   http.CalculateHost(t, gwAddr, "http"),
+				Path:   "/host-rewrite-default-dns-cache",
+			}
+			req := roundtripper.Request{
+				T:      t,
+				URL:    reqURL,
+				Host:   "non-existent-host",
+				Method: "GET",
+				Headers: map[string][]string{
+					"x-dynamic-host-header-1": {"localhost", "localhost"},
+				},
+			}
+			require.Eventually(t, func() bool {
+				_, cRes, err := suite.RoundTripper.CaptureRoundTrip(req)
+				if err != nil {
+					return false
+				}
+				return cRes.StatusCode == 403
+			}, suite.TimeoutConfig.MaxTimeToConsistency, time.Second)
 		})
 	},
 }

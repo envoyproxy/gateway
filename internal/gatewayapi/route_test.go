@@ -19,6 +19,7 @@ import (
 	mcsapiv1a1 "sigs.k8s.io/mcs-api/pkg/apis/v1alpha1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/endpoint"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/status"
 	"github.com/envoyproxy/gateway/internal/ir"
@@ -294,11 +295,38 @@ func TestGetIREndpointsFromEndpointSlices(t *testing.T) {
 			},
 			expectedAddrType: ir.IP,
 		},
+		{
+			name: "Keep not-serving but ready endpoints and drain terminating ones",
+			endpointSlices: []*discoveryv1.EndpointSlice{
+				{
+					ObjectMeta:  metav1.ObjectMeta{Name: "slice1"},
+					AddressType: discoveryv1.AddressTypeIPv4,
+					Endpoints: []discoveryv1.Endpoint{
+						{Addresses: []string{"192.0.2.1"}, Conditions: discoveryv1.EndpointConditions{
+							Ready: new(true), Serving: new(false), Terminating: new(false),
+						}},
+						{Addresses: []string{"192.0.2.2"}, Conditions: discoveryv1.EndpointConditions{
+							Ready: new(true), Serving: new(true), Terminating: new(true),
+						}},
+					},
+					Ports: []discoveryv1.EndpointPort{
+						{Name: new("http"), Port: new(int32(80)), Protocol: new(corev1.ProtocolTCP)},
+					},
+				},
+			},
+			portName:     "http",
+			portProtocol: corev1.ProtocolTCP,
+			expectedEndpoints: []*ir.DestinationEndpoint{
+				{Host: "192.0.2.1", Port: 80, Draining: false},
+				{Host: "192.0.2.2", Port: 80, Draining: true},
+			},
+			expectedAddrType: ir.IP,
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			endpoints, addrType := getIREndpointsFromEndpointSlices(tt.endpointSlices, tt.portName, tt.portProtocol)
+			endpoints, addrType := endpoint.FromSlices(tt.endpointSlices, tt.portName, tt.portProtocol)
 
 			fmt.Printf("Test case: %s\n", tt.name)
 			fmt.Printf("Number of endpoints: %d\n", len(endpoints))
@@ -851,7 +879,7 @@ func TestIsMergeableBackendKind(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			tr := &Translator{ExtensionGroupKinds: tc.extensionGroupKinds}
+			tr := &Translator{ExtensionBackendGroupKinds: tc.extensionGroupKinds}
 			backendMap := map[types.NamespacedName]*egv1a1.Backend{}
 			if tc.backend != nil {
 				backendMap[types.NamespacedName{Namespace: tc.backend.Namespace, Name: tc.backend.Name}] = tc.backend
@@ -934,12 +962,25 @@ func TestMergeIncompatibleForWeightedRule(t *testing.T) {
 		name              string
 		backendRefs       []gwapiv1.BackendObjectReference
 		sessionPersistent bool
+		backendPriority   bool
 		want              bool
 	}{
 		{
-			name:        "single backendRef is always compatible",
+			name:        "single fallback backendRef is compatible",
 			backendRefs: []gwapiv1.BackendObjectReference{fallbackRef},
 			want:        false,
+		},
+		{
+			name:            "single backendRef with a backendPriority filter",
+			backendRefs:     []gwapiv1.BackendObjectReference{serviceRef1},
+			backendPriority: true,
+			want:            true,
+		},
+		{
+			name:            "multiple backendRefs with a backendPriority filter",
+			backendRefs:     []gwapiv1.BackendObjectReference{serviceRef1, serviceRef2},
+			backendPriority: true,
+			want:            true,
 		},
 		{
 			name:              "multiple backendRefs with session persistence",
@@ -963,7 +1004,7 @@ func TestMergeIncompatibleForWeightedRule(t *testing.T) {
 			tr := &Translator{TranslatorContext: &TranslatorContext{
 				BackendMap: map[types.NamespacedName]*egv1a1.Backend{{Namespace: "default", Name: "be-fallback"}: fallbackBackend},
 			}}
-			got := tr.mergeIncompatibleForWeightedRule(route, tc.backendRefs, tc.sessionPersistent)
+			got := tr.mergeIncompatibleForWeightedRule(route, tc.backendRefs, tc.sessionPersistent, tc.backendPriority)
 			require.Equal(t, tc.want, got)
 		})
 	}
@@ -992,5 +1033,91 @@ func TestGetOrCreateBackendCluster(t *testing.T) {
 		require.Same(t, first, second)
 		require.Equal(t, first.Name, second.Setting.Name)
 		require.Len(t, gwIR.BackendClusters, 1)
+	})
+}
+
+func TestTranslateSessionPersistenceDefaultName(t *testing.T) {
+	httpRoute := func(ns, name string) RouteContext {
+		return &HTTPRouteContext{HTTPRoute: &gwapiv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}}
+	}
+	grpcRoute := func(ns, name string) RouteContext {
+		return &GRPCRouteContext{GRPCRoute: &gwapiv1.GRPCRoute{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}}
+	}
+	cookieName := func(t *testing.T, route RouteContext, ruleIdx int) string {
+		t.Helper()
+		sp, err := translateSessionPersistence(&gwapiv1.SessionPersistence{}, route, ruleIdx)
+		require.Nil(t, err)
+		require.NotNil(t, sp.Cookie)
+		return sp.Cookie.Name
+	}
+
+	t.Run("readable prefix with hash suffix", func(t *testing.T) {
+		require.Regexp(t, `^httproute-default-route-1-rule-0-[0-9a-f]{8}$`, cookieName(t, httpRoute("default", "route-1"), 0))
+	})
+
+	t.Run("deterministic", func(t *testing.T) {
+		require.Equal(t, "grpcroute-default-route-1-rule-0-5f436ad0", cookieName(t, grpcRoute("default", "route-1"), 0))
+	})
+
+	t.Run("namespace/name pairs that flatten identically do not collide", func(t *testing.T) {
+		require.NotEqual(t, cookieName(t, httpRoute("a-b", "c"), 0), cookieName(t, httpRoute("a", "b-c"), 0))
+		require.NotEqual(t, cookieName(t, grpcRoute("a-b", "c"), 0), cookieName(t, grpcRoute("a", "b-c"), 0))
+	})
+
+	t.Run("distinct per rule and route kind", func(t *testing.T) {
+		require.NotEqual(t, cookieName(t, httpRoute("default", "route-1"), 0), cookieName(t, httpRoute("default", "route-1"), 1))
+		require.NotEqual(t, cookieName(t, httpRoute("default", "route-1"), 0), cookieName(t, grpcRoute("default", "route-1"), 0))
+	})
+
+	t.Run("explicit cookie name is used verbatim", func(t *testing.T) {
+		name := gwapiv1.CookieName("my-session")
+		sp, err := translateSessionPersistence(&gwapiv1.SessionPersistence{Cookie: &gwapiv1.CookieConfig{Name: &name}}, httpRoute("default", "route-1"), 0)
+		require.Nil(t, err)
+		require.Equal(t, "my-session", sp.Cookie.Name)
+	})
+
+	t.Run("empty explicit cookie name is rejected", func(t *testing.T) {
+		name := gwapiv1.CookieName("")
+		sp, err := translateSessionPersistence(&gwapiv1.SessionPersistence{Cookie: &gwapiv1.CookieConfig{Name: &name}}, httpRoute("default", "route-1"), 0)
+		require.Nil(t, sp)
+		require.NotNil(t, err)
+		require.Equal(t, gwapiv1.RouteReasonUnsupportedValue, err.Reason())
+	})
+
+	t.Run("empty header name is rejected", func(t *testing.T) {
+		sp, err := translateSessionPersistence(&gwapiv1.SessionPersistence{
+			Type:   new(gwapiv1.HeaderBasedSessionPersistence),
+			Header: &gwapiv1.HeaderConfig{Name: gwapiv1.HeaderName("")},
+		}, httpRoute("default", "route-1"), 0)
+		require.Nil(t, sp)
+		require.NotNil(t, err)
+		require.Equal(t, gwapiv1.RouteReasonUnsupportedValue, err.Reason())
+	})
+
+	t.Run("explicit header name is used verbatim", func(t *testing.T) {
+		sp, err := translateSessionPersistence(&gwapiv1.SessionPersistence{
+			Type:   new(gwapiv1.HeaderBasedSessionPersistence),
+			Header: &gwapiv1.HeaderConfig{Name: gwapiv1.HeaderName("x-session")},
+		}, httpRoute("default", "route-1"), 0)
+		require.Nil(t, err)
+		require.Equal(t, "x-session", sp.Header.Name)
+	})
+
+	t.Run("cookie path override is rejected", func(t *testing.T) {
+		path := new("/foo")
+		sp, err := translateSessionPersistence(&gwapiv1.SessionPersistence{
+			Cookie: &gwapiv1.CookieConfig{Name: new(gwapiv1.CookieName("my-session")), Path: path},
+		}, httpRoute("default", "route-1"), 0)
+		require.Nil(t, sp)
+		require.NotNil(t, err)
+		require.Equal(t, gwapiv1.RouteReasonUnsupportedValue, err.Reason())
+	})
+
+	t.Run("default cookie path is accepted", func(t *testing.T) {
+		sp, err := translateSessionPersistence(&gwapiv1.SessionPersistence{
+			Cookie: &gwapiv1.CookieConfig{Name: new(gwapiv1.CookieName("my-session")), Path: new("/")},
+		}, httpRoute("default", "route-1"), 0)
+		require.Nil(t, err)
+		require.Equal(t, "my-session", sp.Cookie.Name)
 	})
 }

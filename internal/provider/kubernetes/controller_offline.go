@@ -21,6 +21,7 @@ import (
 	gwapiv1b1 "sigs.k8s.io/gateway-api/apis/v1beta1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/apihelpers"
 	"github.com/envoyproxy/gateway/internal/crypto"
 	"github.com/envoyproxy/gateway/internal/envoygateway"
 	"github.com/envoyproxy/gateway/internal/envoygateway/config"
@@ -52,26 +53,32 @@ func NewOfflineGatewayAPIController(
 		extGVKs                []schema.GroupVersionKind
 		extServerPoliciesGVKs  []schema.GroupVersionKind
 		extBackendPoliciesGVKs []schema.GroupVersionKind
+		extSecretGVKs          []schema.GroupVersionKind
 	)
 
-	if cfg.EnvoyGateway.ExtensionManager != nil {
-		for _, rsrc := range cfg.EnvoyGateway.ExtensionManager.Resources {
+	extensionManagers := apihelpers.GetExtensionManagers(&cfg.EnvoyGateway.EnvoyGatewaySpec)
+	for i := range extensionManagers {
+		em := &extensionManagers[i]
+		for _, rsrc := range em.Resources {
 			gvk := schema.GroupVersionKind(rsrc)
 			extGVKs = append(extGVKs, gvk)
 		}
-		for _, rsrc := range cfg.EnvoyGateway.ExtensionManager.PolicyResources {
+		for _, rsrc := range em.PolicyResources {
 			gvk := schema.GroupVersionKind(rsrc)
 			extServerPoliciesGVKs = append(extServerPoliciesGVKs, gvk)
-
 		}
-		for _, rsrc := range cfg.EnvoyGateway.ExtensionManager.BackendResources {
+		for _, rsrc := range em.BackendResources {
 			gvk := schema.GroupVersionKind(rsrc)
 			extBackendPoliciesGVKs = append(extBackendPoliciesGVKs, gvk)
 		}
+		for _, rsrc := range em.SecretResources {
+			gvk := schema.GroupVersionKind(rsrc)
+			extSecretGVKs = append(extSecretGVKs, gvk)
+		}
 	}
-	allExtensions := slices.Concat(extGVKs, extServerPoliciesGVKs, extBackendPoliciesGVKs)
+	allExtensions := slices.Concat(extGVKs, extServerPoliciesGVKs, extBackendPoliciesGVKs, extSecretGVKs)
 
-	cli := newOfflineGatewayAPIClient(allExtensions, cfg.EnvoyGateway.RuntimeFlags.IsEnabled(egv1a1.EndpointSliceIndex))
+	cli := newOfflineGatewayAPIClient(allExtensions, apihelpers.IsRuntimeFlagEnabled(cfg.EnvoyGateway.RuntimeFlags, egv1a1.EndpointSliceIndex))
 
 	// Seed the fake client with the secrets that the CertGen job would create
 	// in Kubernetes mode. This prevents spurious errors during reconciliation
@@ -92,6 +99,10 @@ func NewOfflineGatewayAPIController(
 	for _, gvk := range extBackendPoliciesGVKs {
 		extBackendCRDExists[gvk] = true
 	}
+	extSecretCRDExists := make(map[schema.GroupVersionKind]bool)
+	for _, gvk := range extSecretGVKs {
+		extSecretCRDExists[gvk] = true
+	}
 
 	r := &gatewayAPIReconciler{
 		client:            cli,
@@ -109,6 +120,8 @@ func NewOfflineGatewayAPIController(
 		extBackendGVKs:    extBackendPoliciesGVKs,
 		// We assume all CRDs are available in offline mode.
 		extBackendCRDExists:    extBackendCRDExists,
+		extSecretGVKs:          extSecretGVKs,
+		extSecretCRDExists:     extSecretCRDExists,
 		btlsCRDExists:          true,
 		btpCRDExists:           true,
 		ctpCRDExists:           true,
@@ -133,7 +146,7 @@ func NewOfflineGatewayAPIController(
 	r.subscribeToResources(ctx)
 
 	if su != nil {
-		r.updateStatusFromSubscriptions(ctx, cfg.EnvoyGateway.ExtensionManager != nil)
+		r.updateStatusFromSubscriptions(ctx, len(extensionManagers) > 0)
 	}
 
 	return &OfflineGatewayAPIReconciler{

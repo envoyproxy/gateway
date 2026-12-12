@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
+	gwapiv1b1 "sigs.k8s.io/gateway-api/apis/v1beta1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
@@ -683,7 +684,7 @@ func TestCheckOverlappingCertificates(t *testing.T) {
 				{
 					Listener: &gwapiv1.Listener{Name: "listener-2", Protocol: gwapiv1.HTTPSProtocolType, Port: 443, Hostname: new(gwapiv1.Hostname("sds.example.com"))},
 					tls: ListenerTLSConfig{
-						secrets: []*corev1.Secret{{Type: egv1a1.SDSSecretType}},
+						secrets: []listenerSecret{{kubernetesSecret: &corev1.Secret{Type: egv1a1.SDSSecretType}}},
 					},
 				},
 				{
@@ -710,7 +711,7 @@ func TestCheckOverlappingCertificates(t *testing.T) {
 				{
 					Listener: &gwapiv1.Listener{Name: "listener-1", Protocol: gwapiv1.HTTPSProtocolType, Port: 443, Hostname: new(gwapiv1.Hostname("*.example.com"))},
 					tls: ListenerTLSConfig{
-						secrets: []*corev1.Secret{{Type: egv1a1.SDSSecretType}},
+						secrets: []listenerSecret{{kubernetesSecret: &corev1.Secret{Type: egv1a1.SDSSecretType}}},
 					},
 				},
 				{
@@ -744,7 +745,7 @@ func TestCheckOverlappingCertificates(t *testing.T) {
 				{
 					Listener: &gwapiv1.Listener{Name: "listener-1", Protocol: gwapiv1.HTTPSProtocolType, Port: 443},
 					tls: ListenerTLSConfig{
-						secrets: []*corev1.Secret{{Type: egv1a1.SDSSecretType}},
+						secrets: []listenerSecret{{kubernetesSecret: &corev1.Secret{Type: egv1a1.SDSSecretType}}},
 					},
 				},
 				{
@@ -761,7 +762,7 @@ func TestCheckOverlappingCertificates(t *testing.T) {
 				{
 					Listener: &gwapiv1.Listener{Name: "listener-1", Protocol: gwapiv1.HTTPSProtocolType, Port: 443},
 					tls: ListenerTLSConfig{
-						secrets: []*corev1.Secret{{Type: egv1a1.SDSSecretType}},
+						secrets: []listenerSecret{{kubernetesSecret: &corev1.Secret{Type: egv1a1.SDSSecretType}}},
 					},
 				},
 				{
@@ -802,7 +803,7 @@ func TestCheckOverlappingCertificates(t *testing.T) {
 				{
 					Listener: &gwapiv1.Listener{Name: "listener-1", Protocol: gwapiv1.HTTPSProtocolType, Port: 443},
 					tls: ListenerTLSConfig{
-						secrets: []*corev1.Secret{{Type: egv1a1.SDSSecretType}},
+						secrets: []listenerSecret{{kubernetesSecret: &corev1.Secret{Type: egv1a1.SDSSecretType}}},
 					},
 				},
 			},
@@ -1118,6 +1119,27 @@ func TestProcessTracingServiceName(t *testing.T) {
 				},
 			)
 
+			// Grant the EnvoyProxy in test-namespace permission to reference Services in monitoring
+			resources.ReferenceGrants = append(resources.ReferenceGrants,
+				&gwapiv1b1.ReferenceGrant{
+					ObjectMeta: metav1.ObjectMeta{
+						Namespace: "monitoring",
+						Name:      "allow-test-proxy",
+					},
+					Spec: gwapiv1b1.ReferenceGrantSpec{
+						From: []gwapiv1b1.ReferenceGrantFrom{{
+							Group:     gwapiv1b1.Group(egv1a1.GroupName),
+							Kind:      gwapiv1b1.Kind(egv1a1.KindEnvoyProxy),
+							Namespace: gwapiv1b1.Namespace("test-namespace"),
+						}},
+						To: []gwapiv1b1.ReferenceGrantTo{{
+							Group: "",
+							Kind:  gwapiv1b1.Kind(resource.KindService),
+						}},
+					},
+				},
+			)
+
 			// Mock endpointSlice to resolve Service
 			resources.EndpointSlices = append(resources.EndpointSlices,
 				&discoveryv1.EndpointSlice{
@@ -1318,6 +1340,71 @@ func TestProcessAccessLog(t *testing.T) {
 	}
 }
 
+func TestProcessTelemetryWithAbsoluteHostname(t *testing.T) {
+	for _, name := range []string{"access log", "tracing", "metrics"} {
+		t.Run(name, func(t *testing.T) {
+			envoyProxy := &egv1a1.EnvoyProxy{
+				Spec: egv1a1.EnvoyProxySpec{
+					Telemetry: &egv1a1.ProxyTelemetry{
+						AccessLog: &egv1a1.ProxyAccessLog{
+							Settings: []egv1a1.ProxyAccessLogSetting{{
+								Sinks: []egv1a1.ProxyAccessLogSink{{
+									Type: egv1a1.ProxyAccessLogSinkTypeOpenTelemetry,
+									OpenTelemetry: &egv1a1.OpenTelemetryEnvoyProxyAccessLog{
+										Host: new("otel.example.com."), Port: 4317,
+									},
+								}},
+							}},
+						},
+						Tracing: &egv1a1.ProxyTracing{
+							Provider: egv1a1.TracingProvider{
+								Type: egv1a1.TracingProviderTypeOpenTelemetry,
+								Host: new("otel.example.com."), Port: 4317,
+							},
+						},
+						Metrics: &egv1a1.ProxyMetrics{
+							Sinks: []egv1a1.ProxyMetricSink{{
+								Type: egv1a1.MetricSinkTypeOpenTelemetry,
+								OpenTelemetry: &egv1a1.ProxyOpenTelemetrySink{
+									Host: new("otel.example.com."), Port: 4317,
+								},
+							}},
+						},
+					},
+				},
+			}
+			translator := &Translator{}
+			gwCtx := &GatewayContext{Gateway: &gwapiv1.Gateway{}}
+			resources := &resource.Resources{}
+			var authority string
+			var settings []*ir.DestinationSetting
+			switch name {
+			case "access log":
+				actual, err := translator.processAccessLog(gwCtx, envoyProxy, resources)
+				require.NoError(t, err)
+				require.Len(t, actual.OpenTelemetry, 1)
+				authority = actual.OpenTelemetry[0].Authority
+				settings = actual.OpenTelemetry[0].Destination.Settings
+			case "tracing":
+				actual, err := translator.processTracing(gwCtx, envoyProxy, false, resources)
+				require.NoError(t, err)
+				authority = actual.Authority
+				settings = actual.Destination.Settings
+			case "metrics":
+				_, actual, err := translator.processMetrics(gwCtx, envoyProxy, resources)
+				require.NoError(t, err)
+				require.Len(t, actual, 1)
+				authority = actual[0].Authority
+				settings = actual[0].Destination.Settings
+			}
+			require.Equal(t, "otel.example.com", authority)
+			require.Len(t, settings, 1)
+			require.Len(t, settings[0].Endpoints, 1)
+			require.Equal(t, "otel.example.com.", settings[0].Endpoints[0].Host)
+		})
+	}
+}
+
 func TestGetAuthorityFromDestination(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -1345,6 +1432,13 @@ func TestGetAuthorityFromDestination(t *testing.T) {
 			name: "hostname endpoint uses host",
 			input: []*ir.DestinationSetting{{
 				Endpoints: []*ir.DestinationEndpoint{{Host: "backend.local"}},
+			}},
+			expected: "backend.local",
+		},
+		{
+			name: "hostname endpoint with trailing dot",
+			input: []*ir.DestinationSetting{{
+				Endpoints: []*ir.DestinationEndpoint{{Host: "backend.local."}},
 			}},
 			expected: "backend.local",
 		},
@@ -1540,6 +1634,20 @@ func TestProcessBackendRefsSNIInference(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			resources := resource.NewResources()
 			resources.Backends = append(resources.Backends, tc.backend)
+			resources.ReferenceGrants = append(resources.ReferenceGrants, &gwapiv1b1.ReferenceGrant{
+				ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "allow-envoyproxy-telemetry"},
+				Spec: gwapiv1b1.ReferenceGrantSpec{
+					From: []gwapiv1b1.ReferenceGrantFrom{{
+						Group:     gwapiv1b1.Group(egv1a1.GroupName),
+						Kind:      gwapiv1b1.Kind(egv1a1.KindEnvoyProxy),
+						Namespace: gwapiv1b1.Namespace("envoy-gateway-system"),
+					}},
+					To: []gwapiv1b1.ReferenceGrantTo{{
+						Group: gwapiv1b1.Group(egv1a1.GroupName),
+						Kind:  gwapiv1b1.Kind(egv1a1.KindBackend),
+					}},
+				},
+			})
 
 			ctx := &TranslatorContext{
 				BackendMap: map[types.NamespacedName]*egv1a1.Backend{
@@ -1582,6 +1690,20 @@ func TestProcessBackendRefsBackendTLSPolicy(t *testing.T) {
 	backendName := "otel-collector"
 	serviceName := "otel-svc"
 	envoyProxy := &egv1a1.EnvoyProxy{ObjectMeta: metav1.ObjectMeta{Namespace: "envoy-gateway-system", Name: "test-proxy"}}
+	referenceGrant := &gwapiv1b1.ReferenceGrant{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "allow-envoyproxy-telemetry"},
+		Spec: gwapiv1b1.ReferenceGrantSpec{
+			From: []gwapiv1b1.ReferenceGrantFrom{{
+				Group:     gwapiv1b1.Group(egv1a1.GroupName),
+				Kind:      gwapiv1b1.Kind(egv1a1.KindEnvoyProxy),
+				Namespace: gwapiv1b1.Namespace(envoyProxy.Namespace),
+			}},
+			To: []gwapiv1b1.ReferenceGrantTo{
+				{Group: gwapiv1b1.Group(egv1a1.GroupName), Kind: gwapiv1b1.Kind(egv1a1.KindBackend)},
+				{Group: "", Kind: "Service"},
+			},
+		},
+	}
 
 	backendBackendCluster := egv1a1.BackendCluster{BackendRefs: []egv1a1.BackendRef{{
 		BackendObjectReference: gwapiv1.BackendObjectReference{
@@ -1676,7 +1798,10 @@ func TestProcessBackendRefsBackendTLSPolicy(t *testing.T) {
 			name:           "BackendTLSPolicy without Backend TLS",
 			backendCluster: backendBackendCluster,
 			context:        &TranslatorContext{BackendMap: map[types.NamespacedName]*egv1a1.Backend{{Namespace: ns, Name: backendName}: otelBackend}},
-			resources:      &resource.Resources{Backends: []*egv1a1.Backend{otelBackend}, BackendTLSPolicies: []*gwapiv1.BackendTLSPolicy{otelBackendPolicy}},
+			resources: &resource.Resources{
+				Backends: []*egv1a1.Backend{otelBackend}, BackendTLSPolicies: []*gwapiv1.BackendTLSPolicy{otelBackendPolicy},
+				ReferenceGrants: []*gwapiv1b1.ReferenceGrant{referenceGrant},
+			},
 			expected: []*ir.DestinationSetting{{
 				Name: "test", Protocol: ir.TCP, Endpoints: backendEndpoints,
 				AddressType: new(ir.FQDN), Metadata: backendMetadata, TLS: backendPolicyTLS,
@@ -1686,7 +1811,7 @@ func TestProcessBackendRefsBackendTLSPolicy(t *testing.T) {
 			name:           "no BackendTLSPolicy and no Backend TLS",
 			backendCluster: backendBackendCluster,
 			context:        &TranslatorContext{BackendMap: map[types.NamespacedName]*egv1a1.Backend{{Namespace: ns, Name: backendName}: otelBackend}},
-			resources:      &resource.Resources{Backends: []*egv1a1.Backend{otelBackend}},
+			resources:      &resource.Resources{Backends: []*egv1a1.Backend{otelBackend}, ReferenceGrants: []*gwapiv1b1.ReferenceGrant{referenceGrant}},
 			expected: []*ir.DestinationSetting{{
 				Name: "test", Protocol: ir.TCP, Endpoints: backendEndpoints,
 				AddressType: new(ir.FQDN), Metadata: backendMetadata,
@@ -1701,7 +1826,7 @@ func TestProcessBackendRefsBackendTLSPolicy(t *testing.T) {
 				},
 			}}},
 			context:   &TranslatorContext{BackendMap: map[types.NamespacedName]*egv1a1.Backend{{Namespace: ns, Name: backendName}: otelBackend}},
-			resources: &resource.Resources{Backends: []*egv1a1.Backend{otelBackend}},
+			resources: &resource.Resources{Backends: []*egv1a1.Backend{otelBackend}, ReferenceGrants: []*gwapiv1b1.ReferenceGrant{referenceGrant}},
 			expected: []*ir.DestinationSetting{{
 				Name: "test", Protocol: ir.TCP, Endpoints: backendEndpoints,
 				AddressType: new(ir.FQDN), Metadata: backendMetadata,
@@ -1711,7 +1836,10 @@ func TestProcessBackendRefsBackendTLSPolicy(t *testing.T) {
 			name:           "BackendTLSPolicy overrides Backend TLS SNI",
 			backendCluster: backendBackendCluster,
 			context:        &TranslatorContext{BackendMap: map[types.NamespacedName]*egv1a1.Backend{{Namespace: ns, Name: backendName}: otelBackendWithTLS}},
-			resources:      &resource.Resources{Backends: []*egv1a1.Backend{otelBackendWithTLS}, BackendTLSPolicies: []*gwapiv1.BackendTLSPolicy{otelBackendPolicy}},
+			resources: &resource.Resources{
+				Backends: []*egv1a1.Backend{otelBackendWithTLS}, BackendTLSPolicies: []*gwapiv1.BackendTLSPolicy{otelBackendPolicy},
+				ReferenceGrants: []*gwapiv1b1.ReferenceGrant{referenceGrant},
+			},
 			expected: []*ir.DestinationSetting{{
 				Name: "test", Protocol: ir.TCP, Endpoints: backendEndpoints,
 				AddressType: new(ir.FQDN), Metadata: backendMetadata, TLS: backendPolicyTLS,
@@ -1726,7 +1854,10 @@ func TestProcessBackendRefsBackendTLSPolicy(t *testing.T) {
 					{kind: resource.KindService, namespace: ns, name: serviceName}: {otelEndpointSlice},
 				},
 			},
-			resources: &resource.Resources{BackendTLSPolicies: []*gwapiv1.BackendTLSPolicy{otelServicePolicy}},
+			resources: &resource.Resources{
+				BackendTLSPolicies: []*gwapiv1.BackendTLSPolicy{otelServicePolicy},
+				ReferenceGrants:    []*gwapiv1b1.ReferenceGrant{referenceGrant},
+			},
 			expected: []*ir.DestinationSetting{{
 				Name: "test", Protocol: ir.TCP, Endpoints: serviceEndpoints,
 				AddressType: new(ir.IP), Metadata: serviceMetadata, TLS: servicePolicyTLS,
@@ -1750,6 +1881,64 @@ func TestProcessBackendRefsBackendTLSPolicy(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, tc.expected, ds)
 			}
+		})
+	}
+}
+
+func TestProcessProxyReadyListener(t *testing.T) {
+	testCases := []struct {
+		name            string
+		envoyProxy      *egv1a1.EnvoyProxy
+		expectedAddress string
+		expectedFamily  egv1a1.IPFamily
+	}{
+		{
+			name:            "nil envoy proxy",
+			envoyProxy:      nil,
+			expectedAddress: "0.0.0.0",
+			expectedFamily:  egv1a1.IPv4,
+		},
+		{
+			name: "ipv4",
+			envoyProxy: &egv1a1.EnvoyProxy{
+				Spec: egv1a1.EnvoyProxySpec{IPFamily: new(egv1a1.IPv4)},
+			},
+			expectedAddress: "0.0.0.0",
+			expectedFamily:  egv1a1.IPv4,
+		},
+		{
+			name: "ipv6",
+			envoyProxy: &egv1a1.EnvoyProxy{
+				Spec: egv1a1.EnvoyProxySpec{IPFamily: new(egv1a1.IPv6)},
+			},
+			expectedAddress: "::",
+			expectedFamily:  egv1a1.IPv6,
+		},
+		{
+			name: "dual stack",
+			envoyProxy: &egv1a1.EnvoyProxy{
+				Spec: egv1a1.EnvoyProxySpec{IPFamily: new(egv1a1.DualStack)},
+			},
+			expectedAddress: "::",
+			expectedFamily:  egv1a1.DualStack,
+		},
+		{
+			name: "prefer dual stack",
+			envoyProxy: &egv1a1.EnvoyProxy{
+				Spec: egv1a1.EnvoyProxySpec{IPFamily: new(egv1a1.PreferDualStack)},
+			},
+			expectedAddress: "::",
+			expectedFamily:  egv1a1.DualStack,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := &Translator{}
+			xdsIR := &ir.Xds{}
+			tr.processProxyReadyListener(xdsIR, tc.envoyProxy)
+			require.Equal(t, tc.expectedAddress, xdsIR.ReadyListener.Address)
+			require.Equal(t, tc.expectedFamily, xdsIR.ReadyListener.IPFamily)
 		})
 	}
 }

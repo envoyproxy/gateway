@@ -79,3 +79,17 @@ backends:
         - ip:
             address: 1.1.1.1
             port: 3001
+referenceGrants:
+  - apiVersion: gateway.networking.k8s.io/v1beta1
+    kind: ReferenceGrant
+    metadata:
+      name: allow-envoyproxy-telemetry
+      namespace: envoy-gateway
+    spec:
+      from:
+        - group: gateway.envoyproxy.io
+          kind: EnvoyProxy
+          namespace: envoy-gateway-system
+      to:
+        - group: gateway.envoyproxy.io
+          kind: Backend

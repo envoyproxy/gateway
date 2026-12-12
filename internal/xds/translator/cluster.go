@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	xdscorev3 "github.com/cncf/xds/go/xds/core/v3"
 	clusterv3 "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	endpointv3 "github.com/envoyproxy/go-control-plane/envoy/config/endpoint/v3"
@@ -38,6 +39,7 @@ import (
 	rawbufferv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/raw_buffer/v3"
 	tlsv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
 	httpv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/upstreams/http/v3"
+	envoymatcherv3 "github.com/envoyproxy/go-control-plane/envoy/type/matcher/v3"
 	xdstype "github.com/envoyproxy/go-control-plane/envoy/type/v3"
 	"github.com/envoyproxy/go-control-plane/pkg/resource/v3"
 	"github.com/envoyproxy/go-control-plane/pkg/wellknown"
@@ -55,6 +57,7 @@ import (
 	"github.com/envoyproxy/gateway/internal/logging"
 	"github.com/envoyproxy/gateway/internal/utils"
 	"github.com/envoyproxy/gateway/internal/utils/proto"
+	"github.com/envoyproxy/gateway/internal/xds/types"
 )
 
 const (
@@ -100,7 +103,9 @@ type xdsClusterArgs struct {
 	isRoute           bool
 	// caIndex resolves name-only TLSCACertificate references in settings against the
 	// current xdsIR's CACertificates registry. Nil when the settings carry their bytes.
-	caIndex caCertificateIndex
+	caIndex           caCertificateIndex
+	filterDFPTargets  bool
+	filterDFPInternal bool
 }
 
 type EndpointType int
@@ -109,6 +114,7 @@ const (
 	EndpointTypeDNS EndpointType = iota
 	EndpointTypeStatic
 	EndpointTypeDynamicResolver
+	EndpointTypeNone
 )
 
 var (
@@ -134,6 +140,10 @@ func buildEndpointType(settings []*ir.DestinationSetting) EndpointType {
 	// since there's no Mixed AddressType among all the DestinationSettings.
 	if settings == nil {
 		return EndpointTypeStatic
+	}
+
+	if settings[0].IsCustomBackend {
+		return EndpointTypeNone
 	}
 
 	if settings[0].IsDynamicResolver {
@@ -219,7 +229,13 @@ func dfpCacheName(ipFamily *egv1a1.IPFamily, dns *ir.DNS) string {
 	return fmt.Sprintf("%s-%s", base, suffix)
 }
 
-func buildDFPDNSCacheConfig(name string, dns *ir.DNS, dnsLookupFamily clusterv3.Cluster_DnsLookupFamily) *commondfpv3.DnsCacheConfig {
+func buildDFPDNSCacheConfig(
+	name string,
+	dns *ir.DNS,
+	dnsLookupFamily clusterv3.Cluster_DnsLookupFamily,
+	filterTargets bool,
+	filterInternal bool,
+) *commondfpv3.DnsCacheConfig {
 	dnsCacheConfig := &commondfpv3.DnsCacheConfig{
 		Name:            name,
 		DnsLookupFamily: dnsLookupFamily,
@@ -230,7 +246,67 @@ func buildDFPDNSCacheConfig(name string, dns *ir.DNS, dnsLookupFamily clusterv3.
 		dnsCacheConfig.DnsRefreshRate = durationpb.New(dns.DNSRefreshRate.Duration)
 	}
 
+	if filterTargets || filterInternal {
+		dnsCacheConfig.ResolvedAddressFilter = buildTargetAddressFilter(filterTargets, filterInternal)
+	}
+
 	return dnsCacheConfig
+}
+
+// targetBlockedCIDRs is the denylist for DynamicResolverProtection: loopback, unspecified,
+// link-local, and cloud IMDS. IPv4-mapped forms are included for dual-stack clusters.
+// IPv4 link-local (169.254.0.0/16) covers AWS/GCP/Azure/ECS IMDS (169.254.169.254, 169.254.170.2).
+// Alibaba Cloud IPv4 IMDS (100.100.100.200) sits outside link-local and is listed individually.
+// IPv6 IMDS endpoints outside fe80::/10 are also listed individually.
+var targetBlockedCIDRs = []struct {
+	prefix string
+	len    uint32
+}{
+	{"0.0.0.0", 32},             // IPv4 unspecified
+	{"::", 128},                 // IPv6 unspecified
+	{"127.0.0.0", 8},            // IPv4 loopback
+	{"::1", 128},                // IPv6 loopback
+	{"::ffff:127.0.0.0", 104},   // IPv4-mapped loopback
+	{"169.254.0.0", 16},         // IPv4 link-local (AWS/GCP/Azure/ECS IMDS)
+	{"::ffff:169.254.0.0", 112}, // IPv4-mapped link-local
+	{"fe80::", 10},              // IPv6 link-local
+	{"100.100.100.200", 32},     // Alibaba Cloud IPv4 IMDS
+	{"fd00:ec2::254", 128},      // AWS IPv6 IMDS
+	{"fd20:ce::254", 128},       // GCP IPv6 metadata server
+	{"fd00:baba::254", 128},     // Alibaba Cloud IPv6 metadata server
+}
+
+// internalBlockedCIDRs is the denylist for DynamicResolverInternalProtection: RFC1918, ULA, CGNAT.
+var internalBlockedCIDRs = []struct {
+	prefix string
+	len    uint32
+}{
+	{"10.0.0.0", 8},     // RFC1918
+	{"172.16.0.0", 12},  // RFC1918
+	{"192.168.0.0", 16}, // RFC1918
+	{"fc00::", 7},       // IPv6 ULA
+	{"100.64.0.0", 10},  // CGNAT / shared address space (RFC6598)
+}
+
+func buildTargetAddressFilter(filterTargets, filterInternal bool) *envoymatcherv3.AddressMatcher {
+	var cidrs []struct {
+		prefix string
+		len    uint32
+	}
+	if filterTargets {
+		cidrs = append(cidrs, targetBlockedCIDRs...)
+	}
+	if filterInternal {
+		cidrs = append(cidrs, internalBlockedCIDRs...)
+	}
+	ranges := make([]*xdscorev3.CidrRange, 0, len(cidrs))
+	for _, c := range cidrs {
+		ranges = append(ranges, &xdscorev3.CidrRange{
+			AddressPrefix: c.prefix,
+			PrefixLen:     &wrappers.UInt32Value{Value: c.len},
+		})
+	}
+	return &envoymatcherv3.AddressMatcher{Ranges: ranges}
 }
 
 type buildClusterResult struct {
@@ -384,8 +460,11 @@ func buildXdsCluster(args *xdsClusterArgs) (*buildClusterResult, error) {
 		}
 	}
 
+	requiresHTTP1Options := args.http1Settings != nil
+
 	// build common, HTTP/1, HTTP/2 and HTTP/3 protocol options for cluster
-	epo, secrets, err := buildTypedExtensionProtocolOptions(args, requiresAutoHTTPConfig, requiresHTTP2Options, requiresAutoSNI, forceHTTP1UpstreamProtocol, requiresHTTP3)
+	epo, secrets, err := buildTypedExtensionProtocolOptions(args, requiresAutoHTTPConfig, requiresHTTP2Options,
+		requiresHTTP1Options, requiresAutoSNI, forceHTTP1UpstreamProtocol, requiresHTTP3)
 	if err != nil {
 		return nil, err
 	}
@@ -518,7 +597,11 @@ func buildXdsCluster(args *xdsClusterArgs) (*buildClusterResult, error) {
 
 	if args.healthCheck != nil && args.healthCheck.Active != nil {
 		var err error
-		cluster.HealthChecks, err = buildXdsHealthCheck(args.healthCheck.Active, args.routeHostname, args.healthCheckLog)
+		upstreamHTTP2 := requiresHTTP2Options && !forceHTTP1UpstreamProtocol
+		upstreamNegotiated := requiresAutoHTTPConfig && !requiresHTTP2Options &&
+			!requiresHTTP1Options && !forceHTTP1UpstreamProtocol && !args.useClientProtocol
+		cluster.HealthChecks, err = buildXdsHealthCheck(args.healthCheck.Active, args.routeHostname, args.healthCheckLog,
+			args.settings, upstreamHTTP2, upstreamNegotiated)
 		if err != nil {
 			return nil, err
 		}
@@ -537,7 +620,7 @@ func buildXdsCluster(args *xdsClusterArgs) (*buildClusterResult, error) {
 	switch args.endpointType {
 	case EndpointTypeDynamicResolver:
 		cacheName := dfpCacheName(args.ipFamily, args.dns)
-		dnsCacheConfig := buildDFPDNSCacheConfig(cacheName, args.dns, dnsLookupFamily)
+		dnsCacheConfig := buildDFPDNSCacheConfig(cacheName, args.dns, dnsLookupFamily, args.filterDFPTargets, args.filterDFPInternal)
 
 		dfp := &dfpv3.ClusterConfig{
 			ClusterImplementationSpecifier: &dfpv3.ClusterConfig_DnsCacheConfig{
@@ -565,6 +648,11 @@ func buildXdsCluster(args *xdsClusterArgs) (*buildClusterResult, error) {
 				},
 			}},
 		}
+	case EndpointTypeNone:
+		// A custom backend has no endpoints of its own: it gets a STATIC cluster with an empty load
+		// assignment, which the extension's cluster hook is expected to replace. If there is no hook,
+		// or it fails open, this is still a valid cluster with no hosts.
+		cluster.ClusterDiscoveryType = &clusterv3.Cluster_Type{Type: clusterv3.Cluster_STATIC}
 	case EndpointTypeStatic:
 		cluster.ClusterDiscoveryType = &clusterv3.Cluster_Type{Type: clusterv3.Cluster_EDS}
 		cluster.EdsClusterConfig = &clusterv3.Cluster_EdsClusterConfig{
@@ -655,10 +743,13 @@ func buildZoneAwareLbConfig(preferLocal *ir.PreferLocalZone) *commonv3.LocalityL
 			MinSize: wrapperspb.UInt32(ptr.Deref(preferLocal.Force.MinEndpointsInZoneThreshold, 1)),
 		}
 	}
+	lbConfig.ZoneAwareLbConfig.FailTrafficOnPanic = ptr.Deref(preferLocal.FailTrafficOnPanic, false)
 	return lbConfig
 }
 
-func buildXdsHealthCheck(healthcheck *ir.ActiveHealthCheck, routeHostname string, hcLog *ir.ProxyHealthCheckLog) ([]*corev3.HealthCheck, error) {
+func buildXdsHealthCheck(healthcheck *ir.ActiveHealthCheck, routeHostname string, hcLog *ir.ProxyHealthCheckLog,
+	settings []*ir.DestinationSetting, upstreamHTTP2, upstreamNegotiated bool,
+) ([]*corev3.HealthCheck, error) {
 	hc := &corev3.HealthCheck{
 		Timeout:  durationpb.New(healthcheck.Timeout.Duration),
 		Interval: durationpb.New(healthcheck.Interval.Duration),
@@ -692,6 +783,13 @@ func buildXdsHealthCheck(healthcheck *ir.ActiveHealthCheck, routeHostname string
 			httpChecker.Receive = append(httpChecker.Receive, receive)
 		}
 		httpChecker.Send = buildHealthCheckPayload(healthcheck.HTTP.RequestBody)
+		hcProtocol := ptr.Deref(healthcheck.HTTP.Protocol, egv1a1.HTTPHealthCheckProtocolAuto)
+		httpChecker.CodecClientType = buildHealthCheckCodecClientType(hcProtocol, upstreamHTTP2)
+		// A cluster that negotiates its upstream protocol through ALPN lets its health
+		// checks negotiate theirs the same way, unless a protocol was configured explicitly.
+		hcNegotiate := upstreamNegotiated && hcProtocol == egv1a1.HTTPHealthCheckProtocolAuto
+		httpChecker.UseAlpnProtocol = hcNegotiate
+		hc.TlsOptions = buildHealthCheckTLSOptions(settings, httpChecker.CodecClientType, hcNegotiate)
 		hc.HealthChecker = &corev3.HealthCheck_HttpHealthCheck_{
 			HttpHealthCheck: httpChecker,
 		}
@@ -706,9 +804,12 @@ func buildXdsHealthCheck(healthcheck *ir.ActiveHealthCheck, routeHostname string
 			TcpHealthCheck: tcpChecker,
 		}
 	case healthcheck.GRPC != nil:
+		// Envoy always sends gRPC health check requests over HTTP/2.
+		hc.TlsOptions = buildHealthCheckTLSOptions(settings, xdstype.CodecClientType_HTTP2, false)
 		hc.HealthChecker = &corev3.HealthCheck_GrpcHealthCheck_{
 			GrpcHealthCheck: &corev3.HealthCheck_GrpcHealthCheck{
 				ServiceName: ptr.Deref(healthcheck.GRPC.Service, ""),
+				Authority:   grpcHealthCheckAuthority(healthcheck.GRPC, routeHostname),
 			},
 		}
 	}
@@ -738,9 +839,96 @@ func buildXdsHealthCheck(healthcheck *ir.ActiveHealthCheck, routeHostname string
 	return []*corev3.HealthCheck{hc}, nil
 }
 
+// buildHealthCheckCodecClientType returns the codec of HTTP health check requests.
+func buildHealthCheckCodecClientType(protocol egv1a1.HTTPHealthCheckProtocol, upstreamHTTP2 bool) xdstype.CodecClientType {
+	// The explicitly configured protocol.
+	switch protocol {
+	case egv1a1.HTTPHealthCheckProtocolHTTP1:
+		return xdstype.CodecClientType_HTTP1
+	case egv1a1.HTTPHealthCheckProtocolHTTP2:
+		return xdstype.CodecClientType_HTTP2
+	}
+
+	// The protocol is not explicitly configured, so the health check follows the protocol of the backend.
+	if upstreamHTTP2 {
+		return xdstype.CodecClientType_HTTP2
+	}
+	return xdstype.CodecClientType_HTTP1
+}
+
+// buildHealthCheckTLSOptions returns the ALPN protocols that health check connections to a
+// TLS backend offer, so that a probe negotiates the same protocol as data connections.
+//
+// When the backend configures no ALPN, the cluster TLS context has none, and data connections
+// get it from the connection pool instead, derived from the cluster protocol options: h2 and
+// http/1.1 for auto_config, the single protocol for an explicit config. Health check
+// connections are created outside the pool, so they would offer nothing. The list the pool
+// would offer is set here instead:
+//
+//   - h2 and http/1.1 for a cluster that negotiates its protocol, letting each endpoint pick
+//     the one it speaks, with use_alpn_protocol selecting the codec from the result.
+//   - Only the protocol of the codec for a pinned health check, so that an endpoint that
+//     speaks the other one fails the probe, as it would fail the requests to it.
+//
+// When a destination configures ALPN, a negotiating health check keeps it and nothing is set
+// for the cluster, so a destination without one offers nothing and falls back to HTTP/1.1.
+func buildHealthCheckTLSOptions(settings []*ir.DestinationSetting, codec xdstype.CodecClientType,
+	negotiate bool,
+) *corev3.HealthCheck_TlsOptions {
+	tls := false
+	for _, ds := range settings {
+		if ds == nil || ds.TLS == nil {
+			continue
+		}
+		// tls_options is one ALPN list for the whole cluster, so setting it overrides the
+		// ALPN of every destination. A health check that picks its protocol from ALPN keeps
+		// the ALPN a destination configures, as data connections do, so nothing is set when
+		// any destination has one. A health check with a fixed protocol must offer that
+		// protocol, so it is set regardless.
+		if negotiate && ds.TLS.ALPNProtocols != nil {
+			return nil
+		}
+		tls = true
+	}
+	if !tls {
+		return nil
+	}
+
+	h2, http11 := string(egv1a1.HTTPProtocolVersion2), string(egv1a1.HTTPProtocolVersion1_1)
+	switch {
+	case negotiate:
+		return &corev3.HealthCheck_TlsOptions{AlpnProtocols: []string{h2, http11}}
+	// With use_alpn_protocol off, Envoy runs the configured codec no matter what ALPN
+	// negotiates, while the backend picks its protocol from the ALPN result. Offering
+	// only the codec's protocol is what keeps the two sides on the same one; offering
+	// nothing lands most backends on HTTP/1.1 and breaks an HTTP/2 probe.
+	case codec == xdstype.CodecClientType_HTTP2:
+		return &corev3.HealthCheck_TlsOptions{AlpnProtocols: []string{h2}}
+	default:
+		return &corev3.HealthCheck_TlsOptions{AlpnProtocols: []string{http11}}
+	}
+}
+
 func httpHealthCheckHost(healthcheck *ir.HTTPHealthChecker, routeHostname string) string {
 	if healthcheck.Host != "" {
 		return healthcheck.Host
+	}
+	return routeHostname
+}
+
+// grpcHealthCheckAuthority returns the value of the :authority header sent with
+// active gRPC health checks. When left empty, Envoy falls back to the name of
+// the cluster, which contains slashes and is therefore not a valid authority:
+// gRPC servers built on recent versions of golang.org/x/net reject it with a
+// PROTOCOL_ERROR, marking every endpoint as unhealthy.
+func grpcHealthCheckAuthority(healthcheck *ir.GRPCHealthChecker, routeHostname string) string {
+	if healthcheck.Authority != "" {
+		return healthcheck.Authority
+	}
+	// A wildcard route hostname is not a valid authority either, so it is no
+	// better a default than the cluster name.
+	if strings.HasPrefix(routeHostname, "*") {
+		return ""
 	}
 	return routeHostname
 }
@@ -915,7 +1103,8 @@ func buildCircuitBreakerRetryBudget(rb *ir.RetryBudget) *clusterv3.CircuitBreake
 	return trb
 }
 
-func buildXdsClusterLoadAssignment(clusterName string, destSettings []*ir.DestinationSetting, hc *ir.HealthCheck, preferLocal *ir.PreferLocalZone, weightedZones []ir.WeightedZoneConfig) *endpointv3.ClusterLoadAssignment {
+func buildXdsClusterLoadAssignment(clusterName string, args *types.LoadAssignmentArgs) *endpointv3.ClusterLoadAssignment {
+	destSettings, hc, preferLocal, weightedZones := args.Settings, args.HealthCheck, args.PreferLocal, args.WeightedZones
 	localities := make([]*endpointv3.LocalityLbEndpoints, 0, len(destSettings))
 	for i, ds := range destSettings {
 
@@ -951,6 +1140,18 @@ func buildXdsClusterLoadAssignment(clusterName string, destSettings []*ir.Destin
 	return &endpointv3.ClusterLoadAssignment{ClusterName: clusterName, Endpoints: localities}
 }
 
+// buildEndpointHostname derives the hostname Envoy uses for automatic Host rewriting
+// and SNI without modifying the DNS address or creating a health-check override.
+func buildEndpointHostname(ep *ir.DestinationEndpoint) string {
+	if ep.Hostname != nil {
+		return *ep.Hostname
+	}
+	if strings.HasSuffix(ep.Host, ".") {
+		return strings.TrimSuffix(ep.Host, ".")
+	}
+	return ""
+}
+
 func buildZonalLocalities(metadata *corev3.Metadata, ds *ir.DestinationSetting, hc *ir.HealthCheck) []*endpointv3.LocalityLbEndpoints {
 	zonalEndpoints := make(map[string][]*endpointv3.LbEndpoint)
 	for _, irEp := range ds.Endpoints {
@@ -962,7 +1163,7 @@ func buildZonalLocalities(metadata *corev3.Metadata, ds *ir.DestinationSetting, 
 			Metadata: metadata,
 			HostIdentifier: &endpointv3.LbEndpoint_Endpoint{
 				Endpoint: &endpointv3.Endpoint{
-					Hostname:          ptr.Deref(irEp.Hostname, ""),
+					Hostname:          buildEndpointHostname(irEp),
 					Address:           buildAddress(irEp),
 					HealthCheckConfig: buildHealthCheckConfig(hc, irEp),
 				},
@@ -1013,7 +1214,7 @@ func buildWeightedZonalLocalities(metadata *corev3.Metadata, ds *ir.DestinationS
 			Metadata: metadata,
 			HostIdentifier: &endpointv3.LbEndpoint_Endpoint{
 				Endpoint: &endpointv3.Endpoint{
-					Hostname:          ptr.Deref(irEp.Hostname, ""),
+					Hostname:          buildEndpointHostname(irEp),
 					Address:           buildAddress(irEp),
 					HealthCheckConfig: buildHealthCheckConfig(hc, irEp),
 				},
@@ -1064,7 +1265,7 @@ func buildWeightedLocalities(metadata *corev3.Metadata, ds *ir.DestinationSettin
 			Metadata: metadata,
 			HostIdentifier: &endpointv3.LbEndpoint_Endpoint{
 				Endpoint: &endpointv3.Endpoint{
-					Hostname:          ptr.Deref(irEp.Hostname, ""),
+					Hostname:          buildEndpointHostname(irEp),
 					Address:           buildAddress(irEp),
 					HealthCheckConfig: buildHealthCheckConfig(hc, irEp),
 				},
@@ -1127,10 +1328,13 @@ func getHealthCheckOverridesPort(hc *ir.HealthCheck) *uint32 {
 }
 
 func getHealthCheckOverridesHostname(hc *ir.HealthCheck, ep *ir.DestinationEndpoint) string {
-	// If active HTTP health check has an explicit hostname override, keep that
+	// If the active health check has an explicit hostname override, keep that
 	// cluster-level host. Route hostname is only a default, so Backend endpoint
 	// hostname can still override it through EndpointHealthCheckConfig.
 	if hc.Active.HTTP != nil && hc.Active.HTTP.Host != "" && hc.Active.HTTP.Host != "*" {
+		return ""
+	}
+	if hc.Active.GRPC != nil && hc.Active.GRPC.Authority != "" {
 		return ""
 	}
 	if ep == nil || ep.Hostname == nil {
@@ -1178,12 +1382,11 @@ func hasTimeoutArgs(args *xdsClusterArgs) bool {
 		(!args.isRoute && timeout.MaxStreamDuration != nil) // Only set cluster-level maxStreamDuration for non-route clusters
 }
 
-func buildTypedExtensionProtocolOptions(args *xdsClusterArgs, requiresAutoHTTPConfig, requiresHTTP2Options, requiresAutoSNI, forceHTTP1UpstreamProtocol, requiresHTTP3 bool) (map[string]*anypb.Any, []*tlsv3.Secret, error) {
+func buildTypedExtensionProtocolOptions(args *xdsClusterArgs, requiresAutoHTTPConfig, requiresHTTP2Options,
+	requiresHTTP1Options, requiresAutoSNI, forceHTTP1UpstreamProtocol, requiresHTTP3 bool,
+) (map[string]*anypb.Any, []*tlsv3.Secret, error) {
 	requiresCommonHTTPOptions := hasTimeoutArgs(args) ||
 		(args.circuitBreaker != nil && args.circuitBreaker.MaxRequestsPerConnection != nil)
-
-	requiresHTTP1Options := args.http1Settings != nil &&
-		(args.http1Settings.EnableTrailers || args.http1Settings.PreserveHeaderCase || args.http1Settings.HTTP10 != nil)
 
 	// Always uses HTTP/3 unconditionally; Auto only reaches for it once the backend has
 	// advertised support through alt-svc, and falls back to TCP otherwise.
@@ -1569,17 +1772,25 @@ func buildBackandConnectionBufferLimitBytes(bc *ir.BackendConnection) *wrappers.
 }
 
 type ExtraArgs struct {
-	metrics           *ir.Metrics
-	http1Settings     *ir.HTTP1Settings
-	http2Settings     *ir.HTTP2Settings
-	ipFamily          *egv1a1.IPFamily
-	statName          *string
-	extensionMgr      *extensionTypes.Manager
+	metrics       *ir.Metrics
+	http1Settings *ir.HTTP1Settings
+	http2Settings *ir.HTTP2Settings
+	ipFamily      *egv1a1.IPFamily
+	statName      *string
+	extensionMgr  *extensionTypes.Manager
+	// unstructuredRefs are the extension resources passed to the extension's PostClusterModifyHook
+	// for the cluster being built. They are scoped to that cluster (see clusterExtensionResources),
+	// not the whole route: route-level resources such as extensionRef filters are passed to every
+	// cluster of the route, while a custom backend resource is only passed to the cluster built from
+	// its own backendRef. ExtraArgs is shared across a route's clusters, so it must be set before
+	// each cluster is built. Empty means the hook is not called.
 	unstructuredRefs  []*unstructured.Unstructured
 	logger            logging.Logger
 	traffic           *ir.ClusterTrafficFeatures
 	useClientProtocol *bool
 	healthCheckLog    *ir.ProxyHealthCheckLog
+	filterDFPTargets  bool
+	filterDFPInternal bool
 }
 
 type clusterArgs interface {
@@ -1596,15 +1807,18 @@ func (route *UDPRouteTranslator) asClusterArgs(name string,
 	metadata *ir.ResourceMetadata,
 ) *xdsClusterArgs {
 	return &xdsClusterArgs{
-		name:         name,
-		settings:     settings,
-		loadBalancer: route.LoadBalancer,
-		endpointType: buildEndpointType(settings),
-		metrics:      extra.metrics,
-		dns:          route.DNS,
-		ipFamily:     extra.ipFamily,
-		metadata:     metadata,
-		isRoute:      true,
+		name:              name,
+		settings:          settings,
+		loadBalancer:      route.LoadBalancer,
+		circuitBreaker:    route.CircuitBreaker,
+		endpointType:      buildEndpointType(settings),
+		metrics:           extra.metrics,
+		dns:               route.DNS,
+		ipFamily:          extra.ipFamily,
+		metadata:          metadata,
+		isRoute:           true,
+		filterDFPTargets:  extra.filterDFPTargets,
+		filterDFPInternal: extra.filterDFPInternal,
 	}
 }
 
@@ -1634,6 +1848,8 @@ func (route *TCPRouteTranslator) asClusterArgs(name string,
 		metadata:          metadata,
 		healthCheckLog:    extra.healthCheckLog,
 		isRoute:           true,
+		filterDFPTargets:  extra.filterDFPTargets,
+		filterDFPInternal: extra.filterDFPInternal,
 	}
 }
 
@@ -1664,6 +1880,8 @@ func (httpRoute *HTTPRouteTranslator) asClusterArgs(name string,
 		logger:            extra.logger,
 		healthCheckLog:    extra.healthCheckLog,
 		isRoute:           true,
+		filterDFPTargets:  extra.filterDFPTargets,
+		filterDFPInternal: extra.filterDFPInternal,
 	}
 
 	applyTraffic(clusterArgs, httpRoute.Traffic.ClusterFeatures())
@@ -1719,10 +1937,6 @@ func buildHTTP1Settings(opts *ir.HTTP1Settings) *corev3.Http1ProtocolOptions {
 					},
 				},
 			}
-		}
-		if opts.HTTP10 != nil {
-			http1Opts.AcceptHttp_10 = true
-			http1Opts.DefaultHostForHttp_10 = ptr.Deref(opts.HTTP10.DefaultHost, "")
 		}
 	}
 

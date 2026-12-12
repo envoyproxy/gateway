@@ -24,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/apihelpers"
 	extensionTypes "github.com/envoyproxy/gateway/internal/extension/types"
 	"github.com/envoyproxy/gateway/internal/ir"
 	"github.com/envoyproxy/gateway/internal/xds/types"
@@ -144,7 +145,7 @@ func processExtensionPostEndpointsHook(loadAssignment *endpointv3.ClusterLoadAss
 	return nil
 }
 
-func processExtensionPostVHostHook(vHost *routev3.VirtualHost, em *extensionTypes.Manager, stats *ExtensionHookStats) error {
+func processExtensionPostVHostHook(vHost *routev3.VirtualHost, extensionResources []*unstructured.Unstructured, em *extensionTypes.Manager, stats *ExtensionHookStats) error {
 	// Do nothing unless there is an extension manager
 	if em == nil {
 		return nil
@@ -160,7 +161,7 @@ func processExtensionPostVHostHook(vHost *routev3.VirtualHost, em *extensionType
 		return nil
 	}
 	start := time.Now()
-	modifiedVH, hookResult, err := extVHHookClient.PostVirtualHostModifyHook(vHost)
+	modifiedVH, hookResult, err := extVHHookClient.PostVirtualHostModifyHook(vHost, extensionResources)
 	if stats != nil {
 		stats.VHostCallCount += int64(hookResult.CallCount)
 		stats.VHostDuration += time.Since(start)
@@ -257,10 +258,10 @@ func processExtensionPostTranslationHook(tCtx *types.ResourceVersionTable, em *e
 	translationConfig := extManager.GetTranslationHookConfig()
 
 	// Determine which resources to include based on configuration
-	includeClusters := translationConfig.ShouldIncludeClusters()
-	includeSecrets := translationConfig.ShouldIncludeSecrets()
-	includeListeners := translationConfig.ShouldIncludeListeners()
-	includeRoutes := translationConfig.ShouldIncludeRoutes()
+	includeClusters := apihelpers.ShouldIncludeClusters(translationConfig)
+	includeSecrets := apihelpers.ShouldIncludeSecrets(translationConfig)
+	includeListeners := apihelpers.ShouldIncludeListeners(translationConfig)
+	includeRoutes := apihelpers.ShouldIncludeRoutes(translationConfig)
 
 	// Prepare resources based on configuration
 	var oldClusters []*clusterv3.Cluster
