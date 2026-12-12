@@ -52,6 +52,21 @@ tools/bin/$(notdir $(SHELLCHECK_TXZ)):
 %/bin/shellcheck: %/bin/$(notdir $(SHELLCHECK_TXZ))
 	mkdir -p $(@D)
 	tar -C $(@D) -Jxmf $< --strip-components=1 shellcheck-v$(SHELLCHECK_VERSION)/shellcheck
+
+# Dart Sass
+# =========
+#
+# Hugo v0.170.0 removed LibSass, so the docs site needs the Dart Sass binary on
+# PATH to compile the Docsy SCSS. Keep DART_SASS_VERSION in sync with netlify.toml.
+DART_SASS_VERSION ?= 1.109.0
+DART_SASS_OS = $(subst darwin,macos,$(shell uname -s | tr '[:upper:]' '[:lower:]'))
+DART_SASS_ARCH = $(subst aarch64,arm64,$(subst x86_64,x64,$(shell uname -m)))
+DART_SASS_TGZ = https://github.com/sass/dart-sass/releases/download/$(DART_SASS_VERSION)/dart-sass-$(DART_SASS_VERSION)-$(DART_SASS_OS)-$(DART_SASS_ARCH).tar.gz
+tools.dart-sass.dir = $(tools.bindir)/dart-sass-$(DART_SASS_VERSION)
+tools/dart-sass = $(tools.dart-sass.dir)/sass
+$(tools/dart-sass):
+	mkdir -p $(@D)
+	curl -sSfL $(CURL_RETRY) $(DART_SASS_TGZ) | tar -C $(@D) -xzmf - --strip-components=1
 endif
 
 # npm-based tools
