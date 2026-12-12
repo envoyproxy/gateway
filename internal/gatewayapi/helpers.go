@@ -688,7 +688,7 @@ func (t *Translator) irTLSConfigs(config *ListenerTLSConfig, gwIR *ir.Xds, gatew
 			tlsListenerConfigs.Certificates[i] = t.getTLSCertificateFromExtensionRef(secret.extensionSecret, gwIR, gatewayCtx)
 			continue
 		}
-		tlsListenerConfigs.Certificates[i] = getTLSCertificateFromSecret(secret.kubernetesSecret)
+		tlsListenerConfigs.Certificates[i] = t.getTLSCertificateFromSecret(secret.kubernetesSecret)
 	}
 
 	if config.frontendTLSValidation != nil && config.frontendTLSValidation.ValidateError == nil {
@@ -725,9 +725,14 @@ func isValidClientCertificateRef(tlsSecret *corev1.Secret) bool {
 	return tlsSecret.Data[corev1.TLSCertKey] != nil && tlsSecret.Data[corev1.TLSPrivateKeyKey] != nil
 }
 
-func getTLSCertificateFromSecret(tlsSecret *corev1.Secret) ir.TLSCertificate {
+func (t *Translator) getTLSCertificateFromSecret(tlsSecret *corev1.Secret) ir.TLSCertificate {
 	if tlsSecret.Type == egv1a1.SDSSecretType {
-		sdsConfig, _ := ir.NewSDSConfig(tlsSecret)
+		sdsConfig, downgraded, _ := ir.NewSDSConfig(tlsSecret)
+		if downgraded {
+			t.Logger.Sugar().Warn("SDS reference secret has no tlsSettings for an https URL, falling back to http",
+				"secret", types.NamespacedName{Namespace: tlsSecret.Namespace, Name: tlsSecret.Name},
+			)
+		}
 		return ir.TLSCertificate{Name: irTLSListenerConfigName(tlsSecret), SDS: sdsConfig}
 	}
 
