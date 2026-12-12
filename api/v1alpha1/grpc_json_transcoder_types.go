@@ -5,7 +5,10 @@
 
 package v1alpha1
 
-import gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
+import (
+	"k8s.io/apimachinery/pkg/api/resource"
+	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
+)
 
 // GRPCJSONTranscoder defines the configuration for gRPC-JSON transcoding.
 type GRPCJSONTranscoder struct {
@@ -40,6 +43,38 @@ type GRPCJSONTranscoder struct {
 	//
 	// +optional
 	ConvertGRPCStatus *bool `json:"convertGRPCStatus,omitempty"`
+
+	// BodySize defines the maximum size of the request and response bodies to transcode.
+	//
+	// +optional
+	BodySize *GRPCJSONTranscoderBodySize `json:"bodySize,omitempty"`
+}
+
+// GRPCJSONTranscoderBodySize defines the maximum size of the bodies to transcode.
+type GRPCJSONTranscoderBodySize struct {
+	// MaxRequest is the maximum size of a request body to transcode. A larger body is rejected
+	// with HTTP 413. A JSON body is checked per chunk unless requestBuffer buffers it first.
+	// If not set, the stream buffer limit is used, 32Ki for HTTP/1.1 and 64Ki for HTTP/2 by default.
+	// Must be at most 4294967295 bytes.
+	// For example, 1Mi, 64Mi etc.
+	// Note that when the suffix is not provided, the value is interpreted as bytes.
+	//
+	// +kubebuilder:validation:XIntOrString
+	// +kubebuilder:validation:Pattern="^[1-9]+[0-9]*([EPTGMK]i|[EPTGMk])?$"
+	// +optional
+	MaxRequest *resource.Quantity `json:"maxRequest,omitempty"`
+
+	// MaxResponse is the maximum size of a gRPC response to transcode. A larger unary response
+	// is replaced with HTTP 500. A server stream is reset when the data held at once exceeds it.
+	// If not set, the stream buffer limit is used, 32Ki for HTTP/1.1 and 64Ki for HTTP/2 by default.
+	// Must be at most 4294967295 bytes.
+	// For example, 1Mi, 64Mi etc.
+	// Note that when the suffix is not provided, the value is interpreted as bytes.
+	//
+	// +kubebuilder:validation:XIntOrString
+	// +kubebuilder:validation:Pattern="^[1-9]+[0-9]*([EPTGMK]i|[EPTGMk])?$"
+	// +optional
+	MaxResponse *resource.Quantity `json:"maxResponse,omitempty"`
 }
 
 // ProtoDescriptor defines where to find the protobuf descriptor set.
@@ -74,4 +109,29 @@ type JSONPrintOptions struct {
 	//
 	// +optional
 	PreserveProtoFieldNames *bool `json:"preserveProtoFieldNames,omitempty"`
+
+	// AlwaysPrintEnumsAsInts prints enums as integers instead of names.
+	//
+	// +optional
+	AlwaysPrintEnumsAsInts *bool `json:"alwaysPrintEnumsAsInts,omitempty"`
+
+	// StreamFormat defines how the messages of a streaming response are printed.
+	// Defaults to Array.
+	//
+	// +optional
+	StreamFormat *JSONStreamFormat `json:"streamFormat,omitempty"`
 }
+
+// JSONStreamFormat defines how the messages of a streaming response are printed.
+// +kubebuilder:validation:Enum=Array;NewlineDelimited;SSE
+type JSONStreamFormat string
+
+const (
+	// Print the messages as a JSON array, which the client can only parse when the
+	// stream ends.
+	JSONStreamFormatArray JSONStreamFormat = "Array"
+	// Print one JSON message per line.
+	JSONStreamFormatNewlineDelimited JSONStreamFormat = "NewlineDelimited"
+	// Print the messages as Server-Sent Events, each framed as `data: <message>`.
+	JSONStreamFormatSSE JSONStreamFormat = "SSE"
+)

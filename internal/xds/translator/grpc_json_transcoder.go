@@ -12,6 +12,7 @@ import (
 	grpcjsontranscoder "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/grpc_json_transcoder/v3"
 	hcmv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
 	"google.golang.org/protobuf/types/known/anypb"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 	"k8s.io/utils/ptr"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
@@ -94,11 +95,22 @@ func buildGRPCJSONTranscoderConfig(transcoder *ir.GRPCJSONTranscoder) (*anypb.An
 	}
 
 	if o := transcoder.PrintOptions; o != nil {
+		streamFormat := ptr.Deref(o.StreamFormat, egv1a1.JSONStreamFormatArray)
 		cfg.PrintOptions = &grpcjsontranscoder.GrpcJsonTranscoder_PrintOptions{
 			AddWhitespace:              ptr.Deref(o.AddWhitespace, false),
 			AlwaysPrintPrimitiveFields: ptr.Deref(o.AlwaysPrintPrimitiveFields, false),
 			PreserveProtoFieldNames:    ptr.Deref(o.PreserveProtoFieldNames, false),
+			AlwaysPrintEnumsAsInts:     ptr.Deref(o.AlwaysPrintEnumsAsInts, false),
+			StreamNewlineDelimited:     streamFormat == egv1a1.JSONStreamFormatNewlineDelimited,
+			StreamSseStyleDelimited:    streamFormat == egv1a1.JSONStreamFormatSSE,
 		}
+	}
+
+	if transcoder.MaxRequestBodyBytes != nil {
+		cfg.MaxRequestBodySize = wrapperspb.UInt32(*transcoder.MaxRequestBodyBytes)
+	}
+	if transcoder.MaxResponseBodyBytes != nil {
+		cfg.MaxResponseBodySize = wrapperspb.UInt32(*transcoder.MaxResponseBodyBytes)
 	}
 
 	return proto.ToAnyWithValidation(cfg)
