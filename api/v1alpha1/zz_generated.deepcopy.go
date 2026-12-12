@@ -7332,6 +7332,11 @@ func (in *PerRetryPolicy) DeepCopyInto(out *PerRetryPolicy) {
 		*out = new(v1.Duration)
 		**out = **in
 	}
+	if in.IdleTimeout != nil {
+		in, out := &in.IdleTimeout, &out.IdleTimeout
+		*out = new(v1.Duration)
+		**out = **in
+	}
 	if in.BackOff != nil {
 		in, out := &in.BackOff, &out.BackOff
 		*out = new(BackOffPolicy)

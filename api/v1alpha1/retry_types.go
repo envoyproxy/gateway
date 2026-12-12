@@ -94,9 +94,19 @@ const (
 
 type PerRetryPolicy struct {
 	// Timeout is the timeout per retry attempt.
+	// This field is only used for route-level retries and is ignored in the
+	// backendSettings of extension backends such as ExtAuth, ExtProc and telemetry.
 	//
 	// +optional
 	Timeout *gwapiv1.Duration `json:"timeout,omitempty"`
+	// IdleTimeout is the idle timeout per attempt, including the initial attempt.
+	// The timer is reset whenever response data is received.
+	// This field is only used for route-level retries and is ignored in the
+	// backendSettings of extension backends such as ExtAuth, ExtProc and telemetry.
+	// For additional details, see https://www.envoyproxy.io/docs/envoy/latest/api-v3/config/route/v3/route_components.proto#config-route-v3-retrypolicy
+	//
+	// +optional
+	IdleTimeout *gwapiv1.Duration `json:"idleTimeout,omitempty"`
 	// Backoff is the backoff policy to be applied per retry attempt. gateway uses a fully jittered exponential
 	// back-off algorithm for retries. For additional details,
 	// see https://www.envoyproxy.io/docs/envoy/latest/configuration/http/http_filters/router_filter#config-http-filters-router-x-envoy-max-retries

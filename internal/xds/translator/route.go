@@ -901,6 +901,10 @@ func buildRetryPolicy(route *ir.HTTPRoute) (*routev3.RetryPolicy, error) {
 			rp.PerTryTimeout = durationpb.New(rr.PerRetry.Timeout.Duration)
 		}
 
+		if rr.PerRetry.IdleTimeout != nil {
+			rp.PerTryIdleTimeout = durationpb.New(rr.PerRetry.IdleTimeout.Duration)
+		}
+
 		if rr.PerRetry.BackOff != nil {
 			bbo := false
 			rbo := &routev3.RetryPolicy_RetryBackOff{}

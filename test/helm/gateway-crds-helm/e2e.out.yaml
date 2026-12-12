@@ -4083,8 +4083,20 @@ spec:
                             pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                             type: string
                         type: object
+                      idleTimeout:
+                        description: |-
+                          IdleTimeout is the idle timeout per attempt, including the initial attempt.
+                          The timer is reset whenever response data is received.
+                          This field is only used for route-level retries and is ignored in the
+                          backendSettings of extension backends such as ExtAuth, ExtProc and telemetry.
+                          For additional details, see https://www.envoyproxy.io/docs/envoy/latest/api-v3/config/route/v3/route_components.proto#config-route-v3-retrypolicy
+                        pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                        type: string
                       timeout:
-                        description: Timeout is the timeout per retry attempt.
+                        description: |-
+                          Timeout is the timeout per retry attempt.
+                          This field is only used for route-level retries and is ignored in the
+                          backendSettings of extension backends such as ExtAuth, ExtProc and telemetry.
                         pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                         type: string
                     type: object
@@ -10787,8 +10799,20 @@ spec:
                                       pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                       type: string
                                   type: object
+                                idleTimeout:
+                                  description: |-
+                                    IdleTimeout is the idle timeout per attempt, including the initial attempt.
+                                    The timer is reset whenever response data is received.
+                                    This field is only used for route-level retries and is ignored in the
+                                    backendSettings of extension backends such as ExtAuth, ExtProc and telemetry.
+                                    For additional details, see https://www.envoyproxy.io/docs/envoy/latest/api-v3/config/route/v3/route_components.proto#config-route-v3-retrypolicy
+                                  pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                                  type: string
                                 timeout:
-                                  description: Timeout is the timeout per retry attempt.
+                                  description: |-
+                                    Timeout is the timeout per retry attempt.
+                                    This field is only used for route-level retries and is ignored in the
+                                    backendSettings of extension backends such as ExtAuth, ExtProc and telemetry.
                                   pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                   type: string
                               type: object
@@ -26086,9 +26110,20 @@ spec:
                                                         pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                                         type: string
                                                     type: object
+                                                  idleTimeout:
+                                                    description: |-
+                                                      IdleTimeout is the idle timeout per attempt, including the initial attempt.
+                                                      The timer is reset whenever response data is received.
+                                                      This field is only used for route-level retries and is ignored in the
+                                                      backendSettings of extension backends such as ExtAuth, ExtProc and telemetry.
+                                                      For additional details, see https://www.envoyproxy.io/docs/envoy/latest/api-v3/config/route/v3/route_components.proto#config-route-v3-retrypolicy
+                                                    pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                                                    type: string
                                                   timeout:
-                                                    description: Timeout is the timeout
-                                                      per retry attempt.
+                                                    description: |-
+                                                      Timeout is the timeout per retry attempt.
+                                                      This field is only used for route-level retries and is ignored in the
+                                                      backendSettings of extension backends such as ExtAuth, ExtProc and telemetry.
                                                     pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                                     type: string
                                                 type: object
@@ -27901,9 +27936,20 @@ spec:
                                                         pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                                         type: string
                                                     type: object
+                                                  idleTimeout:
+                                                    description: |-
+                                                      IdleTimeout is the idle timeout per attempt, including the initial attempt.
+                                                      The timer is reset whenever response data is received.
+                                                      This field is only used for route-level retries and is ignored in the
+                                                      backendSettings of extension backends such as ExtAuth, ExtProc and telemetry.
+                                                      For additional details, see https://www.envoyproxy.io/docs/envoy/latest/api-v3/config/route/v3/route_components.proto#config-route-v3-retrypolicy
+                                                    pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                                                    type: string
                                                   timeout:
-                                                    description: Timeout is the timeout
-                                                      per retry attempt.
+                                                    description: |-
+                                                      Timeout is the timeout per retry attempt.
+                                                      This field is only used for route-level retries and is ignored in the
+                                                      backendSettings of extension backends such as ExtAuth, ExtProc and telemetry.
                                                     pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                                     type: string
                                                 type: object
@@ -30099,9 +30145,20 @@ spec:
                                                   pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                                   type: string
                                               type: object
+                                            idleTimeout:
+                                              description: |-
+                                                IdleTimeout is the idle timeout per attempt, including the initial attempt.
+                                                The timer is reset whenever response data is received.
+                                                This field is only used for route-level retries and is ignored in the
+                                                backendSettings of extension backends such as ExtAuth, ExtProc and telemetry.
+                                                For additional details, see https://www.envoyproxy.io/docs/envoy/latest/api-v3/config/route/v3/route_components.proto#config-route-v3-retrypolicy
+                                              pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                                              type: string
                                             timeout:
-                                              description: Timeout is the timeout
-                                                per retry attempt.
+                                              description: |-
+                                                Timeout is the timeout per retry attempt.
+                                                This field is only used for route-level retries and is ignored in the
+                                                backendSettings of extension backends such as ExtAuth, ExtProc and telemetry.
                                               pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                               type: string
                                           type: object
@@ -32012,9 +32069,20 @@ spec:
                                             pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                             type: string
                                         type: object
+                                      idleTimeout:
+                                        description: |-
+                                          IdleTimeout is the idle timeout per attempt, including the initial attempt.
+                                          The timer is reset whenever response data is received.
+                                          This field is only used for route-level retries and is ignored in the
+                                          backendSettings of extension backends such as ExtAuth, ExtProc and telemetry.
+                                          For additional details, see https://www.envoyproxy.io/docs/envoy/latest/api-v3/config/route/v3/route_components.proto#config-route-v3-retrypolicy
+                                        pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                                        type: string
                                       timeout:
-                                        description: Timeout is the timeout per retry
-                                          attempt.
+                                        description: |-
+                                          Timeout is the timeout per retry attempt.
+                                          This field is only used for route-level retries and is ignored in the
+                                          backendSettings of extension backends such as ExtAuth, ExtProc and telemetry.
                                         pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                         type: string
                                     type: object
@@ -35819,9 +35887,20 @@ spec:
                                         pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                         type: string
                                     type: object
+                                  idleTimeout:
+                                    description: |-
+                                      IdleTimeout is the idle timeout per attempt, including the initial attempt.
+                                      The timer is reset whenever response data is received.
+                                      This field is only used for route-level retries and is ignored in the
+                                      backendSettings of extension backends such as ExtAuth, ExtProc and telemetry.
+                                      For additional details, see https://www.envoyproxy.io/docs/envoy/latest/api-v3/config/route/v3/route_components.proto#config-route-v3-retrypolicy
+                                    pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                                    type: string
                                   timeout:
-                                    description: Timeout is the timeout per retry
-                                      attempt.
+                                    description: |-
+                                      Timeout is the timeout per retry attempt.
+                                      This field is only used for route-level retries and is ignored in the
+                                      backendSettings of extension backends such as ExtAuth, ExtProc and telemetry.
                                     pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                     type: string
                                 type: object
@@ -37490,9 +37569,20 @@ spec:
                                         pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                         type: string
                                     type: object
+                                  idleTimeout:
+                                    description: |-
+                                      IdleTimeout is the idle timeout per attempt, including the initial attempt.
+                                      The timer is reset whenever response data is received.
+                                      This field is only used for route-level retries and is ignored in the
+                                      backendSettings of extension backends such as ExtAuth, ExtProc and telemetry.
+                                      For additional details, see https://www.envoyproxy.io/docs/envoy/latest/api-v3/config/route/v3/route_components.proto#config-route-v3-retrypolicy
+                                    pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                                    type: string
                                   timeout:
-                                    description: Timeout is the timeout per retry
-                                      attempt.
+                                    description: |-
+                                      Timeout is the timeout per retry attempt.
+                                      This field is only used for route-level retries and is ignored in the
+                                      backendSettings of extension backends such as ExtAuth, ExtProc and telemetry.
                                     pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                     type: string
                                 type: object
@@ -39509,9 +39599,20 @@ spec:
                                               pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                               type: string
                                           type: object
+                                        idleTimeout:
+                                          description: |-
+                                            IdleTimeout is the idle timeout per attempt, including the initial attempt.
+                                            The timer is reset whenever response data is received.
+                                            This field is only used for route-level retries and is ignored in the
+                                            backendSettings of extension backends such as ExtAuth, ExtProc and telemetry.
+                                            For additional details, see https://www.envoyproxy.io/docs/envoy/latest/api-v3/config/route/v3/route_components.proto#config-route-v3-retrypolicy
+                                          pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                                          type: string
                                         timeout:
-                                          description: Timeout is the timeout per
-                                            retry attempt.
+                                          description: |-
+                                            Timeout is the timeout per retry attempt.
+                                            This field is only used for route-level retries and is ignored in the
+                                            backendSettings of extension backends such as ExtAuth, ExtProc and telemetry.
                                           pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                           type: string
                                       type: object
@@ -39676,6 +39777,9 @@ spec:
                           - message: Retry timeout is not supported.
                             rule: has(self.backendSettings)? (has(self.backendSettings.retry)?(has(self.backendSettings.retry.perRetry)?
                               !has(self.backendSettings.retry.perRetry.timeout):true):true):true
+                          - message: Retry idleTimeout is not supported.
+                            rule: has(self.backendSettings)? (has(self.backendSettings.retry)?(has(self.backendSettings.retry.perRetry)?
+                              !has(self.backendSettings.retry.perRetry.idleTimeout):true):true):true
                           - message: HTTPStatusCodes is not supported.
                             rule: has(self.backendSettings)? (has(self.backendSettings.retry)?(has(self.backendSettings.retry.retryOn)?
                               !has(self.backendSettings.retry.retryOn.httpStatusCodes):true):true):true
@@ -41636,9 +41740,20 @@ spec:
                                         pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                         type: string
                                     type: object
+                                  idleTimeout:
+                                    description: |-
+                                      IdleTimeout is the idle timeout per attempt, including the initial attempt.
+                                      The timer is reset whenever response data is received.
+                                      This field is only used for route-level retries and is ignored in the
+                                      backendSettings of extension backends such as ExtAuth, ExtProc and telemetry.
+                                      For additional details, see https://www.envoyproxy.io/docs/envoy/latest/api-v3/config/route/v3/route_components.proto#config-route-v3-retrypolicy
+                                    pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                                    type: string
                                   timeout:
-                                    description: Timeout is the timeout per retry
-                                      attempt.
+                                    description: |-
+                                      Timeout is the timeout per retry attempt.
+                                      This field is only used for route-level retries and is ignored in the
+                                      backendSettings of extension backends such as ExtAuth, ExtProc and telemetry.
                                     pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                     type: string
                                 type: object
@@ -41798,6 +41913,9 @@ spec:
                     - message: Retry timeout is not supported.
                       rule: has(self.backendSettings)? (has(self.backendSettings.retry)?(has(self.backendSettings.retry.perRetry)?
                         !has(self.backendSettings.retry.perRetry.timeout):true):true):true
+                    - message: Retry idleTimeout is not supported.
+                      rule: has(self.backendSettings)? (has(self.backendSettings.retry)?(has(self.backendSettings.retry.perRetry)?
+                        !has(self.backendSettings.retry.perRetry.idleTimeout):true):true):true
                     - message: HTTPStatusCodes is not supported.
                       rule: has(self.backendSettings)? (has(self.backendSettings.retry)?(has(self.backendSettings.retry.retryOn)?
                         !has(self.backendSettings.retry.retryOn.httpStatusCodes):true):true):true
