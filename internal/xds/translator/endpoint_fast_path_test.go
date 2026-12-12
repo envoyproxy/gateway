@@ -17,6 +17,7 @@ import (
 )
 
 func TestDropPatchTargetedEndpointContextsWholeResourceAdd(t *testing.T) {
+	emptyPath := ""
 	table := &types.ResourceVersionTable{
 		EndpointContexts: types.EndpointContexts{
 			"orders":            {},
@@ -30,6 +31,7 @@ func TestDropPatchTargetedEndpointContextsWholeResourceAdd(t *testing.T) {
 			Name: "unused-patch-name",
 			Operation: ir.JSONPatchOperation{
 				Op:    ir.JSONPatchOpAdd,
+				Path:  &emptyPath,
 				Value: &v1.JSON{Raw: []byte(`{"clusterName":"orders"}`)},
 			},
 		}},
