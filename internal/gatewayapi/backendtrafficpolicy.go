@@ -2760,9 +2760,12 @@ func buildRateLimitRule(rule *egv1a1.RateLimitRule) (*ir.RateLimitRule, error) {
 					}
 				}
 			case gwapiv1.PathMatchExact:
+				// The rate limit HeaderMatcher runs on :path, which includes the query string,
+				// so a plain exact match would miss "/path?x=y". Use a regex that ignores it,
+				// like the route-level Exact match does.
 				irRule.PathMatch = &ir.StringMatch{
-					Exact:  new(match.Path.Value),
-					Invert: match.Path.Invert,
+					SafeRegex: new(regex.PathExactRegex(match.Path.Value)),
+					Invert:    match.Path.Invert,
 				}
 			case gwapiv1.PathMatchRegularExpression:
 				if err := regex.Validate(match.Path.Value); err != nil {

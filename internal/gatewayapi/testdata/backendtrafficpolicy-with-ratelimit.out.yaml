@@ -1064,8 +1064,8 @@ xdsIR:
                 name: default/policy-for-grpc-route/rule/0
                 pathMatch:
                   distinct: false
-                  exact: /test
                   name: ""
+                  safeRegex: ^/test(\?.*|#.*|;.*|$)
                 shadowMode: true
     readyListener:
       address: 0.0.0.0
