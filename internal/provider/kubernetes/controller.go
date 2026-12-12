@@ -34,6 +34,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -716,26 +717,15 @@ func (r *gatewayAPIReconciler) reconcileGatewayClass(ctx context.Context, manage
 	// Update merge gateways tracking based on EnvoyProxy configuration
 	r.setGatewayClassMerge(managedGC.Name, gatewayapi.IsMergeGatewaysEnabled(gwcResource))
 
-	if len(gwcResource.Gateways) == 0 {
+	hasGateways := len(gwcResource.Gateways) != 0
+	if !hasGateways {
 		gcLogger.Info("No gateways found for accepted GatewayClass")
-
-		// If needed, remove the finalizer from the accepted GatewayClass.
-		if err := r.removeFinalizer(ctx, managedGC); err != nil {
-			if isTransientError(err) {
-				gcLogger.Error(err, "transient error removing finalizer from GatewayClass")
-				return nil, err
-			}
-			gcLogger.Error(err, "failed to remove finalizer from GatewayClass")
+	}
+	if err := setFinalizer(ctx, r.client, managedGC, gatewayClassFinalizer, hasGateways); err != nil {
+		if kerrors.IsConflict(err) || isTransientError(err) {
+			return nil, err
 		}
-	} else {
-		// finalize the accepted GatewayClass.
-		if err := r.addFinalizer(ctx, managedGC); err != nil {
-			if isTransientError(err) {
-				gcLogger.Error(err, "transient error adding finalizer to gatewayClass")
-				return nil, err
-			}
-			gcLogger.Error(err, "failed adding finalizer to gatewayClass")
-		}
+		gcLogger.Error(err, "failed to update GatewayClass finalizer")
 	}
 
 	return gwcResource, nil
@@ -2486,29 +2476,30 @@ func (r *gatewayAPIReconciler) processBackendTLSPolicies(
 	return r.processBackendTLSPolicyRefs(ctx, resourceTree, resourceMap)
 }
 
-// removeFinalizer removes the GatewayClass finalizer from the provided gc, if it exists.
-func (r *gatewayAPIReconciler) removeFinalizer(ctx context.Context, gc *gwapiv1.GatewayClass) error {
-	if slices.Contains(gc.Finalizers, gatewayClassFinalizer) {
-		base := client.MergeFrom(gc.DeepCopy())
-		gc.Finalizers = slices.DeleteFunc(gc.Finalizers, func(s string) bool {
-			return s == gatewayClassFinalizer
-		})
-		if err := r.client.Patch(ctx, gc, base); err != nil {
-			return fmt.Errorf("failed to remove finalizer from gatewayclass %s: %w", gc.Name, err)
-		}
+// setFinalizer patches the object only when the finalizer's presence needs to change.
+func setFinalizer(ctx context.Context, cli client.Client, obj client.Object, finalizer string, present bool) error {
+	if controllerutil.ContainsFinalizer(obj, finalizer) == present {
+		return nil
 	}
-	return nil
-}
 
-// addFinalizer adds the gatewayclass finalizer to the provided gc, if it doesn't exist.
-func (r *gatewayAPIReconciler) addFinalizer(ctx context.Context, gc *gwapiv1.GatewayClass) error {
-	if !slices.Contains(gc.Finalizers, gatewayClassFinalizer) {
-		base := client.MergeFrom(gc.DeepCopy())
-		gc.Finalizers = append(gc.Finalizers, gatewayClassFinalizer)
-		if err := r.client.Patch(ctx, gc, base); err != nil {
-			return fmt.Errorf("failed to add finalizer to gatewayclass %s: %w", gc.Name, err)
-		}
+	updated := obj.DeepCopyObject().(client.Object)
+	if present {
+		controllerutil.AddFinalizer(updated, finalizer)
+	} else {
+		controllerutil.RemoveFinalizer(updated, finalizer)
 	}
+
+	// A merge patch replaces the entire finalizer list. Protect concurrent changes
+	// by requiring the resource version observed by the reconciler.
+	patch := client.MergeFromWithOptions(obj, client.MergeFromWithOptimisticLock{})
+	if err := cli.Patch(ctx, updated, patch); err != nil {
+		if !present && kerrors.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("failed to patch finalizer %q on %s: %w", finalizer, client.ObjectKeyFromObject(obj), err)
+	}
+	obj.SetFinalizers(updated.GetFinalizers())
+	obj.SetResourceVersion(updated.GetResourceVersion())
 	return nil
 }
 
