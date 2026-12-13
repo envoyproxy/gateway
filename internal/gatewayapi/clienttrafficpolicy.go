@@ -1307,6 +1307,9 @@ func (t *Translator) buildListenerTLSParameters(
 		irTLSConfig.ECDHCurves = tlsParams.ECDHCurves
 	}
 	if len(tlsParams.SignatureAlgorithms) > 0 {
+		if err := validateSignatureAlgorithms(tlsParams.SignatureAlgorithms); err != nil {
+			return nil, err
+		}
 		irTLSConfig.SignatureAlgorithms = tlsParams.SignatureAlgorithms
 	}
 

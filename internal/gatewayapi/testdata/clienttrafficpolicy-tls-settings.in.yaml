@@ -21,8 +21,8 @@ clientTrafficPolicies:
       - TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
       - '[ECDHE-RSA-AES128-GCM-SHA256|ECDHE-RSA-CHACHA20-POLY1305]'
       signatureAlgorithms:
-      - sig1
-      - sig2
+      - mldsa65
+      - ecdsa_secp256r1_sha256
       session:
         resumption:
           stateless: {}
