@@ -62,7 +62,6 @@ func SkipTests(gatewayNamespaceMode bool) []suite.ConformanceTest {
 		tests.BackendTLSPolicyPreserveForeignStatus,
 		tests.BackendTLSPolicyGRPCRoute,
 		tests.GatewayPreserveForeignConditions,
-		tests.HTTPRoutePreserveForeignStatus,
 		tests.GRPCRouteMultipleRoutesAttachmentSameHostnameIntersection,
 		tests.HTTPRouteMultipleRoutesAttachmentSameHostnameIntersection,
 		tests.TLSRouteMultipleRoutesAttachmentSameHostnameIntersection,
