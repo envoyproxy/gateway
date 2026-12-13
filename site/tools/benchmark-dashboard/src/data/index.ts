@@ -85,6 +85,9 @@ import { benchmarkData as v1101TestSuite } from './versions/v1.10.1';
 import { benchmarkData as v195TestSuite } from './versions/v1.9.5';
 
 // Import all version data
+// NOTE: the line above is an anchor used by tools/src/benchmark-dashboard-sync;
+// keep it unchanged. The list is sorted by version below, newest first, so new
+// releases can be added in any order.
 export const allTestSuites: TestSuite[] = [
   v195TestSuite,
   v1101TestSuite,
@@ -142,7 +145,21 @@ export const allTestSuites: TestSuite[] = [
   v112TestSuite,
   v111TestSuite,
   v110TestSuite,
-];
+].sort((a, b) => compareVersionsDesc(a.metadata.version, b.metadata.version));
+
+// Compare two "major.minor.patch" versions numerically, newest first. A function
+// declaration so it is hoisted above its use in allTestSuites.
+function compareVersionsDesc(a: string, b: string): number {
+  const pa = a.split('.').map(Number);
+  const pb = b.split('.').map(Number);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const diff = (pb[i] || 0) - (pa[i] || 0);
+    if (diff !== 0) {
+      return diff;
+    }
+  }
+  return 0;
+}
 
 // Complete dataset
 export const benchmarkDataset: BenchmarkDataset = {
