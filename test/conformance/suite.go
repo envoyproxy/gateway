@@ -60,7 +60,6 @@ func SkipTests(gatewayNamespaceMode bool) []suite.ConformanceTest {
 	// TODO: new Gateway API v1.7 conformance tests, to be fixed in follow-up PRs.
 	skipTests = append(skipTests,
 		tests.BackendTLSPolicyPreserveForeignStatus,
-		tests.BackendTLSPolicyGRPCRoute,
 		tests.GatewayPreserveForeignConditions,
 		tests.GRPCRouteMultipleRoutesAttachmentSameHostnameIntersection,
 		tests.HTTPRouteMultipleRoutesAttachmentSameHostnameIntersection,
