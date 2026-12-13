@@ -753,6 +753,9 @@ func buildXdsHealthCheck(healthcheck *ir.ActiveHealthCheck, routeHostname string
 		Timeout:  durationpb.New(healthcheck.Timeout.Duration),
 		Interval: durationpb.New(healthcheck.Interval.Duration),
 	}
+	if healthcheck.NoTrafficInterval != nil {
+		hc.NoTrafficInterval = durationpb.New(healthcheck.NoTrafficInterval.Duration)
+	}
 	if healthcheck.InitialJitter != nil {
 		if d, err := time.ParseDuration(string(*healthcheck.InitialJitter)); err == nil {
 			hc.InitialJitter = durationpb.New(d)

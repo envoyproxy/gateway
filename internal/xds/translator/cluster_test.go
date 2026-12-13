@@ -130,6 +130,31 @@ func TestBuildXdsHealthCheckDisableConnectionReuse(t *testing.T) {
 	}
 }
 
+func TestBuildXdsHealthCheckNoTrafficInterval(t *testing.T) {
+	hc := &ir.ActiveHealthCheck{
+		Timeout:  ir.MetaV1DurationPtr(time.Second),
+		Interval: ir.MetaV1DurationPtr(3 * time.Second),
+		TCP:      &ir.TCPHealthChecker{},
+	}
+
+	t.Run("omitted", func(t *testing.T) {
+		out, err := buildXdsHealthCheck(hc, "", nil, nil, false, false)
+		require.NoError(t, err)
+		require.Len(t, out, 1)
+		require.Nil(t, out[0].NoTrafficInterval)
+	})
+
+	t.Run("configured", func(t *testing.T) {
+		hc := hc.DeepCopy()
+		hc.NoTrafficInterval = ir.MetaV1DurationPtr(5 * time.Second)
+		out, err := buildXdsHealthCheck(hc, "", nil, nil, false, false)
+		require.NoError(t, err)
+		require.Len(t, out, 1)
+		require.Equal(t, durationpb.New(5*time.Second), out[0].NoTrafficInterval)
+		require.Equal(t, durationpb.New(3*time.Second), out[0].Interval)
+	})
+}
+
 func TestToCommonDNSLookupFamily(t *testing.T) {
 	tests := []struct {
 		name     string

@@ -615,6 +615,11 @@ func buildActiveHealthCheck(policy egv1a1.HealthCheck) *ir.ActiveHealthCheck {
 			irHC.Interval = ir.MetaV1DurationPtr(d)
 		}
 	}
+	if hc.NoTrafficInterval != nil {
+		if d, err := time.ParseDuration(string(*hc.NoTrafficInterval)); err == nil {
+			irHC.NoTrafficInterval = ir.MetaV1DurationPtr(d)
+		}
+	}
 	switch hc.Type {
 	case egv1a1.ActiveHealthCheckerTypeHTTP:
 		irHC.HTTP = buildHTTPActiveHealthChecker(hc.HTTP)

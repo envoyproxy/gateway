@@ -116,6 +116,13 @@ type ActiveHealthCheck struct {
 	// +optional
 	Interval *gwapiv1.Duration `json:"interval"`
 
+	// NoTrafficInterval defines the time between active health checks before the cluster has received any routed traffic.
+	// If omitted, Envoy uses its default of 60 seconds.
+	//
+	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="noTrafficInterval must be greater than 0"
+	// +optional
+	NoTrafficInterval *gwapiv1.Duration `json:"noTrafficInterval,omitempty"`
+
 	// InitialJitter defines the maximum time Envoy will wait before the first health check.
 	// Envoy will randomly select a value between 0 and the initial jitter value.
 	//
