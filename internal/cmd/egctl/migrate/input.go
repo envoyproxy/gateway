@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"go.yaml.in/yaml/v3"
+	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	sigsyaml "sigs.k8s.io/yaml"
@@ -379,16 +380,17 @@ func loadCluster(ctx context.Context, path Path, cli client.Client, namespace st
 		o.GetObjectKind().SetGroupVersionKind(gvk)
 		managedBy := managedBy(o)
 
-		data, err := sigsyaml.Marshal(o)
+		// Convert to unstructured rather than decoding YAML into a map, which would turn integers
+		// into float64 and change any above 2^53. Copy it, as the content of an unstructured object
+		// is returned as is, and stripServerFields modifies it.
+		u, err := runtime.DefaultUnstructuredConverter.ToUnstructured(o)
 		if err != nil {
 			return nil, err
 		}
-		var m map[string]any
-		if err := sigsyaml.Unmarshal(data, &m); err != nil {
-			return nil, err
-		}
+		m := runtime.DeepCopyJSON(u)
 		stripServerFields(m)
-		if data, err = sigsyaml.Marshal(m); err != nil {
+		data, err := sigsyaml.Marshal(m)
+		if err != nil {
 			return nil, err
 		}
 

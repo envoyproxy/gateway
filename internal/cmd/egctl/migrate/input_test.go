@@ -7,13 +7,19 @@ package migrate
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"go.yaml.in/yaml/v3"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 func TestInlineDocument(t *testing.T) {
@@ -290,4 +296,63 @@ func TestManagedBy(t *testing.T) {
 			require.Equal(t, tc.want, managedBy(o))
 		})
 	}
+}
+
+// fetchPath is a Path that returns fixed objects.
+type fetchPath []client.Object
+
+func (fetchPath) Migrate(*Object) ([]Finding, error) { return nil, nil }
+
+func (p fetchPath) Fetch(context.Context, client.Client, string) ([]client.Object, error) {
+	return p, nil
+}
+
+func TestLoadCluster(t *testing.T) {
+	policy := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "gateway.envoyproxy.io/v1alpha1",
+		"kind":       "ClientTrafficPolicy",
+		"metadata": map[string]any{
+			"name": "limit", "namespace": "default", "resourceVersion": "42", "generation": int64(3),
+			"annotations": map[string]any{"kubectl.kubernetes.io/last-applied-configuration": "{}"},
+		},
+		"spec": map[string]any{"connection": map[string]any{"connectionLimit": map[string]any{
+			// Above 2^53, so a float64 would round it.
+			"value": int64(9223372036854775807),
+		}}},
+		"status": map[string]any{"ancestors": []any{}},
+	}}
+	config := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "config", Namespace: "default", UID: "uid", ResourceVersion: "7"},
+		Data:       map[string]string{"key": "value"},
+	}
+	cli := fake.NewClientBuilder().WithScheme(clientgoscheme.Scheme).Build()
+
+	inputs, err := loadCluster(t.Context(), fetchPath{policy, config}, cli, "")
+	require.NoError(t, err)
+	require.Len(t, inputs, 1)
+	var out bytes.Buffer
+	require.NoError(t, inputs[0].write(&out, true))
+	require.Equal(t, `apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: ClientTrafficPolicy
+metadata:
+  name: limit
+  namespace: default
+spec:
+  connection:
+    connectionLimit:
+      value: 9223372036854775807
+---
+apiVersion: v1
+data:
+  key: value
+kind: ConfigMap
+metadata:
+  name: config
+  namespace: default
+`, out.String())
+
+	// The fetched object is copied before its server-set fields are stripped.
+	require.Equal(t, "42", policy.GetResourceVersion())
+	require.Contains(t, policy.Object, "status")
+	require.Contains(t, policy.GetAnnotations(), "kubectl.kubernetes.io/last-applied-configuration")
 }

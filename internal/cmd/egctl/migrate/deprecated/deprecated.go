@@ -122,6 +122,18 @@ func (p *Path) migrateEnvoyGatewayResource(obj *migrate.Object) ([]migrate.Findi
 		return nil, nil
 	}
 
+	// A resource with mergeType is merged into its parent, which may set the replacement fields
+	// that take precedence over the deprecated ones today. Moving a deprecated value into its
+	// replacement would then override the parent's, so these are left for manual migration.
+	if spec := migrate.GetMapping(obj.Root, "spec"); migrate.IsSet(spec, "mergeType") {
+		var findings []migrate.Finding
+		for _, path := range slices.Sorted(maps.Keys(detect(obj.Kind, obj.Root))) {
+			findings = append(findings, errorf(path, "deprecated, not migrated because spec.mergeType is set: "+
+				"the merged parent may set the replacement field, migrate it manually"))
+		}
+		return findings, nil
+	}
+
 	// Null deprecated keys have no value to transfer. Remove them before applying rules,
 	// keeping replacement values intact. Repeat because a host finding can hide its port.
 	var findings []migrate.Finding

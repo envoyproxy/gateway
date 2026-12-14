@@ -303,6 +303,27 @@ func TestMigrateDeprecatedFromClusterExternalNameService(t *testing.T) {
 	require.Regexp(t, `spec.telemetry.tracing.provider.host\s+error\s+host \S+ names ExternalName Service monitoring/otel`, stderr)
 }
 
+func TestMigrateDeprecatedFromClusterIntegerPrecision(t *testing.T) {
+	policy := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "gateway.envoyproxy.io/v1alpha1",
+		"kind":       "ClientTrafficPolicy",
+		"metadata":   map[string]any{"name": "limit", "namespace": "default"},
+		"spec": map[string]any{
+			"targetRef":  map[string]any{"group": "gateway.networking.k8s.io", "kind": "Gateway", "name": "eg"},
+			"connection": map[string]any{"connectionLimit": map[string]any{"value": int64(9223372036854775807)}},
+		},
+	}}
+	cli := fake.NewClientBuilder().WithScheme(envoygateway.GetScheme()).WithObjects(policy).Build()
+	orig := newK8sClientFunc
+	newK8sClientFunc = func() (client.Client, error) { return cli, nil }
+	t.Cleanup(func() { newK8sClientFunc = orig })
+
+	stdout, _, err := runMigrate(t, "--from-cluster", "-A")
+	require.NoError(t, err)
+	require.Contains(t, stdout, "value: 9223372036854775807\n")
+	require.Contains(t, stdout, "targetRefs:\n")
+}
+
 func TestMigrateDeprecatedEmptyCompressor(t *testing.T) {
 	for _, replacement := range []string{"[]", "null"} {
 		t.Run(replacement, func(t *testing.T) {
