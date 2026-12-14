@@ -14,6 +14,7 @@ import (
 	"go.yaml.in/yaml/v3"
 	corev1 "k8s.io/api/core/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/util/intstr"
 
 	"github.com/envoyproxy/gateway/internal/cmd/egctl/migrate"
 )
@@ -69,8 +70,11 @@ func TestTelemetryHostClusterDomain(t *testing.T) {
 
 func TestTelemetryHostServiceType(t *testing.T) {
 	services := map[string]*corev1.Service{
-		"monitoring/collector": {Spec: corev1.ServiceSpec{Type: corev1.ServiceTypeClusterIP}},
-		"monitoring/external":  {Spec: corev1.ServiceSpec{Type: corev1.ServiceTypeExternalName, ExternalName: "otel.example.com"}},
+		"monitoring/collector": {Spec: corev1.ServiceSpec{
+			Type:  corev1.ServiceTypeClusterIP,
+			Ports: []corev1.ServicePort{{Port: 4317}},
+		}},
+		"monitoring/external": {Spec: corev1.ServiceSpec{Type: corev1.ServiceTypeExternalName, ExternalName: "otel.example.com"}},
 	}
 	get := func(ns, name string) (*corev1.Service, error) {
 		if name == "broken" {
@@ -111,6 +115,54 @@ func TestTelemetryHostServiceType(t *testing.T) {
 	// A Service read from the cluster has no caveat.
 	sink := parse(t, "host: collector.monitoring.svc\n")
 	require.NotContains(t, migrateTelemetryHost(sink, "sink", "cluster.local", get).Note, "ExternalName")
+}
+
+func TestTelemetryHostServicePort(t *testing.T) {
+	tcpPort := func(port, target int32) corev1.ServicePort {
+		return corev1.ServicePort{Port: port, TargetPort: intstr.FromInt32(target), Protocol: corev1.ProtocolTCP}
+	}
+	services := map[string]*corev1.Service{
+		"same":      {Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 4317}}}},
+		"headless":  {Spec: corev1.ServiceSpec{ClusterIP: corev1.ClusterIPNone, Ports: []corev1.ServicePort{tcpPort(443, 4317)}}},
+		"ambiguous": {Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{tcpPort(443, 4317), tcpPort(8443, 4317)}}},
+		"udp":       {Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 4317, Protocol: corev1.ProtocolUDP}}}},
+		"named": {Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{
+			{Port: 443, TargetPort: intstr.FromString("otlp")},
+		}}},
+		"other": {Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{tcpPort(443, 443)}}},
+	}
+	get := func(_, name string) (*corev1.Service, error) {
+		return services[name], nil
+	}
+	tests := []struct {
+		name, note string
+		port       int
+	}{
+		{name: "same", port: 4317},
+		{name: "headless", port: 443, note: "port 4317 is the target port of Service port 443"},
+		{name: "ambiguous"},
+		{name: "udp"},
+		{name: "named"},
+		{name: "other"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			host := tt.name + ".monitoring.svc"
+			sink := parse(t, "host: "+host+"\nport: 4317\n")
+			f := migrateTelemetryHost(sink, "sink", "cluster.local", get)
+			require.Contains(t, f.Note, tt.note)
+			if tt.port == 0 {
+				require.Equal(t, migrate.ResultError, f.Result, f.Note)
+				require.Contains(t, f.Note, "targetPort 4317")
+				require.Equal(t, host, migrate.Scalar(migrate.Get(sink, "host")))
+				require.False(t, migrate.Has(sink, "backendRefs"))
+				return
+			}
+			require.Equal(t, migrate.ResultMigrated, f.Result, f.Note)
+			ref := migrate.Resolve(migrate.Get(sink, "backendRefs")).Content[0]
+			require.Equal(t, fmt.Sprint(tt.port), migrate.Scalar(migrate.Get(ref, "port")))
+		})
+	}
 }
 
 func TestDeprecatedBooleanAliases(t *testing.T) {

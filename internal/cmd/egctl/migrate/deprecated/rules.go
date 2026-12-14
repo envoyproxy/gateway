@@ -14,6 +14,7 @@ import (
 	"go.yaml.in/yaml/v3"
 	corev1 "k8s.io/api/core/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/util/intstr"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/cmd/egctl/migrate"
@@ -273,7 +274,19 @@ func migrateTelemetryHost(sink *yaml.Node, base, clusterDomain string, getServic
 				"set backendRefs to a Backend with an fqdn endpoint for %s (requires extensionApis.enableBackend)",
 				migrate.Scalar(host), port, namespace, name, svc.Spec.ExternalName)
 		}
+		svcPort, ok := servicePortFor(svc, port)
+		if !ok {
+			return errorf(field, "host %s:%d names Service %s/%s, which has neither TCP port %d nor a single TCP port with targetPort %d, not migrated: "+
+				"set backendRefs to a port of the Service",
+				migrate.Scalar(host), port, namespace, name, port, port)
+		}
 		caveat = ""
+		if svcPort != port {
+			// A backendRef port must name a Service port, while a headless Service is reachable
+			// on the pod port, so the legacy port may be the target port of another Service port.
+			caveat = fmt.Sprintf("port %d is the target port of Service port %d", port, svcPort)
+			port = svcPort
+		}
 	}
 
 	ref := migrate.Mapping("name", migrate.String(name), "namespace", migrate.String(namespace), "port", migrate.Int(int64(port)))
@@ -297,6 +310,28 @@ func migrateTelemetryPort(sink *yaml.Node, base string) migrate.Finding {
 	}
 	migrate.Delete(sink, "port")
 	return migrated(field, "removed, it was ignored because %s.backendRefs is set", base)
+}
+
+// servicePortFor returns the TCP port of svc that a backendRef for the legacy telemetry port must
+// use: the Service port equal to port, or else the only Service port whose numeric targetPort is
+// port. It reports false if there is no such port, since the translator would reject the backendRef.
+func servicePortFor(svc *corev1.Service, port int) (int, bool) {
+	var byTarget []int
+	for _, p := range svc.Spec.Ports {
+		if p.Protocol != "" && p.Protocol != corev1.ProtocolTCP {
+			continue
+		}
+		if int(p.Port) == port {
+			return port, true
+		}
+		if p.TargetPort.Type == intstr.Int && int(p.TargetPort.IntVal) == port {
+			byTarget = append(byTarget, int(p.Port))
+		}
+	}
+	if len(byTarget) == 1 {
+		return byTarget[0], true
+	}
+	return 0, false
 }
 
 // telemetryPort returns the port of the telemetry sink, or the CRD default if it isn't set. It
