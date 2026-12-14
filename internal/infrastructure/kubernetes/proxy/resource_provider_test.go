@@ -1436,6 +1436,17 @@ func TestService(t *testing.T) {
 			},
 		},
 		{
+			caseName: "extra-ports",
+			infra:    newTestInfra(),
+			service: &egv1a1.KubernetesServiceSpec{
+				ExtraPorts: []egv1a1.ExtraServicePort{
+					{Name: "hbone", Port: 15008},
+					{Name: "stats", Port: 9000, TargetPort: new(int32(9001))},
+					{Name: "dns", Port: 5353, Protocol: new(egv1a1.ExtraServicePortProtocolUDP)},
+				},
+			},
+		},
+		{
 			caseName: "with-name",
 			infra:    newTestInfra(),
 			service: &egv1a1.KubernetesServiceSpec{
@@ -1506,6 +1517,51 @@ func TestService(t *testing.T) {
 			require.NoError(t, err)
 
 			assert.Equal(t, expected, svc)
+		})
+	}
+}
+
+func TestServiceExtraPortsConflict(t *testing.T) {
+	cfg, err := config.New(os.Stdout, os.Stderr)
+	require.NoError(t, err)
+
+	infra := newTestInfra()
+	for i, p := range infra.Proxy.Listeners[0].Ports {
+		// The test infra leaves the Service ports unset; give them distinct ones.
+		infra.Proxy.Listeners[0].Ports[i].ServicePort = int32(8080 + i)
+		_ = p
+	}
+	// The generated ports are named "EnvoyHTTPPort" (8080/TCP) and "EnvoyHTTPSPort" (8081/TCP).
+	udp := egv1a1.ExtraServicePortProtocolUDP
+
+	cases := []struct {
+		name    string
+		extra   []egv1a1.ExtraServicePort
+		wantErr string
+	}{
+		{name: "distinct", extra: []egv1a1.ExtraServicePort{{Name: "hbone", Port: 15008}}},
+		{name: "same number, other protocol", extra: []egv1a1.ExtraServicePort{{Name: "hbone", Port: 8080, Protocol: &udp}}},
+		{name: "same name as a generated port", extra: []egv1a1.ExtraServicePort{{Name: "EnvoyHTTPPort", Port: 15008}}, wantErr: `the name "EnvoyHTTPPort"`},
+		{name: "same number and protocol as a generated port", extra: []egv1a1.ExtraServicePort{{Name: "hbone", Port: 8081}}, wantErr: "8081/TCP"},
+		{name: "same number and protocol as an earlier extra port", extra: []egv1a1.ExtraServicePort{{Name: "a", Port: 15008}, {Name: "b", Port: 15008}}, wantErr: "15008/TCP"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			provider := apihelpers.GetEnvoyProxyKubeProvider(apihelpers.GetEnvoyProxyProvider(infra.GetProxyInfra().GetProxyConfig()))
+			provider.EnvoyService = &egv1a1.KubernetesServiceSpec{ExtraPorts: tc.extra}
+
+			r, err := NewResourceRender(context.Background(), newFakeKubernetesInfraProvider(cfg), infra)
+			require.NoError(t, err)
+			svc, err := r.Service()
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			// Control: the generated ports are still there, and the extra port is added after them.
+			require.Len(t, svc.Spec.Ports, 2+len(tc.extra))
+			assert.Equal(t, "EnvoyHTTPPort", svc.Spec.Ports[0].Name)
+			assert.Equal(t, tc.extra[0].Name, svc.Spec.Ports[2].Name)
 		})
 	}
 }

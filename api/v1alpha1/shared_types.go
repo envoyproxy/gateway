@@ -397,8 +397,65 @@ type KubernetesServiceSpec struct {
 	// +optional
 	Name *string `json:"name,omitempty"`
 
+	// ExtraPorts lists ports that are added to the Service in addition to the ports
+	// generated from the Gateway's listeners. A port listed here is only added to the
+	// Service: no Envoy listener is created for it and Envoy does not bind it. Use it for
+	// a port that is served by something other than an Envoy listener of this Gateway,
+	// for example a port that a service mesh data plane terminates inside the proxy Pod.
+	//
+	// A port that has the same port number and protocol as a port generated from a
+	// listener, or the same name as one, is rejected.
+	//
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=16
+	ExtraPorts []ExtraServicePort `json:"extraPorts,omitempty"`
+
 	// TODO: Expose config as use cases are better understood, e.g. labels.
 }
+
+// ExtraServicePort is a port that is added to the Envoy Service without an Envoy listener.
+type ExtraServicePort struct {
+	// Name of the port. It must be a DNS label, unique within the Service, and different
+	// from the names of the ports generated from the Gateway's listeners.
+	//
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=15
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	Name string `json:"name"`
+
+	// Port is the port that the Service exposes.
+	//
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
+	Port int32 `json:"port"`
+
+	// TargetPort is the port of the proxy Pod that the Service forwards to.
+	// When unset, it is the same as Port.
+	//
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
+	TargetPort *int32 `json:"targetPort,omitempty"`
+
+	// Protocol is the protocol of the port. Defaults to TCP.
+	//
+	// +optional
+	// +kubebuilder:default:="TCP"
+	Protocol *ExtraServicePortProtocol `json:"protocol,omitempty"`
+}
+
+// ExtraServicePortProtocol is the protocol of an extra Service port.
+// +kubebuilder:validation:Enum=TCP;UDP
+type ExtraServicePortProtocol string
+
+const (
+	// ExtraServicePortProtocolTCP is the TCP protocol.
+	ExtraServicePortProtocolTCP ExtraServicePortProtocol = "TCP"
+	// ExtraServicePortProtocolUDP is the UDP protocol.
+	ExtraServicePortProtocolUDP ExtraServicePortProtocol = "UDP"
+)
 
 // LogLevel defines a log level for Envoy Gateway and EnvoyProxy system logs.
 // +kubebuilder:validation:Enum=trace;debug;info;warn;error;off;critical
