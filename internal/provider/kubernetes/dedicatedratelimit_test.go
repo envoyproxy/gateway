@@ -90,7 +90,7 @@ func TestRateLimitSecretRefs(t *testing.T) {
 	}
 }
 
-func TestIsRateLimitProxyClientSecret(t *testing.T) {
+func TestIsRateLimitCertificateSecret(t *testing.T) {
 	gateway := types.NamespacedName{Namespace: "team-a", Name: "gw"}
 	id := scope.GatewayIdentity(gateway)
 	enabled := &egv1a1.EnvoyGateway{EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{
@@ -108,19 +108,20 @@ func TestIsRateLimitProxyClientSecret(t *testing.T) {
 	}{
 		{name: "proxy client Secret", eg: enabled, secret: secret(id.ProxyClientSecretName(), id.Labels()), want: true},
 		{name: "feature disabled", eg: &egv1a1.EnvoyGateway{}, secret: secret(id.ProxyClientSecretName(), id.Labels())},
-		{name: "certificate Secret", eg: enabled, secret: secret(id.CertificateSecretName(), id.Labels())},
+		{name: "serving Secret", eg: enabled, secret: secret(id.CertificateSecretName(), id.Labels()), want: true},
+		{name: "unrelated Secret", eg: enabled, secret: secret("other", id.Labels())},
 		{name: "no labels", eg: enabled, secret: secret(id.ProxyClientSecretName(), nil)},
 		{name: "labels of another Gateway", eg: enabled, secret: secret(id.ProxyClientSecretName(), otherLabels)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			r := &gatewayAPIReconciler{envoyGateway: tc.eg}
-			require.Equal(t, tc.want, r.isRateLimitProxyClientSecret(tc.secret))
+			require.Equal(t, tc.want, r.isRateLimitCertificateSecret(tc.secret))
 		})
 	}
 }
 
-func TestProcessRateLimitProxyClientSecret(t *testing.T) {
+func TestProcessRateLimitCertificateSecrets(t *testing.T) {
 	const controllerNS = "envoy-gateway-system"
 	gtw := &gwapiv1.Gateway{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "gw"}}
 	id := scope.GatewayIdentity(types.NamespacedName{Namespace: gtw.Namespace, Name: gtw.Name})
@@ -128,8 +129,15 @@ func TestProcessRateLimitProxyClientSecret(t *testing.T) {
 	enabled := &egv1a1.EnvoyGateway{EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{
 		ExtensionAPIs: &egv1a1.ExtensionAPISettings{EnableDedicatedRateLimit: true},
 	}}
-	secretIn := func(ns string) *corev1.Secret {
-		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: id.ProxyClientSecretName(), Labels: id.Labels()}}
+	secretsIn := func(ns string) []client.Object {
+		var secrets []client.Object
+		for _, name := range []string{id.ProxyClientSecretName(), id.CertificateSecretName()} {
+			secrets = append(secrets, &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: id.Labels(), UID: "uid", ResourceVersion: "1"},
+				Data:       map[string][]byte{corev1.TLSPrivateKeyKey: []byte("key")},
+			})
+		}
+		return secrets
 	}
 	cases := []struct {
 		name                 string
@@ -137,26 +145,13 @@ func TestProcessRateLimitProxyClientSecret(t *testing.T) {
 		ep                   *egv1a1.EnvoyProxy
 		gatewayNamespaceMode bool
 		objects              []client.Object
-		want                 *types.NamespacedName
+		wantNS               string
 	}{
-		{
-			name:    "default mode",
-			eg:      enabled,
-			ep:      dedicated,
-			objects: []client.Object{secretIn(controllerNS), secretIn("team-a")},
-			want:    &types.NamespacedName{Namespace: controllerNS, Name: id.ProxyClientSecretName()},
-		},
-		{
-			name:                 "gateway namespace mode",
-			eg:                   enabled,
-			ep:                   dedicated,
-			gatewayNamespaceMode: true,
-			objects:              []client.Object{secretIn(controllerNS), secretIn("team-a")},
-			want:                 &types.NamespacedName{Namespace: "team-a", Name: id.ProxyClientSecretName()},
-		},
+		{name: "default mode", eg: enabled, ep: dedicated, objects: append(secretsIn(controllerNS), secretsIn("team-a")...), wantNS: controllerNS},
+		{name: "gateway namespace mode", eg: enabled, ep: dedicated, gatewayNamespaceMode: true, objects: append(secretsIn(controllerNS), secretsIn("team-a")...), wantNS: "team-a"},
 		{name: "not issued yet", eg: enabled, ep: dedicated},
-		{name: "no dedicated rate limit service", eg: enabled, ep: &egv1a1.EnvoyProxy{}, objects: []client.Object{secretIn(controllerNS)}},
-		{name: "feature disabled", eg: &egv1a1.EnvoyGateway{}, ep: dedicated, objects: []client.Object{secretIn(controllerNS)}},
+		{name: "no dedicated rate limit service", eg: enabled, ep: &egv1a1.EnvoyProxy{}, objects: secretsIn(controllerNS)},
+		{name: "feature disabled", eg: &egv1a1.EnvoyGateway{}, ep: dedicated, objects: secretsIn(controllerNS)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -169,15 +164,27 @@ func TestProcessRateLimitProxyClientSecret(t *testing.T) {
 			}
 			resourceMap := newResourceMapping()
 			tree := resource.NewResources()
-			r.processRateLimitProxyClientSecret(t.Context(), gtw, tc.ep, resourceMap, tree)
+			r.processRateLimitCertificateSecrets(t.Context(), gtw, tc.ep, resourceMap, tree)
 			// Processing the same Gateway twice adds the Secret once.
-			r.processRateLimitProxyClientSecret(t.Context(), gtw, tc.ep, resourceMap, tree)
-			if tc.want == nil {
+			r.processRateLimitCertificateSecrets(t.Context(), gtw, tc.ep, resourceMap, tree)
+			if tc.wantNS == "" {
 				require.Empty(t, tree.Secrets)
 				return
 			}
-			require.Len(t, tree.Secrets, 1)
-			require.Equal(t, *tc.want, types.NamespacedName{Namespace: tree.Secrets[0].Namespace, Name: tree.Secrets[0].Name})
+			require.Len(t, tree.Secrets, 2)
+			var names []string
+			for _, secret := range tree.Secrets {
+				names = append(names, secret.Name)
+				require.Equal(t, tc.wantNS, secret.Namespace)
+				require.Equal(t, types.UID("uid"), secret.UID)
+				require.Equal(t, "1", secret.ResourceVersion)
+				if secret.Name == id.CertificateSecretName() {
+					require.Empty(t, secret.Data)
+				} else {
+					require.NotEmpty(t, secret.Data)
+				}
+			}
+			require.ElementsMatch(t, []string{id.ProxyClientSecretName(), id.CertificateSecretName()}, names)
 		})
 	}
 }

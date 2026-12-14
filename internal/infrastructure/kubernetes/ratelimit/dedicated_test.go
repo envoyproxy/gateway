@@ -20,6 +20,7 @@ import (
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/globalratelimit/scope"
+	"github.com/envoyproxy/gateway/internal/infrastructure/kubernetes/common"
 	"github.com/envoyproxy/gateway/internal/ir"
 )
 
@@ -329,6 +330,46 @@ func TestDedicatedInitContainers(t *testing.T) {
 	d, err := NewDedicatedResourceRender(&DedicatedOptions{Infra: rl, EnvoyGateway: eg}).Deployment()
 	require.NoError(t, err)
 	require.Equal(t, initContainers, d.Spec.Template.Spec.InitContainers)
+}
+
+func TestDedicatedControllerResources(t *testing.T) {
+	newOptions := func() DedicatedOptions {
+		return DedicatedOptions{
+			Infra:               dedicatedTestInfra(testControllerNamespace),
+			ControllerNamespace: testControllerNamespace,
+			ControllerResources: common.ControllerResources{Name: "envoy-gateway", FullName: "eg"},
+		}
+	}
+	t.Run("init container with patching disabled", func(t *testing.T) {
+		opts := newOptions()
+		opts.EnvoyGateway = &egv1a1.EnvoyGateway{EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{
+			RuntimeFlags: &egv1a1.RuntimeFlags{Disabled: []egv1a1.RuntimeFlag{egv1a1.EnvoyProxyPatch}},
+		}}
+		opts.Infra.Deployment = &egv1a1.KubernetesDeploymentSpec{InitContainers: []corev1.Container{{
+			Name: "prepare",
+			Env: []corev1.EnvVar{{
+				Name: "SETTING",
+				ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+					LocalObjectReference: corev1.LocalObjectReference{Name: opts.ControllerResources.Name},
+					Key:                  "setting",
+				}},
+			}},
+		}}}
+		_, err := NewDedicatedResourceRender(&opts).Deployment()
+		require.ErrorContains(t, err, "reserved for the Envoy Gateway controller")
+
+		opts.Infra.Namespace = opts.Infra.GatewayNamespace
+		_, err = NewDedicatedResourceRender(&opts).Deployment()
+		require.NoError(t, err)
+	})
+	t.Run("patched service account", func(t *testing.T) {
+		opts := newOptions()
+		opts.Infra.Deployment = &egv1a1.KubernetesDeploymentSpec{Patch: &egv1a1.KubernetesPatchSpec{
+			Value: apiextensionsv1.JSON{Raw: []byte(`{"spec":{"template":{"spec":{"serviceAccountName":"eg-certgen"}}}}`)},
+		}}
+		_, err := NewDedicatedResourceRender(&opts).Deployment()
+		require.ErrorContains(t, err, "reserved for the Envoy Gateway controller")
+	})
 }
 
 func TestDedicatedInheritedImageSettings(t *testing.T) {

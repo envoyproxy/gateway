@@ -32,6 +32,7 @@ import (
 	"github.com/envoyproxy/gateway/internal/apihelpers"
 	"github.com/envoyproxy/gateway/internal/crypto"
 	"github.com/envoyproxy/gateway/internal/globalratelimit/scope"
+	"github.com/envoyproxy/gateway/internal/infrastructure/kubernetes/common"
 	"github.com/envoyproxy/gateway/internal/infrastructure/kubernetes/ratelimit"
 	"github.com/envoyproxy/gateway/internal/ir"
 )
@@ -512,7 +513,12 @@ func (i *Infra) CreateOrUpdateDedicatedRateLimitInfra(ctx context.Context, rl *i
 		Infra:               rl,
 		EnvoyGateway:        i.EnvoyGateway,
 		ControllerNamespace: i.ControllerNamespace,
-		DNSDomain:           i.DNSDomain,
+		ControllerResources: common.ControllerResources{
+			Name:               i.ControllerName,
+			FullName:           i.ControllerFullName,
+			ServiceAccountName: i.ControllerServiceAccountName,
+		},
+		DNSDomain: i.DNSDomain,
 	}
 
 	if rl.OwnerReference != nil {

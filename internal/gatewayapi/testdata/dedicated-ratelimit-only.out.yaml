@@ -252,6 +252,7 @@ infraIR:
       gatewayName: gateway-1
       gatewayNamespace: envoy-gateway
       namespace: envoy-gateway-system
+      proxyClientVersion: 456fd5988d33e873
   envoy-gateway/gateway-2:
     proxy:
       listeners:

@@ -20,6 +20,7 @@ import (
 	"github.com/envoyproxy/gateway/internal/crypto"
 	"github.com/envoyproxy/gateway/internal/globalratelimit/scope"
 	"github.com/envoyproxy/gateway/internal/ir"
+	"github.com/envoyproxy/gateway/internal/message"
 )
 
 func TestResolveDedicatedRateLimitCertificate(t *testing.T) {
@@ -54,6 +55,42 @@ func TestResolveDedicatedRateLimitCertificate(t *testing.T) {
 	ca, otherCA := newCA(t), newCA(t)
 	host := id.ServiceFQDN(controllerNS, "cluster.local")
 	valid := clientSecret(t, ca, controllerNS, host)
+
+	t.Run("certificate Secret changes trigger infrastructure reconciliation", func(t *testing.T) {
+		translate := func(generated ...*corev1.Secret) *message.InfraIRWithContext {
+			tr := &Translator{TranslatorContext: &TranslatorContext{}, ControllerNamespace: controllerNS, DNSDomain: "cluster.local"}
+			secrets := []*corev1.Secret{caSecret(ca)}
+			secrets = append(secrets, generated...)
+			tr.SetSecrets(secrets)
+			d := &dedicatedRateLimit{id: id, namespace: controllerNS, settings: &egv1a1.EnvoyProxyRateLimit{}}
+			tr.resolveDedicatedRateLimitCertificate(d)
+			infra := &ir.Infra{}
+			tr.buildDedicatedRateLimitIR(&GatewayContext{Gateway: &gwapiv1.Gateway{}, dedicatedRateLimit: d}, &ir.Xds{}, infra)
+			return &message.InfraIRWithContext{Infra: infra}
+		}
+
+		issued := valid.DeepCopy()
+		issued.UID, issued.ResourceVersion = "client", "1"
+		before := translate(issued)
+		require.True(t, before.Equal(translate(issued.DeepCopy())))
+		require.False(t, before.Equal(translate()))
+
+		corrupt := issued.DeepCopy()
+		corrupt.ResourceVersion = "2"
+		delete(corrupt.Data, corev1.TLSPrivateKeyKey)
+		after := translate(corrupt)
+		require.False(t, before.Equal(after))
+		require.False(t, after.Equal(translate()))
+
+		server := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+			Namespace: controllerNS, Name: id.CertificateSecretName(), UID: "server", ResourceVersion: "1",
+		}}
+		both := translate(issued, server)
+		require.True(t, both.Equal(translate(issued, server.DeepCopy())))
+		require.False(t, both.Equal(translate(issued)))
+		server.ResourceVersion = "2"
+		require.False(t, both.Equal(translate(issued, server)))
+	})
 
 	tests := []struct {
 		name     string
@@ -167,20 +204,27 @@ func TestResolveDedicatedRateLimitTLSCredential(t *testing.T) {
 	_, otherKey, err := crypto.GenerateCA("other", 24*time.Hour, now)
 	require.NoError(t, err)
 
+	pair := func(cert, key []byte) map[string][]byte {
+		return map[string][]byte{corev1.TLSCertKey: cert, corev1.TLSPrivateKeyKey: key}
+	}
 	for _, tc := range []struct {
 		name  string
-		key   []byte
+		data  map[string][]byte
 		state ir.RateLimitCredentialState
 	}{
-		{name: "matching pair", key: key, state: ir.RateLimitCredentialValid},
-		{name: "malformed PEM", key: []byte("malformed-key"), state: ir.RateLimitCredentialInvalid},
-		{name: "mismatched key", key: otherKey, state: ir.RateLimitCredentialInvalid},
+		{name: "matching pair", data: pair(cert, key), state: ir.RateLimitCredentialValid},
+		{name: "malformed PEM", data: pair(cert, []byte("malformed-key")), state: ir.RateLimitCredentialInvalid},
+		{name: "mismatched key", data: pair(cert, otherKey), state: ir.RateLimitCredentialInvalid},
+		{name: "empty certificate", data: pair(nil, key), state: ir.RateLimitCredentialInvalid},
+		{name: "empty key", data: pair(cert, nil), state: ir.RateLimitCredentialInvalid},
+		{name: "missing certificate", data: map[string][]byte{corev1.TLSPrivateKeyKey: key}, state: ir.RateLimitCredentialMissing},
+		{name: "missing key", data: map[string][]byte{corev1.TLSCertKey: cert}, state: ir.RateLimitCredentialMissing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tr := &Translator{TranslatorContext: &TranslatorContext{}}
 			tr.SetSecrets([]*corev1.Secret{{
 				ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "redis-client"},
-				Data:       map[string][]byte{corev1.TLSCertKey: cert, corev1.TLSPrivateKeyKey: tc.key},
+				Data:       tc.data,
 			}})
 			d := &dedicatedRateLimit{
 				namespace: "ns",

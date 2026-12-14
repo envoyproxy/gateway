@@ -185,6 +185,7 @@ infraIR:
       ownerReference:
         kind: Gateway
         name: gateway-1
+      proxyClientVersion: 456fd5988d33e873
 xdsIR:
   team-a/gateway-1:
     accessLog:

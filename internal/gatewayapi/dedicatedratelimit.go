@@ -55,7 +55,9 @@ type dedicatedRateLimit struct {
 	clientCert  *ir.TLSCertificate
 	caCert      []byte
 	// caVersion identifies the version of the RLS CA Secret.
-	caVersion string
+	caVersion          string
+	proxyClientVersion string
+	serverVersion      string
 }
 
 // hasDedicatedRateLimit reports whether spec configures a dedicated rate limit service.
@@ -214,8 +216,13 @@ func (t *Translator) resolveDedicatedRateLimitCredentials(d *dedicatedRateLimit)
 			cred.State = ir.RateLimitCredentialDenied
 		default:
 			secret = t.GetSecret(ns, string(ref.Name))
-			if secret != nil && len(secret.Data[corev1.TLSCertKey]) != 0 && len(secret.Data[corev1.TLSPrivateKeyKey]) != 0 {
-				if _, err := tls.X509KeyPair(secret.Data[corev1.TLSCertKey], secret.Data[corev1.TLSPrivateKeyKey]); err != nil {
+			if secret != nil {
+				cert, hasCert := secret.Data[corev1.TLSCertKey]
+				key, hasKey := secret.Data[corev1.TLSPrivateKeyKey]
+				if !hasCert || !hasKey {
+					break
+				}
+				if _, err := tls.X509KeyPair(cert, key); err != nil {
 					cred.State = ir.RateLimitCredentialInvalid
 				} else {
 					cred.State = ir.RateLimitCredentialValid
@@ -258,6 +265,15 @@ func fingerprint(fields ...string) string {
 // issued by the current RLS CA for the Gateway identity, no client certificate or CA is
 // delivered to the proxies.
 func (t *Translator) resolveDedicatedRateLimitCertificate(d *dedicatedRateLimit) {
+	// Track both generated Secrets even when invalid so infrastructure can repair them.
+	if server := t.GetSecret(d.namespace, d.id.CertificateSecretName()); server != nil {
+		d.serverVersion = fingerprint(string(server.UID), server.ResourceVersion)
+	}
+	client := t.GetSecret(d.namespace, d.id.ProxyClientSecretName())
+	if client != nil {
+		d.proxyClientVersion = fingerprint(string(client.UID), client.ResourceVersion)
+	}
+
 	// A missing or invalid RLS CA is reported by the infrastructure, which reads the same Secret.
 	secret := t.GetSecret(t.ControllerNamespace, scope.CASecretName)
 	if secret == nil {
@@ -272,7 +288,6 @@ func (t *Translator) resolveDedicatedRateLimitCertificate(d *dedicatedRateLimit)
 		return
 	}
 
-	client := t.GetSecret(d.namespace, d.id.ProxyClientSecretName())
 	if client == nil {
 		// Not issued yet. The infrastructure writes the Secret while provisioning the service from
 		// this translation's infra IR, and the Secret event triggers another translation that
@@ -312,15 +327,17 @@ func (t *Translator) buildDedicatedRateLimitIR(gateway *GatewayContext, xdsIR *i
 	}
 
 	rli := &ir.RateLimitInfra{
-		GatewayNamespace: gateway.Namespace,
-		GatewayName:      gateway.Name,
-		Namespace:        d.namespace,
-		Config:           &d.settings.RateLimit,
-		Deployment:       d.settings.Deployment,
-		HPA:              d.settings.HPA,
-		PDB:              d.settings.PDB,
-		Credentials:      d.credentials,
-		CAVersion:        d.caVersion,
+		GatewayNamespace:   gateway.Namespace,
+		GatewayName:        gateway.Name,
+		Namespace:          d.namespace,
+		Config:             &d.settings.RateLimit,
+		Deployment:         d.settings.Deployment,
+		HPA:                d.settings.HPA,
+		PDB:                d.settings.PDB,
+		Credentials:        d.credentials,
+		CAVersion:          d.caVersion,
+		ProxyClientVersion: d.proxyClientVersion,
+		ServerVersion:      d.serverVersion,
 	}
 	if t.GatewayNamespaceMode {
 		rli.OwnerReference = &ir.ResourceMetadata{Kind: resource.KindGateway, Name: gateway.Name}

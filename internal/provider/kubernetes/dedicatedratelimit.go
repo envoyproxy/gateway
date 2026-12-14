@@ -104,36 +104,38 @@ func (r *gatewayAPIReconciler) processRateLimitCASecret(ctx context.Context, res
 	return nil
 }
 
-// processRateLimitProxyClientSecret adds the proxy client certificate Secret of the dedicated rate
-// limit service of gtw, if ep configures one and the Secret exists, to the resourceTree. The
-// infrastructure writes it, and the translator delivers it to the Gateway's proxies.
-// TODO: Trigger infrastructure reconciliation when either generated certificate Secret changes
-// or is deleted so dedicated RLS can recover from missing or invalid credentials.
-func (r *gatewayAPIReconciler) processRateLimitProxyClientSecret(ctx context.Context, gtw *gwapiv1.Gateway, ep *egv1a1.EnvoyProxy, resourceMap *resourceMappings, resourceTree *resource.Resources) {
+// processRateLimitCertificateSecrets tracks both generated Secrets so infrastructure can
+// repair them. Only the proxy client certificate is delivered to the Gateway's proxies.
+func (r *gatewayAPIReconciler) processRateLimitCertificateSecrets(ctx context.Context, gtw *gwapiv1.Gateway, ep *egv1a1.EnvoyProxy, resourceMap *resourceMappings, resourceTree *resource.Resources) {
 	if !r.dedicatedRateLimitEnabled() || ep == nil || ep.Spec.RateLimit == nil {
 		return
 	}
 	ns := scope.Namespace(r.gatewayNamespaceMode, r.namespace, gtw.Namespace)
-	key := types.NamespacedName{Namespace: ns, Name: scope.GatewayIdentity(utils.NamespacedName(gtw)).ProxyClientSecretName()}
-	if resourceMap.allAssociatedSecrets.Has(key.String()) {
-		return
-	}
-	var secret corev1.Secret
-	if err := r.client.Get(ctx, key, &secret); err != nil {
-		if !kerrors.IsNotFound(err) {
-			r.log.Info("failed to get the proxy client certificate Secret of the dedicated rate limit service",
-				"gateway", utils.NamespacedName(gtw).String(), "secret", key.String(), "error", err.Error())
+	id := scope.GatewayIdentity(utils.NamespacedName(gtw))
+	for _, name := range []string{id.ProxyClientSecretName(), id.CertificateSecretName()} {
+		key := types.NamespacedName{Namespace: ns, Name: name}
+		if resourceMap.allAssociatedSecrets.Has(key.String()) {
+			continue
 		}
-		// Not issued yet; the translator delivers no client certificate until it is.
-		return
+		var secret corev1.Secret
+		if err := r.client.Get(ctx, key, &secret); err != nil {
+			if !kerrors.IsNotFound(err) {
+				r.log.Info("failed to get a certificate Secret of the dedicated rate limit service",
+					"gateway", utils.NamespacedName(gtw).String(), "secret", key.String(), "error", err.Error())
+			}
+			continue
+		}
+		if name == id.CertificateSecretName() {
+			// The translator only needs the serving Secret's UID and resourceVersion.
+			secret.Data = nil
+			secret.StringData = nil
+		}
+		resourceMap.allAssociatedSecrets.Insert(key.String())
+		resourceTree.Secrets = append(resourceTree.Secrets, &secret)
 	}
-	resourceMap.allAssociatedSecrets.Insert(key.String())
-	resourceTree.Secrets = append(resourceTree.Secrets, &secret)
 }
 
-// isRateLimitProxyClientSecret reports whether secret is the proxy client certificate Secret of a
-// dedicated rate limit service and dedicated rate limit services are enabled.
-func (r *gatewayAPIReconciler) isRateLimitProxyClientSecret(secret *corev1.Secret) bool {
+func (r *gatewayAPIReconciler) isRateLimitCertificateSecret(secret *corev1.Secret) bool {
 	if !r.dedicatedRateLimitEnabled() || secret.Labels[scope.LabelScope] != scope.KindGateway {
 		return false
 	}
@@ -141,8 +143,9 @@ func (r *gatewayAPIReconciler) isRateLimitProxyClientSecret(secret *corev1.Secre
 		Namespace: secret.Labels[scope.LabelOwningGatewayNamespace],
 		Name:      secret.Labels[scope.LabelOwningGatewayName],
 	}
+	id := scope.GatewayIdentity(gateway)
 	return gateway.Namespace != "" && gateway.Name != "" &&
-		secret.Name == scope.GatewayIdentity(gateway).ProxyClientSecretName()
+		(secret.Name == id.ProxyClientSecretName() || secret.Name == id.CertificateSecretName())
 }
 
 // isRateLimitCASecret reports whether nsName is the RLS CA Secret and dedicated rate limit

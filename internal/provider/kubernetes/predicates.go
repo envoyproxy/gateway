@@ -246,7 +246,7 @@ func (r *gatewayAPIReconciler) validateSecretForReconcile(secret *corev1.Secret)
 		return true
 	}
 
-	if r.isRateLimitProxyClientSecret(secret) {
+	if r.isRateLimitCertificateSecret(secret) {
 		return true
 	}
 

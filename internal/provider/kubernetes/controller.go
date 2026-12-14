@@ -3382,7 +3382,7 @@ func (r *gatewayAPIReconciler) processGatewayParamsRef(ctx context.Context, gtw 
 	}
 
 	r.processDedicatedRateLimitSecrets(ctx, ep, resourceMap, resourceTree)
-	r.processRateLimitProxyClientSecret(ctx, gtw, ep, resourceMap, resourceTree)
+	r.processRateLimitCertificateSecrets(ctx, gtw, ep, resourceMap, resourceTree)
 
 	resourceTree.EnvoyProxiesForGateways = append(resourceTree.EnvoyProxiesForGateways, ep)
 	return nil

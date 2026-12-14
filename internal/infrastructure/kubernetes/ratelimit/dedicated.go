@@ -113,6 +113,7 @@ type DedicatedOptions struct {
 	EnvoyGateway *egv1a1.EnvoyGateway
 	// ControllerNamespace and DNSDomain locate the configuration server.
 	ControllerNamespace string
+	ControllerResources common.ControllerResources
 	DNSDomain           string
 	// GatewayUID is the UID of the owning Gateway, used when Infra.OwnerReference is set.
 	GatewayUID types.UID
@@ -127,6 +128,7 @@ type DedicatedResourceRender struct {
 	namespace string
 
 	controllerNamespace string
+	controllerResources common.ControllerResources
 	dnsDomain           string
 	gatewayUID          types.UID
 	template            DedicatedTemplate
@@ -145,6 +147,7 @@ func NewDedicatedResourceRender(opts *DedicatedOptions) *DedicatedResourceRender
 		infra:               rl,
 		namespace:           rl.Namespace,
 		controllerNamespace: opts.ControllerNamespace,
+		controllerResources: opts.ControllerResources,
 		dnsDomain:           opts.DNSDomain,
 		gatewayUID:          opts.GatewayUID,
 		template:            opts.Template,
@@ -313,7 +316,16 @@ func (r *DedicatedResourceRender) Deployment() (*appsv1.Deployment, error) {
 	})
 	deployment.OwnerReferences = r.ownerReferences()
 
-	return utils.MergeWithPatch(deployment, r.deployment.Patch, r.patchDisabled)
+	deployment, err := utils.MergeWithPatch(deployment, r.deployment.Patch, r.patchDisabled)
+	if err != nil {
+		return nil, err
+	}
+	if r.Namespace() == r.controllerNamespace || deployment.Namespace == r.controllerNamespace {
+		if err := r.controllerResources.ValidatePodSpec(&deployment.Spec.Template.Spec); err != nil {
+			return nil, err
+		}
+	}
+	return deployment, nil
 }
 
 // DaemonSet returns nil: a dedicated RLS always runs as a Deployment.

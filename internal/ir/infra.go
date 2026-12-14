@@ -64,6 +64,11 @@ type RateLimitInfra struct {
 	// the certificates of the service and of its Gateway's proxies would not be reissued under
 	// the new CA.
 	CAVersion string `json:"caVersion,omitempty" yaml:"caVersion,omitempty"`
+	// ProxyClientVersion hashes the generated client Secret's UID and resourceVersion.
+	// It is empty when the Secret is missing.
+	ProxyClientVersion string `json:"proxyClientVersion,omitempty" yaml:"proxyClientVersion,omitempty"`
+	// ServerVersion tracks the serving and configuration certificate Secret in the same way.
+	ServerVersion string `json:"serverVersion,omitempty" yaml:"serverVersion,omitempty"`
 }
 
 // RateLimitCredentialPurpose is what a credential of a dedicated rate limit service is used for.
