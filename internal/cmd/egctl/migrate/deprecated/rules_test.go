@@ -126,7 +126,10 @@ func TestTelemetryHostServicePort(t *testing.T) {
 		"headless": {Spec: corev1.ServiceSpec{ClusterIP: corev1.ClusterIPNone, Ports: []corev1.ServicePort{{Port: 4317}}}},
 	}
 	get := func(_, name string) (*corev1.Service, error) {
-		return services[name], nil
+		if svc, ok := services[name]; ok {
+			return svc, nil
+		}
+		return nil, kerrors.NewNotFound(corev1.Resource("services"), name)
 	}
 	tests := []struct {
 		name, note string
