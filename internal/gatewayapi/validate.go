@@ -630,13 +630,18 @@ func (t *Translator) validateTerminateModeAndGetTLSSecrets(
 				continue
 			}
 
-			_, err := ir.NewSDSConfig(secret)
+			_, downgraded, err := ir.NewSDSConfig(secret)
 			if err != nil {
 				errs = append(errs, status.NewListenerStatusError(
 					fmt.Errorf("certificate refs %d: Secret %s/%s is not a valid SDS reference secret: %w.", idx, secretNamespace, certificateRef.Name, err),
 					gwapiv1.ListenerReasonInvalidCertificateRef,
 				))
 				continue
+			}
+			if downgraded {
+				t.Logger.Sugar().Warn("SDS reference secret has no tlsSettings for an https URL, falling back to http",
+					"secret", types.NamespacedName{Namespace: secretNamespace, Name: string(certificateRef.Name)},
+				)
 			}
 			name := types.NamespacedName{Namespace: secret.Namespace, Name: secret.Name}
 			// Repeated SDS refs are ignored after their first occurrence to avoid duplicate xDS secret configs.
