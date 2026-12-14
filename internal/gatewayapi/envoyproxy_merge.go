@@ -9,6 +9,7 @@ import (
 	"fmt"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/apihelpers"
 	"github.com/envoyproxy/gateway/internal/utils"
 )
 
@@ -38,22 +39,43 @@ func MergeEnvoyProxyConfigs(
 	gatewayClassProxy *egv1a1.EnvoyProxy,
 	gatewayProxy *egv1a1.EnvoyProxy,
 ) (*egv1a1.EnvoyProxy, error) {
+	merged, err := mergeEnvoyProxyConfigs(defaultSpec, gatewayClassProxy, gatewayProxy)
+	return merged.proxy, err
+}
+
+type envoyProxyConfig struct {
+	proxy                   *egv1a1.EnvoyProxy
+	clientCertificateSource *egv1a1.EnvoyProxy
+}
+
+func mergeEnvoyProxyConfigs(
+	defaultSpec *egv1a1.EnvoyProxySpec,
+	gatewayClassProxy *egv1a1.EnvoyProxy,
+	gatewayProxy *egv1a1.EnvoyProxy,
+) (envoyProxyConfig, error) {
 	var defaultProxy *egv1a1.EnvoyProxy
 	if defaultSpec != nil {
 		defaultProxy = &egv1a1.EnvoyProxy{Spec: *defaultSpec}
 	}
 
 	// Step 1: Merge Gateway over GatewayClass. Gateway's MergeType controls this step.
-	gatewayMerged, err := mergeEnvoyProxies(gatewayClassProxy, gatewayProxy, mergeTypeOf(gatewayProxy))
+	gatewayMerged, err := mergeEnvoyProxies(
+		envoyProxyConfig{proxy: gatewayClassProxy, clientCertificateSource: gatewayClassProxy},
+		envoyProxyConfig{proxy: gatewayProxy, clientCertificateSource: gatewayProxy},
+		mergeTypeOf(gatewayProxy),
+	)
 	if err != nil {
-		return nil, fmt.Errorf("failed to merge Gateway EnvoyProxy with GatewayClass config: %w", err)
+		return envoyProxyConfig{}, fmt.Errorf("failed to merge Gateway EnvoyProxy with GatewayClass config: %w", err)
 	}
 
 	// Step 2: Merge Step 1 result over EnvoyGateway defaults. GatewayClass's MergeType controls
 	// this step, falling back to the Gateway's MergeType so a non-nil value propagates upward.
-	merged, err := mergeEnvoyProxies(defaultProxy, gatewayMerged, mergeTypeOf(gatewayClassProxy, gatewayProxy))
+	merged, err := mergeEnvoyProxies(
+		envoyProxyConfig{proxy: defaultProxy, clientCertificateSource: defaultProxy},
+		gatewayMerged, mergeTypeOf(gatewayClassProxy, gatewayProxy),
+	)
 	if err != nil {
-		return nil, fmt.Errorf("failed to merge GatewayClass result with EnvoyGateway defaults: %w", err)
+		return envoyProxyConfig{}, fmt.Errorf("failed to merge GatewayClass result with EnvoyGateway defaults: %w", err)
 	}
 
 	return merged, nil
@@ -75,26 +97,33 @@ func mergeTypeOf(proxies ...*egv1a1.EnvoyProxy) egv1a1.MergeType {
 // the given mergeType. If base is nil, override is returned unchanged. If
 // override is nil, base is returned unchanged.
 func mergeEnvoyProxies(
-	base *egv1a1.EnvoyProxy,
-	override *egv1a1.EnvoyProxy,
+	base, override envoyProxyConfig,
 	mergeType egv1a1.MergeType,
-) (*egv1a1.EnvoyProxy, error) {
-	if override == nil {
+) (envoyProxyConfig, error) {
+	if override.proxy == nil {
 		return base, nil
 	}
-	if base == nil {
+	if base.proxy == nil || mergeType == egv1a1.Replace {
 		return override, nil
 	}
 
-	if mergeType == egv1a1.Replace {
-		return override, nil
-	}
-
-	merged, err := utils.Merge(*alignWorkloadKind(base, override), *override, mergeType)
+	merged, err := utils.Merge(*alignWorkloadKind(base.proxy, override.proxy), *override.proxy, mergeType)
 	if err != nil {
-		return nil, err
+		return envoyProxyConfig{}, err
 	}
-	return &merged, nil
+
+	// A certificate reference is atomic. In particular, an override that omits the
+	// namespace must use its own namespace rather than inherit one from the base.
+	ref := apihelpers.GetBackendTLSClientCertificateRef(&override.proxy.Spec)
+	source := override.clientCertificateSource
+	if ref == nil {
+		ref = apihelpers.GetBackendTLSClientCertificateRef(&base.proxy.Spec)
+		source = base.clientCertificateSource
+	}
+	if ref != nil {
+		merged.Spec.BackendTLS.ClientCertificateRef = ref.DeepCopy()
+	}
+	return envoyProxyConfig{proxy: &merged, clientCertificateSource: source}, nil
 }
 
 // alignWorkloadKind returns base with its Envoy workload converted to the kind

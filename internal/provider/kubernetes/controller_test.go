@@ -37,6 +37,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	fakeclient "sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 	gwapiv1b1 "sigs.k8s.io/gateway-api/apis/v1beta1"
 
@@ -47,9 +48,86 @@ import (
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
 	"github.com/envoyproxy/gateway/internal/infrastructure/kubernetes/proxy"
 	"github.com/envoyproxy/gateway/internal/logging"
+	"github.com/envoyproxy/gateway/internal/message"
 	"github.com/envoyproxy/gateway/internal/provider/kubernetes/test"
 	"github.com/envoyproxy/gateway/internal/utils"
 )
+
+func TestReconcileDefaultEnvoyProxyClientCertificate(t *testing.T) {
+	const controllerNamespace = "control-plane"
+	key := types.NamespacedName{Namespace: controllerNamespace, Name: "client-auth"}
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace},
+		Type:       corev1.SecretTypeTLS,
+		Data:       map[string][]byte{corev1.TLSCertKey: []byte("first certificate"), corev1.TLSPrivateKeyKey: []byte("first key")},
+	}
+	shadow := secret.DeepCopy()
+	shadow.Namespace = "tenant"
+	ref := &gwapiv1.SecretObjectReference{Name: gwapiv1.ObjectName(key.Name)}
+	r := &gatewayAPIReconciler{
+		namespace:       controllerNamespace,
+		classController: egv1a1.GatewayControllerName,
+		log:             logging.DefaultLogger(io.Discard, egv1a1.LogLevelError),
+		resources:       new(message.ProviderResources),
+		envoyGateway: &egv1a1.EnvoyGateway{
+			EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{
+				EnvoyProxy: &egv1a1.EnvoyProxySpec{
+					BackendTLS: &egv1a1.BackendTLSConfig{ClientCertificateRef: ref},
+				},
+			},
+		},
+		client: fakeclient.NewClientBuilder().WithScheme(envoygateway.GetScheme()).
+			WithObjects(test.GetGatewayClass("test-gc", egv1a1.GatewayControllerName, nil), shadow,
+				&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: controllerNamespace}}).
+			WithIndex(&gwapiv1.Gateway{}, classGatewayIndex, gatewayIndexFunc).
+			WithIndex(&gwapiv1.Gateway{}, secretGatewayIndex, secretGatewayIndexFunc).
+			Build(),
+	}
+	reconcileSecrets := func() []*corev1.Secret {
+		t.Helper()
+		_, err := r.Reconcile(t.Context(), reconcile.Request{})
+		require.NoError(t, err)
+		snapshot, ok := r.resources.GatewayAPIResources.Load(string(r.classController))
+		require.True(t, ok)
+		require.Len(t, *snapshot.Resources, 1)
+		tree := (*snapshot.Resources)[0]
+		require.Nil(t, tree.EnvoyProxyForGatewayClass)
+		return tree.Secrets
+	}
+
+	require.False(t, r.validateSecretForReconcile(shadow))
+	require.Empty(t, reconcileSecrets(), "the same name in another namespace must not be used")
+
+	require.NoError(t, r.client.Create(t.Context(), secret))
+	require.True(t, r.validateSecretForReconcile(secret))
+	initial := reconcileSecrets()
+	require.Len(t, initial, 1)
+	require.Equal(t, key, utils.NamespacedName(initial[0]))
+	require.Equal(t, secret.Data, initial[0].Data)
+
+	secret.Data[corev1.TLSCertKey] = []byte("rotated certificate")
+	secret.Data[corev1.TLSPrivateKeyKey] = []byte("rotated key")
+	require.NoError(t, r.client.Update(t.Context(), secret))
+	require.True(t, r.validateSecretForReconcile(secret))
+	rotated := reconcileSecrets()
+	require.Len(t, rotated, 1)
+	require.Equal(t, secret.Data, rotated[0].Data)
+	require.NotEqual(t, initial[0].Data, rotated[0].Data)
+
+	ref.Namespace = gatewayapi.NamespacePtr(controllerNamespace)
+	require.True(t, r.validateSecretForReconcile(secret))
+	require.Len(t, reconcileSecrets(), 1)
+
+	ref.Namespace = gatewayapi.NamespacePtr(shadow.Namespace)
+	require.False(t, r.validateSecretForReconcile(shadow))
+	require.False(t, r.validateSecretForReconcile(secret))
+	require.Empty(t, reconcileSecrets())
+
+	ref.Namespace = nil
+	require.NoError(t, r.client.Delete(t.Context(), secret))
+	require.True(t, r.validateSecretForReconcile(secret))
+	require.Empty(t, reconcileSecrets())
+}
 
 func TestAddGatewayClassFinalizer(t *testing.T) {
 	testCases := []struct {

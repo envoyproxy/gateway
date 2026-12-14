@@ -13,9 +13,18 @@ import (
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 )
+
+// GetBackendTLSClientCertificateRef returns the client certificate reference in the spec.
+func GetBackendTLSClientCertificateRef(spec *egv1a1.EnvoyProxySpec) *gwapiv1.SecretObjectReference {
+	if spec == nil || spec.BackendTLS == nil {
+		return nil
+	}
+	return spec.BackendTLS.ClientCertificateRef
+}
 
 // DefaultEnvoyProxyProvider returns a new EnvoyProxyProvider with default settings.
 func DefaultEnvoyProxyProvider() *egv1a1.EnvoyProxyProvider {

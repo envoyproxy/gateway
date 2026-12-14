@@ -421,32 +421,43 @@ func (t *Translator) processClientTLSSettings(
 			tlsConfig.ALPNProtocols[i] = string(clientTLS.ALPNProtocols[i])
 		}
 	}
-	if clientTLS.ClientCertificateRef != nil {
-		var err error
-		ownerResource := owner.Kind
+	if ref := clientTLS.ClientCertificateRef; ref != nil {
+		fromDefault := owner.Kind == egv1a1.KindEnvoyGateway
+		if fromDefault {
+			if err := validClientCertificateRef(ref); err != nil {
+				return tlsConfig, err
+			}
+			if ref.Name == "" {
+				return tlsConfig, fmt.Errorf("client certificate reference name must not be empty")
+			}
+			if owner.Namespace == "" {
+				return tlsConfig, fmt.Errorf("controller namespace is required for the default EnvoyProxy client certificate reference")
+			}
+		}
 
-		ns := NamespaceDerefOr(clientTLS.ClientCertificateRef.Namespace, owner.Namespace)
+		ns := NamespaceDerefOr(ref.Namespace, owner.Namespace)
 		// cross-namespace Gateway.spec.tls.backend.clientCertificateRef is validated,
 		// we don't need to check again here.
 		if owner.Kind != resource.KindGateway && ns != owner.Namespace {
-			err = fmt.Errorf("ClientCertificateRef Secret is not located in the same namespace as %s. Secret namespace: %s does not match %s namespace: %s", ownerResource, ns, ownerResource, owner.Namespace)
-			return tlsConfig, err
+			return tlsConfig, fmt.Errorf("ClientCertificateRef Secret is not located in the same namespace as %s. Secret namespace: %s does not match %s namespace: %s", owner.Kind, ns, owner.Kind, owner.Namespace)
 		}
-		secret := t.GetSecret(ns, string(clientTLS.ClientCertificateRef.Name))
+		secret := t.GetSecret(ns, string(ref.Name))
 		if secret == nil {
-			err = fmt.Errorf(
+			if fromDefault {
+				return tlsConfig, fmt.Errorf("failed to locate TLS secret for client auth: %s/%s specified in EnvoyGateway envoyProxy defaults", ns, ref.Name)
+			}
+			return tlsConfig, fmt.Errorf(
 				"failed to locate TLS secret for client auth: %s specified in %s %s",
 				types.NamespacedName{
 					Namespace: owner.Namespace,
-					Name:      string(clientTLS.ClientCertificateRef.Name),
+					Name:      string(ref.Name),
 				}.String(),
-				ownerResource,
+				owner.Kind,
 				types.NamespacedName{
 					Namespace: owner.Namespace,
 					Name:      owner.Name,
 				}.String(),
 			)
-			return tlsConfig, err
 		}
 		// Check if this is an SDS reference secret
 		if secret.Type == egv1a1.SDSSecretType {
@@ -469,8 +480,13 @@ func (t *Translator) processClientTLSSettings(
 				},
 			}
 		} else {
-			// Regular secret processing
-			tlsConfig.ClientCertificates = append(tlsConfig.ClientCertificates, t.getTLSCertificateFromSecret(secret))
+			cert := t.getTLSCertificateFromSecret(secret)
+			if fromDefault {
+				if err := cert.Validate(); err != nil {
+					return tlsConfig, fmt.Errorf("invalid client TLS Secret %s/%s: %w", ns, ref.Name, err)
+				}
+			}
+			tlsConfig.ClientCertificates = append(tlsConfig.ClientCertificates, cert)
 		}
 	}
 

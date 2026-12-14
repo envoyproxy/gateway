@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	k8sresource "k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -49,6 +50,169 @@ import (
 
 func mustUnmarshal(t *testing.T, val []byte, out any) {
 	require.NoError(t, yaml.UnmarshalStrict(val, out, yaml.DisallowUnknownFields))
+}
+
+func TestTranslateDefaultEnvoyProxyClientCertificate(t *testing.T) {
+	const (
+		controllerNamespace = "control-plane"
+		classProxyNamespace = "class-parameters"
+		gatewayNamespace    = "envoy-gateway"
+		certificateName     = "client-auth"
+	)
+	var base resource.Resources
+	input, err := os.ReadFile("testdata/envoyproxy-tls-settings.in.yaml")
+	require.NoError(t, err)
+	mustUnmarshal(t, input, &base)
+	base.Namespaces = []*corev1.Namespace{
+		{ObjectMeta: metav1.ObjectMeta{Name: gatewayNamespace}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
+	}
+	base.EnvoyProxyDefaultSpec = &base.EnvoyProxyForGatewayClass.Spec
+	base.EnvoyProxyDefaultSpec.BackendTLS.ClientCertificateRef = &gwapiv1.SecretObjectReference{Name: certificateName}
+	base.EnvoyProxyForGatewayClass = nil
+	base.Secrets[0].Namespace = controllerNamespace
+	envoySecret := base.Secrets[0].DeepCopy()
+	envoySecret.Name = envoyTLSSecretName
+	base.Secrets = append(base.Secrets, envoySecret)
+	for _, ns := range []string{gatewayNamespace, classProxyNamespace} {
+		shadow := base.Secrets[0].DeepCopy()
+		shadow.Namespace = ns
+		base.Secrets = append(base.Secrets, shadow)
+	}
+
+	proxy := func(namespace string, mergeType egv1a1.MergeType, ref *gwapiv1.SecretObjectReference) *egv1a1.EnvoyProxy {
+		return &egv1a1.EnvoyProxy{
+			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "proxy"},
+			Spec: egv1a1.EnvoyProxySpec{
+				MergeType: &mergeType,
+				BackendTLS: &egv1a1.BackendTLSConfig{
+					ClientCertificateRef: ref,
+					TLSSettings:          egv1a1.TLSSettings{MinVersion: new(egv1a1.TLSv13)},
+				},
+			},
+		}
+	}
+	localRef := &gwapiv1.SecretObjectReference{Name: certificateName}
+	for _, tc := range []struct {
+		name          string
+		defaultNS     *gwapiv1.Namespace
+		defaultKind   *gwapiv1.Kind
+		classProxy    *egv1a1.EnvoyProxy
+		gatewayProxy  *egv1a1.EnvoyProxy
+		removeDefault bool
+		removeKey     bool
+		wantNamespace string
+		wantError     string
+	}{
+		{name: "Helm defaults only", wantNamespace: controllerNamespace},
+		{
+			name:          "both levels inherit the default reference and merge other TLS settings",
+			classProxy:    proxy(classProxyNamespace, egv1a1.StrategicMerge, nil),
+			gatewayProxy:  proxy(gatewayNamespace, egv1a1.JSONMerge, nil),
+			wantNamespace: controllerNamespace,
+		},
+		{
+			name:          "Gateway inherits class reference",
+			defaultNS:     NamespacePtr(controllerNamespace),
+			classProxy:    proxy(classProxyNamespace, egv1a1.JSONMerge, localRef),
+			gatewayProxy:  proxy(gatewayNamespace, egv1a1.JSONMerge, nil),
+			wantNamespace: classProxyNamespace,
+		},
+		{
+			name:          "Gateway reference replaces the whole class reference",
+			defaultNS:     NamespacePtr(controllerNamespace),
+			classProxy:    proxy(classProxyNamespace, egv1a1.StrategicMerge, &gwapiv1.SecretObjectReference{Name: certificateName, Namespace: NamespacePtr(classProxyNamespace)}),
+			gatewayProxy:  proxy(gatewayNamespace, egv1a1.StrategicMerge, localRef),
+			wantNamespace: gatewayNamespace,
+		},
+		{
+			name:       "Replace discards the default reference",
+			classProxy: proxy(classProxyNamespace, egv1a1.Replace, nil),
+		},
+		{
+			name:      "explicit foreign namespace is rejected",
+			defaultNS: NamespacePtr(gatewayNamespace),
+			wantError: "ClientCertificateRef Secret is not located in the same namespace as EnvoyGateway",
+		},
+		{
+			name:        "unsupported reference kind is rejected",
+			defaultKind: KindPtr("ConfigMap"),
+			wantError:   "invalid client certificate reference kind",
+		},
+		{
+			name:          "missing default Secret does not use a same-name Secret",
+			removeDefault: true,
+			wantError:     "failed to locate TLS secret for client auth",
+		},
+		{
+			name:      "invalid Secret data is rejected",
+			removeKey: true,
+			wantError: "invalid client TLS Secret",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resources := base.DeepCopy()
+			resources.EnvoyProxyDefaultSpec.BackendTLS.ClientCertificateRef.Namespace = tc.defaultNS
+			resources.EnvoyProxyDefaultSpec.BackendTLS.ClientCertificateRef.Kind = tc.defaultKind
+			resources.EnvoyProxyForGatewayClass = tc.classProxy.DeepCopy()
+			if ep := tc.gatewayProxy.DeepCopy(); ep != nil {
+				resources.EnvoyProxiesForGateways = []*egv1a1.EnvoyProxy{ep}
+				resources.Gateways[0].Spec.Infrastructure = &gwapiv1.GatewayInfrastructure{
+					ParametersRef: &gwapiv1.LocalParametersReference{
+						Group: egv1a1.GroupName, Kind: egv1a1.KindEnvoyProxy, Name: ep.Name,
+					},
+				}
+			}
+			if tc.removeDefault {
+				resources.Secrets = resources.Secrets[1:]
+			}
+			if tc.removeKey {
+				delete(resources.Secrets[0].Data, corev1.TLSPrivateKeyKey)
+			}
+			translator := &Translator{
+				BootstrapValidator:    bootstrap.Validator{},
+				GatewayControllerName: egv1a1.GatewayControllerName,
+				GatewayClassName:      resources.Gateways[0].Spec.GatewayClassName,
+				ControllerNamespace:   controllerNamespace,
+				Logger:                logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
+			}
+			result, err := translator.Translate(t.Context(), resources)
+			require.NoError(t, err)
+			translated := result.XdsIR[gatewayNamespace+"/gateway-tls"]
+			require.NotNil(t, translated)
+			if tc.wantError != "" {
+				require.Empty(t, translated.ClientCertificates)
+				require.Len(t, result.HTTPRoutes, 1)
+				require.Len(t, result.HTTPRoutes[0].Status.Parents, 1)
+				resolved := apimeta.FindStatusCondition(result.HTTPRoutes[0].Status.Parents[0].Conditions, string(gwapiv1.RouteConditionResolvedRefs))
+				require.NotNil(t, resolved)
+				require.Equal(t, metav1.ConditionFalse, resolved.Status)
+				require.Contains(t, resolved.Message, tc.wantError)
+				return
+			}
+			require.Len(t, translated.HTTP, 1)
+			require.Len(t, translated.HTTP[0].Routes, 1)
+			dest := translated.HTTP[0].Routes[0].Destination
+			require.NotNil(t, dest)
+			require.Len(t, dest.Settings, 1)
+			tls := dest.Settings[0].TLS
+			require.NotNil(t, tls)
+			if tc.classProxy != nil || tc.gatewayProxy != nil {
+				require.Equal(t, ir.TLSv13, *tls.MinVersion)
+			}
+			if tc.wantNamespace == "" {
+				require.Empty(t, translated.ClientCertificates)
+				require.Empty(t, tls.ClientCertificates)
+				return
+			}
+			wantName := tc.wantNamespace + "/" + certificateName
+			require.Equal(t, []ir.TLSCertificate{{Name: wantName}}, tls.ClientCertificates)
+			require.Len(t, translated.ClientCertificates, 1)
+			require.Equal(t, wantName, translated.ClientCertificates[0].Name)
+			require.Equal(t, base.Secrets[0].Data[corev1.TLSCertKey], translated.ClientCertificates[0].Certificate)
+			require.Equal(t, sha256.Sum256(base.Secrets[0].Data[corev1.TLSPrivateKeyKey]), sha256.Sum256(translated.ClientCertificates[0].PrivateKey))
+		})
+	}
 }
 
 func TestTranslate(t *testing.T) {

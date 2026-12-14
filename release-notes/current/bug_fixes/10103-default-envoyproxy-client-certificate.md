@@ -1,0 +1,1 @@
+Fixed upstream mutual TLS using `config.envoyGateway.envoyProxy.backendTLS.clientCertificateRef` in Helm so Envoy Gateway loads and watches the client certificate Secret in the controller namespace without requiring an EnvoyProxy resource.
