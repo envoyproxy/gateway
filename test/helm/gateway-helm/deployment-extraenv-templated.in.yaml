@@ -1,0 +1,14 @@
+global:
+  images:
+    envoyGateway:
+      image: "docker.io/envoyproxy/gateway-dev:latest"
+      pullPolicy: Always
+
+deployment:
+  envoyGateway:
+    extraEnv:
+    - name: GOGC
+      value: "50"
+    # Rendered as a template, so a parent chart can fill it in from its own values.
+    - name: RELEASE_NAMESPACE
+      value: '{{ .Release.Namespace }}'
