@@ -16,10 +16,13 @@ import (
 	cachev3 "github.com/envoyproxy/go-control-plane/pkg/cache/v3"
 	resourcev3 "github.com/envoyproxy/go-control-plane/pkg/resource/v3"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/trace"
 	statusv3 "google.golang.org/genproto/googleapis/rpc/status"
+	ktypes "k8s.io/apimachinery/pkg/types"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/logging"
+	"github.com/envoyproxy/gateway/internal/xds/types"
 )
 
 func newTestSnapshotCache(t *testing.T) *snapshotCache {
@@ -80,7 +83,7 @@ func TestOnStreamRequestNACK(t *testing.T) {
 	t.Run("sotw", func(t *testing.T) {
 		sc := newPrimedCache(t)
 		require.NoError(t, sc.OnStreamOpen(context.Background(), 1, ""))
-		err := sc.OnStreamRequest(1, &discoveryv3.DiscoveryRequest{
+		err := sc.OnStreamRequest(context.Background(), 1, &discoveryv3.DiscoveryRequest{
 			Node:        node,
 			TypeUrl:     resourcev3.ListenerType,
 			ErrorDetail: errorDetail,
@@ -91,7 +94,7 @@ func TestOnStreamRequestNACK(t *testing.T) {
 	t.Run("delta", func(t *testing.T) {
 		sc := newPrimedCache(t)
 		require.NoError(t, sc.OnDeltaStreamOpen(context.Background(), 1, ""))
-		err := sc.OnStreamDeltaRequest(1, &discoveryv3.DeltaDiscoveryRequest{
+		err := sc.OnStreamDeltaRequest(context.Background(), 1, &discoveryv3.DeltaDiscoveryRequest{
 			Node:        node,
 			TypeUrl:     resourcev3.ListenerType,
 			ErrorDetail: errorDetail,
@@ -114,7 +117,7 @@ func TestOnStreamDeltaResponseConcurrentAccess(t *testing.T) {
 
 		go func() {
 			defer wg.Done()
-			sc.OnStreamDeltaResponse(1, nil, nil)
+			sc.OnStreamDeltaResponse(context.Background(), 1, nil, nil)
 		}()
 
 		go func(id int64) {
@@ -123,4 +126,35 @@ func TestOnStreamDeltaResponseConcurrentAccess(t *testing.T) {
 		}(streamID)
 	}
 	wg.Wait()
+}
+
+// irKey is the Gateway the service account binding tests publish snapshots for.
+const irKey = "tenant-a/gateway-1"
+
+// latestVersion returns the version of the latest snapshot of irKey.
+func latestVersion(t *testing.T, sc *snapshotCache) string {
+	t.Helper()
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	snapshot := sc.lastSnapshot[irKey]
+	require.NotNil(t, snapshot)
+	return snapshot.GetVersion(resourcev3.SecretType)
+}
+
+// TestSnapshotVersionsUniqueWithinTrace checks that snapshots published under
+// one trace still get distinct versions, since authorization is keyed by version.
+func TestSnapshotVersionsUniqueWithinTrace(t *testing.T) {
+	sc := newTestSnapshotCache(t)
+	ctx := trace.ContextWithSpanContext(context.Background(), trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID:    trace.TraceID{0x1},
+		SpanID:     trace.SpanID{0x1},
+		TraceFlags: trace.FlagsSampled,
+	}))
+	account := ktypes.NamespacedName{Namespace: "tenant-a", Name: "gateway-1"}
+	require.NoError(t, sc.GenerateNewSnapshot(irKey, account, types.XdsResources{resourcev3.SecretType: {}}, ctx))
+	first := latestVersion(t, sc)
+	require.NoError(t, sc.GenerateNewSnapshot(irKey, account, types.XdsResources{resourcev3.SecretType: {}}, ctx))
+	second := latestVersion(t, sc)
+	require.NotEqual(t, first, second)
+	require.Contains(t, first, trace.TraceID{0x1}.String())
 }

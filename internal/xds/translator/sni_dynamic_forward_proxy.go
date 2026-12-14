@@ -42,15 +42,15 @@ func isSNIDynamicForwardProxyRoute(irRoute *ir.TCPRoute) bool {
 }
 
 // buildSNIDynamicForwardProxyFilter builds the sni_dynamic_forward_proxy network filter for a
-// dynamic resolver TCPRoute. It resolves the upstream host from the SNI extracted by the
-// tls_inspector listener filter and shares the same DNS cache as the dynamic forward proxy cluster.
-func buildSNIDynamicForwardProxyFilter(irRoute *ir.TCPRoute) (*listenerv3.Filter, error) {
-	// The DNS cache must match the one used by the dynamic forward proxy cluster so that both
-	// share the same resolved addresses. The cluster is built with a nil IP family for TCP routes
-	// (see processTCPListenerXdsTranslation), so the same is used here to keep the cache name in sync.
+// dynamic resolver TCPRoute, sharing the same DNS cache as the DFP cluster.
+func buildSNIDynamicForwardProxyFilter(
+	irRoute *ir.TCPRoute,
+	filterTargets bool,
+	filterInternal bool,
+) (*listenerv3.Filter, error) {
 	dnsLookupFamily := computeDNSLookupFamily(nil, irRoute.DNS)
 	cacheName := dfpCacheName(nil, irRoute.DNS)
-	dnsCacheConfig := buildDFPDNSCacheConfig(cacheName, irRoute.DNS, dnsLookupFamily)
+	dnsCacheConfig := buildDFPDNSCacheConfig(cacheName, irRoute.DNS, dnsLookupFamily, filterTargets, filterInternal)
 
 	cfg := &snidfpv3.FilterConfig{
 		DnsCacheConfig: dnsCacheConfig,
@@ -62,9 +62,8 @@ func buildSNIDynamicForwardProxyFilter(irRoute *ir.TCPRoute) (*listenerv3.Filter
 	return toNetworkFilter(networkSNIDynamicForwardProxy, cfg)
 }
 
-// buildDFPLoopbackNetworkRBAC builds a network RBAC filter that denies connections whose SNI
-// resolves to a loopback hostname/address. It is applied ahead of the SNI dynamic forward proxy
-// filter to mitigate SSRF against loopback addresses, mirroring the HTTP dynamic forward proxy.
+// buildDFPLoopbackNetworkRBAC builds a network RBAC filter that denies connections to loopback
+// addresses via SNI, mirroring the protection applied to the HTTP dynamic forward proxy.
 func buildDFPLoopbackNetworkRBAC(statPrefix string) (*listenerv3.Filter, error) {
 	rbac := &networkrbacv3.RBAC{
 		StatPrefix: statPrefix,

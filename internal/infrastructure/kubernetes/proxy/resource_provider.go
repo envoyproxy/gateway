@@ -127,17 +127,6 @@ func NewResourceRender(ctx context.Context, kubeInfra KubernetesInfraProvider, i
 	}, nil
 }
 
-func (r *ResourceRender) serviceAccountName() string {
-	prov := apihelpers.GetEnvoyProxyKubeProvider(apihelpers.GetEnvoyProxyProvider(r.infra.GetProxyConfig()))
-	if prov != nil &&
-		prov.EnvoyServiceAccount != nil &&
-		prov.EnvoyServiceAccount.Name != nil {
-		return *prov.EnvoyServiceAccount.Name
-	}
-
-	return r.Name()
-}
-
 // validateName returns an error if the resource name collides with a controller-owned name
 // in ControllerNamespace mode.
 func (r *ResourceRender) validateName(name string) error {
@@ -152,9 +141,18 @@ func (r *ResourceRender) validateName(name string) error {
 }
 
 // validatePodSpec returns an error if the pod spec references controller-owned resources
-// in ControllerNamespace mode.
+// in ControllerNamespace mode, or, in GatewayNamespace mode, runs as a service account other
+// than the one the xDS server serves this Gateway's configuration to.
 func (r *ResourceRender) validatePodSpec(pod *corev1.PodSpec) error {
 	if r.GatewayNamespaceMode {
+		expected, err := infracommon.ProxyServiceAccountName(r.infra.Config, r.Name(), r.EnvoyProxyPatchDisabled)
+		if err != nil {
+			return err
+		}
+		if actual := infracommon.PodServiceAccountName(pod); actual != expected {
+			return fmt.Errorf("proxy pods would run as service account %q, but the xDS server only serves "+
+				"this Gateway's configuration to %q", actual, expected)
+		}
 		return nil
 	}
 	if r.controllerSAName != "" && pod.ServiceAccountName == r.controllerSAName {
@@ -281,7 +279,7 @@ func (r *ResourceRender) ServiceAccount() (*corev1.ServiceAccount, error) {
 		AutomountServiceAccountToken: new(false),
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace:       r.Namespace(),
-			Name:            r.serviceAccountName(),
+			Name:            infracommon.ServiceAccountName(r.infra.Config, r.Name()),
 			Labels:          saLabels,
 			Annotations:     r.infra.GetProxyMetadata().Annotations,
 			OwnerReferences: r.ownerReferences(),
@@ -564,7 +562,7 @@ func (r *ResourceRender) Deployment() (*appsv1.Deployment, error) {
 					AutomountServiceAccountToken:  new(false),
 					Containers:                    containers,
 					InitContainers:                deploymentConfig.InitContainers,
-					ServiceAccountName:            r.serviceAccountName(),
+					ServiceAccountName:            infracommon.ServiceAccountName(r.infra.Config, r.Name()),
 					TerminationGracePeriodSeconds: expectedTerminationGracePeriodSeconds(proxyConfig.Spec.Shutdown),
 					DNSPolicy:                     corev1.DNSClusterFirst,
 					RestartPolicy:                 corev1.RestartPolicyAlways,
@@ -789,7 +787,7 @@ func (r *ResourceRender) getPodSpec(
 		AutomountServiceAccountToken:  new(false),
 		Containers:                    containers,
 		InitContainers:                initContainers,
-		ServiceAccountName:            r.serviceAccountName(),
+		ServiceAccountName:            infracommon.ServiceAccountName(r.infra.Config, r.Name()),
 		TerminationGracePeriodSeconds: expectedTerminationGracePeriodSeconds(proxyConfig.Spec.Shutdown),
 		DNSPolicy:                     corev1.DNSClusterFirst,
 		RestartPolicy:                 corev1.RestartPolicyAlways,

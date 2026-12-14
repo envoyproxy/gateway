@@ -261,6 +261,11 @@ func (t *Translator) Translate(ctx context.Context, xdsIR *ir.Xds) (*types.Resou
 	t.ExtensionStats = ExtensionHookStats{}
 
 	tCtx := new(types.ResourceVersionTable)
+	// The fast path doesn't run the Endpoints hook, and the hook names no target,
+	// so keep no contexts while it is registered.
+	if apihelpers.IsRuntimeFlagEnabled(t.RuntimeFlags, egv1a1.EndpointFastPath) && !t.hasEndpointsHook() {
+		tCtx.EndpointContexts = make(types.EndpointContexts)
+	}
 	tCtx.EnableClusterIndex()
 
 	// xDS translation is done in a best-effort manner, so we collect all errors
@@ -401,6 +406,9 @@ func (t *Translator) Translate(ctx context.Context, xdsIR *ir.Xds) (*types.Resou
 	}
 	phases.End()
 
+	// For the endpoint fast path: drop the clusters that patches target, so fast
+	// updates won't overwrite them.
+	dropPatchTargetedEndpointContexts(tCtx, xdsIR.EnvoyPatchPolicies)
 	return tCtx, errs
 }
 
@@ -913,13 +921,15 @@ func (t *Translator) addRouteToRouteConfig(
 
 		if httpRoute.Destination != nil {
 			ea := &ExtraArgs{
-				metrics:        metrics,
-				http1Settings:  t.clusterHTTP1Settings(httpListener.HTTP1),
-				ipFamily:       determineIPFamily(httpRoute.Destination.Settings),
-				statName:       httpRoute.Destination.StatName,
-				extensionMgr:   t.ExtensionManager,
-				logger:         t.Logger,
-				healthCheckLog: healthCheckLog,
+				metrics:           metrics,
+				http1Settings:     t.clusterHTTP1Settings(httpListener.HTTP1),
+				ipFamily:          determineIPFamily(httpRoute.Destination.Settings),
+				statName:          httpRoute.Destination.StatName,
+				extensionMgr:      t.ExtensionManager,
+				logger:            t.Logger,
+				healthCheckLog:    healthCheckLog,
+				filterDFPTargets:  apihelpers.IsRuntimeFlagEnabled(t.RuntimeFlags, egv1a1.DynamicResolverProtection),
+				filterDFPInternal: apihelpers.IsRuntimeFlagEnabled(t.RuntimeFlags, egv1a1.DynamicResolverInternalProtection),
 			}
 
 			if httpRoute.Traffic != nil && httpRoute.Traffic.HTTP2 != nil {
@@ -1155,7 +1165,7 @@ func (t *Translator) processTCPListenerXdsTranslation(
 					route.Destination.Name,
 					route.Destination.Settings,
 					&TCPRouteTranslator{route},
-					&ExtraArgs{metrics: metrics, healthCheckLog: healthCheckLog},
+					&ExtraArgs{metrics: metrics, healthCheckLog: healthCheckLog, filterDFPTargets: apihelpers.IsRuntimeFlagEnabled(t.RuntimeFlags, egv1a1.DynamicResolverProtection), filterDFPInternal: apihelpers.IsRuntimeFlagEnabled(t.RuntimeFlags, egv1a1.DynamicResolverInternalProtection)},
 					route.Destination.Metadata,
 					t.caIndex); err != nil {
 					errs = errors.Join(errs, err)
@@ -1285,7 +1295,7 @@ func (t *Translator) processUDPListenerXdsTranslation(
 					udpListener.Route.Destination.Name,
 					udpListener.Route.Destination.Settings,
 					&UDPRouteTranslator{udpListener.Route},
-					&ExtraArgs{metrics: metrics, healthCheckLog: healthCheckLog},
+					&ExtraArgs{metrics: metrics, healthCheckLog: healthCheckLog, filterDFPTargets: apihelpers.IsRuntimeFlagEnabled(t.RuntimeFlags, egv1a1.DynamicResolverProtection), filterDFPInternal: apihelpers.IsRuntimeFlagEnabled(t.RuntimeFlags, egv1a1.DynamicResolverInternalProtection)},
 					udpListener.Route.Destination.Metadata,
 					t.caIndex); err != nil {
 					errs = errors.Join(errs, err)
@@ -1393,7 +1403,7 @@ func (t *Translator) addClosedFilterChains(
 	statPrefix := fmt.Sprintf("unresolved-certificate-%d", xdsListener.GetAddress().GetSocketAddress().GetPortValue())
 	for _, chain := range chains {
 		filterChain, err := buildTCPFilterChain(&ir.TCPRoute{Name: chain.name + "/unresolved-certificate"},
-			emptyClusterName, statPrefix, accessLog, timeout, nil)
+			emptyClusterName, statPrefix, accessLog, timeout, nil, false, false)
 		if err != nil {
 			return err
 		}
@@ -1542,7 +1552,11 @@ func addXdsCluster(tCtx *types.ResourceVersionTable, args *xdsClusterArgs) error
 	}
 	xdsCluster := result.cluster
 	lb := ptr.Deref(args.loadBalancer, ir.LoadBalancer{})
-	xdsEndpoints := buildXdsClusterLoadAssignment(args.name, args.settings, args.healthCheck, lb.PreferLocal, lb.WeightedZones)
+	assignmentArgs := &types.LoadAssignmentArgs{
+		Settings: args.settings, HealthCheck: args.healthCheck,
+		PreferLocal: lb.PreferLocal, WeightedZones: lb.WeightedZones,
+	}
+	xdsEndpoints := buildXdsClusterLoadAssignment(args.name, assignmentArgs)
 	for _, ds := range args.settings {
 		shouldValidateTLS := ds.TLS != nil && !ds.TLS.InsecureSkipVerify
 		if shouldValidateTLS {
@@ -1606,6 +1620,9 @@ func addXdsCluster(tCtx *types.ResourceVersionTable, args *xdsClusterArgs) error
 	if err := tCtx.AddXdsResource(resourcev3.ClusterType, xdsCluster); err != nil {
 		return err
 	}
+	// For the endpoint fast path: record what is needed to rebuild this cluster's
+	// endpoints later without full translation.
+	captureEndpointContext(tCtx, args, assignmentArgs)
 
 	// Add the secrets used in the cluster filters. (Currently only used for Credential Injector filter)
 	for _, secret := range result.secrets {
