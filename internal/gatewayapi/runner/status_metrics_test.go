@@ -244,6 +244,18 @@ func TestStatusRecorder(t *testing.T) {
 		assert.Empty(t, collectStatusSeries(t, reader))
 	})
 
+	t.Run("a closed recorder drops its series and records no more", func(t *testing.T) {
+		reader := setupStatusMetricsReader(t)
+		rec := newStatusRecorder(resourceStatusCondition)
+
+		rec.set(resource.KindSecurityPolicy, policy, map[conditionLabels]float64{accepted: 1})
+		rec.set(resource.KindClientTrafficPolicy, policy, map[conditionLabels]float64{accepted: 1})
+		rec.close()
+		rec.set(resource.KindSecurityPolicy, policy, map[conditionLabels]float64{accepted: 1})
+
+		assert.Empty(t, collectStatusSeries(t, reader))
+	})
+
 	t.Run("objects of different kinds with the same name are independent", func(t *testing.T) {
 		reader := setupStatusMetricsReader(t)
 		rec := newStatusRecorder(resourceStatusCondition)
@@ -324,4 +336,10 @@ func TestStartStatusMetrics(t *testing.T) {
 		"EnvoyPatchPolicy default/policy Gateway default/eg/ Accepted=Accepted 1",
 		"Backend default/backend  // Accepted=Accepted 1",
 	)
+
+	// A runner that stops takes its series with it: the runner that replaces it
+	// after a configuration reload could not delete them.
+	cancel()
+	require.NoError(t, r.Close())
+	assert.Empty(t, collectStatusSeries(t, reader))
 }

@@ -128,6 +128,7 @@ type statusRecorder struct {
 	// recorded holds the series last recorded for each resource, so that the ones
 	// a new status no longer has can be deleted.
 	recorded map[statusObject]map[conditionLabels]float64
+	closed   bool
 }
 
 func newStatusRecorder(gauge *metrics.Gauge) *statusRecorder {
@@ -142,6 +143,9 @@ func (s *statusRecorder) set(kind string, nn types.NamespacedName, series map[co
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if s.closed {
+		return
+	}
 	obj := statusObject{kind: kind, NamespacedName: nn}
 	for labels := range s.recorded[obj] {
 		if _, ok := series[labels]; !ok {
@@ -161,6 +165,22 @@ func (s *statusRecorder) set(kind string, nn types.NamespacedName, series map[co
 
 func (s *statusRecorder) remove(kind string, nn types.NamespacedName) {
 	s.set(kind, nn, nil)
+}
+
+// close deletes every series of the recorder and stops it recording. The gauge
+// outlives the runner, which is restarted when the configuration is reloaded,
+// and the recorder of the next runner cannot delete series it did not record.
+func (s *statusRecorder) close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for obj, series := range s.recorded {
+		for labels := range series {
+			s.gauge.Delete(obj.labelValues(&labels)...)
+		}
+	}
+	s.recorded = nil
+	s.closed = true
 }
 
 func (obj statusObject) labelValues(labels *conditionLabels) []metrics.LabelValue {
@@ -199,6 +219,11 @@ func (r *Runner) startStatusMetrics(ctx context.Context) {
 		statuses.EnvoyProxyStatuses.Subscribe(ctx))
 	r.recordStatusMetrics(rec, resource.KindBackend, message.BackendStatusMessageName,
 		statuses.BackendStatuses.Subscribe(ctx))
+
+	r.done.Go(func() {
+		<-ctx.Done()
+		rec.close()
+	})
 }
 
 func (r *Runner) recordStatusMetrics[V reportedStatus](
