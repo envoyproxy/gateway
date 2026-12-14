@@ -173,7 +173,7 @@ func (r *statusSubscriptionRunnable) Start(ctx context.Context) error {
 }
 
 // newGatewayAPIController
-func newGatewayAPIController(ctx context.Context, mgr manager.Manager, cacheOpts cache.Options, cfg *config.Server, su Updater,
+func newGatewayAPIController(ctx context.Context, mgr manager.Manager, cacheOpts *cache.Options, cfg *config.Server, su Updater,
 	resources *message.ProviderResources,
 ) error {
 	// Gather additional resources to watch from registered extensions
@@ -2517,7 +2517,7 @@ func (r *gatewayAPIReconciler) addFinalizer(ctx context.Context, gc *gwapiv1.Gat
 }
 
 // watchResources watches gateway api resources.
-func (r *gatewayAPIReconciler) watchResources(ctx context.Context, mgr manager.Manager, c controller.Controller, cacheOpts cache.Options) error {
+func (r *gatewayAPIReconciler) watchResources(ctx context.Context, mgr manager.Manager, c controller.Controller, cacheOpts *cache.Options) error {
 	// Upon leader election, we retrigger the reconciliation process to allow the elected leader to
 	// process status updates and infrastructure changes. This step is crucial for synchronizing resources
 	// that may have been altered or introduced while there was no elected leader.

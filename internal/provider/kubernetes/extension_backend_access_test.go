@@ -13,7 +13,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	authv1 "k8s.io/api/authorization/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -99,7 +99,7 @@ func TestExtensionBackendAccessScope(t *testing.T) {
 			reviewed := map[string][]string{}
 			c := fake.NewClientBuilder().WithRESTMapper(mapper).WithInterceptorFuncs(interceptor.Funcs{
 				Create: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.CreateOption) error {
-					review := obj.(*authv1.SelfSubjectAccessReview)
+					review := obj.(*authorizationv1.SelfSubjectAccessReview)
 					attrs := review.Spec.ResourceAttributes
 					require.Equal(t, gv.Group, attrs.Group)
 					require.Equal(t, gv.Version, attrs.Version)
@@ -115,7 +115,7 @@ func TestExtensionBackendAccessScope(t *testing.T) {
 				namespace:      "envoy-gateway-system",
 				namespaceLabel: tc.selector,
 			}
-			allowed, err := r.canWatchExtensionBackend(t.Context(), c, tc.cacheOpts, gvk)
+			allowed, err := r.canWatchExtensionBackend(t.Context(), c, &tc.cacheOpts, gvk)
 			require.NoError(t, err)
 			require.Equal(t, roleNamespaces.HasAll(tc.wantNamespaces...), allowed)
 			require.Len(t, reviewed, len(tc.wantNamespaces))
@@ -141,7 +141,7 @@ func TestCheckExtensionBackendResources(t *testing.T) {
 	listCalls := []schema.GroupVersionKind{}
 	c := fake.NewClientBuilder().WithRESTMapper(mapper).WithInterceptorFuncs(interceptor.Funcs{
 		Create: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.CreateOption) error {
-			review := obj.(*authv1.SelfSubjectAccessReview)
+			review := obj.(*authorizationv1.SelfSubjectAccessReview)
 			attrs := review.Spec.ResourceAttributes
 			switch attrs.Resource {
 			case "listbackends":
@@ -173,7 +173,7 @@ func TestCheckExtensionBackendResources(t *testing.T) {
 		extGVKs:        []schema.GroupVersionKind{filter},
 	}
 	opts := cache.Options{DefaultNamespaces: map[string]cache.Config{"team-a": {}, "team-b": {}}}
-	require.NoError(t, r.checkExtensionBackendResources(t.Context(), c, opts, func(kind, groupVersion string) (bool, error) {
+	require.NoError(t, r.checkExtensionBackendResources(t.Context(), c, &opts, func(kind, groupVersion string) (bool, error) {
 		require.Equal(t, gv.String(), groupVersion)
 		return kind != absent.Kind, nil
 	}))
@@ -196,7 +196,7 @@ func TestCheckExtensionBackendResources(t *testing.T) {
 
 	// A denied optional backend must not disable a required policy for the same kind.
 	r.extServerPolicies = []schema.GroupVersionKind{deniedWatch}
-	require.ErrorContains(t, r.checkExtensionBackendResources(t.Context(), c, opts, func(kind, _ string) (bool, error) {
+	require.ErrorContains(t, r.checkExtensionBackendResources(t.Context(), c, &opts, func(kind, _ string) (bool, error) {
 		return kind != absent.Kind, nil
 	}), "required by another extension resource role")
 }
@@ -208,7 +208,7 @@ func TestExtensionBackendAccessReviewErrors(t *testing.T) {
 	mapper.Add(gvk, meta.RESTScopeNamespace)
 	for _, tc := range []struct {
 		name       string
-		status     authv1.SubjectAccessReviewStatus
+		status     authorizationv1.SubjectAccessReviewStatus
 		createErr  error
 		wantErr    string
 		wantChecks int
@@ -216,26 +216,26 @@ func TestExtensionBackendAccessReviewErrors(t *testing.T) {
 	}{
 		{
 			name:       "cannot create the review",
-			createErr:  kerrors.NewForbidden(authv1.Resource("selfsubjectaccessreviews"), "", errors.New("review forbidden")),
+			createErr:  kerrors.NewForbidden(authorizationv1.Resource("selfsubjectaccessreviews"), "", errors.New("review forbidden")),
 			wantErr:    "create SelfSubjectAccessReview",
 			wantChecks: 1,
 		},
 		{
 			name:       "evaluation error with no decision",
-			status:     authv1.SubjectAccessReviewStatus{EvaluationError: "authorizer unavailable"},
+			status:     authorizationv1.SubjectAccessReviewStatus{EvaluationError: "authorizer unavailable"},
 			wantErr:    "indeterminate authorization",
 			wantChecks: 1,
 		},
 		{
 			name:       "explicit allow despite evaluation error",
-			status:     authv1.SubjectAccessReviewStatus{Allowed: true, EvaluationError: "another authorizer unavailable"},
+			status:     authorizationv1.SubjectAccessReviewStatus{Allowed: true, EvaluationError: "another authorizer unavailable"},
 			wantChecks: 2,
 			wantAllow:  true,
 		},
 		{
 			name:       "transient error is retried",
 			createErr:  kerrors.NewServiceUnavailable("retry review"),
-			status:     authv1.SubjectAccessReviewStatus{Allowed: true},
+			status:     authorizationv1.SubjectAccessReviewStatus{Allowed: true},
 			wantChecks: 3,
 			wantAllow:  true,
 		},
@@ -248,12 +248,12 @@ func TestExtensionBackendAccessReviewErrors(t *testing.T) {
 					if checks == 1 && tc.createErr != nil {
 						return tc.createErr
 					}
-					obj.(*authv1.SelfSubjectAccessReview).Status = tc.status
+					obj.(*authorizationv1.SelfSubjectAccessReview).Status = tc.status
 					return nil
 				},
 			}).Build()
 			r := &gatewayAPIReconciler{log: logging.DefaultLogger(io.Discard, egv1a1.LogLevelInfo)}
-			allowed, err := r.canWatchExtensionBackend(t.Context(), c, cache.Options{}, gvk)
+			allowed, err := r.canWatchExtensionBackend(t.Context(), c, &cache.Options{}, gvk)
 			if tc.wantErr == "" {
 				require.NoError(t, err)
 			} else {

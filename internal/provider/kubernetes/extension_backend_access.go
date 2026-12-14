@@ -11,7 +11,7 @@ import (
 	"maps"
 	"slices"
 
-	authv1 "k8s.io/api/authorization/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -24,7 +24,7 @@ import (
 // checkExtensionBackendResources runs before registering any extension informer.
 // A cached read can also start an informer, so both the watch and read paths use
 // the results of this check.
-func (r *gatewayAPIReconciler) checkExtensionBackendResources(ctx context.Context, c client.Client, cacheOpts cache.Options,
+func (r *gatewayAPIReconciler) checkExtensionBackendResources(ctx context.Context, c client.Client, cacheOpts *cache.Options,
 	checkCRD func(kind, groupVersion string) (bool, error),
 ) error {
 	r.extBackendAvailable = sets.New[schema.GroupVersionKind]()
@@ -53,7 +53,7 @@ func (r *gatewayAPIReconciler) checkExtensionBackendResources(ctx context.Contex
 	return nil
 }
 
-func (r *gatewayAPIReconciler) canWatchExtensionBackend(ctx context.Context, c client.Client, cacheOpts cache.Options,
+func (r *gatewayAPIReconciler) canWatchExtensionBackend(ctx context.Context, c client.Client, cacheOpts *cache.Options,
 	gvk schema.GroupVersionKind,
 ) (bool, error) {
 	mapping, err := c.RESTMapper().RESTMapping(gvk.GroupKind(), gvk.Version)
@@ -67,18 +67,18 @@ func (r *gatewayAPIReconciler) canWatchExtensionBackend(ctx context.Context, c c
 	}
 	for _, namespace := range namespaces {
 		for _, verb := range []string{"list", "watch"} {
-			attrs := &authv1.ResourceAttributes{
+			attrs := &authorizationv1.ResourceAttributes{
 				Group:     mapping.Resource.Group,
 				Version:   mapping.Resource.Version,
 				Resource:  mapping.Resource.Resource,
 				Verb:      verb,
 				Namespace: namespace,
 			}
-			var status authv1.SubjectAccessReviewStatus
+			var status authorizationv1.SubjectAccessReviewStatus
 			err := retry.OnError(retry.DefaultBackoff, func(err error) bool {
 				return ctx.Err() == nil && isTransientError(err)
 			}, func() error {
-				review := &authv1.SelfSubjectAccessReview{Spec: authv1.SelfSubjectAccessReviewSpec{ResourceAttributes: attrs}}
+				review := &authorizationv1.SelfSubjectAccessReview{Spec: authorizationv1.SelfSubjectAccessReviewSpec{ResourceAttributes: attrs}}
 				if err := c.Create(ctx, review); err != nil {
 					return err
 				}
@@ -102,7 +102,7 @@ func (r *gatewayAPIReconciler) canWatchExtensionBackend(ctx context.Context, c c
 	return true, nil
 }
 
-func extensionBackendCacheNamespaces(c client.Client, opts cache.Options, mapping *meta.RESTMapping) ([]string, error) {
+func extensionBackendCacheNamespaces(c client.Client, opts *cache.Options, mapping *meta.RESTMapping) ([]string, error) {
 	switch mapping.Scope.Name() {
 	case meta.RESTScopeNameRoot:
 		return []string{""}, nil
