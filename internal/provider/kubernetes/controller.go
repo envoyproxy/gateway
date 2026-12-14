@@ -32,6 +32,7 @@ import (
 	"k8s.io/client-go/util/retry"
 	"k8s.io/client-go/util/workqueue"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -85,6 +86,7 @@ type gatewayAPIReconciler struct {
 	extGVKs              []schema.GroupVersionKind
 	extServerPolicies    []schema.GroupVersionKind
 	extBackendGVKs       []schema.GroupVersionKind
+	extBackendAvailable  sets.Set[schema.GroupVersionKind]
 	extSecretGVKs        []schema.GroupVersionKind
 	gatewayNamespaceMode bool
 
@@ -108,7 +110,6 @@ type gatewayAPIReconciler struct {
 	tcpRouteCRDExists      bool
 	tlsRouteCRDExists      bool
 	udpRouteCRDExists      bool
-	extBackendCRDExists    map[schema.GroupVersionKind]bool
 	extSecretCRDExists     map[schema.GroupVersionKind]bool
 
 	// clusterTrustBundleGV is the served ClusterTrustBundle API version, empty if none is served.
@@ -172,7 +173,7 @@ func (r *statusSubscriptionRunnable) Start(ctx context.Context) error {
 }
 
 // newGatewayAPIController
-func newGatewayAPIController(ctx context.Context, mgr manager.Manager, cfg *config.Server, su Updater,
+func newGatewayAPIController(ctx context.Context, mgr manager.Manager, cacheOpts cache.Options, cfg *config.Server, su Updater,
 	resources *message.ProviderResources,
 ) error {
 	// Gather additional resources to watch from registered extensions
@@ -180,6 +181,7 @@ func newGatewayAPIController(ctx context.Context, mgr manager.Manager, cfg *conf
 	var extGVKs []schema.GroupVersionKind
 	var extBackendGVKs []schema.GroupVersionKind
 	var extSecretGVKs []schema.GroupVersionKind
+	seenBackends := sets.New[schema.GroupVersionKind]()
 	extensionManagers := apihelpers.GetExtensionManagers(&cfg.EnvoyGateway.EnvoyGatewaySpec)
 	for i := range extensionManagers {
 		em := &extensionManagers[i]
@@ -193,7 +195,10 @@ func newGatewayAPIController(ctx context.Context, mgr manager.Manager, cfg *conf
 		}
 		for _, rsrc := range em.BackendResources {
 			gvk := schema.GroupVersionKind(rsrc)
-			extBackendGVKs = append(extBackendGVKs, gvk)
+			if !seenBackends.Has(gvk) {
+				seenBackends.Insert(gvk)
+				extBackendGVKs = append(extBackendGVKs, gvk)
+			}
 		}
 		for _, rsrc := range em.SecretResources {
 			gvk := schema.GroupVersionKind(rsrc)
@@ -215,7 +220,6 @@ func newGatewayAPIController(ctx context.Context, mgr manager.Manager, cfg *conf
 		mergeGateways:        sets.New[string](),
 		extServerPolicies:    extServerPoliciesGVKs,
 		extBackendGVKs:       extBackendGVKs,
-		extBackendCRDExists:  make(map[schema.GroupVersionKind]bool),
 		extSecretGVKs:        extSecretGVKs,
 		extSecretCRDExists:   make(map[schema.GroupVersionKind]bool),
 		gatewayNamespaceMode: apihelpers.GatewayNamespaceMode(cfg.EnvoyGateway),
@@ -258,7 +262,7 @@ func newGatewayAPIController(ctx context.Context, mgr manager.Manager, cfg *conf
 	r.log.Info("created gatewayapi controller")
 
 	// Watch resources
-	if err := r.watchResources(ctx, mgr, c); err != nil {
+	if err := r.watchResources(ctx, mgr, c, cacheOpts); err != nil {
 		return fmt.Errorf("error watching resources: %w", err)
 	}
 	if r.endpointFastPathEnabled() {
@@ -2513,7 +2517,7 @@ func (r *gatewayAPIReconciler) addFinalizer(ctx context.Context, gc *gwapiv1.Gat
 }
 
 // watchResources watches gateway api resources.
-func (r *gatewayAPIReconciler) watchResources(ctx context.Context, mgr manager.Manager, c controller.Controller) error {
+func (r *gatewayAPIReconciler) watchResources(ctx context.Context, mgr manager.Manager, c controller.Controller, cacheOpts cache.Options) error {
 	// Upon leader election, we retrigger the reconciliation process to allow the elected leader to
 	// process status updates and infrastructure changes. This step is crucial for synchronizing resources
 	// that may have been altered or introduced while there was no elected leader.
@@ -3200,6 +3204,10 @@ func (r *gatewayAPIReconciler) watchResources(ctx context.Context, mgr manager.M
 
 	r.log.Info("Watching gatewayAPI related objects")
 
+	if err := r.checkExtensionBackendResources(ctx, mgr.GetClient(), cacheOpts, checkCRD); err != nil {
+		return err
+	}
+
 	// Watch any additional GVKs from the registered extension.
 	uPredicates := commonPredicates[*unstructured.Unstructured]()
 	if r.namespaceLabel != nil {
@@ -3232,20 +3240,9 @@ func (r *gatewayAPIReconciler) watchResources(ctx context.Context, mgr manager.M
 		r.log.Info("Watching additional policy resource", "resource", gvk.String())
 	}
 	for _, gvk := range r.extBackendGVKs {
-		// Check if the backend resource CRD exists before registering the watch.
-		// If the CRD is missing (or RBAC is insufficient), skip the watch for this
-		// GVK instead of failing WaitForCacheSync and crashing the controller.
-		// This follows the same pattern used for ServiceImport, Backend, and other
-		// optional CRDs.
-		crdExists, err := checkCRD(gvk.Kind, gvk.GroupVersion().String())
-		if err != nil {
-			return err
-		}
-		if !crdExists {
-			r.log.Info("backend resource CRD not found, skipping watch", "resource", gvk.String())
+		if !r.extBackendAvailable.Has(gvk) {
 			continue
 		}
-		r.extBackendCRDExists[gvk] = true
 		u := &unstructured.Unstructured{}
 		u.SetGroupVersionKind(gvk)
 		extBackendPredicates := commonPredicates[*unstructured.Unstructured]()
