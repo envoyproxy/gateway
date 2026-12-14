@@ -15,6 +15,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/envoyproxy/gateway/internal/cmd/version"
@@ -280,14 +281,41 @@ func redactSecretData(resources []*resource.Resources) []*resource.Resources {
 	redactedResources := make([]*resource.Resources, len(resources))
 	for i, res := range resources {
 		// Copy the resource to avoid modifying the original.
-		// A shallow copy is sufficient here since we only modify the secrets array
+		// A shallow copy is sufficient here since we only modify the secret arrays
 		// and want to avoid unnecessary memory allocations.
 		copyRes := *res
 		copyRes.Secrets = redactSecrets(res.Secrets)
+		copyRes.ExtensionSecrets = redactExtensionSecrets(res.ExtensionSecrets)
 		redactedResources[i] = &copyRes
 	}
 
 	return redactedResources
+}
+
+// redactExtensionSecrets masks the resources whose kinds are registered in an extension
+// manager's secretResources. They stand in for a Kubernetes Secret, so their contents are
+// secret material, but their schema is unknown here: keep the fields that identify the
+// object and replace every other top-level field, the same way redactSecrets keeps a
+// Secret's keys and replaces its values.
+func redactExtensionSecrets(secrets []unstructured.Unstructured) []unstructured.Unstructured {
+	redacted := make([]unstructured.Unstructured, len(secrets))
+	for i := range secrets {
+		obj := *secrets[i].DeepCopy()
+		// Annotations and managed fields can hold a copy of the object, e.g.
+		// kubectl.kubernetes.io/last-applied-configuration, as they can on a Secret.
+		obj.SetAnnotations(nil)
+		obj.SetManagedFields(nil)
+		for key := range obj.Object {
+			switch key {
+			case "apiVersion", "kind", "metadata":
+			default:
+				obj.Object[key] = redactedSecretValue
+			}
+		}
+		redacted[i] = obj
+	}
+
+	return redacted
 }
 
 func redactSecrets(secrets []*corev1.Secret) []*corev1.Secret {
