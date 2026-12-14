@@ -187,6 +187,8 @@ hpa:
 
 config:
 # -- EnvoyGateway configuration. Visit https://gateway.envoyproxy.io/docs/api/extension_types/#envoygateway to view all options.
+# Values are rendered as templates, so a parent chart can set one from a global value, e.g.
+# `value: '{{ .Values.global.myValue }}'` in `provider.kubernetes.rateLimitDeployment.container.env`.
   envoyGateway:
     gateway:
       controllerName: gateway.envoyproxy.io/gatewayclass-controller

@@ -1,0 +1,18 @@
+global:
+  images:
+    envoyGateway:
+      image: "docker.io/envoyproxy/gateway-dev:latest"
+      pullPolicy: Always
+  rateLimitLogFormat: json
+
+config:
+  envoyGateway:
+    provider:
+      type: Kubernetes
+      kubernetes:
+        rateLimitDeployment:
+          container:
+            env:
+            # Rendered as a template, so a parent chart can fill it in from a global value.
+            - name: LOG_FORMAT
+              value: '{{ .Values.global.rateLimitLogFormat }}'
