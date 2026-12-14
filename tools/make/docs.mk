@@ -6,6 +6,8 @@ RELEASE_VERSIONS ?= $(foreach v,$(wildcard ${ROOT_DIR}/docs/*),$(notdir ${v}))
 # TODO: https://www.gnu.org/software/make became unstable, we should remove it from ignore list later
 # NOTE: envoyproxy.io/slack redirects to a Slack shared invite, and Slack answers 403 to
 #       automated clients, so the redirect target can't be verified by the link checker.
+# NOTE: YouTube drops or throttles the link checker's requests to youtube.com/embed, which shows
+#       up as status 0 even though the videos are available.
 LINKINATOR_IGNORE := "opentelemetry.io \
 	blog.envoyproxy.io \
 	envoyproxy.io/slack \
@@ -13,6 +15,7 @@ LINKINATOR_IGNORE := "opentelemetry.io \
 	nvd.nist.gov \
 	github.com \
 	linkedin.com \
+	httpd.apache.org \
 	jwt.io \
 	presence.decionis.com \
 	githubusercontent.com \
@@ -31,6 +34,7 @@ LINKINATOR_IGNORE := "opentelemetry.io \
 	goteleport.com \
 	developer.hashicorp.com \
 	www.signal-ai.com \
+	youtube.com/embed \
 	v0.1 \
 	v0.2 \
 	v0.3 \
@@ -132,7 +136,7 @@ helm-readme-gen.%:
 	$(eval CHART_NAME := $(COMMAND))
 	# use production ENV to generate helm api doc
 	@if test -f "charts/${CHART_NAME}/values.tmpl.yaml"; then \
-		ImageRepository=docker.io/envoyproxy/gateway ImageTag=latest ImagePullPolicy=IfNotPresent \
+		ImageRepository=docker.io/envoyproxy/gateway ImageTag=latest ImagePullPolicy=IfNotPresent EnvoyProxyImage=${ENVOY_PROXY_IMAGE} \
 		envsubst < charts/${CHART_NAME}/values.tmpl.yaml > ./charts/${CHART_NAME}/values.yaml; \
 	fi
 

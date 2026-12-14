@@ -1,0 +1,1 @@
+Fixed a panic in the xDS translator when a SecurityPolicy or EnvoyExtensionPolicy configures an external service (e.g. extAuth, OIDC, JWT remote JWKS, extProc) whose `backendRefs` all have `weight: 0`. Such policies are now rejected with an explicit error in the policy status instead of aborting translation and blocking xDS updates for the affected Gateway.
