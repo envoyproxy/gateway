@@ -59,7 +59,8 @@ func TestResolveDedicatedRateLimitCertificate(t *testing.T) {
 	t.Run("certificate Secret changes trigger infrastructure reconciliation", func(t *testing.T) {
 		translate := func(generated ...*corev1.Secret) *message.InfraIRWithContext {
 			tr := &Translator{TranslatorContext: &TranslatorContext{}, ControllerNamespace: controllerNS, DNSDomain: "cluster.local"}
-			secrets := []*corev1.Secret{caSecret(ca)}
+			secrets := make([]*corev1.Secret, 1, 1+len(generated))
+			secrets[0] = caSecret(ca)
 			secrets = append(secrets, generated...)
 			tr.SetSecrets(secrets)
 			d := &dedicatedRateLimit{id: id, namespace: controllerNS, settings: &egv1a1.EnvoyProxyRateLimit{}}

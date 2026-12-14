@@ -130,7 +130,7 @@ func TestProcessRateLimitCertificateSecrets(t *testing.T) {
 		ExtensionAPIs: &egv1a1.ExtensionAPISettings{EnableDedicatedRateLimit: true},
 	}}
 	secretsIn := func(ns string) []client.Object {
-		var secrets []client.Object
+		secrets := make([]client.Object, 0, 2)
 		for _, name := range []string{id.ProxyClientSecretName(), id.CertificateSecretName()} {
 			secrets = append(secrets, &corev1.Secret{
 				ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: id.Labels(), UID: "uid", ResourceVersion: "1"},
