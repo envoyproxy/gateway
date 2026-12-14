@@ -8,6 +8,7 @@ package kubernetes
 import (
 	"testing"
 
+	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/stretchr/testify/require"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 )
@@ -29,4 +30,10 @@ func TestMetricsServerOptions(t *testing.T) {
 			require.Equal(t, tc.want, metricsServerOptions(tc.override, tc.addr).BindAddress)
 		})
 	}
+}
+
+func TestMetricsBindAddress(t *testing.T) {
+	require.Nil(t, metricsBindAddress(nil))
+	require.Nil(t, metricsBindAddress(&egv1a1.KubernetesMetric{}))
+	require.Equal(t, ":9090", *metricsBindAddress(&egv1a1.KubernetesMetric{BindAddress: new(":9090")}))
 }
