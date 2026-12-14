@@ -118,32 +118,27 @@ func TestTelemetryHostServiceType(t *testing.T) {
 }
 
 func TestTelemetryHostServicePort(t *testing.T) {
-	tcpPort := func(port, target int32) corev1.ServicePort {
-		return corev1.ServicePort{Port: port, TargetPort: intstr.FromInt32(target), Protocol: corev1.ProtocolTCP}
-	}
 	services := map[string]*corev1.Service{
-		"same":      {Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 4317}}}},
-		"headless":  {Spec: corev1.ServiceSpec{ClusterIP: corev1.ClusterIPNone, Ports: []corev1.ServicePort{tcpPort(443, 4317)}}},
-		"ambiguous": {Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{tcpPort(443, 4317), tcpPort(8443, 4317)}}},
-		"udp":       {Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 4317, Protocol: corev1.ProtocolUDP}}}},
-		"named": {Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{
-			{Port: 443, TargetPort: intstr.FromString("otlp")},
-		}}},
-		"other": {Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{tcpPort(443, 443)}}},
+		"same":     {Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 4317, TargetPort: intstr.FromInt32(4318)}}}},
+		"tcp":      {Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 4317, Protocol: corev1.ProtocolTCP}}}},
+		"udp":      {Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 4317, Protocol: corev1.ProtocolUDP}}}},
+		"target":   {Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 443, TargetPort: intstr.FromInt32(4317)}}}},
+		"headless": {Spec: corev1.ServiceSpec{ClusterIP: corev1.ClusterIPNone, Ports: []corev1.ServicePort{{Port: 4317}}}},
 	}
 	get := func(_, name string) (*corev1.Service, error) {
 		return services[name], nil
 	}
 	tests := []struct {
 		name, note string
-		port       int
+		migrated   bool
 	}{
-		{name: "same", port: 4317},
-		{name: "headless", port: 443, note: "port 4317 is the target port of Service port 443"},
-		{name: "ambiguous"},
-		{name: "udp"},
-		{name: "named"},
-		{name: "other"},
+		{name: "same", migrated: true},
+		{name: "tcp", migrated: true},
+		{name: "udp", note: "has no TCP port 4317"},
+		// Only a Service port can be referenced, not a target port.
+		{name: "target", note: "has no TCP port 4317"},
+		// A headless Service is reached on the pod port, which needn't be a Service port.
+		{name: "headless", note: "headless Service monitoring/headless"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -151,16 +146,15 @@ func TestTelemetryHostServicePort(t *testing.T) {
 			sink := parse(t, "host: "+host+"\nport: 4317\n")
 			f := migrateTelemetryHost(sink, "sink", "cluster.local", get)
 			require.Contains(t, f.Note, tt.note)
-			if tt.port == 0 {
-				require.Equal(t, migrate.ResultError, f.Result, f.Note)
-				require.Contains(t, f.Note, "targetPort 4317")
-				require.Equal(t, host, migrate.Scalar(migrate.Get(sink, "host")))
-				require.False(t, migrate.Has(sink, "backendRefs"))
+			if tt.migrated {
+				require.Equal(t, migrate.ResultMigrated, f.Result, f.Note)
+				ref := migrate.Resolve(migrate.Get(sink, "backendRefs")).Content[0]
+				require.Equal(t, "4317", migrate.Scalar(migrate.Get(ref, "port")))
 				return
 			}
-			require.Equal(t, migrate.ResultMigrated, f.Result, f.Note)
-			ref := migrate.Resolve(migrate.Get(sink, "backendRefs")).Content[0]
-			require.Equal(t, fmt.Sprint(tt.port), migrate.Scalar(migrate.Get(ref, "port")))
+			require.Equal(t, migrate.ResultError, f.Result, f.Note)
+			require.Equal(t, host, migrate.Scalar(migrate.Get(sink, "host")))
+			require.False(t, migrate.Has(sink, "backendRefs"))
 		})
 	}
 }

@@ -14,7 +14,6 @@ import (
 	"go.yaml.in/yaml/v3"
 	corev1 "k8s.io/api/core/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/util/intstr"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/cmd/egctl/migrate"
@@ -227,8 +226,9 @@ var serviceHost = regexp.MustCompile(`^([a-z0-9]([-a-z0-9]*[a-z0-9])?)\.([a-z0-9
 // host is the DNS name of a Service. Other hosts need a Backend resource or a Service, which is up
 // to the user, so they're reported as errors. A host under .svc with a domain other than
 // clusterDomain may be an external name, so it's reported too rather than redirected to a Service.
-// With getService, which is only set for objects read from the cluster, the Service must exist and
-// not be an ExternalName Service, which backendRefs don't support.
+// With getService, which is only set for objects read from the cluster, the Service must exist, not
+// be an ExternalName Service, which backendRefs don't support, and not be headless, and port must be
+// one of its TCP ports.
 func migrateTelemetryHost(sink *yaml.Node, base, clusterDomain string, getService serviceGetter) migrate.Finding {
 	field := base + ".host"
 	host := migrate.Get(sink, "host")
@@ -258,7 +258,8 @@ func migrateTelemetryHost(sink *yaml.Node, base, clusterDomain string, getServic
 	}
 
 	name, namespace := m[1], m[3]
-	caveat := "check that the Service isn't of type ExternalName, which backendRefs don't support"
+	caveat := "check that the Service isn't of type ExternalName, which backendRefs don't support, nor headless, " +
+		"and that port is a Service port"
 	if getService != nil {
 		svc, err := getService(namespace, name)
 		switch {
@@ -273,20 +274,18 @@ func migrateTelemetryHost(sink *yaml.Node, base, clusterDomain string, getServic
 			return errorf(field, "host %s:%d names ExternalName Service %s/%s, which backendRefs don't support, not migrated: "+
 				"set backendRefs to a Backend with an fqdn endpoint for %s (requires extensionApis.enableBackend)",
 				migrate.Scalar(host), port, namespace, name, svc.Spec.ExternalName)
-		}
-		svcPort, ok := servicePortFor(svc, port)
-		if !ok {
-			return errorf(field, "host %s:%d names Service %s/%s, which has neither TCP port %d nor a single TCP port with targetPort %d, not migrated: "+
+		case svc.Spec.ClusterIP == corev1.ClusterIPNone:
+			// The DNS name of a headless Service resolves to the pods, so host:port reaches the
+			// pods on port, which needn't be a Service port, while a backendRef port must be one.
+			return errorf(field, "host %s:%d names headless Service %s/%s, whose DNS name resolves to the pods, not migrated: "+
+				"set backendRefs to the Service port whose targetPort the pods listen on",
+				migrate.Scalar(host), port, namespace, name)
+		case !hasTCPPort(svc, port):
+			return errorf(field, "host %s:%d names Service %s/%s, which has no TCP port %d, not migrated: "+
 				"set backendRefs to a port of the Service",
-				migrate.Scalar(host), port, namespace, name, port, port)
+				migrate.Scalar(host), port, namespace, name, port)
 		}
 		caveat = ""
-		if svcPort != port {
-			// A backendRef port must name a Service port, while a headless Service is reachable
-			// on the pod port, so the legacy port may be the target port of another Service port.
-			caveat = fmt.Sprintf("port %d is the target port of Service port %d", port, svcPort)
-			port = svcPort
-		}
 	}
 
 	ref := migrate.Mapping("name", migrate.String(name), "namespace", migrate.String(namespace), "port", migrate.Int(int64(port)))
@@ -312,26 +311,14 @@ func migrateTelemetryPort(sink *yaml.Node, base string) migrate.Finding {
 	return migrated(field, "removed, it was ignored because %s.backendRefs is set", base)
 }
 
-// servicePortFor returns the TCP port of svc that a backendRef for the legacy telemetry port must
-// use: the Service port equal to port, or else the only Service port whose numeric targetPort is
-// port. It reports false if there is no such port, since the translator would reject the backendRef.
-func servicePortFor(svc *corev1.Service, port int) (int, bool) {
-	var byTarget []int
+// hasTCPPort reports whether svc has the TCP port port, which a backendRef to it must name.
+func hasTCPPort(svc *corev1.Service, port int) bool {
 	for _, p := range svc.Spec.Ports {
-		if p.Protocol != "" && p.Protocol != corev1.ProtocolTCP {
-			continue
-		}
-		if int(p.Port) == port {
-			return port, true
-		}
-		if p.TargetPort.Type == intstr.Int && int(p.TargetPort.IntVal) == port {
-			byTarget = append(byTarget, int(p.Port))
+		if int(p.Port) == port && (p.Protocol == "" || p.Protocol == corev1.ProtocolTCP) {
+			return true
 		}
 	}
-	if len(byTarget) == 1 {
-		return byTarget[0], true
-	}
-	return 0, false
+	return false
 }
 
 // telemetryPort returns the port of the telemetry sink, or the CRD default if it isn't set. It
