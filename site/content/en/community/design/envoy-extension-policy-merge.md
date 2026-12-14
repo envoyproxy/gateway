@@ -122,9 +122,14 @@ Each entry keeps the policy that declared it:
 - the parent's entries keep the parent's IR name (`envoyextensionpolicy/<ns>/<parent>/extproc/<i>`), resolve
   their references in the parent's namespace, and enable the HCM filter that the other routes of the listener
   already enable;
-- the route's entries are named after the route policy and numbered after the parent's entries of the same type
-  (`envoyextensionpolicy/<ns>/<route>/extproc/<n+i>`, where `n` is the number of parent entries), so the existing
-  index-based order in `internal/xds/translator/httpfilters.go` puts them after the parent's.
+- the route's entries are named after the route policy and numbered from 16, the maximum length of a list
+  (`envoyextensionpolicy/<ns>/<route>/extproc/<16+i>`), so the existing index-based order in
+  `internal/xds/translator/httpfilters.go` puts them after the parent's (0–15).
+
+The offset is fixed on purpose: it does not depend on how many entries the parent has. A route can attach to
+several listeners whose parent policies differ, and listeners on the same address and port share one HCM, where
+filters are deduplicated by name (`internal/xds/translator/extproc.go`). With a fixed offset a route entry has the
+same name, and the same filter configuration, on every listener.
 
 Each list has at most 16 items, so a merged list has at most 32 per type and the indices stay inside the range of
 each type (Lua 13–44, ext_proc 100–131, Wasm 200–231, dynamic modules 250–281).
@@ -144,11 +149,18 @@ in the community meeting: the condition on the route policy says which parent ex
 
 ## Compatibility
 
-This changes the result for route EEPs that set `mergeType: StrategicMerge` and declare an extension type that
-the parent also declares (EEP merging exists since v1.9): the parent's extensions start running on those routes
-too. It goes in `release-notes/current/breaking_changes/`, and users who want the replacement switch to
-`JSONMerge`, which gives today's result. Policies whose two levels use different types, like the existing e2e
-test, produce the same configuration as before.
+This changes the result for route EEPs that set `mergeType: StrategicMerge` (EEP merging exists since v1.9) in
+two cases:
+
+- the route declares an extension type that the parent also declares: the parent's extensions start running on
+  those routes too;
+- both levels declare `backends`: the route also gets the parent's aliases, even when the extension types differ.
+  For example, with a parent Lua policy with alias `a` and a route Wasm policy with alias `b`, the route's aliases
+  become `{a, b}` instead of `{b}`, and an extension that looks up an alias can see a different set.
+
+Both go in `release-notes/current/breaking_changes/`, and users who want today's result switch to `JSONMerge`.
+Policies whose two levels use different extension types and do not both declare `backends`, like the existing
+e2e test, produce the same configuration as before.
 
 If changing `StrategicMerge` is not acceptable, the same mechanics can sit behind an explicit opt-in instead (see
 the alternatives).
@@ -157,7 +169,7 @@ the alternatives).
 
 - `mergeEnvoyExtensionPolicy` (`internal/gatewayapi/envoyextensionpolicy.go`): with `StrategicMerge`, the four
   extension lists are no longer merged through `utils.Merge`. The parent's and the route's lists are translated
-  each with its own owner, and the IR lists are concatenated, parent first, with the route's indices offset.
+  each with its own owner, and the IR lists are concatenated, parent first, with the route's indices offset by 16.
   `JSONMerge` keeps the current path.
 - `buildEnvoyExtensionPolicyOwners`: an owner per entry instead of one per list.
 - `backends`: joined by `name` with `StrategicMerge`.
@@ -169,7 +181,8 @@ the alternatives).
   `StrategicMerge` and the same two types; the same with a ListenerSet parent; the `JSONMerge` case unchanged; two
   `backends` with the same name.
 - xDS golden files: the parent's filters are enabled on the merged route, with no copy, and the route's filters
-  come after them.
+  come after them; a route attached to two listeners on the same port, whose parents have lists of different
+  length, gets the same filter names on both.
 - e2e, in `EnvoyExtensionPolicyMerged`: a Gateway Lua sets `x-example-parent`, and a route Lua with
   `StrategicMerge` copies it to `x-example-route-saw`. The backend receives both headers, which proves that both
   scripts run and that the parent's runs first.
