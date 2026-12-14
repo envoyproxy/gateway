@@ -628,6 +628,13 @@ The `lateRequestHeaders` field of the [ClientTrafficPolicy][] API modifies the r
 filters have run, right before the request is routed upstream. It supports the same operations as `earlyRequestHeaders`.
 Route level modifications, such as the `RequestHeaderModifier` filter, are applied after the late header modifications.
 
+Only one ClientTrafficPolicy can target the whole Gateway, so if you followed the previous section, delete its policy
+first:
+
+```shell
+kubectl delete clienttrafficpolicy/enable-early-headers
+```
+
 {{< tabpane text=true >}}
 {{% tab header="Apply from stdin" %}}
 
