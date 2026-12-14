@@ -92,7 +92,11 @@ These are reported as errors and never rewritten:
     --from-cluster, names a missing or ExternalName Service: set backendRefs to a Service or a Backend.
   - The EnvoyGateway configuration, in a ConfigMap, an EnvoyGateway file or the Helm values:
     update config.envoyGateway in the Helm values.
-  - With --from-cluster, resources managed by Helm, Argo CD or Flux: fix the source instead.`,
+  - With --from-cluster, resources managed by Helm, Argo CD or Flux: fix the source instead.
+  - Policies with spec.mergeType, which are merged into the policy of their parent Gateway:
+    migrate them by hand, together with that parent policy. Migrating only the parent can change
+    the merged result, since the parent's replacement field takes precedence over the child's
+    deprecated field.`,
 		Example: `  # Print the migrated manifests
   egctl x migrate deprecated -f manifests/
 

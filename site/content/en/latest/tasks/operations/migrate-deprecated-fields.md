@@ -198,6 +198,24 @@ your Helm values instead:
 | `envoyProxy.luaValidation` | `envoyProxy.lua.validationType` |
 | `envoyProxy.telemetry...` `host`, `port` | `backendRefs` |
 
+### Policies with `mergeType`
+
+A policy with `spec.mergeType` is merged into the policy of its parent Gateway, and the merged
+result decides which fields are used. When a deprecated field and its replacement both end up in
+the merged policy, the replacement is used, even if it came from the parent. For example, a parent
+with external auth `backendRefs` and a child with `backendRef` sends authorization requests to the
+parent's `backendRefs`.
+
+The command migrates one resource at a time and doesn't know which policies are merged together, so
+the deprecated fields of a policy with `mergeType` are reported as `error` and left unchanged.
+
+The parent policy has no `mergeType` and is migrated like any other policy. Migrating it can change
+the merged result of a child that still uses a deprecated field: once the parent has the
+replacement, it takes precedence over the child's deprecated field. Migrate a policy with
+`mergeType` together with its parent: rewrite the child's deprecated fields to their replacements
+yourself, using the [table below](#migrated-fields), and apply the parent and the child at the same
+time.
+
 ### Conflicting fields
 
 If a deprecated field and its replacement are both set and the result would change, the field is
