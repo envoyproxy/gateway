@@ -20,6 +20,35 @@ A Backend resource can be used to:
 
 For these reasons, the Backend API is disabled by default in Envoy Gateway configuration. Envoy Gateway admins are advised to follow [upstream recommendations][] and restrict access to the Backend API using K8s RBAC.
 
+### DynamicResolver
+
+The `DynamicResolver` backend type is a general-purpose forward proxy: it routes requests to whatever host the client supplies, which is its intended function. Envoy Gateway provides a built-in post-DNS-resolution blocklist (enabled by default via the `DynamicResolverProtection` runtime flag) that prevents requests from reaching loopback addresses (including the Envoy admin API), the unspecified address (`0.0.0.0` / `::`), and cloud instance-metadata endpoints (IMDS).
+
+The following ranges are blocked by `DynamicResolverProtection`:
+
+| Range | Reason |
+|---|---|
+| `0.0.0.0/32`, `::/128` | IPv4/IPv6 unspecified address |
+| `127.0.0.0/8`, `::1/128`, `::ffff:127.0.0.0/104` | IPv4/IPv6 loopback (including Envoy admin API) |
+| `169.254.0.0/16`, `::ffff:169.254.0.0/112` | IPv4 link-local — covers IMDS for AWS (`169.254.169.254`), GCP (`169.254.169.254`), Azure (`169.254.169.254`), ECS task metadata (`169.254.170.2`), and OpenStack (`169.254.169.254`) |
+| `fe80::/10` | IPv6 link-local — covers OpenStack IPv6 IMDS (`fe80::a9fe:a9fe`) |
+| `100.100.100.200/32` | Alibaba Cloud IPv4 IMDS |
+| `fd00:ec2::254/128` | AWS IPv6 IMDS |
+| `fd20:ce::254/128` | GCP IPv6 metadata server |
+| `fd00:baba::254/128` | Alibaba Cloud IPv6 metadata server |
+
+In-cluster routing is a common use-case of `DynamicResolver` and is *not* blocked by default. Operators who want to forbid `DynamicResolver` routes from targeting internal endpoints can enable the `DynamicResolverInternalProtection` runtime flag, which additionally blocks RFC1918, IPv6 ULA, and CGNAT ranges.
+
+When a request is blocked by the resolved-address filter, the client receives a **503** status code. Requests whose `Host` header matches a literal loopback address (e.g. `127.0.0.1`, `localhost`) are rejected with a **403** status code by a pre-DNS RBAC filter; other covered addresses are blocked post-DNS with a **503**. This applies to both HTTP routes using the dynamic forward proxy and TLS passthrough routes using the SNI dynamic forward proxy.
+
+Regardless of which flags are enabled, operators are encouraged to apply defense-in-depth controls:
+
+- **Kubernetes NetworkPolicy**: restrict which IPs and ports the Envoy proxy pods may reach.
+- **SecurityPolicy authorization**: use `authorization` rules to explicitly allow only expected target hostnames or deny known-sensitive ones.
+- **RBAC**: limit which tenants can create `Backend` resources of type `DynamicResolver` in namespaces attached to shared Gateways.
+
+See the [Threat Model][threat-model] for broader guidance on `DynamicResolver` in multi-tenant deployments.
+
 ## Restrictions
 
 The Backend API is currently supported only in the following BackendReferences:
@@ -327,6 +356,8 @@ Loopback hostnames/addresses (for example `localhost`, `127.0.0.1`, `::1`) are d
 route to the proxy's own loopback interface. Add explicit allow/deny rules for other destinations with [SecurityPolicy][]
 authorization when you want tighter controls.
 
+> **Note:** The host-rewrite header must be sent exactly once per request. If the header appears more than once, Envoy Gateway denies the request with a 403 regardless of the header values.
+
 Example: rewrite from a custom header and deny rewrites to `forbidden.com`.
 
 ```yaml
@@ -460,6 +491,7 @@ spec:
 {{% /tab %}}
 {{< /tabpane >}}
 
+[threat-model]: ../security/threat-model
 [Backend]: ../../../api/extension_types#backend
 [routing to cluster-external backends]: ./../../tasks/traffic/routing-outside-kubernetes.md
 [BackendObjectReference]: {{<gateway-api-spec>}}#backendobjectreference

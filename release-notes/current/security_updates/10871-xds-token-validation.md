@@ -1,0 +1,1 @@
+Fixed an xDS authentication bypass where the xDS server accepted service account tokens that were not bound to a pod, allowing a client in GatewayNamespaceMode to request another Gateway's xDS configuration, including its TLS secrets; tokens without pod binding information are now rejected.
