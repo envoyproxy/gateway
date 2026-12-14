@@ -125,20 +125,37 @@ func migrateCompression(spec *yaml.Node, base string) migrate.Finding {
 	if entries.Kind != yaml.SequenceNode {
 		return errorf(field, "unexpected shape, not migrated")
 	}
-	added := 0
+	var missing []*yaml.Node
 	for _, entry := range entries.Content {
 		block, ok := compressorBlocks[migrate.Scalar(migrate.Get(entry, "type"))]
-		if ok && !migrate.IsSet(entry, block) {
-			migrate.Set(entry, block, migrate.Mapping())
-			added++
+		if !ok || migrate.IsSet(entry, block) {
+			continue
 		}
+		// Adding a settings block to an entry shared through an anchor and alias, like an entry
+		// that aliases a label mapping, would change the other field too.
+		if shared(compression) || shared(entry) {
+			return errorf(field, "an entry needs a settings block but is shared through a YAML anchor or alias, not migrated: "+
+				"move it to %s.compressor and add the settings block by hand", base)
+		}
+		missing = append(missing, entry)
 	}
+	for _, entry := range missing {
+		block := compressorBlocks[migrate.Scalar(migrate.Get(entry, "type"))]
+		migrate.Set(entry, block, migrate.Mapping())
+	}
+	added := len(missing)
 	migrate.Delete(spec, "compressor")
 	migrate.Replace(spec, "compression", "compressor", compression)
 	if added > 0 {
 		return migrated(field, "moved to %s.compressor, with an empty settings block added for %d compressor type(s)", base, added)
 	}
 	return migrated(field, "moved to %s.compressor", base)
+}
+
+// shared reports whether n is an alias or has an anchor, so that changing it in place could change
+// another field.
+func shared(n *yaml.Node) bool {
+	return n != nil && (n.Kind == yaml.AliasNode || n.Anchor != "")
 }
 
 // migrateClientValidation rewrites clientValidation.optional: true to mode: VerifyIfGiven.

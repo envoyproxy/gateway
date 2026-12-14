@@ -239,6 +239,26 @@ func TestCompressionNullSettings(t *testing.T) {
 	}
 }
 
+func TestCompressionSharedNodesRejected(t *testing.T) {
+	tests := map[string]string{
+		"entry aliases a label":         "labels: &gzip\n  type: Gzip\nspec:\n  compression:\n  - *gzip\n",
+		"label aliases an entry":        "spec:\n  compression:\n  - &gzip\n    type: Gzip\nlabels: *gzip\n",
+		"sequence aliases another list": "list: &list\n- type: Gzip\nspec:\n  compression: *list\n",
+		"sequence is aliased elsewhere": "spec:\n  compression: &list\n  - type: Gzip\nlist: *list\n",
+	}
+	for name, doc := range tests {
+		t.Run(name, func(t *testing.T) {
+			root := parse(t, doc)
+			before := migrate.Clone(root)
+			f := migrateCompression(migrate.Get(root, "spec"), "spec")
+
+			require.Equal(t, migrate.ResultError, f.Result)
+			require.True(t, migrate.Equal(before, root))
+			require.True(t, migrate.Has(migrate.Get(root, "spec"), "compression"))
+		})
+	}
+}
+
 func TestExternalAuthBackendRefStillMigrates(t *testing.T) {
 	for _, protocol := range []string{"http", "grpc"} {
 		t.Run(protocol, func(t *testing.T) {
