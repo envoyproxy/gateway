@@ -275,7 +275,8 @@ func ValidateRedisURL(redisURL string) error {
 			continue
 		}
 		if _, err := url.Parse(host); err != nil {
-			return fmt.Errorf("unknown ratelimit redis url format: %w", err)
+			// The parse error includes the URL, which may contain credentials.
+			return fmt.Errorf("unknown ratelimit redis url format")
 		}
 	}
 	return nil

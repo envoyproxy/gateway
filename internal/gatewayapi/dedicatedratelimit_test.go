@@ -146,6 +146,28 @@ func TestResolveDedicatedRateLimitCertificate(t *testing.T) {
 	}
 }
 
+func TestDedicatedRateLimitInlineRedisURLError(t *testing.T) {
+	tr := &Translator{DedicatedRateLimitEnabled: true, DedicatedRateLimitSupported: true}
+	gateway := &GatewayContext{
+		envoyProxyFromGateway: true,
+		gatewayEnvoyProxy: &egv1a1.EnvoyProxy{Spec: egv1a1.EnvoyProxySpec{
+			RateLimit: &egv1a1.EnvoyProxyRateLimit{RateLimit: egv1a1.RateLimit{
+				Backend: egv1a1.RateLimitDatabaseBackend{
+					Type: egv1a1.RedisBackendType,
+					Redis: &egv1a1.RateLimitRedisSettings{
+						URL: new("redis://user:fake-password@redis:bad-port"),
+					},
+				},
+			}},
+		}},
+	}
+
+	// This error is logged and copied to both Gateway and EnvoyProxy status.
+	err := tr.resolveDedicatedRateLimit(gateway)
+	require.ErrorContains(t, err, "invalid spec.rateLimit")
+	require.NotContains(t, err.Error(), "fake-password")
+}
+
 func TestResolveDedicatedRateLimitURLCredential(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

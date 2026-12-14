@@ -187,7 +187,6 @@ func (t *Translator) resolveDedicatedRateLimitCredentials(d *dedicatedRateLimit)
 		secret := t.GetSecret(d.namespace, ref.Name)
 		if secret != nil {
 			if value, ok := secret.Data[ref.Key]; ok {
-				// The parse error can contain the URL, so carry only the validation state.
 				if validation.ValidateRedisURL(string(value)) != nil {
 					cred.State = ir.RateLimitCredentialInvalid
 				} else {
