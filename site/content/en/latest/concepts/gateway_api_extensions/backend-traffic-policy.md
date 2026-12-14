@@ -44,7 +44,8 @@ metadata:
   name: direct-policy
 spec:
   targetRefs:
-    - kind: HTTPRoute
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
       name: my-route
   circuitBreaker:
     maxConnections: 50
@@ -62,8 +63,10 @@ spec:
         app: payment-service
   rateLimit:
     local:
-      requests: 10
-      unit: Second
+      rules:
+        - limit:
+            requests: 10
+            unit: Second
 ```
 
 The policy applies to all resources that match either targeting method. You can target various Gateway API resource types including
@@ -107,7 +110,8 @@ metadata:
   name: gateway-policy
 spec:
   targetRefs:
-    - kind: Gateway
+    - group: gateway.networking.k8s.io
+      kind: Gateway
       name: my-gateway
   circuitBreaker:
     maxConnections: 100
@@ -120,7 +124,8 @@ metadata:
   name: route-policy
 spec:
   targetRefs:
-    - kind: HTTPRoute
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
       name: my-route
   circuitBreaker:
     maxConnections: 50
@@ -144,7 +149,8 @@ metadata:
   creationTimestamp: "2023-01-01T10:00:00Z"
 spec:
   targetRefs:
-    - kind: HTTPRoute
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
       name: my-route
   circuitBreaker:
     maxConnections: 30
@@ -158,7 +164,8 @@ metadata:
   creationTimestamp: "2023-01-01T11:00:00Z"
 spec:
   targetRefs:
-    - kind: HTTPRoute
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
       name: my-route
   circuitBreaker:
     maxConnections: 40

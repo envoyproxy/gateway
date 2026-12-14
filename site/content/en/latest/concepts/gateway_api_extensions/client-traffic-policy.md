@@ -78,7 +78,8 @@ metadata:
   creationTimestamp: "2023-01-01T10:00:00Z"
 spec:
   targetRefs:
-    - kind: Gateway
+    - group: gateway.networking.k8s.io
+      kind: Gateway
       name: my-gateway
       sectionName: https-listener
   timeout:
@@ -94,7 +95,8 @@ metadata:
   creationTimestamp: "2023-01-01T11:00:00Z"
 spec:
   targetRefs:
-    - kind: Gateway
+    - group: gateway.networking.k8s.io
+      kind: Gateway
       name: my-gateway
       sectionName: https-listener
   timeout:
@@ -114,7 +116,8 @@ metadata:
   name: listener-specific-policy
 spec:
   targetRefs:
-    - kind: Gateway
+    - group: gateway.networking.k8s.io
+      kind: Gateway
       name: my-gateway
       sectionName: https-listener  # Targets specific listener
   timeout:
@@ -129,7 +132,8 @@ metadata:
   name: gateway-wide-policy
 spec:
   targetRefs:
-    - kind: Gateway
+    - group: gateway.networking.k8s.io
+      kind: Gateway
       name: my-gateway  # Targets all listeners
   timeout:
     http:
@@ -181,7 +185,8 @@ metadata:
   name: gateway-wide-policy
 spec:
   targetRefs:
-    - kind: Gateway
+    - group: gateway.networking.k8s.io
+      kind: Gateway
       name: my-gateway
   timeout:
     http:
