@@ -6,6 +6,8 @@
 package cache
 
 import (
+	"slices"
+
 	ktypes "k8s.io/apimachinery/pkg/types"
 )
 
@@ -32,10 +34,12 @@ type irKeyBinding struct {
 	order    []string
 }
 
-// bindSnapshot records the service account version of irKey was published for.
+// bindSnapshot records the service account the versions of irKey were published
+// for. A version bound again, such as the cluster version a fast endpoint update
+// keeps, becomes the most recent one, so it is not pruned while still in use.
 // Deleting irKey drops its binding and every recorded version, so responses
 // from deleted or older snapshots are no longer authorized.
-func (s *snapshotCache) bindSnapshot(irKey string, serviceAccount ktypes.NamespacedName, version string, deleted bool) {
+func (s *snapshotCache) bindSnapshot(irKey string, serviceAccount ktypes.NamespacedName, versions []string, deleted bool) {
 	s.bindingsMu.Lock()
 	defer s.bindingsMu.Unlock()
 
@@ -52,9 +56,14 @@ func (s *snapshotCache) bindSnapshot(irKey string, serviceAccount ktypes.Namespa
 		}
 		s.bindings[irKey] = b
 	}
-	b.versions[version] = b.current
-	b.order = append(b.order, version)
-	if len(b.order) > maxBoundVersions {
+	for _, version := range versions {
+		if _, ok := b.versions[version]; ok {
+			b.order = slices.DeleteFunc(b.order, func(v string) bool { return v == version })
+		}
+		b.versions[version] = b.current
+		b.order = append(b.order, version)
+	}
+	for len(b.order) > maxBoundVersions {
 		delete(b.versions, b.order[0])
 		b.order = b.order[1:]
 	}
