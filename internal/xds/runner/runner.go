@@ -41,6 +41,7 @@ import (
 	extension "github.com/envoyproxy/gateway/internal/extension/types"
 	"github.com/envoyproxy/gateway/internal/infrastructure/host"
 	"github.com/envoyproxy/gateway/internal/infrastructure/kubernetes/ratelimit"
+	"github.com/envoyproxy/gateway/internal/ir"
 	"github.com/envoyproxy/gateway/internal/message"
 	"github.com/envoyproxy/gateway/internal/xds/bootstrap"
 	"github.com/envoyproxy/gateway/internal/xds/cache"
@@ -102,6 +103,11 @@ type Runner struct {
 	Config
 	publisher *publisher.Publisher
 
+	// patchPolicyOwners holds, for each EnvoyPatchPolicy whose status is in
+	// ProviderResources, the key of the xDS IR whose translation stored it.
+	// It is only accessed by the goroutine that handles the xDS IR subscription.
+	patchPolicyOwners map[ktypes.NamespacedName]string
+
 	// done tracks goroutines started by Start so that Close can block until
 	// they have all exited, ensuring shared state they write to is not
 	// closed out from under them during shutdown.
@@ -109,7 +115,10 @@ type Runner struct {
 }
 
 func New(cfg *Config) *Runner {
-	return &Runner{Config: *cfg}
+	return &Runner{
+		Config:            *cfg,
+		patchPolicyOwners: make(map[ktypes.NamespacedName]string),
+	}
 }
 
 // proxyInfraNameAndNamespace returns the ProxyInfra name and namespace for the xDS IR with the
@@ -416,39 +425,56 @@ func (r *Runner) translateFromSubscription(sub <-chan watchable.Snapshot[string,
 					}
 				}
 
-				// Get all status keys from watchable and save them in the map statusesToDelete.
-				// Iterating through result.EnvoyPatchPolicyStatuses, any valid keys will be removed from statusesToDelete.
-				// Remaining keys will be deleted from watchable before we exit this function.
-				statusesToDelete := make(map[ktypes.NamespacedName]bool)
-				for key := range r.ProviderResources.EnvoyPatchPolicyStatuses.LoadAll() {
-					statusesToDelete[key] = true
-				}
-
-				// Publish EnvoyPatchPolicyStatus
-				for _, e := range result.EnvoyPatchPolicyStatuses {
-					key := ktypes.NamespacedName{
-						Name:      e.Name,
-						Namespace: e.Namespace,
-					}
-					// Skip updating status for policies with empty status
-					// They may have been skipped in this translation because
-					// their target is not found (not relevant)
-					if len(e.Status.Ancestors) > 0 {
-						r.ProviderResources.EnvoyPatchPolicyStatuses.Store(key, e.Status)
-					}
-					delete(statusesToDelete, key)
-				}
+				r.publishEnvoyPatchPolicyStatuses(key, result.EnvoyPatchPolicyStatuses)
 				// Discard the EnvoyPatchPolicyStatuses to reduce memory footprint
 				result.EnvoyPatchPolicyStatuses = nil
-
-				// Delete all the deletable status keys
-				for key := range statusesToDelete {
-					r.ProviderResources.EnvoyPatchPolicyStatuses.Delete(key)
-				}
 			}
 		},
 	)
 	r.Logger.Info("subscriber shutting down")
+}
+
+// publishEnvoyPatchPolicyStatuses stores the statuses from the translation of
+// the xDS IR with the given key, and deletes the statuses that an earlier
+// translation of the same xDS IR stored and this one no longer reports. The
+// statuses stored by other xDS IRs are left alone.
+func (r *Runner) publishEnvoyPatchPolicyStatuses(irKey string, statuses []*ir.EnvoyPatchPolicyStatus) {
+	reported := make(map[ktypes.NamespacedName]struct{}, len(statuses))
+	for _, e := range statuses {
+		key := ktypes.NamespacedName{
+			Name:      e.Name,
+			Namespace: e.Namespace,
+		}
+		reported[key] = struct{}{}
+		// Skip updating status for policies with empty status
+		// They may have been skipped in this translation because
+		// their target is not found (not relevant)
+		if len(e.Status.Ancestors) > 0 {
+			r.ProviderResources.EnvoyPatchPolicyStatuses.Store(key, e.Status)
+			r.patchPolicyOwners[key] = irKey
+		}
+	}
+
+	for key, owner := range r.patchPolicyOwners {
+		if owner != irKey {
+			continue
+		}
+		if _, ok := reported[key]; !ok {
+			r.ProviderResources.EnvoyPatchPolicyStatuses.Delete(key)
+			delete(r.patchPolicyOwners, key)
+		}
+	}
+}
+
+// deleteEnvoyPatchPolicyStatuses deletes the statuses stored by translations
+// of the xDS IR with the given key.
+func (r *Runner) deleteEnvoyPatchPolicyStatuses(irKey string) {
+	for key, owner := range r.patchPolicyOwners {
+		if owner == irKey {
+			r.ProviderResources.EnvoyPatchPolicyStatuses.Delete(key)
+			delete(r.patchPolicyOwners, key)
+		}
+	}
 }
 
 // publishFullResult publishes a full translation result. With the endpoint fast
@@ -465,8 +491,10 @@ func (r *Runner) publishFullResult(key string, serviceAccount ktypes.NamespacedN
 }
 
 // deleteFullResult deletes the key's snapshot, through the publisher when the
-// endpoint fast path is on, like publishFullResult.
+// endpoint fast path is on, like publishFullResult. It also deletes the
+// EnvoyPatchPolicy statuses of the key, whether or not the snapshot is deleted.
 func (r *Runner) deleteFullResult(key string, ctx context.Context) error {
+	r.deleteEnvoyPatchPolicyStatuses(key)
 	if r.publisher == nil {
 		return r.cache.GenerateNewSnapshot(key, ktypes.NamespacedName{}, nil, ctx)
 	}
