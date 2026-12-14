@@ -309,6 +309,8 @@ func migrateTelemetryHost(sink *yaml.Node, base, clusterDomain string, getServic
 		caveat = ""
 	}
 
+	// TODO: migrate this case too once the sink can set its gRPC authority, by adding
+	// authority: <host> next to the backendRef. See https://github.com/envoyproxy/gateway/issues/10943.
 	if authority := strings.TrimSuffix(migrate.Scalar(host), "."); usesGRPCAuthority(sink) && authority != name+"."+namespace+".svc" {
 		return errorf(field, "host %s:%d would change the gRPC authority from %s to %s.%s.svc, not migrated: "+
 			"set backendRefs to Service %s/%s port %d after checking that the collector doesn't route on the authority, "+
