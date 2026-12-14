@@ -1,4 +1,8 @@
-{{- $mode := .Values.dashboard.mode | default "configmap" }}
+{{- /* Only an absent or null mode (old releases upgraded with --reuse-values) falls back to configmap. */ -}}
+{{- $mode := "configmap" }}
+{{- if not (kindIs "invalid" .Values.dashboard.mode) }}
+{{- $mode = toString .Values.dashboard.mode }}
+{{- end }}
 {{- if not (or (eq $mode "configmap") (eq $mode "grafana-operator")) }}
 {{- fail "dashboard.mode must be one of: configmap, grafana-operator" }}
 {{- end }}

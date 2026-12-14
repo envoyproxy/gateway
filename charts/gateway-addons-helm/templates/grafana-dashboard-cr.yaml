@@ -1,5 +1,5 @@
-{{- $mode := .Values.dashboard.mode | default "configmap" }}
-{{- if eq $mode "grafana-operator" }}
+{{- /* dashboards_config.yaml validates dashboard.mode and defaults an absent or null mode to configmap. */ -}}
+{{- if eq (toString .Values.dashboard.mode) "grafana-operator" }}
 {{/* Old releases upgraded with --reuse-values lack these keys. */}}
 {{- $folder := "envoy-gateway" }}
 {{- if hasKey .Values.dashboard "folder" }}
