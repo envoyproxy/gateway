@@ -68,11 +68,11 @@ spec:
     tracing:
       provider:
         type: OpenTelemetry
-        host: otel-collector.monitoring.svc.cluster.local
+        host: otel-collector.monitoring.svc
         port: &otel 4318
     metrics:
       sinks:
       - type: OpenTelemetry
         openTelemetry:
-          host: otel-collector.monitoring.svc.cluster.local
+          host: otel-collector.monitoring.svc
           port: *otel

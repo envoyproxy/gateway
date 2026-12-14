@@ -54,7 +54,8 @@ func TestTelemetryHostClusterDomain(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.host+"/"+tt.domain, func(t *testing.T) {
-			sink := parse(t, "host: "+tt.host+"\nport: 4317\n")
+			// Zipkin sends no gRPC authority, so only the domain decides.
+			sink := parse(t, "type: Zipkin\nhost: "+tt.host+"\nport: 4317\n")
 			f := migrateTelemetryHost(sink, "sink", tt.domain, nil)
 			if tt.migrated {
 				require.Equal(t, migrate.ResultMigrated, f.Result, f.Note)
@@ -157,6 +158,38 @@ func TestTelemetryHostServicePort(t *testing.T) {
 			}
 			require.Equal(t, migrate.ResultError, f.Result, f.Note)
 			require.Equal(t, host, migrate.Scalar(migrate.Get(sink, "host")))
+			require.False(t, migrate.Has(sink, "backendRefs"))
+		})
+	}
+}
+
+func TestTelemetryHostAuthority(t *testing.T) {
+	tests := []struct {
+		sink     string
+		migrated bool
+	}{
+		{sink: "host: otel.monitoring.svc", migrated: true},
+		{sink: "host: otel.monitoring.svc.", migrated: true},
+		{sink: "host: otel.monitoring.svc\ntype: OpenTelemetry", migrated: true},
+		// The authority would change from the host to otel.monitoring.svc.
+		{sink: "host: otel.monitoring.svc.cluster.local"},
+		{sink: "host: otel.monitoring.svc.cluster.local.\ntype: OpenTelemetry"},
+		// Zipkin and Datadog don't send a gRPC authority.
+		{sink: "host: zipkin.monitoring.svc.cluster.local\ntype: Zipkin", migrated: true},
+		{sink: "host: datadog.monitoring.svc.cluster.local\ntype: Datadog", migrated: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.sink, func(t *testing.T) {
+			sink := parse(t, tt.sink+"\nport: 4317\n")
+			f := migrateTelemetryHost(sink, "sink", "cluster.local", nil)
+			if tt.migrated {
+				require.Equal(t, migrate.ResultMigrated, f.Result, f.Note)
+				require.True(t, migrate.Has(sink, "backendRefs"))
+				return
+			}
+			require.Equal(t, migrate.ResultError, f.Result, f.Note)
+			require.Contains(t, f.Note, "would change the gRPC authority from otel.monitoring.svc.cluster.local to otel.monitoring.svc")
+			require.True(t, migrate.Has(sink, "host"))
 			require.False(t, migrate.Has(sink, "backendRefs"))
 		})
 	}

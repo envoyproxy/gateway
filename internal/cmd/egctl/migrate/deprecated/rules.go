@@ -229,6 +229,10 @@ var serviceHost = regexp.MustCompile(`^([a-z0-9]([-a-z0-9]*[a-z0-9])?)\.([a-z0-9
 // With getService, which is only set for objects read from the cluster, the Service must exist, not
 // be an ExternalName Service, which backendRefs don't support, and not be headless, and port must be
 // one of its TCP ports.
+//
+// An OpenTelemetry sink sends the host as the gRPC authority, while a backendRef to a Service sends
+// <name>.<namespace>.svc, and there is no field to keep another authority, so a host that would
+// change the authority is reported as an error: a collector may route on it.
 func migrateTelemetryHost(sink *yaml.Node, base, clusterDomain string, getService serviceGetter) migrate.Finding {
 	field := base + ".host"
 	host := migrate.Get(sink, "host")
@@ -288,6 +292,13 @@ func migrateTelemetryHost(sink *yaml.Node, base, clusterDomain string, getServic
 		caveat = ""
 	}
 
+	if authority := strings.TrimSuffix(migrate.Scalar(host), "."); usesGRPCAuthority(sink) && authority != name+"."+namespace+".svc" {
+		return errorf(field, "host %s:%d would change the gRPC authority from %s to %s.%s.svc, not migrated: "+
+			"set backendRefs to Service %s/%s port %d after checking that the collector doesn't route on the authority, "+
+			"or to a Backend with an fqdn endpoint for %s (requires extensionApis.enableBackend)",
+			migrate.Scalar(host), port, authority, name, namespace, namespace, name, port, authority)
+	}
+
 	ref := migrate.Mapping("name", migrate.String(name), "namespace", migrate.String(namespace), "port", migrate.Int(int64(port)))
 	migrate.Delete(sink, "backendRefs")
 	migrate.Replace(sink, "host", "backendRefs", migrate.Sequence(ref))
@@ -309,6 +320,14 @@ func migrateTelemetryPort(sink *yaml.Node, base string) migrate.Finding {
 	}
 	migrate.Delete(sink, "port")
 	return migrated(field, "removed, it was ignored because %s.backendRefs is set", base)
+}
+
+// usesGRPCAuthority reports whether the telemetry sink sends its host as the gRPC authority, which
+// OpenTelemetry sinks do. Only a tracing provider has a type, which defaults to OpenTelemetry; the
+// other sinks with a host are OpenTelemetry access log and metrics sinks.
+func usesGRPCAuthority(sink *yaml.Node) bool {
+	t := migrate.Scalar(migrate.Get(sink, "type"))
+	return t == "" || t == string(egv1a1.TracingProviderTypeOpenTelemetry)
 }
 
 // hasTCPPort reports whether svc has the TCP port port, which a backendRef to it must name.

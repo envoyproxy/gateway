@@ -530,6 +530,7 @@ spec:
   telemetry:
     tracing:
       provider:
+        type: Zipkin
         host: otel.monitoring.svc.corp.internal.
         port: 4318
 `,

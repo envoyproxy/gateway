@@ -151,6 +151,10 @@ without a TCP port equal to `port`, is reported as `error`. When migrating files
 unknown, so the report asks you to check it.
 Envoy then sends to the Service endpoints instead of resolving its DNS name. A reference to a
 Service in another namespace needs a [ReferenceGrant][] that allows the EnvoyProxy to reference it.
+An OpenTelemetry sink with `backendRefs` sends `<service>.<namespace>.svc` as the gRPC authority,
+where it sent `host` before. When `host` is another name, such as
+`<service>.<namespace>.svc.cluster.local`, the authority would change, so it is reported as `error`:
+set `backendRefs` yourself after checking that the collector doesn't route on the authority.
 
 Any other host is reported as `error`. Set `backendRefs` to a Service, or to a [Backend][] with an
 `fqdn` or `ip` endpoint, which requires `extensionApis.enableBackend: true` in the EnvoyGateway

@@ -11,10 +11,8 @@ spec:
       provider:
         type: OpenTelemetry
         # The in-cluster collector.
-        backendRefs:
-        - name: otel-collector
-          namespace: monitoring
-          port: 4317
+        host: otel-collector.monitoring.svc.cluster.local
+        port: 4317
     metrics:
       sinks:
       - type: OpenTelemetry
