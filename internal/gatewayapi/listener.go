@@ -436,7 +436,7 @@ func (t *Translator) ProcessListeners(gateways []*GatewayContext, xdsIR resource
 
 	t.checkOverlappingTLSConfig(gateways)
 
-	// Write the EnvoyProxy warnings once, now that every Gateway contributed its telemetry fields.
+	// write the EnvoyProxy warnings once, after every Gateway added its telemetry fields.
 	t.flushEnvoyProxyWarnings()
 }
 
@@ -973,7 +973,6 @@ func (t *Translator) processProxyObservability(gwCtx *GatewayContext, xdsIR *ir.
 			unowned = append(unowned, field)
 			continue
 		}
-		// the warning is written once every Gateway has been translated, not per Gateway.
 		for _, layer := range owners {
 			t.recordIgnoredFields(layer.source, layer.ancestor, field)
 		}
@@ -1153,9 +1152,7 @@ func (t *Translator) processAccessLog(gwCtx *GatewayContext, envoyproxy *egv1a1.
 			formatType = egv1a1.ProxyAccessLogFormatTypeText
 		}
 
-		// Matches are ANDed, so an invalid expression cannot be dropped on its own: the
-		// remaining ones would log more requests than the setting asks for. Skip the whole
-		// setting instead and warn about it.
+		// matches are ANDed, so dropping one invalid match would log more; skip the whole setting.
 		var celErrs []error
 		for _, expr := range accessLog.Matches {
 			if !validCELExpression(expr) {
@@ -1166,13 +1163,12 @@ func (t *Translator) processAccessLog(gwCtx *GatewayContext, envoyproxy *egv1a1.
 			errs = append(errs, &telemetryError{feature: telemetryAccessLog, index: i, sink: -1, field: "matches", err: utilerrors.NewAggregate(celErrs)})
 			continue
 		}
-		validExprs := accessLog.Matches
 
 		if len(accessLog.Sinks) == 0 {
 			if formatType == egv1a1.ProxyAccessLogFormatTypeText {
 				al := &ir.TextAccessLog{
 					Format:     format.Text,
-					CELMatches: validExprs,
+					CELMatches: accessLog.Matches,
 					LogType:    accessLogType,
 					Path:       "/dev/stdout",
 				}
@@ -1180,7 +1176,7 @@ func (t *Translator) processAccessLog(gwCtx *GatewayContext, envoyproxy *egv1a1.
 			} else {
 				al := &ir.JSONAccessLog{
 					JSON:       ir.MapToSlice(format.JSON),
-					CELMatches: validExprs,
+					CELMatches: accessLog.Matches,
 					LogType:    accessLogType,
 					Path:       "/dev/stdout",
 				}
@@ -1199,7 +1195,7 @@ func (t *Translator) processAccessLog(gwCtx *GatewayContext, envoyproxy *egv1a1.
 					al := &ir.TextAccessLog{
 						Format:     format.Text,
 						Path:       sink.File.Path,
-						CELMatches: validExprs,
+						CELMatches: accessLog.Matches,
 						LogType:    accessLogType,
 					}
 					irAccessLog.Text = append(irAccessLog.Text, al)
@@ -1208,7 +1204,7 @@ func (t *Translator) processAccessLog(gwCtx *GatewayContext, envoyproxy *egv1a1.
 					al := &ir.JSONAccessLog{
 						JSON:       ir.MapToSlice(format.JSON),
 						Path:       sink.File.Path,
-						CELMatches: validExprs,
+						CELMatches: accessLog.Matches,
 						LogType:    accessLogType,
 					}
 					irAccessLog.JSON = append(irAccessLog.JSON, al)
@@ -1248,7 +1244,7 @@ func (t *Translator) processAccessLog(gwCtx *GatewayContext, envoyproxy *egv1a1.
 					},
 					Traffic:    traffic,
 					Type:       sink.ALS.Type,
-					CELMatches: validExprs,
+					CELMatches: accessLog.Matches,
 					LogType:    accessLogType,
 				}
 
@@ -1286,7 +1282,7 @@ func (t *Translator) processAccessLog(gwCtx *GatewayContext, envoyproxy *egv1a1.
 				}
 
 				al := &ir.OpenTelemetryAccessLog{
-					CELMatches:         validExprs,
+					CELMatches:         accessLog.Matches,
 					ResourceAttributes: ir.MapToSlice(sink.OpenTelemetry.GetResourceAttributes()),
 					Headers:            sink.OpenTelemetry.Headers,
 					Authority:          getAuthorityFromDestination(ds),

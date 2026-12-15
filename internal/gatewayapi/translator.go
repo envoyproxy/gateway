@@ -219,9 +219,7 @@ type Translator struct {
 	// oidcDiscoveryCache is the cache for OIDC configurations discovered from issuer's well-known URL.
 	oidcDiscoveryCache *oidcDiscoveryCache
 
-	// envoyProxyWarnings holds the Warning condition computed for each EnvoyProxy ancestor
-	// during this translation, so that listener processing can contribute to it and have it
-	// written once, instead of merging messages into a condition that is already set.
+	// envoyProxyWarnings collects the Warning condition of each EnvoyProxy ancestor, so it is written once.
 	envoyProxyWarnings []*envoyProxyWarnings
 
 	// Logger is the logger used by the translator.

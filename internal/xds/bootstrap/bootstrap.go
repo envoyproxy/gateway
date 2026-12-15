@@ -284,10 +284,7 @@ func GetRenderedBootstrapConfig(opts *RenderBootstrapConfigOptions) (string, err
 			}
 		}
 
-		// Only sinks resolved during translation are rendered. Translation is the authority on
-		// whether a sink is valid and permitted (e.g. a backendRef needs a resolvable Service and,
-		// when it is cross-namespace, a ReferenceGrant), so a sink it rejected must not be rebuilt
-		// here from the deprecated host/port fields: that would program a sink nobody validated.
+		// translation validates the sinks, so a sink it rejected must not come back from host/port.
 		metricSinks = opts.ResolvedMetricSinks
 
 		if proxyMetrics.Matches != nil {
