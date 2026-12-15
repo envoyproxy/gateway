@@ -81,13 +81,17 @@ type streamDurationMap map[int64]time.Time
 
 type snapshotCache struct {
 	cachev3.SnapshotCache
-	streamIDNodeInfo    nodeInfoMap
-	nodeFrequency       nodeFrequencyMap
-	streamDuration      streamDurationMap
-	deltaStreamDuration streamDurationMap
-	lastSnapshot        snapshotMap
-	log                 *zap.SugaredLogger
-	mu                  sync.Mutex
+	// streamIDNodeInfo and deltaStreamIDNodeInfo track the node of each SotW and
+	// delta stream. They must be kept apart: go-control-plane numbers SotW and delta
+	// streams with separate counters, so a SotW and a delta stream routinely share an ID.
+	streamIDNodeInfo      nodeInfoMap
+	deltaStreamIDNodeInfo nodeInfoMap
+	nodeFrequency         nodeFrequencyMap
+	streamDuration        streamDurationMap
+	deltaStreamDuration   streamDurationMap
+	lastSnapshot          snapshotMap
+	log                   *zap.SugaredLogger
+	mu                    sync.Mutex
 
 	// bindings is guarded by bindingsMu rather than mu: it is read on the
 	// response path, which must not wait for a snapshot update that is
@@ -228,24 +232,27 @@ func NewSnapshotCache(ads bool, logger logging.Logger) SnapshotCacheWithCallback
 	// Set up the nasty wrapper hack.
 	wrappedLogger := logger.Sugar()
 	return &snapshotCache{
-		SnapshotCache:       cachev3.NewSnapshotCache(ads, &Hash, wrappedLogger),
-		log:                 wrappedLogger,
-		lastSnapshot:        make(snapshotMap),
-		bindings:            make(map[string]*irKeyBinding),
-		streamIDNodeInfo:    make(nodeInfoMap),
-		nodeFrequency:       make(nodeFrequencyMap),
-		streamDuration:      make(streamDurationMap),
-		deltaStreamDuration: make(streamDurationMap),
+		SnapshotCache:         cachev3.NewSnapshotCache(ads, &Hash, wrappedLogger),
+		log:                   wrappedLogger,
+		lastSnapshot:          make(snapshotMap),
+		bindings:              make(map[string]*irKeyBinding),
+		streamIDNodeInfo:      make(nodeInfoMap),
+		deltaStreamIDNodeInfo: make(nodeInfoMap),
+		nodeFrequency:         make(nodeFrequencyMap),
+		streamDuration:        make(streamDurationMap),
+		deltaStreamDuration:   make(streamDurationMap),
 	}
 }
 
-// getNodeIDs retrieves the node ids from the node info map whose
+// getNodeIDs retrieves the node ids of the SotW and delta streams whose
 // cluster field matches the ir key
 func (s *snapshotCache) getNodeIDs(irKey string) []string {
 	var nodeIDs []string
-	for _, node := range s.streamIDNodeInfo {
-		if node != nil && node.Cluster == irKey {
-			nodeIDs = append(nodeIDs, node.Id)
+	for _, nodes := range []nodeInfoMap{s.streamIDNodeInfo, s.deltaStreamIDNodeInfo} {
+		for _, node := range nodes {
+			if node != nil && node.Cluster == irKey {
+				nodeIDs = append(nodeIDs, node.Id)
+			}
 		}
 	}
 
@@ -380,7 +387,7 @@ func (s *snapshotCache) OnDeltaStreamOpen(_ context.Context, streamID int64, _ s
 	defer s.mu.Unlock()
 
 	// Ensure that we're adding the streamID to the Node ID list.
-	s.streamIDNodeInfo[streamID] = nil
+	s.deltaStreamIDNodeInfo[streamID] = nil
 	s.deltaStreamDuration[streamID] = time.Now()
 
 	return nil
@@ -400,7 +407,7 @@ func (s *snapshotCache) OnDeltaStreamClosed(_ context.Context, streamID int64, n
 		).Record(deltaStreamDuration.Seconds())
 	}
 
-	delete(s.streamIDNodeInfo, streamID)
+	delete(s.deltaStreamIDNodeInfo, streamID)
 	delete(s.deltaStreamDuration, streamID)
 
 	s.nodeFrequency[node.Id] -= 1
@@ -426,17 +433,17 @@ func (s *snapshotCache) OnStreamDeltaRequest(_ context.Context, streamID int64, 
 	// It's possible that only the first incremental discovery request will have a node ID set.
 	// We also need to save the node ID to the node list anyway.
 	// So check if we have a nodeID for this stream already, then set it if not.
-	node := s.streamIDNodeInfo[streamID]
+	node := s.deltaStreamIDNodeInfo[streamID]
 	if node == nil {
 		if req.Node.Id == "" {
 			return fmt.Errorf("couldn't get the node ID from the first incremental discovery request on stream %d", streamID)
 		}
 		s.log.Debugf("First incremental discovery request on stream %d, got nodeID %s", streamID, req.Node.Id)
-		s.streamIDNodeInfo[streamID] = req.Node
+		s.deltaStreamIDNodeInfo[streamID] = req.Node
 		s.nodeFrequency[req.Node.Id] += 1
 	}
-	nodeID := s.streamIDNodeInfo[streamID].Id
-	cluster := s.streamIDNodeInfo[streamID].Cluster
+	nodeID := s.deltaStreamIDNodeInfo[streamID].Id
+	cluster := s.deltaStreamIDNodeInfo[streamID].Cluster
 
 	// If no snapshot has been written into the snapshotCache yet, we can't do anything, so don't mess with
 	// this request. go-control-plane will respond with an empty response, then send an update when a
@@ -487,7 +494,7 @@ func (s *snapshotCache) OnStreamDeltaRequest(_ context.Context, streamID int64, 
 
 func (s *snapshotCache) OnStreamDeltaResponse(_ context.Context, streamID int64, _ *discoveryv3.DeltaDiscoveryRequest, _ *discoveryv3.DeltaDiscoveryResponse) {
 	s.mu.Lock()
-	node := s.streamIDNodeInfo[streamID]
+	node := s.deltaStreamIDNodeInfo[streamID]
 	s.mu.Unlock()
 	if node == nil {
 		s.log.Errorf("Tried to send a response to a node we haven't seen yet on stream %d", streamID)

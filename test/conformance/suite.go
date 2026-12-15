@@ -59,9 +59,7 @@ func SkipTests(gatewayNamespaceMode bool) []suite.ConformanceTest {
 	skipTests := make([]suite.ConformanceTest, 0, 7)
 	// TODO: new Gateway API v1.7 conformance tests, to be fixed in follow-up PRs.
 	skipTests = append(skipTests,
-		tests.BackendTLSPolicyGRPCRoute,
 		tests.GatewayPreserveForeignConditions,
-		tests.HTTPRoutePreserveForeignStatus,
 		tests.GRPCRouteMultipleRoutesAttachmentSameHostnameIntersection,
 		tests.HTTPRouteMultipleRoutesAttachmentSameHostnameIntersection,
 		tests.TLSRouteMultipleRoutesAttachmentSameHostnameIntersection,
@@ -80,9 +78,12 @@ func SkipTests(gatewayNamespaceMode bool) []suite.ConformanceTest {
 func SkipFeatures(gatewayNamespaceMode bool) sets.Set[features.FeatureName] {
 	// TODO: remove HTTPRouteBackendURLRewrite once the feature is implemented,
 	// it's skipped in the conformance tests until then.
+	// GatewayListenerFilters is not supported: listeners with pre-routing
+	// listener filters are rejected with Accepted=False.
 	skip := sets.New(
 		features.GatewayHTTPSListenerDetectMisdirectedRequestsFeature.Name,
 		features.HTTPRouteBackendURLRewriteFeature.Name,
+		features.GatewayListenerFiltersFeature.Name,
 	)
 	if gatewayNamespaceMode {
 		return skip

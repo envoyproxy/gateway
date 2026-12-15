@@ -64,7 +64,9 @@ deployment:
       tag: ""
     imagePullPolicy: ""
     imagePullSecrets: []
-    # -- Additional environment variables for the envoy-gateway container.
+    # -- Additional environment variables for the envoy-gateway container. Values are rendered
+    # as templates, so a parent chart can set one from a global value, e.g.
+    # `value: '{{ .Values.global.myValue }}'`.
     extraEnv: []
     resources:
       limits:
