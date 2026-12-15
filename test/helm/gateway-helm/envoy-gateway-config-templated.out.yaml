@@ -51,7 +51,9 @@ data:
           container:
             env:
             - name: LOG_FORMAT
-              value: 'json'
+              value: json
+            - name: OWNER
+              value: O'Reilly
             image: docker.io/envoyproxy/ratelimit:master
           patch:
             type: StrategicMerge

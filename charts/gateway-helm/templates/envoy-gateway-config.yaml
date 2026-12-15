@@ -21,4 +21,4 @@ data:
     {{- $_ := set $mergedEnvoyGatewayConfig "extensionManagers" $extensionManagers }}
     {{- end }}
     {{- end }}
-    {{- tpl (toYaml $mergedEnvoyGatewayConfig) $ | nindent 4 }}
+    {{- (include "eg.tplValues" (dict "value" $mergedEnvoyGatewayConfig "ctx" $) | fromJson).v | toYaml | nindent 4 }}
