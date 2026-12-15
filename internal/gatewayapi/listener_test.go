@@ -1793,6 +1793,27 @@ func TestProcessProxyObservabilityWarnsTheOwningLayer(t *testing.T) {
 			wantClass:   []string{"telemetry.tracing.provider.backendSettings: maxInterval cannot be less than baseInterval"},
 		},
 		{
+			// the owner check translates the Gateway layer, whose health check method must stay lowercase.
+			name:  "tracing backendSettings with a health check failing on the Gateway",
+			class: &egv1a1.ProxyTelemetry{Tracing: tracingWithBackOff(new(gwapiv1.Duration("1s")), nil)},
+			gateway: &egv1a1.EnvoyProxySpec{
+				MergeType: new(egv1a1.StrategicMerge),
+				Telemetry: &egv1a1.ProxyTelemetry{
+					Tracing: func() *egv1a1.ProxyTracing {
+						tracing := tracingWithBackOff(new(gwapiv1.Duration("0s")), nil)
+						tracing.Provider.BackendSettings.HealthCheck = &egv1a1.HealthCheck{
+							Active: &egv1a1.ActiveHealthCheck{
+								Type: egv1a1.ActiveHealthCheckerTypeHTTP,
+								HTTP: &egv1a1.HTTPActiveHealthChecker{Path: "/healthz", Method: new("get")},
+							},
+						}
+						return tracing
+					}(),
+				},
+			},
+			wantGateway: []string{"telemetry.tracing.provider.backendSettings: baseInterval cannot be set to 0s"},
+		},
+		{
 			// backendTLS is set on the Gateway, the tracing backendRefs on the GatewayClass.
 			name: "backendTLS of tracing set on the Gateway",
 			class: &egv1a1.ProxyTelemetry{
@@ -1952,6 +1973,8 @@ func TestProcessProxyObservabilityWarnsTheOwningLayer(t *testing.T) {
 			}
 			// build the effective EnvoyProxy the way the translator does.
 			require.NoError(t, gwCtx.attachEnvoyProxy(resources, epMap))
+			// the source specs are shared with the watched resources, so they must not change.
+			gatewayBefore, classBefore := gatewayProxy.DeepCopy(), classProxy.DeepCopy()
 
 			translator := newTelemetryTestTranslator(resources)
 			var logs bytes.Buffer
@@ -1968,9 +1991,11 @@ func TestProcessProxyObservabilityWarnsTheOwningLayer(t *testing.T) {
 				assert.NotContains(t, logs.String(), path)
 			}
 			if gatewayProxy != nil {
+				assert.Equal(t, gatewayBefore.Spec, gatewayProxy.Spec)
 				assertTelemetryWarning(t, gatewayProxy, resource.KindGateway, "test-gateway", tc.wantGateway, tc.notInWarning)
 			}
 			if classProxy != nil {
+				assert.Equal(t, classBefore.Spec, classProxy.Spec)
 				assertTelemetryWarning(t, classProxy, resource.KindGatewayClass, "test-class", tc.wantClass, tc.notInWarning)
 			}
 		})

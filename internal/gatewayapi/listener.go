@@ -1040,7 +1040,8 @@ func ownerTelemetryLayers(layers []*telemetryLayer, e *telemetryError, effective
 			}
 			setting = append(setting, layer)
 			// the errors are untyped, so the message is what identifies the same failure.
-			_, err := translateExtServiceBackendSettings(layer.merged.Spec.Telemetry.Tracing.Provider.BackendSettings)
+			// translation can write through the settings, so probe a copy of the source.
+			_, err := translateExtServiceBackendSettings(layer.merged.Spec.Telemetry.Tracing.Provider.BackendSettings.DeepCopy())
 			if err != nil && err.Error() == e.err.Error() {
 				failing = append(failing, layer)
 			}
