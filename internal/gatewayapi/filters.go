@@ -48,10 +48,11 @@ type HTTPFiltersContext struct {
 
 // HTTPFilterIR contains the ir processing results.
 type HTTPFilterIR struct {
-	DirectResponse      *ir.CustomResponse
-	RedirectResponse    *ir.Redirect
-	CredentialInjection *ir.CredentialInjection
-	GRPCJSONTranscoder  *ir.GRPCJSONTranscoder
+	DirectResponse          *ir.CustomResponse
+	directResponseFromError bool
+	RedirectResponse        *ir.Redirect
+	CredentialInjection     *ir.CredentialInjection
+	GRPCJSONTranscoder      *ir.GRPCJSONTranscoder
 
 	URLRewrite *ir.URLRewrite
 
@@ -84,6 +85,7 @@ var HeaderValueRegexp = regexp.MustCompile(`^[!-~]+([\t ]?[!-~]+)*$`)
 const (
 	requestMirrorDirectResponseConflictMsg      = "RequestMirror filter cannot be used when the rule also configures a DirectResponse filter"
 	requestMirrorRedirectConflictMsg            = "RequestMirror filter cannot be used when the rule also configures a RequestRedirect filter"
+	redirectDirectResponseConflictMsg           = "RequestRedirect filter cannot be used when the rule also configures a DirectResponse filter"
 	grpcJSONTranscoderConflictMsg               = "%s cannot be used when the rule also configures a grpcJSONTranscoder filter"
 	grpcJSONTranscoderDirectResponseConflictMsg = "DirectResponse filter cannot be used when the rule also configures a grpcJSONTranscoder filter"
 	grpcDirectResponse2xxMsg                    = "DirectResponse with a 2xx status code is not supported for GRPCRoute: a 2xx status maps to the gRPC OK status, but a direct response cannot carry a gRPC response message, so the client would receive an invalid response. Use a non-2xx status code to deny or block the request instead"
@@ -139,8 +141,8 @@ func (t *Translator) ProcessHTTPFilters(
 	var errs status.TypedErrorCollector
 	for i := range filters {
 		filter := filters[i]
-		// If an invalid filter type has been configured then skip processing any more filters
-		if httpFiltersContext.DirectResponse != nil {
+		// If an invalid, unsupported, or unresolved filter has been configured then skip processing any more filters
+		if httpFiltersContext.directResponseFromError {
 			break
 		}
 		if err := ValidateHTTPRouteFilter(&filter, t.ExtensionGroupKinds...); err != nil {
@@ -182,13 +184,22 @@ func (t *Translator) ProcessHTTPFilters(
 	}
 
 	// Check for conflicts between RequestMirror and DirectResponse or RequestRedirect filters
-	if httpFiltersContext.DirectResponse != nil && len(httpFiltersContext.Mirrors) > 0 {
+	if httpFiltersContext.DirectResponse != nil && !httpFiltersContext.directResponseFromError && len(httpFiltersContext.Mirrors) > 0 {
 		// Clear the DirectResponse to prevent it from being configured in the IR
 		httpFiltersContext.DirectResponse = nil
 		httpFiltersContext.Mirrors = nil
 
 		errs.Add(status.NewRouteStatusError(
 			errors.New(requestMirrorDirectResponseConflictMsg),
+			gwapiv1.RouteReasonIncompatibleFilters,
+		).WithType(gwapiv1.RouteConditionAccepted))
+	}
+	if httpFiltersContext.DirectResponse != nil && !httpFiltersContext.directResponseFromError && httpFiltersContext.RedirectResponse != nil {
+		httpFiltersContext.DirectResponse = nil
+		httpFiltersContext.RedirectResponse = nil
+
+		errs.Add(status.NewRouteStatusError(
+			errors.New(redirectDirectResponseConflictMsg),
 			gwapiv1.RouteReasonIncompatibleFilters,
 		).WithType(gwapiv1.RouteConditionAccepted))
 	}
@@ -266,8 +277,8 @@ func (t *Translator) ProcessGRPCFilters(
 	var errs status.TypedErrorCollector
 	for i := range filters {
 		filter := filters[i]
-		// If an invalid filter type has been configured then skip processing any more filters
-		if httpFiltersContext.DirectResponse != nil {
+		// If an invalid, unsupported, or unresolved filter has been configured then skip processing any more filters
+		if httpFiltersContext.directResponseFromError {
 			break
 		}
 		if err := ValidateGRPCRouteFilter(&filter, t.ExtensionGroupKinds...); err != nil {
@@ -297,7 +308,7 @@ func (t *Translator) ProcessGRPCFilters(
 		}
 	}
 
-	if httpFiltersContext.DirectResponse != nil && len(httpFiltersContext.Mirrors) > 0 {
+	if httpFiltersContext.DirectResponse != nil && !httpFiltersContext.directResponseFromError && len(httpFiltersContext.Mirrors) > 0 {
 		httpFiltersContext.DirectResponse = nil
 		httpFiltersContext.Mirrors = nil
 
@@ -1348,6 +1359,7 @@ func (t *Translator) processUnresolvedHTTPFilter(errMsg string, filterContext *H
 	filterContext.DirectResponse = &ir.CustomResponse{
 		StatusCode: new(uint32(500)),
 	}
+	filterContext.directResponseFromError = true
 	return status.NewRouteStatusError(
 		errors.New(errMsg),
 		gwapiv1.RouteReasonUnsupportedValue,
@@ -1363,6 +1375,7 @@ func (t *Translator) processUnsupportedHTTPFilter(filterType string, filterConte
 	filterContext.DirectResponse = &ir.CustomResponse{
 		StatusCode: new(uint32(500)),
 	}
+	filterContext.directResponseFromError = true
 	return status.NewRouteStatusError(
 		fmt.Errorf("unsupported filter type: %s", filterType),
 		gwapiv1.RouteReasonUnsupportedValue,
@@ -1374,6 +1387,7 @@ func (t *Translator) processInvalidHTTPFilter(filterType string, filterContext *
 	filterContext.DirectResponse = &ir.CustomResponse{
 		StatusCode: new(uint32(500)),
 	}
+	filterContext.directResponseFromError = true
 	return status.NewRouteStatusError(
 		fmt.Errorf("invalid filter %s: %w", filterType, err),
 		gwapiv1.RouteReasonUnsupportedValue,
