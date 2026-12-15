@@ -2028,6 +2028,31 @@ func TestFlushEnvoyProxyWarnings(t *testing.T) {
 	assert.Empty(t, translator.envoyProxyWarnings, "the collected warnings are flushed once")
 }
 
+// TestFlushEnvoyProxyWarningsSharedByGateways checks an EnvoyProxy shared by two Gateways warns
+// each Gateway but is logged once.
+func TestFlushEnvoyProxyWarningsSharedByGateways(t *testing.T) {
+	ep := &egv1a1.EnvoyProxy{ObjectMeta: metav1.ObjectMeta{Name: "test-proxy", Namespace: "test-namespace"}}
+	var logs bytes.Buffer
+	translator := &Translator{Logger: logging.DefaultLogger(&logs, egv1a1.LogLevelInfo)}
+	ignored := validation.InvalidField{Path: "telemetry.metrics.sinks[0]", Err: errors.New("not found")}
+	gateways := []string{"gateway-1", "gateway-2"}
+	for _, name := range gateways {
+		ancestor := getAncestorRefForPolicy(types.NamespacedName{Namespace: "test-namespace", Name: name}, nil)
+		translator.recordIgnoredFields(ep, &ancestor, ignored)
+	}
+	translator.flushEnvoyProxyWarnings()
+
+	require.Len(t, ep.Status.Ancestors, len(gateways))
+	for i, name := range gateways {
+		assert.Equal(t, gwapiv1.ObjectName(name), ep.Status.Ancestors[i].AncestorRef.Name)
+		cond := meta.FindStatusCondition(ep.Status.Ancestors[i].Conditions, string(egv1a1.EnvoyProxyConditionWarning))
+		require.NotNil(t, cond)
+		assert.Contains(t, cond.Message, "telemetry.metrics.sinks[0]: not found")
+	}
+	assert.Equal(t, 1, strings.Count(logs.String(), "Ignoring invalid telemetry configuration"), "the EnvoyProxy is logged once")
+	assert.Equal(t, 1, strings.Count(logs.String(), "telemetry.metrics.sinks[0]"), "the ignored field is logged once")
+}
+
 // tracingWithBackOff returns an OpenTelemetry tracing config with the given retry backoff.
 func tracingWithBackOff(base, maxInterval *gwapiv1.Duration) *egv1a1.ProxyTracing {
 	return &egv1a1.ProxyTracing{

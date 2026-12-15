@@ -836,13 +836,17 @@ func (t *Translator) recordIgnoredFields(ep *egv1a1.EnvoyProxy, ancestor *gwapiv
 		w = &envoyProxyWarnings{ep: ep, ancestor: ancestor}
 		t.envoyProxyWarnings = append(t.envoyProxyWarnings, w)
 	}
+	// Gateways sharing an EnvoyProxy report the same field, so keep it once.
+	w.ignored = appendUniqueFields(w.ignored, fields...)
+}
+
+func appendUniqueFields(to []validation.InvalidField, fields ...validation.InvalidField) []validation.InvalidField {
 	for _, field := range fields {
-		// Gateways sharing an EnvoyProxy report the same field, so keep it once.
-		if slices.ContainsFunc(w.ignored, func(f validation.InvalidField) bool { return f.Error() == field.Error() }) {
-			continue
+		if !slices.ContainsFunc(to, func(f validation.InvalidField) bool { return f.Error() == field.Error() }) {
+			to = append(to, field)
 		}
-		w.ignored = append(w.ignored, field)
 	}
+	return to
 }
 
 func (t *Translator) findEnvoyProxyWarnings(ep *egv1a1.EnvoyProxy, ancestor *gwapiv1.ParentReference) *envoyProxyWarnings {
@@ -855,17 +859,26 @@ func (t *Translator) findEnvoyProxyWarnings(ep *egv1a1.EnvoyProxy, ancestor *gwa
 }
 
 // flushEnvoyProxyWarnings sets the Warning condition of each EnvoyProxy ancestor once, including
-// the fields listener processing ignored, and logs each ignored field once.
+// the fields listener processing ignored, and logs the ignored fields of each EnvoyProxy once.
 func (t *Translator) flushEnvoyProxyWarnings() {
+	// a shared EnvoyProxy has an entry per ancestor, so log it once with the fields of all of them.
+	var proxies []*egv1a1.EnvoyProxy
+	ignored := map[*egv1a1.EnvoyProxy][]validation.InvalidField{}
 	for _, w := range t.envoyProxyWarnings {
 		if len(w.ignored) == 0 {
 			continue
 		}
 		invalid := slices.Concat(w.invalid, w.ignored)
 		status.SetEnvoyProxyWarnings(w.ep, w.ancestor, envoyProxyWarningList(w.pre, invalid, w.post)...)
+		if _, ok := ignored[w.ep]; !ok {
+			proxies = append(proxies, w.ep)
+		}
+		ignored[w.ep] = appendUniqueFields(ignored[w.ep], w.ignored...)
+	}
+	for _, ep := range proxies {
 		t.Logger.Info("Ignoring invalid telemetry configuration in the referenced EnvoyProxy",
-			"envoyproxy", w.ep.Name, "namespace", w.ep.Namespace,
-			"error", errors.Join(fieldErrors(w.ignored)...).Error())
+			"envoyproxy", ep.Name, "namespace", ep.Namespace,
+			"error", errors.Join(fieldErrors(ignored[ep])...).Error())
 	}
 	t.envoyProxyWarnings = nil
 }
