@@ -233,4 +233,57 @@ func TestProcessHTTPFiltersAfterDirectResponse(t *testing.T) {
 			require.Nil(t, ctx.RedirectResponse)
 		}
 	})
+
+	t.Run("duplicate DirectResponse filters are rejected without overwriting the first", func(t *testing.T) {
+		secondResources := &resource.Resources{
+			HTTPRouteFilters: append(resources.HTTPRouteFilters, &egv1a1.HTTPRouteFilter{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "direct-resp-403",
+					Namespace: "default",
+				},
+				Spec: egv1a1.HTTPRouteFilterSpec{
+					DirectResponse: &egv1a1.HTTPDirectResponseFilter{
+						StatusCode: new(403),
+						Header: &gwapiv1.HTTPHeaderFilter{
+							Set: []gwapiv1.HTTPHeader{{Name: "X-First", Value: "403"}},
+						},
+					},
+				},
+			}),
+		}
+		firstFilter := gwapiv1.HTTPRouteFilter{
+			Type: gwapiv1.HTTPRouteFilterExtensionRef,
+			ExtensionRef: &gwapiv1.LocalObjectReference{
+				Group: gwapiv1.Group(egv1a1.GroupVersion.Group),
+				Kind:  egv1a1.KindHTTPRouteFilter,
+				Name:  "direct-resp-403",
+			},
+		}
+
+		ctx, errs := translator.ProcessHTTPFilters(nil, route, []gwapiv1.HTTPRouteFilter{
+			firstFilter,
+			directRespFilter,
+		}, 0, secondResources, resource.XdsIRMap{})
+		require.Len(t, errs, 1)
+		require.Equal(t, multipleDirectResponsesMsg, errs[0].Error())
+		require.Equal(t, gwapiv1.RouteReasonUnsupportedValue, errs[0].Reason())
+		require.NotNil(t, ctx.DirectResponse)
+		require.Equal(t, uint32(403), *ctx.DirectResponse.StatusCode)
+		require.Len(t, ctx.AddResponseHeaders, 1)
+
+		grpcCtx, grpcErrs := translator.ProcessGRPCFilters(nil, route, []gwapiv1.GRPCRouteFilter{
+			{
+				Type:         gwapiv1.GRPCRouteFilterExtensionRef,
+				ExtensionRef: firstFilter.ExtensionRef,
+			},
+			{
+				Type:         gwapiv1.GRPCRouteFilterExtensionRef,
+				ExtensionRef: directRespFilter.ExtensionRef,
+			},
+		}, secondResources, resource.XdsIRMap{})
+		require.Len(t, grpcErrs, 1)
+		require.Equal(t, multipleDirectResponsesMsg, grpcErrs[0].Error())
+		require.NotNil(t, grpcCtx.DirectResponse)
+		require.Equal(t, uint32(403), *grpcCtx.DirectResponse.StatusCode)
+	})
 }

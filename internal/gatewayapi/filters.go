@@ -91,6 +91,7 @@ const (
 	grpcDirectResponse2xxMsg                    = "DirectResponse with a 2xx status code is not supported for GRPCRoute: a 2xx status maps to the gRPC OK status, but a direct response cannot carry a gRPC response message, so the client would receive an invalid response. Use a non-2xx status code to deny or block the request instead"
 	backendPriorityRuleLevelMsg                 = "backendPriority HTTPRouteFilter can only be referenced from a backendRef's filters, not from a route rule's filters"
 	multipleBackendPrioritiesMsg                = "cannot configure multiple backendPriority filters for a single backendRef"
+	multipleDirectResponsesMsg                  = "cannot configure multiple directResponse filters for a single route rule"
 )
 
 // validateRuleLevelFilters rejects filters that are only valid on a backendRef's filters
@@ -1060,6 +1061,12 @@ func (t *Translator) processExtensionRefHTTPFilter(extFilter *gwapiv1.LocalObjec
 				}
 
 				if hrf.Spec.DirectResponse != nil {
+					if filterContext.DirectResponse != nil {
+						return status.NewRouteStatusError(
+							errors.New(multipleDirectResponsesMsg),
+							gwapiv1.RouteReasonUnsupportedValue,
+						).WithType(gwapiv1.RouteConditionAccepted)
+					}
 					dr := &ir.CustomResponse{}
 					if hrf.Spec.DirectResponse.Body != nil {
 						var err error
