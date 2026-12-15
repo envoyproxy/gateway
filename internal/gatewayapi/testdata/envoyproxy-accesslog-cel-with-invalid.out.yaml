@@ -90,8 +90,7 @@ envoyProxyForGatewayClass:
         type: Accepted
       - lastTransitionTime: null
         message: 'The following invalid fields were ignored: telemetry.accessLog.settings[0].matches:
-          invalid CEL expression: )++++; telemetry.accessLog.settings[0].sinks[1]:
-          backend ref to Service monitoring/otel-collector not permitted by any ReferenceGrant'
+          invalid CEL expression: )++++'
         reason: InvalidField
         status: "True"
         type: Warning
@@ -249,9 +248,7 @@ infraIR:
               type: Accepted
             - lastTransitionTime: null
               message: 'The following invalid fields were ignored: telemetry.accessLog.settings[0].matches:
-                invalid CEL expression: )++++; telemetry.accessLog.settings[0].sinks[1]:
-                backend ref to Service monitoring/otel-collector not permitted by
-                any ReferenceGrant'
+                invalid CEL expression: )++++'
               reason: InvalidField
               status: "True"
               type: Warning
@@ -273,13 +270,7 @@ infraIR:
       namespace: envoy-gateway-system
 xdsIR:
   envoy-gateway/gateway-1:
-    accessLog:
-      text:
-      - celMatches:
-        - response.code >= 400
-        format: |
-          [%START_TIME%] "%REQ(:METHOD)% %PROTOCOL%" %RESPONSE_CODE% %RESPONSE_FLAGS% %BYTES_RECEIVED% %BYTES_SENT% %DURATION% %RESP(X-ENVOY-UPSTREAM-SERVICE-TIME)% "%REQ(X-FORWARDED-FOR)%" "%REQ(USER-AGENT)%" "%REQ(X-REQUEST-ID)%" "%REQ(:AUTHORITY)%" "%UPSTREAM_HOST%"\n
-        path: /dev/stdout
+    accessLog: {}
     globalResources:
       proxyServiceCluster:
         metadata:

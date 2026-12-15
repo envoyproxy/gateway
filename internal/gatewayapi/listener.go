@@ -435,6 +435,9 @@ func (t *Translator) ProcessListeners(gateways []*GatewayContext, xdsIR resource
 	}
 
 	t.checkOverlappingTLSConfig(gateways)
+
+	// Write the EnvoyProxy warnings once, now that every Gateway contributed its telemetry fields.
+	t.flushEnvoyProxyWarnings()
 }
 
 // checkOverlappingTLSConfig checks for overlapping hostnames and certificates between listeners and sets
@@ -942,9 +945,8 @@ func (t *Translator) processProxyObservability(gwCtx *GatewayContext, xdsIR *ir.
 
 	// a merged config can take each field from a different layer, so warn the layer that sets it.
 	layers := telemetryLayers(gwCtx, resources)
-	warnings := make(map[*telemetryLayer][]validation.InvalidField, len(layers))
-	var ignored []validation.InvalidField
 	seen := sets.New[string]()
+	var unowned []validation.InvalidField
 	for _, err := range utilerrors.Flatten(utilerrors.NewAggregate(errs)).Errors() {
 		var te *telemetryError
 		if !errors.As(err, &te) {
@@ -966,15 +968,19 @@ func (t *Translator) processProxyObservability(gwCtx *GatewayContext, xdsIR *ir.
 			continue
 		}
 		seen.Insert(field.Error())
-		ignored = append(ignored, field)
+		if len(owners) == 0 {
+			// there is no EnvoyProxy object to warn, so the field can only be logged.
+			unowned = append(unowned, field)
+			continue
+		}
+		// the warning is written once every Gateway has been translated, not per Gateway.
 		for _, layer := range owners {
-			warnings[layer] = append(warnings[layer], field)
+			t.recordIgnoredFields(layer.source, layer.ancestor, field)
 		}
 	}
-	t.Logger.Info("Ignoring invalid telemetry configuration in the referenced EnvoyProxy",
-		"gateway", gwCtx.Name, "namespace", gwCtx.Namespace, "error", errors.Join(fieldErrors(ignored)...).Error())
-	for _, layer := range layers {
-		status.AddEnvoyProxyWarning(layer.source, layer.ancestor, status.InvalidFieldsWarning(warnings[layer]))
+	if len(unowned) > 0 {
+		t.Logger.Info("Ignoring invalid telemetry configuration in the EnvoyGateway envoyProxy defaults",
+			"gateway", gwCtx.Name, "namespace", gwCtx.Namespace, "error", errors.Join(fieldErrors(unowned)...).Error())
 	}
 }
 
@@ -1147,24 +1153,20 @@ func (t *Translator) processAccessLog(gwCtx *GatewayContext, envoyproxy *egv1a1.
 			formatType = egv1a1.ProxyAccessLogFormatTypeText
 		}
 
-		var (
-			validExprs []string
-			celErrs    []error
-		)
+		// Matches are ANDed, so an invalid expression cannot be dropped on its own: the
+		// remaining ones would log more requests than the setting asks for. Skip the whole
+		// setting instead and warn about it.
+		var celErrs []error
 		for _, expr := range accessLog.Matches {
 			if !validCELExpression(expr) {
 				celErrs = append(celErrs, fmt.Errorf("invalid CEL expression: %s", expr))
-				continue
 			}
-			validExprs = append(validExprs, expr)
 		}
 		if len(celErrs) > 0 {
-			// skip a setting left without expressions, since no match logs everything.
 			errs = append(errs, &telemetryError{feature: telemetryAccessLog, index: i, sink: -1, field: "matches", err: utilerrors.NewAggregate(celErrs)})
-			if len(validExprs) == 0 {
-				continue
-			}
+			continue
 		}
+		validExprs := accessLog.Matches
 
 		if len(accessLog.Sinks) == 0 {
 			if formatType == egv1a1.ProxyAccessLogFormatTypeText {

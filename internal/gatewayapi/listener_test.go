@@ -7,6 +7,7 @@ package gatewayapi
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"slices"
 	"strings"
@@ -29,6 +30,7 @@ import (
 	"github.com/envoyproxy/gateway/internal/gatewayapi/status"
 	"github.com/envoyproxy/gateway/internal/ir"
 	"github.com/envoyproxy/gateway/internal/logging"
+	"github.com/envoyproxy/gateway/internal/validation"
 )
 
 // expectedListenerStatus defines the expected status for a listener in the test
@@ -1494,7 +1496,8 @@ func TestProcessAccessLogKeepsValidSinks(t *testing.T) {
 							},
 						},
 						{
-							// the invalid expression is dropped, the valid one kept.
+							// matches are ANDed, so one invalid expression skips the whole setting
+							// instead of widening the ones that are left.
 							Matches: []string{"response.code >= 400", ")+++"},
 							Format: &egv1a1.ProxyAccessLogFormat{
 								Type: new(egv1a1.ProxyAccessLogFormatTypeText),
@@ -1508,7 +1511,7 @@ func TestProcessAccessLogKeepsValidSinks(t *testing.T) {
 							},
 						},
 						{
-							// without a valid expression the setting would log everything, so it is skipped.
+							// an invalid match is dropped with the setting it belongs to.
 							Matches: []string{")+++", "((("},
 							Format: &egv1a1.ProxyAccessLogFormat{
 								Type: new(egv1a1.ProxyAccessLogFormatTypeText),
@@ -1534,11 +1537,10 @@ func TestProcessAccessLogKeepsValidSinks(t *testing.T) {
 	assert.Contains(t, err.Error(), "telemetry.accessLog.settings[1].matches")
 	assert.Contains(t, err.Error(), "telemetry.accessLog.settings[2].matches")
 	require.NotNil(t, accessLog)
-	// only the broken sink is dropped.
-	require.Len(t, accessLog.Text, 2)
+	// only the broken sink is dropped, and a setting with an invalid match is skipped as a whole.
+	require.Len(t, accessLog.Text, 1)
 	assert.Equal(t, "/dev/stdout", accessLog.Text[0].Path)
-	assert.Equal(t, "/dev/stderr", accessLog.Text[1].Path)
-	assert.Equal(t, []string{"response.code >= 400"}, accessLog.Text[1].CELMatches)
+	assert.Empty(t, accessLog.Text[0].CELMatches)
 	require.Len(t, accessLog.OpenTelemetry, 1)
 	assert.Equal(t, "accesslog_otel_0_1", accessLog.OpenTelemetry[0].Destination.Name)
 }
@@ -1955,6 +1957,8 @@ func TestProcessProxyObservabilityWarnsTheOwningLayer(t *testing.T) {
 			var logs bytes.Buffer
 			translator.Logger = logging.DefaultLogger(&logs, egv1a1.LogLevelInfo)
 			translator.processProxyObservability(gwCtx, &ir.Xds{}, &ir.ProxyInfra{Config: gwCtx.envoyProxy}, resources)
+			// warnings are written once, after every Gateway contributed its telemetry fields.
+			translator.flushEnvoyProxyWarnings()
 
 			// the log names the same source paths as the warnings.
 			for _, path := range slices.Concat(tc.wantGateway, tc.wantClass, tc.wantLog) {
@@ -1971,6 +1975,32 @@ func TestProcessProxyObservabilityWarnsTheOwningLayer(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestFlushEnvoyProxyWarnings checks the Warning condition is written once per EnvoyProxy, keeps
+// the warnings computed earlier, and lists a field shared by several Gateways only once.
+func TestFlushEnvoyProxyWarnings(t *testing.T) {
+	ancestor := getAncestorRefForGatewayClassPolicy("test-class", nil)
+	ep := &egv1a1.EnvoyProxy{ObjectMeta: metav1.ObjectMeta{Name: "test-proxy", Namespace: "test-namespace"}}
+	var logs bytes.Buffer
+	translator := &Translator{Logger: logging.DefaultLogger(&logs, egv1a1.LogLevelInfo)}
+	translator.recordEnvoyProxyWarnings(ep, &ancestor, nil,
+		[]validation.InvalidField{{Path: "filterOrder", Err: errors.New("cycle")}}, nil)
+
+	ignored := validation.InvalidField{Path: "telemetry.metrics.sinks[0]", Err: errors.New("not found")}
+	// two Gateways sharing the EnvoyProxy report the same field.
+	translator.recordIgnoredFields(ep, &ancestor, ignored)
+	translator.recordIgnoredFields(ep, &ancestor, ignored)
+	translator.flushEnvoyProxyWarnings()
+
+	require.Len(t, ep.Status.Ancestors, 1)
+	cond := meta.FindStatusCondition(ep.Status.Ancestors[0].Conditions, string(egv1a1.EnvoyProxyConditionWarning))
+	require.NotNil(t, cond)
+	assert.Equal(t, string(egv1a1.EnvoyProxyReasonInvalidField), cond.Reason)
+	assert.Equal(t, "The following invalid fields were ignored: filterOrder: cycle; "+
+		"telemetry.metrics.sinks[0]: not found", cond.Message)
+	assert.Equal(t, 1, strings.Count(logs.String(), "telemetry.metrics.sinks[0]"), "the ignored field is logged once")
+	assert.Empty(t, translator.envoyProxyWarnings, "the collected warnings are flushed once")
 }
 
 // tracingWithBackOff returns an OpenTelemetry tracing config with the given retry backoff.
