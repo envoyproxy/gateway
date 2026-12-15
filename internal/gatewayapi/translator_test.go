@@ -34,6 +34,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/endpoint"
 	"github.com/envoyproxy/gateway/internal/envoygateway/config"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
 	"github.com/envoyproxy/gateway/internal/ir"
@@ -103,6 +104,10 @@ func TestTranslate(t *testing.T) {
 			name:           "sds-invalid",
 			BackendEnabled: true,
 			SDSEnabled:     true,
+		},
+		{
+			name:       "sds-external",
+			SDSEnabled: true,
 		},
 		{
 			name: "envoyextensionpolicy-with-extproc-with-backendtlspolicy-shared-secret",
@@ -625,6 +630,17 @@ func TestTranslate(t *testing.T) {
 				},
 			})
 
+			if testName(inputFile) == "endpoint-fast-path" {
+				for _, service := range resources.Services {
+					backendEndpoints := endpoint.NewBackendEndpoints(ir.ServiceKey{
+						Kind:      resource.KindService,
+						Namespace: service.Namespace, Name: service.Name,
+					},
+						resources.GetEndpointSlicesForBackend(service.Namespace, service.Name, resource.KindService))
+					backendEndpoints.Revision = 42
+					resources.BackendEndpoints = append(resources.BackendEndpoints, *backendEndpoints)
+				}
+			}
 			got, _ := translator.Translate(t.Context(), resources)
 			require.NoError(t, field.SetValue(got, "LastTransitionTime", metav1.NewTime(time.Time{})))
 
