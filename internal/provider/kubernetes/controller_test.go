@@ -1180,7 +1180,7 @@ func TestProcessEnvoyProxyDefaultSpec(t *testing.T) {
 			resourceMap := newResourceMapping()
 			require.NoError(t, r.processEnvoyProxyDefaultSpec(context.Background(), resourceMap, resourceTree))
 
-			var got []string
+			got := make([]string, 0, len(resourceMap.allAssociatedBackendRefs))
 			for _, ref := range resourceMap.allAssociatedBackendRefs {
 				got = append(got, fmt.Sprintf("%s/%s", gatewayapi.NamespaceDerefOr(ref.Namespace, ""), ref.Name))
 			}
