@@ -807,6 +807,9 @@ const (
 	backendTLSClientCertField = "backendTLS.clientCertificateRef"
 )
 
+// errTelemetryRefNotPermitted marks a cross-namespace telemetry backendRef without a ReferenceGrant.
+var errTelemetryRefNotPermitted = errors.New("not permitted by any ReferenceGrant")
+
 // fieldError tags err with the EnvoyProxy field it comes from.
 type fieldError struct {
 	field string
@@ -958,6 +961,11 @@ func (t *Translator) processProxyObservability(gwCtx *GatewayContext, xdsIR *ir.
 		case len(owners) > 0:
 			// only list entries have indices, and a list has a single owner.
 			field.Path = te.path(owners[0].indices)
+			// grants are checked from the effective namespace, so warn the most specific layer.
+			if errors.Is(te.err, errTelemetryRefNotPermitted) && owners[0] != layers[0] {
+				field.Path += fmt.Sprintf(" (inherited from EnvoyProxy %s/%s)", owners[0].source.Namespace, owners[0].source.Name)
+				owners = layers[:1]
+			}
 		case len(layers) > 0:
 			// no layer sets the field, so it comes from the EnvoyGateway defaults; warn the most specific layer.
 			owners = layers[:1]
@@ -1679,7 +1687,8 @@ func (t *Translator) processBackendRefsForTelemetry(name string, backendCluster 
 				resources.ReferenceGrants,
 			) {
 				if !t.PermissiveTelemetryReferenceGrant {
-					return nil, nil, fmt.Errorf("backend ref to %s %s/%s not permitted by any ReferenceGrant", kind, ns, ref.Name)
+					return nil, nil, fmt.Errorf("backend ref to %s %s/%s from namespace %s %w",
+						kind, ns, ref.Name, envoyProxy.Namespace, errTelemetryRefNotPermitted)
 				}
 				t.Logger.Info("cross-namespace Telemetry backendRef has no matching ReferenceGrant; "+
 					"allowing due to PermissiveTelemetryReferenceGrant runtime flag",

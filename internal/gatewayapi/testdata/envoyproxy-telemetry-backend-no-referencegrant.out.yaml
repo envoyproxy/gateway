@@ -31,7 +31,8 @@ envoyProxiesForGateways:
         type: Accepted
       - lastTransitionTime: null
         message: 'The following invalid fields were ignored: telemetry.accessLog.settings[0].sinks[0]:
-          backend ref to Service monitoring/otel-collector not permitted by any ReferenceGrant'
+          backend ref to Service monitoring/otel-collector from namespace envoy-gateway
+          not permitted by any ReferenceGrant'
         reason: InvalidField
         status: "True"
         type: Warning
@@ -66,7 +67,8 @@ envoyProxiesForGateways:
         type: Accepted
       - lastTransitionTime: null
         message: 'The following invalid fields were ignored: telemetry.tracing.provider.backendRefs:
-          backend ref to Service monitoring/otel-collector not permitted by any ReferenceGrant'
+          backend ref to Service monitoring/otel-collector from namespace envoy-gateway
+          not permitted by any ReferenceGrant'
         reason: InvalidField
         status: "True"
         type: Warning
@@ -101,7 +103,8 @@ envoyProxiesForGateways:
         type: Accepted
       - lastTransitionTime: null
         message: 'The following invalid fields were ignored: telemetry.metrics.sinks[0]:
-          backend ref to Service monitoring/otel-collector not permitted by any ReferenceGrant'
+          backend ref to Service monitoring/otel-collector from namespace envoy-gateway
+          not permitted by any ReferenceGrant'
         reason: InvalidField
         status: "True"
         type: Warning
@@ -274,8 +277,8 @@ infraIR:
               type: Accepted
             - lastTransitionTime: null
               message: 'The following invalid fields were ignored: telemetry.accessLog.settings[0].sinks[0]:
-                backend ref to Service monitoring/otel-collector not permitted by
-                any ReferenceGrant'
+                backend ref to Service monitoring/otel-collector from namespace envoy-gateway
+                not permitted by any ReferenceGrant'
               reason: InvalidField
               status: "True"
               type: Warning
@@ -329,8 +332,8 @@ infraIR:
               type: Accepted
             - lastTransitionTime: null
               message: 'The following invalid fields were ignored: telemetry.metrics.sinks[0]:
-                backend ref to Service monitoring/otel-collector not permitted by
-                any ReferenceGrant'
+                backend ref to Service monitoring/otel-collector from namespace envoy-gateway
+                not permitted by any ReferenceGrant'
               reason: InvalidField
               status: "True"
               type: Warning
@@ -384,8 +387,8 @@ infraIR:
               type: Accepted
             - lastTransitionTime: null
               message: 'The following invalid fields were ignored: telemetry.tracing.provider.backendRefs:
-                backend ref to Service monitoring/otel-collector not permitted by
-                any ReferenceGrant'
+                backend ref to Service monitoring/otel-collector from namespace envoy-gateway
+                not permitted by any ReferenceGrant'
               reason: InvalidField
               status: "True"
               type: Warning
