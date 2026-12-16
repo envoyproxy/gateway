@@ -14,10 +14,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 	gwapiv1a2 "sigs.k8s.io/gateway-api/apis/v1alpha2"
 	mcsapiv1a1 "sigs.k8s.io/mcs-api/pkg/apis/v1alpha1"
@@ -6455,4 +6457,60 @@ func TestBackendTrafficPolicyTarget(t *testing.T) {
 			t.Fatalf("Unexpected response while creating BackendTrafficPolicy; got err=\n%v\n;want error=%q", err, wantError)
 		}
 	})
+}
+
+func TestBackendTrafficPolicyPassiveSuccessRateEnforcement(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		percentage *uint32
+		wantErrors []string
+	}{
+		{name: "omitted"},
+		{name: "zero", percentage: new(uint32(0))},
+		{name: "one hundred", percentage: new(uint32(100))},
+		{
+			name:       "above maximum",
+			percentage: new(uint32(101)),
+			wantErrors: []string{
+				"spec.healthCheck.passive.enforcingSuccessRate in body should be less than or equal to 100",
+				"spec.healthCheck.passive.enforcingLocalOriginSuccessRate in body should be less than or equal to 100",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			btp := baseBTP.DeepCopy()
+			btp.Name = fmt.Sprintf("btp-%d", time.Now().UnixNano())
+			btp.Spec.TargetRefs = []gwapiv1.LocalPolicyTargetReferenceWithSectionName{{
+				LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+					Group: gwapiv1.GroupName,
+					Kind:  "Gateway",
+					Name:  "eg",
+				},
+			}}
+			btp.Spec.HealthCheck = &egv1a1.HealthCheck{
+				Passive: &egv1a1.PassiveHealthCheck{
+					SplitExternalLocalOriginErrors:  new(true),
+					EnforcingSuccessRate:            tc.percentage,
+					EnforcingLocalOriginSuccessRate: tc.percentage,
+				},
+			}
+
+			err := c.Create(t.Context(), btp)
+			if len(tc.wantErrors) > 0 {
+				for _, wantError := range tc.wantErrors {
+					require.ErrorContains(t, err, wantError)
+				}
+				return
+			}
+			require.NoError(t, err)
+
+			var admitted egv1a1.BackendTrafficPolicy
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(btp), &admitted))
+			require.NotNil(t, admitted.Spec.HealthCheck)
+			passive := admitted.Spec.HealthCheck.Passive
+			require.NotNil(t, passive)
+			require.Equal(t, tc.percentage, passive.EnforcingSuccessRate)
+			require.Equal(t, tc.percentage, passive.EnforcingLocalOriginSuccessRate)
+		})
+	}
 }
