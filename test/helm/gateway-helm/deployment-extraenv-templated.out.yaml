@@ -480,7 +480,9 @@ spec:
         - name: GOGC
           value: "50"
         - name: RELEASE_NAMESPACE
-          value: 'envoy-gateway-system'
+          value: envoy-gateway-system
+        - name: OWNER
+          value: O'Reilly
         image: docker.io/envoyproxy/gateway-dev:latest
         imagePullPolicy: Always
         startupProbe:
