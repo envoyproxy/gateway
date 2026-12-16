@@ -1535,14 +1535,17 @@ func TestServiceExtraPortsConflict(t *testing.T) {
 	udp := egv1a1.ExtraServicePortProtocolUDP
 
 	cases := []struct {
-		name    string
-		extra   []egv1a1.ExtraServicePort
-		wantErr string
+		name string
+		// extra is the envoyService.extraPorts, and wantExtra the names of those that are added.
+		extra     []egv1a1.ExtraServicePort
+		wantExtra []string
+		wantErr   string
 	}{
-		{name: "distinct", extra: []egv1a1.ExtraServicePort{{Name: "hbone", Port: 15008}}},
-		{name: "same number, other protocol", extra: []egv1a1.ExtraServicePort{{Name: "hbone", Port: 8080, Protocol: &udp}}},
-		{name: "same name as a generated port", extra: []egv1a1.ExtraServicePort{{Name: "EnvoyHTTPPort", Port: 15008}}, wantErr: `the name "EnvoyHTTPPort"`},
-		{name: "same number and protocol as a generated port", extra: []egv1a1.ExtraServicePort{{Name: "hbone", Port: 8081}}, wantErr: "8081/TCP"},
+		{name: "distinct", extra: []egv1a1.ExtraServicePort{{Name: "hbone", Port: 15008}}, wantExtra: []string{"hbone"}},
+		{name: "same number, other protocol", extra: []egv1a1.ExtraServicePort{{Name: "hbone", Port: 8080, Protocol: &udp}}, wantExtra: []string{"hbone"}},
+		// The port of the listener takes precedence: the extra port is left out, the other one stays.
+		{name: "same name as a generated port", extra: []egv1a1.ExtraServicePort{{Name: "EnvoyHTTPPort", Port: 15008}, {Name: "hbone", Port: 15009}}, wantExtra: []string{"hbone"}},
+		{name: "same number and protocol as a generated port", extra: []egv1a1.ExtraServicePort{{Name: "hbone", Port: 8081}, {Name: "stats", Port: 9000}}, wantExtra: []string{"stats"}},
 		{name: "same number and protocol as an earlier extra port", extra: []egv1a1.ExtraServicePort{{Name: "a", Port: 15008}, {Name: "b", Port: 15008}}, wantErr: "15008/TCP"},
 	}
 	for _, tc := range cases {
@@ -1558,10 +1561,13 @@ func TestServiceExtraPortsConflict(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			// Control: the generated ports are still there, and the extra port is added after them.
-			require.Len(t, svc.Spec.Ports, 2+len(tc.extra))
+			// Control: the generated ports are still there, and the extra ports that are added follow them.
+			require.Len(t, svc.Spec.Ports, 2+len(tc.wantExtra))
 			assert.Equal(t, "EnvoyHTTPPort", svc.Spec.Ports[0].Name)
-			assert.Equal(t, tc.extra[0].Name, svc.Spec.Ports[2].Name)
+			assert.Equal(t, "EnvoyHTTPSPort", svc.Spec.Ports[1].Name)
+			for i, name := range tc.wantExtra {
+				assert.Equal(t, name, svc.Spec.Ports[2+i].Name)
+			}
 		})
 	}
 }

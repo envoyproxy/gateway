@@ -316,21 +316,33 @@ func (r *ResourceRender) objectLabels(extraLabels map[string]string) map[string]
 }
 
 // appendExtraServicePorts adds the extra ports of the EnvoyProxy's envoyService to the ports generated from
-// the listeners. A port with the same name as a generated port, or with the same number and protocol, is an
-// error, because the Kubernetes API server would reject the Service as a whole.
+// the listeners. An extra port that has the same name as a generated port, or the same number and protocol,
+// is not added: the port of the listener takes precedence, and the translator reports the conflict in the
+// Warning condition of the EnvoyProxy. Two extra ports that conflict with each other are an error, because
+// the Kubernetes API server would reject the Service as a whole.
 func appendExtraServicePorts(ports []corev1.ServicePort, extra []egv1a1.ExtraServicePort) ([]corev1.ServicePort, error) {
+	generated := len(ports)
 	for _, e := range extra {
 		protocol := corev1.ProtocolTCP
 		if e.Protocol != nil && *e.Protocol == egv1a1.ExtraServicePortProtocolUDP {
 			protocol = corev1.ProtocolUDP
 		}
-		for _, p := range ports {
+		shadowed := false
+		for i, p := range ports {
+			if p.Name != e.Name && (p.Port != e.Port || p.Protocol != protocol) {
+				continue
+			}
+			if i < generated {
+				shadowed = true
+				break
+			}
 			if p.Name == e.Name {
-				return nil, fmt.Errorf("envoyService.extraPorts: the name %q is already used by a port of the Service", e.Name)
+				return nil, fmt.Errorf("envoyService.extraPorts: the name %q is used twice", e.Name)
 			}
-			if p.Port == e.Port && p.Protocol == protocol {
-				return nil, fmt.Errorf("envoyService.extraPorts: the port %d/%s (%q) is already used by a port of the Service", e.Port, protocol, e.Name)
-			}
+			return nil, fmt.Errorf("envoyService.extraPorts: the port %d/%s (%q) is already used by another extra port", e.Port, protocol, e.Name)
+		}
+		if shadowed {
+			continue
 		}
 		target := e.Port
 		if e.TargetPort != nil {
