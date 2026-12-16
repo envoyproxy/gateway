@@ -46,6 +46,12 @@ Note: TCPRoute and UDPRoute support is limited to authorization using client IP 
 
 **Important**: A SecurityPolicy can only target resources in the same namespace as the policy itself.
 
+### Authorization Path Evaluation
+
+Path-based `SecurityPolicy` authorization rules (`authorization.rules[].operation.path`) are evaluated against the path in the client request, before any path changes made by `HTTPRoute` `URLRewrite` or `RequestRedirect` filters. Authorization decisions therefore use the path sent by the client, not the path received by the backend after a rewrite.
+
+For example, a Gateway-level rule that denies `PathPrefix: /admin` denies direct requests to `/admin`, but it does not deny a request to `/pub/secret` when the matching `HTTPRoute` rewrites that path to `/admin/secret` before forwarding it upstream.
+
 ### Precedence
 
 When multiple SecurityPolicies apply to the same resource, Envoy Gateway resolves conflicts using a precedence hierarchy based on the target resource type, route attachment path, and section-level specificity.
