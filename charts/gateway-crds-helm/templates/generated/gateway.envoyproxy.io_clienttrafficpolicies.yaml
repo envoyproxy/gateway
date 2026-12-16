@@ -2223,7 +2223,8 @@ spec:
                       HTTP/2 requests whose host belongs to another listener with an overlapping
                       certificate. The host is not otherwise checked against the SNI, and HTTP/1.1 and
                       HTTP/3 requests are not checked. The downgrade is preserved when an overlapping
-                      certificate is served over SDS, as its hostnames cannot be inspected.
+                      certificate is served over SDS, as its hostnames cannot be inspected, and when the
+                      certificate covers the hostname of a TLS listener on the same port.
                     enum:
                     - DowngradeToHTTP1
                     - MisdirectedRequest

@@ -38,7 +38,8 @@
         - key: envoy-gateway.downstream_protocol
           stringMatch:
             exact: HTTP/2
-        prefix: /
+        safeRegex:
+          regex: .*
     - directResponse:
         status: 421
       match:
@@ -74,7 +75,8 @@
           stringMatch:
             safeRegex:
               regex: ^foo\.example\.com(:\d+)?$
-        prefix: /
+        safeRegex:
+          regex: .*
     - directResponse:
         status: 421
       match:
@@ -100,7 +102,8 @@
           stringMatch:
             safeRegex:
               regex: ^bar\.example\.com(:\d+)?$
-        prefix: /
+        safeRegex:
+          regex: .*
     - directResponse:
         status: 421
       match:

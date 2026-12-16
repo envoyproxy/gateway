@@ -90,8 +90,8 @@ func (t *Translator) addMisdirectedRequestRoutes(vHosts []*routev3.VirtualHost, 
 	return vHosts
 }
 
-// buildMisdirectedRequestRoutes builds the 421 routes for the hostname: one for requests with a path, and one for
-// CONNECT requests, which have no path.
+// buildMisdirectedRequestRoutes builds the 421 routes for the hostname: one for requests with a path, including the
+// asterisk form of OPTIONS, and one for CONNECT requests, which have no path.
 func buildMisdirectedRequestRoutes(hostname string) []*routev3.Route {
 	route := buildMisdirectedRequestRoute(hostname)
 	connect := proto.Clone(route).(*routev3.Route)
@@ -103,7 +103,8 @@ func buildMisdirectedRequestRoutes(hostname string) []*routev3.Route {
 func buildMisdirectedRequestRoute(hostname string) *routev3.Route {
 	route := &routev3.Route{
 		Match: &routev3.RouteMatch{
-			PathSpecifier: &routev3.RouteMatch_Prefix{Prefix: "/"},
+			// ".*" rather than prefix "/" so the asterisk form ("OPTIONS *") also matches.
+			PathSpecifier: &routev3.RouteMatch_SafeRegex{SafeRegex: &matcherv3.RegexMatcher{Regex: ".*"}},
 			FilterState: []*matcherv3.FilterStateMatcher{{
 				Key: xdsfilters.DownstreamProtocolKey,
 				Matcher: &matcherv3.FilterStateMatcher_StringMatch{

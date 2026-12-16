@@ -104,7 +104,7 @@ func TestBuildMisdirectedRequestRouteAuthority(t *testing.T) {
 			hostname: "foo.example.com",
 			want: &routev3.Route{
 				Match: &routev3.RouteMatch{
-					PathSpecifier: &routev3.RouteMatch_Prefix{Prefix: "/"},
+					PathSpecifier: &routev3.RouteMatch_SafeRegex{SafeRegex: &matcherv3.RegexMatcher{Regex: ".*"}},
 					FilterState: []*matcherv3.FilterStateMatcher{{
 						Key: xdsfilters.DownstreamProtocolKey,
 						Matcher: &matcherv3.FilterStateMatcher_StringMatch{
@@ -133,7 +133,7 @@ func TestBuildMisdirectedRequestRouteAuthority(t *testing.T) {
 			hostname: "*.example.com",
 			want: &routev3.Route{
 				Match: &routev3.RouteMatch{
-					PathSpecifier: &routev3.RouteMatch_Prefix{Prefix: "/"},
+					PathSpecifier: &routev3.RouteMatch_SafeRegex{SafeRegex: &matcherv3.RegexMatcher{Regex: ".*"}},
 					FilterState: []*matcherv3.FilterStateMatcher{{
 						Key: xdsfilters.DownstreamProtocolKey,
 						Matcher: &matcherv3.FilterStateMatcher_StringMatch{
@@ -162,7 +162,7 @@ func TestBuildMisdirectedRequestRouteAuthority(t *testing.T) {
 			hostname: "*",
 			want: &routev3.Route{
 				Match: &routev3.RouteMatch{
-					PathSpecifier: &routev3.RouteMatch_Prefix{Prefix: "/"},
+					PathSpecifier: &routev3.RouteMatch_SafeRegex{SafeRegex: &matcherv3.RegexMatcher{Regex: ".*"}},
 					FilterState: []*matcherv3.FilterStateMatcher{{
 						Key: xdsfilters.DownstreamProtocolKey,
 						Matcher: &matcherv3.FilterStateMatcher_StringMatch{
