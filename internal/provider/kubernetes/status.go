@@ -8,28 +8,41 @@ package kubernetes
 import (
 	"context"
 	"fmt"
+	"sync"
 
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/apihelpers"
 	"github.com/envoyproxy/gateway/internal/gatewayapi"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/status"
 	"github.com/envoyproxy/gateway/internal/message"
 	"github.com/envoyproxy/gateway/internal/utils"
 )
 
-// updateStatusFromSubscriptions writes gateway API object status updates to the Kubernetes API server.
-func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context, extensionManagerEnabled bool) {
+func sendError(ctx context.Context, errChan chan<- error, err error) {
+	select {
+	case <-ctx.Done():
+	case errChan <- err:
+	}
+}
+
+// updateStatusFromSubscriptions starts workers that write gateway API object status updates to the Kubernetes API server.
+func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context, extensionManagerEnabled bool) *sync.WaitGroup {
+	var workers sync.WaitGroup
+
 	// GatewayClass object status updater
-	go func() {
+	workers.Go(func() {
 		message.HandleSubscription(r.log,
 			message.Metadata{Runner: string(egv1a1.LogComponentProviderRunner), Message: message.GatewayClassStatusMessageName},
 			r.subscriptions.gatewayClassStatuses,
@@ -39,7 +52,7 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 					return
 				}
 
-				r.statusUpdater.Send(Update{
+				r.statusUpdater.Send(ctx, Update{
 					NamespacedName: update.Key,
 					Resource:       new(gwapiv1.GatewayClass),
 					Mutator: MutatorFunc(func(obj client.Object) client.Object {
@@ -61,10 +74,10 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 			},
 		)
 		r.log.Info("gatewayclass status subscriber shutting down")
-	}()
+	})
 
 	// Gateway object status updater
-	go func() {
+	workers.Go(func() {
 		message.HandleSubscription(r.log,
 			message.Metadata{Runner: string(egv1a1.LogComponentProviderRunner), Message: message.GatewayStatusMessageName},
 			r.subscriptions.gatewayStatuses,
@@ -77,7 +90,7 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 				gtw := new(gwapiv1.Gateway)
 				if err := r.client.Get(ctx, update.Key, gtw); err != nil {
 					r.log.Error(err, "gateway not found", "namespace", gtw.Namespace, "name", gtw.Name)
-					errChan <- err
+					sendError(ctx, errChan, err)
 					return
 				}
 				// Set the updated Status and call the status update
@@ -86,10 +99,10 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 			},
 		)
 		r.log.Info("gateway status subscriber shutting down")
-	}()
+	})
 
 	// HTTPRoute object status updater
-	go func() {
+	workers.Go(func() {
 		message.HandleSubscription(r.log,
 			message.Metadata{Runner: string(egv1a1.LogComponentProviderRunner), Message: message.HTTPRouteStatusMessageName},
 			r.subscriptions.httpRouteStatuses,
@@ -100,14 +113,14 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 				}
 				key := update.Key
 				val := update.Value
-				r.statusUpdater.Send(Update{
+				r.statusUpdater.Send(ctx, Update{
 					NamespacedName: key,
 					Resource:       new(gwapiv1.HTTPRoute),
 					Mutator: MutatorFunc(func(obj client.Object) client.Object {
 						h, ok := obj.(*gwapiv1.HTTPRoute)
 						if !ok {
 							err := fmt.Errorf("unsupported object type %T", obj)
-							errChan <- err
+							sendError(ctx, errChan, err)
 							panic(err)
 						}
 						valCopy := val.DeepCopy()
@@ -118,7 +131,7 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 							Spec:       h.Spec,
 							Status: gwapiv1.HTTPRouteStatus{
 								RouteStatus: gwapiv1.RouteStatus{
-									Parents: mergeRouteParentStatus(h.Namespace, h.Status.Parents, valCopy.Parents),
+									Parents: mergeRouteParentStatus(h.Namespace, r.classController, h.Status.Parents, valCopy.Parents, h.Spec.ParentRefs),
 								},
 							},
 						}
@@ -128,10 +141,10 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 			},
 		)
 		r.log.Info("httpRoute status subscriber shutting down")
-	}()
+	})
 
 	// GRPCRoute object status updater
-	go func() {
+	workers.Go(func() {
 		message.HandleSubscription(r.log,
 			message.Metadata{Runner: string(egv1a1.LogComponentProviderRunner), Message: message.GRPCRouteStatusMessageName},
 			r.subscriptions.grpcRouteStatuses,
@@ -142,14 +155,14 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 				}
 				key := update.Key
 				val := update.Value
-				r.statusUpdater.Send(Update{
+				r.statusUpdater.Send(ctx, Update{
 					NamespacedName: key,
 					Resource:       new(gwapiv1.GRPCRoute),
 					Mutator: MutatorFunc(func(obj client.Object) client.Object {
 						g, ok := obj.(*gwapiv1.GRPCRoute)
 						if !ok {
 							err := fmt.Errorf("unsupported object type %T", obj)
-							errChan <- err
+							sendError(ctx, errChan, err)
 							panic(err)
 						}
 						valCopy := val.DeepCopy()
@@ -160,7 +173,7 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 							Spec:       g.Spec,
 							Status: gwapiv1.GRPCRouteStatus{
 								RouteStatus: gwapiv1.RouteStatus{
-									Parents: mergeRouteParentStatus(g.Namespace, g.Status.Parents, valCopy.Parents),
+									Parents: mergeRouteParentStatus(g.Namespace, r.classController, g.Status.Parents, valCopy.Parents, g.Spec.ParentRefs),
 								},
 							},
 						}
@@ -170,10 +183,10 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 			},
 		)
 		r.log.Info("grpcRoute status subscriber shutting down")
-	}()
+	})
 
 	// TLSRoute object status updater
-	go func() {
+	workers.Go(func() {
 		message.HandleSubscription(r.log,
 			message.Metadata{Runner: string(egv1a1.LogComponentProviderRunner), Message: message.TLSRouteStatusMessageName},
 			r.subscriptions.tlsRouteStatuses,
@@ -184,14 +197,14 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 				}
 				key := update.Key
 				val := update.Value
-				r.statusUpdater.Send(Update{
+				r.statusUpdater.Send(ctx, Update{
 					NamespacedName: key,
 					Resource:       new(gwapiv1.TLSRoute),
 					Mutator: MutatorFunc(func(obj client.Object) client.Object {
 						t, ok := obj.(*gwapiv1.TLSRoute)
 						if !ok {
 							err := fmt.Errorf("unsupported object type %T", obj)
-							errChan <- err
+							sendError(ctx, errChan, err)
 							panic(err)
 						}
 						valCopy := val.DeepCopy()
@@ -202,7 +215,7 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 							Spec:       t.Spec,
 							Status: gwapiv1.TLSRouteStatus{
 								RouteStatus: gwapiv1.RouteStatus{
-									Parents: mergeRouteParentStatus(t.Namespace, t.Status.Parents, valCopy.Parents),
+									Parents: mergeRouteParentStatus(t.Namespace, r.classController, t.Status.Parents, valCopy.Parents, t.Spec.ParentRefs),
 								},
 							},
 						}
@@ -212,10 +225,10 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 			},
 		)
 		r.log.Info("tlsRoute status subscriber shutting down")
-	}()
+	})
 
 	// TCPRoute object status updater
-	go func() {
+	workers.Go(func() {
 		message.HandleSubscription(r.log,
 			message.Metadata{Runner: string(egv1a1.LogComponentProviderRunner), Message: message.TCPRouteStatusMessageName},
 			r.subscriptions.tcpRouteStatuses,
@@ -226,14 +239,14 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 				}
 				key := update.Key
 				val := update.Value
-				r.statusUpdater.Send(Update{
+				r.statusUpdater.Send(ctx, Update{
 					NamespacedName: key,
 					Resource:       new(gwapiv1.TCPRoute),
 					Mutator: MutatorFunc(func(obj client.Object) client.Object {
 						t, ok := obj.(*gwapiv1.TCPRoute)
 						if !ok {
 							err := fmt.Errorf("unsupported object type %T", obj)
-							errChan <- err
+							sendError(ctx, errChan, err)
 							panic(err)
 						}
 						valCopy := val.DeepCopy()
@@ -244,7 +257,7 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 							Spec:       t.Spec,
 							Status: gwapiv1.TCPRouteStatus{
 								RouteStatus: gwapiv1.RouteStatus{
-									Parents: mergeRouteParentStatus(t.Namespace, t.Status.Parents, valCopy.Parents),
+									Parents: mergeRouteParentStatus(t.Namespace, r.classController, t.Status.Parents, valCopy.Parents, t.Spec.ParentRefs),
 								},
 							},
 						}
@@ -254,10 +267,10 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 			},
 		)
 		r.log.Info("tcpRoute status subscriber shutting down")
-	}()
+	})
 
 	// UDPRoute object status updater
-	go func() {
+	workers.Go(func() {
 		message.HandleSubscription(r.log,
 			message.Metadata{Runner: string(egv1a1.LogComponentProviderRunner), Message: message.UDPRouteStatusMessageName},
 			r.subscriptions.udpRouteStatuses,
@@ -268,14 +281,14 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 				}
 				key := update.Key
 				val := update.Value
-				r.statusUpdater.Send(Update{
+				r.statusUpdater.Send(ctx, Update{
 					NamespacedName: key,
 					Resource:       new(gwapiv1.UDPRoute),
 					Mutator: MutatorFunc(func(obj client.Object) client.Object {
 						u, ok := obj.(*gwapiv1.UDPRoute)
 						if !ok {
 							err := fmt.Errorf("unsupported object type %T", obj)
-							errChan <- err
+							sendError(ctx, errChan, err)
 							panic(err)
 						}
 						valCopy := val.DeepCopy()
@@ -286,7 +299,7 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 							Spec:       u.Spec,
 							Status: gwapiv1.UDPRouteStatus{
 								RouteStatus: gwapiv1.RouteStatus{
-									Parents: mergeRouteParentStatus(u.Namespace, u.Status.Parents, valCopy.Parents),
+									Parents: mergeRouteParentStatus(u.Namespace, r.classController, u.Status.Parents, valCopy.Parents, u.Spec.ParentRefs),
 								},
 							},
 						}
@@ -296,10 +309,10 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 			},
 		)
 		r.log.Info("udpRoute status subscriber shutting down")
-	}()
+	})
 
 	// ListenerSet object status updater
-	go func() {
+	workers.Go(func() {
 		message.HandleSubscription(r.log,
 			message.Metadata{Runner: string(egv1a1.LogComponentProviderRunner), Message: message.ListenerSetStatusMessageName},
 			r.subscriptions.listenerSetStatuses,
@@ -307,14 +320,14 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 				if update.Delete {
 					return
 				}
-				r.statusUpdater.Send(Update{
+				r.statusUpdater.Send(ctx, Update{
 					NamespacedName: update.Key,
 					Resource:       new(gwapiv1.ListenerSet),
 					Mutator: MutatorFunc(func(obj client.Object) client.Object {
 						xls, ok := obj.(*gwapiv1.ListenerSet)
 						if !ok {
 							err := fmt.Errorf("unsupported object type %T", obj)
-							errChan <- err
+							sendError(ctx, errChan, err)
 							panic(err)
 						}
 						statusCopy := update.Value.DeepCopy()
@@ -333,10 +346,10 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 			},
 		)
 		r.log.Info("listenerSet status subscriber shutting down")
-	}()
+	})
 
 	// EnvoyPatchPolicy object status updater
-	go func() {
+	workers.Go(func() {
 		message.HandleSubscription(r.log,
 			message.Metadata{Runner: string(egv1a1.LogComponentProviderRunner), Message: message.EnvoyPatchPolicyStatusMessageName},
 			r.subscriptions.envoyPatchPolicyStatuses,
@@ -347,14 +360,14 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 				}
 				key := update.Key
 				val := update.Value
-				r.statusUpdater.Send(Update{
+				r.statusUpdater.Send(ctx, Update{
 					NamespacedName: key,
 					Resource:       new(egv1a1.EnvoyPatchPolicy),
 					Mutator: MutatorFunc(func(obj client.Object) client.Object {
 						t, ok := obj.(*egv1a1.EnvoyPatchPolicy)
 						if !ok {
 							err := fmt.Errorf("unsupported object type %T", obj)
-							errChan <- err
+							sendError(ctx, errChan, err)
 							panic(err)
 						}
 						valCopy := val.DeepCopy()
@@ -363,7 +376,9 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 							TypeMeta:   t.TypeMeta,
 							ObjectMeta: t.ObjectMeta,
 							Spec:       t.Spec,
-							Status:     *valCopy,
+							Status: gwapiv1.PolicyStatus{
+								Ancestors: mergePolicyAncestorStatus(t.Namespace, r.classController, t.Status.Ancestors, valCopy.Ancestors),
+							},
 						}
 						return tCopy
 					}),
@@ -371,10 +386,10 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 			},
 		)
 		r.log.Info("envoyPatchPolicy status subscriber shutting down")
-	}()
+	})
 
 	// ClientTrafficPolicy object status updater
-	go func() {
+	workers.Go(func() {
 		message.HandleSubscription(r.log,
 			message.Metadata{Runner: string(egv1a1.LogComponentProviderRunner), Message: message.ClientTrafficPolicyStatusMessageName},
 			r.subscriptions.clientTrafficPolicyStatuses,
@@ -385,14 +400,14 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 				}
 				key := update.Key
 				val := update.Value
-				r.statusUpdater.Send(Update{
+				r.statusUpdater.Send(ctx, Update{
 					NamespacedName: key,
 					Resource:       new(egv1a1.ClientTrafficPolicy),
 					Mutator: MutatorFunc(func(obj client.Object) client.Object {
 						t, ok := obj.(*egv1a1.ClientTrafficPolicy)
 						if !ok {
 							err := fmt.Errorf("unsupported object type %T", obj)
-							errChan <- err
+							sendError(ctx, errChan, err)
 							panic(err)
 						}
 						valCopy := val.DeepCopy()
@@ -401,7 +416,9 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 							TypeMeta:   t.TypeMeta,
 							ObjectMeta: t.ObjectMeta,
 							Spec:       t.Spec,
-							Status:     *valCopy,
+							Status: gwapiv1.PolicyStatus{
+								Ancestors: mergePolicyAncestorStatus(t.Namespace, r.classController, t.Status.Ancestors, valCopy.Ancestors),
+							},
 						}
 						return tCopy
 					}),
@@ -409,10 +426,10 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 			},
 		)
 		r.log.Info("clientTrafficPolicy status subscriber shutting down")
-	}()
+	})
 
 	// BackendTrafficPolicy object status updater
-	go func() {
+	workers.Go(func() {
 		message.HandleSubscription(r.log,
 			message.Metadata{Runner: string(egv1a1.LogComponentProviderRunner), Message: message.BackendTrafficPolicyStatusMessageName},
 			r.subscriptions.backendTrafficPolicyStatuses,
@@ -423,14 +440,14 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 				}
 				key := update.Key
 				val := update.Value
-				r.statusUpdater.Send(Update{
+				r.statusUpdater.Send(ctx, Update{
 					NamespacedName: key,
 					Resource:       new(egv1a1.BackendTrafficPolicy),
 					Mutator: MutatorFunc(func(obj client.Object) client.Object {
 						t, ok := obj.(*egv1a1.BackendTrafficPolicy)
 						if !ok {
 							err := fmt.Errorf("unsupported object type %T", obj)
-							errChan <- err
+							sendError(ctx, errChan, err)
 							panic(err)
 						}
 						valCopy := val.DeepCopy()
@@ -439,7 +456,9 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 							TypeMeta:   t.TypeMeta,
 							ObjectMeta: t.ObjectMeta,
 							Spec:       t.Spec,
-							Status:     *valCopy,
+							Status: gwapiv1.PolicyStatus{
+								Ancestors: mergePolicyAncestorStatus(t.Namespace, r.classController, t.Status.Ancestors, valCopy.Ancestors),
+							},
 						}
 						return tCopy
 					}),
@@ -447,10 +466,10 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 			},
 		)
 		r.log.Info("backendTrafficPolicy status subscriber shutting down")
-	}()
+	})
 
 	// SecurityPolicy object status updater
-	go func() {
+	workers.Go(func() {
 		message.HandleSubscription(r.log,
 			message.Metadata{Runner: string(egv1a1.LogComponentProviderRunner), Message: message.SecurityPolicyStatusMessageName},
 			r.subscriptions.securityPolicyStatuses,
@@ -461,14 +480,14 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 				}
 				key := update.Key
 				val := update.Value
-				r.statusUpdater.Send(Update{
+				r.statusUpdater.Send(ctx, Update{
 					NamespacedName: key,
 					Resource:       new(egv1a1.SecurityPolicy),
 					Mutator: MutatorFunc(func(obj client.Object) client.Object {
 						t, ok := obj.(*egv1a1.SecurityPolicy)
 						if !ok {
 							err := fmt.Errorf("unsupported object type %T", obj)
-							errChan <- err
+							sendError(ctx, errChan, err)
 							panic(err)
 						}
 						valCopy := val.DeepCopy()
@@ -477,7 +496,9 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 							TypeMeta:   t.TypeMeta,
 							ObjectMeta: t.ObjectMeta,
 							Spec:       t.Spec,
-							Status:     *valCopy,
+							Status: gwapiv1.PolicyStatus{
+								Ancestors: mergePolicyAncestorStatus(t.Namespace, r.classController, t.Status.Ancestors, valCopy.Ancestors),
+							},
 						}
 						return tCopy
 					}),
@@ -485,10 +506,10 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 			},
 		)
 		r.log.Info("securityPolicy status subscriber shutting down")
-	}()
+	})
 
 	// BackendTLSPolicy object status updater
-	go func() {
+	workers.Go(func() {
 		message.HandleSubscription(r.log,
 			message.Metadata{
 				Runner:  string(egv1a1.LogComponentProviderRunner),
@@ -502,14 +523,14 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 				}
 				key := update.Key
 				val := update.Value
-				r.statusUpdater.Send(Update{
+				r.statusUpdater.Send(ctx, Update{
 					NamespacedName: key,
 					Resource:       new(gwapiv1.BackendTLSPolicy),
 					Mutator: MutatorFunc(func(obj client.Object) client.Object {
 						t, ok := obj.(*gwapiv1.BackendTLSPolicy)
 						if !ok {
 							err := fmt.Errorf("unsupported object type %T", obj)
-							errChan <- err
+							sendError(ctx, errChan, err)
 							panic(err)
 						}
 						valCopy := val.DeepCopy()
@@ -518,7 +539,9 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 							TypeMeta:   t.TypeMeta,
 							ObjectMeta: t.ObjectMeta,
 							Spec:       t.Spec,
-							Status:     *valCopy,
+							Status: gwapiv1.PolicyStatus{
+								Ancestors: mergePolicyAncestorStatus(t.Namespace, r.classController, t.Status.Ancestors, valCopy.Ancestors),
+							},
 						}
 						return tCopy
 					}),
@@ -526,10 +549,10 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 			},
 		)
 		r.log.Info("backendTlsPolicy status subscriber shutting down")
-	}()
+	})
 
 	// EnvoyExtensionPolicy object status updater
-	go func() {
+	workers.Go(func() {
 		message.HandleSubscription(r.log,
 			message.Metadata{Runner: string(egv1a1.LogComponentProviderRunner), Message: message.EnvoyExtensionPolicyStatusMessageName},
 			r.subscriptions.envoyExtensionPolicyStatuses,
@@ -540,14 +563,14 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 				}
 				key := update.Key
 				val := update.Value
-				r.statusUpdater.Send(Update{
+				r.statusUpdater.Send(ctx, Update{
 					NamespacedName: key,
 					Resource:       new(egv1a1.EnvoyExtensionPolicy),
 					Mutator: MutatorFunc(func(obj client.Object) client.Object {
 						t, ok := obj.(*egv1a1.EnvoyExtensionPolicy)
 						if !ok {
 							err := fmt.Errorf("unsupported object type %T", obj)
-							errChan <- err
+							sendError(ctx, errChan, err)
 							panic(err)
 						}
 						valCopy := val.DeepCopy()
@@ -556,7 +579,9 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 							TypeMeta:   t.TypeMeta,
 							ObjectMeta: t.ObjectMeta,
 							Spec:       t.Spec,
-							Status:     *valCopy,
+							Status: gwapiv1.PolicyStatus{
+								Ancestors: mergePolicyAncestorStatus(t.Namespace, r.classController, t.Status.Ancestors, valCopy.Ancestors),
+							},
 						}
 						return tCopy
 					}),
@@ -564,10 +589,10 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 			},
 		)
 		r.log.Info("envoyExtensionPolicy status subscriber shutting down")
-	}()
+	})
 
 	// Backend object status updater
-	go func() {
+	workers.Go(func() {
 		message.HandleSubscription(r.log,
 			message.Metadata{Runner: string(egv1a1.LogComponentProviderRunner), Message: message.BackendStatusMessageName},
 			r.subscriptions.backendStatuses,
@@ -578,14 +603,14 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 				}
 				key := update.Key
 				val := update.Value
-				r.statusUpdater.Send(Update{
+				r.statusUpdater.Send(ctx, Update{
 					NamespacedName: key,
 					Resource:       new(egv1a1.Backend),
 					Mutator: MutatorFunc(func(obj client.Object) client.Object {
 						t, ok := obj.(*egv1a1.Backend)
 						if !ok {
 							err := fmt.Errorf("unsupported object type %T", obj)
-							errChan <- err
+							sendError(ctx, errChan, err)
 							panic(err)
 						}
 						valCopy := val.DeepCopy()
@@ -602,11 +627,11 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 			},
 		)
 		r.log.Info("backend status subscriber shutting down")
-	}()
+	})
 
 	if extensionManagerEnabled {
 		// ExtensionServerPolicy object status updater
-		go func() {
+		workers.Go(func() {
 			message.HandleSubscription(r.log,
 				message.Metadata{Runner: string(egv1a1.LogComponentProviderRunner), Message: message.ExtensionServerPoliciesStatusMessageName},
 				r.subscriptions.extensionPolicyStatuses,
@@ -620,18 +645,19 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 					obj := unstructured.Unstructured{}
 					obj.SetGroupVersionKind(key.GroupVersionKind)
 
-					r.statusUpdater.Send(Update{
+					r.statusUpdater.Send(ctx, Update{
 						NamespacedName: key.NamespacedName,
 						Resource:       &obj,
 						Mutator: MutatorFunc(func(obj client.Object) client.Object {
 							t, ok := obj.(*unstructured.Unstructured)
 							if !ok {
 								err := fmt.Errorf("unsupported object type %T", obj)
-								errChan <- err
+								sendError(ctx, errChan, err)
 								panic(err)
 							}
 							valCopy := val.DeepCopy()
 							setLastTransitionTimeInConditionsForPolicyStatus(valCopy, metav1.Now())
+							valCopy.Ancestors = mergePolicyAncestorStatus(t.GetNamespace(), r.classController, unstructuredPolicyAncestors(t), valCopy.Ancestors)
 							objMap := make(map[string]interface{}, len(t.Object))
 							for k, v := range t.Object {
 								if k != "status" {
@@ -646,11 +672,11 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 				},
 			)
 			r.log.Info("extensionServerPolicies status subscriber shutting down")
-		}()
+		})
 	}
 
 	// EnvoyProxy status updater
-	go func() {
+	workers.Go(func() {
 		message.HandleSubscription(r.log,
 			message.Metadata{Runner: string(egv1a1.LogComponentProviderRunner), Message: message.EnvoyProxyStatusMessageName},
 			r.subscriptions.envoyProxyStatuses,
@@ -661,14 +687,14 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 				}
 				key := update.Key
 				val := update.Value
-				r.statusUpdater.Send(Update{
+				r.statusUpdater.Send(ctx, Update{
 					NamespacedName: key,
 					Resource:       new(egv1a1.EnvoyProxy),
 					Mutator: MutatorFunc(func(obj client.Object) client.Object {
 						t, ok := obj.(*egv1a1.EnvoyProxy)
 						if !ok {
 							err := fmt.Errorf("unsupported object type %T", obj)
-							errChan <- err
+							sendError(ctx, errChan, err)
 							panic(err)
 						}
 						valCopy := val.DeepCopy()
@@ -687,53 +713,207 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 			},
 		)
 		r.log.Info("envoyProxy status subscriber shutting down")
-	}()
+	})
+
+	return &workers
 }
 
 // mergeRouteParentStatus merges the old and new RouteParentStatus.
 // This is needed because the RouteParentStatus doesn't support strategic merge patch yet.
-func mergeRouteParentStatus(ns string, old, new []gwapiv1.RouteParentStatus) []gwapiv1.RouteParentStatus {
+// specParentRefs is the route's current spec.ParentRefs, used to tell an old or new parent
+// status that simply wasn't part of this reconciliation batch (keep it) apart from one whose
+// parentRef has been removed from the route entirely (drop it, it's stale). The latter also
+// covers new status computed for a parentRef that was removed from spec before this merge ran.
+// Only entries owned by controllerName are ever dropped; entries written by other controllers
+// are left for those controllers to manage.
+func mergeRouteParentStatus(ns string, controllerName gwapiv1.GatewayController, old, new []gwapiv1.RouteParentStatus, specParentRefs []gwapiv1.ParentReference) []gwapiv1.RouteParentStatus {
 	// Allocating with worst-case capacity to avoid reallocation.
 	merged := make([]gwapiv1.RouteParentStatus, 0, len(old)+len(new))
 
+	// An entry is identified by its parentRef and controllerName: other controllers (e.g. policy controllers)
+	// may write their own entries for the same parentRef.
+	//
 	// Range over old status parentRefs in order:
-	// 1. The parentRef exists in the new status: append the new one to the final status.
-	// 2. The parentRef doesn't exist in the new status and it's not our controller: append it to the final status.
-	// 3. The parentRef doesn't exist in the new status, and it is our controller: keep it in the final status.
-	//    This is important for routes with multiple parent references - not all parents are updated in each reconciliation.
+	// 1. The entry exists in the new status: append the new one to the final status, once.
+	//    Further old duplicates of it are dropped.
+	// 2. The entry doesn't exist in the new status and it's not our controller: keep it,
+	//    the other controller is responsible for its own entries.
+	// 3. The entry doesn't exist in the new status but its parentRef is still present in the route's
+	//    spec.ParentRefs: keep it. This is important for routes with multiple parent
+	//    references - not all parents are updated in each reconciliation.
+	// 4. The entry doesn't exist in the new status and its parentRef is no longer present in the
+	//    route's spec.ParentRefs: drop it, it's a stale status left over from a removed parentRef.
+	used := make([]bool, len(new))
 	for _, oldP := range old {
 		found := -1
 		for newI, newP := range new {
-			if gatewayapi.IsParentRefEqual(oldP.ParentRef, newP.ParentRef, ns) {
+			if isRouteParentStatusEqual(ns, &oldP, &newP) {
 				found = newI
 				break
 			}
 		}
 		if found >= 0 {
-			merged = append(merged, new[found])
-		} else {
-			// Keep all old parent statuses, regardless of controller.
-			// For routes with multiple parents managed by the same controller,
-			// not all parents are necessarily updated in each reconciliation.
+			if !used[found] {
+				used[found] = true
+				merged = append(merged, new[found])
+				// The incoming status may have been computed before a concurrent spec update
+				// removed this parentRef, so drop it again if it's no longer referenced.
+				if oldP.ControllerName == controllerName && !isReferencedBySpec(ns, oldP.ParentRef, specParentRefs) {
+					merged = merged[:len(merged)-1]
+				}
+			}
+			continue
+		}
+
+		if oldP.ControllerName != controllerName {
+			merged = append(merged, oldP)
+			continue
+		}
+
+		if isReferencedBySpec(ns, oldP.ParentRef, specParentRefs) {
 			merged = append(merged, oldP)
 		}
 	}
 
-	// Range over new status parentRefs and make sure every parentRef exists in the final status. If not, append it.
+	// Range over new status parentRefs and make sure every parentRef exists in the final status. If not, append it,
+	// unless the parentRef is no longer present in the route's spec.ParentRefs. This can happen when the computed
+	// status was produced before a concurrent spec update removed the parentRef; without this check that stale
+	// entry would leak back into the merged status.
 	for _, newP := range new {
 		found := false
 		for _, mergedP := range merged {
-			if gatewayapi.IsParentRefEqual(newP.ParentRef, mergedP.ParentRef, ns) {
+			if isRouteParentStatusEqual(ns, &newP, &mergedP) {
 				found = true
 				break
 			}
 		}
 
-		if !found {
-			merged = append(merged, newP)
+		if found {
+			continue
+		}
+
+		for _, specRef := range specParentRefs {
+			if gatewayapi.IsParentRefEqual(newP.ParentRef, specRef, ns) {
+				merged = append(merged, newP)
+				break
+			}
 		}
 	}
 	return merged
+}
+
+func isRouteParentStatusEqual(ns string, a, b *gwapiv1.RouteParentStatus) bool {
+	return a.ControllerName == b.ControllerName && gatewayapi.IsParentRefEqual(a.ParentRef, b.ParentRef, ns)
+}
+
+// mergePolicyAncestorStatus merges the ancestors of the latest policy object with the computed ones.
+// An entry is identified by its ancestorRef and controllerName, and entries written by other controllers
+// MUST NOT be updated. The computed ancestors are complete for our controller, so stale entries of ours are removed.
+// Entries of other controllers are never removed to fit in the CRD limit; ours are truncated instead.
+func mergePolicyAncestorStatus(ns string, controllerName gwapiv1.GatewayController, old, new []gwapiv1.PolicyAncestorStatus) []gwapiv1.PolicyAncestorStatus {
+	// The CRD allows at most status.MaxPolicyAncestors entries, and entries of other controllers MUST NOT be removed.
+	// So if the merged list would exceed it, the new ancestors are truncated to the remaining slots first,
+	// and the Aggregated condition is set on the last one of them.
+	// See: https://gateway-api.sigs.k8s.io/reference/api-spec/main/spec/#policystatus
+	new = truncateOwnPolicyAncestors(controllerName, old, new)
+
+	// Allocating with worst-case capacity to avoid reallocation.
+	merged := make([]gwapiv1.PolicyAncestorStatus, 0, len(old)+len(new))
+	used := make([]bool, len(new))
+	// Range over old ancestors in order:
+	//  1. The entry exists in the new status: append the new one to the final status, once.
+	//     Further old duplicates of it are dropped.
+	//  2. The entry doesn't exist in the new status and it's not our controller: append it to the final status.
+	//  3. The entry doesn't exist in the new status, and it is our controller: drop it.
+	//
+	// Then append the new entries that weren't found in the old status.
+	for _, oldA := range old {
+		found := -1
+		for newI, newA := range new {
+			if isPolicyAncestorStatusEqual(ns, &oldA, &newA) {
+				found = newI
+				break
+			}
+		}
+		switch {
+		case found >= 0:
+			if !used[found] {
+				used[found] = true
+				merged = append(merged, new[found])
+			}
+		case oldA.ControllerName != controllerName:
+			merged = append(merged, oldA)
+		}
+	}
+
+	for newI, newA := range new {
+		if !used[newI] {
+			merged = append(merged, newA)
+		}
+	}
+	return merged
+}
+
+// truncateOwnPolicyAncestors truncates the new ancestors of our controller
+// to the slots left by the entries of other controllers in the old ancestors.
+func truncateOwnPolicyAncestors(controllerName gwapiv1.GatewayController, old, new []gwapiv1.PolicyAncestorStatus) []gwapiv1.PolicyAncestorStatus {
+	others := 0
+	for _, a := range old {
+		if a.ControllerName != controllerName {
+			others++
+		}
+	}
+	limit := status.MaxPolicyAncestors - others
+	if len(new) <= limit {
+		return new
+	}
+
+	// The generation that produced the new ancestors, not the one of the latest object,
+	// which may have been updated since the status was computed.
+	var generation int64
+	for _, a := range new {
+		for _, c := range a.Conditions {
+			generation = max(generation, c.ObservedGeneration)
+		}
+	}
+	policyStatus := gwapiv1.PolicyStatus{Ancestors: new}
+	status.TruncatePolicyAncestorsWithLimit(&policyStatus, string(controllerName), generation, limit)
+	// The Aggregated condition is added after LastTransitionTime has been set for the new ancestors.
+	if limit > 0 {
+		last := &policyStatus.Ancestors[limit-1]
+		if c := meta.FindStatusCondition(last.Conditions, string(egv1a1.PolicyConditionAggregated)); c != nil && c.LastTransitionTime.IsZero() {
+			c.LastTransitionTime = metav1.Now()
+		}
+	}
+	return policyStatus.Ancestors
+}
+
+// unstructuredPolicyAncestors returns the status.ancestors of an extension server policy.
+// It returns nil if the object has no status or the status isn't a PolicyStatus.
+func unstructuredPolicyAncestors(obj *unstructured.Unstructured) []gwapiv1.PolicyAncestorStatus {
+	s, found, err := unstructured.NestedMap(obj.Object, "status")
+	if err != nil || !found {
+		return nil
+	}
+	var policyStatus gwapiv1.PolicyStatus
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(s, &policyStatus); err != nil {
+		return nil
+	}
+	return policyStatus.Ancestors
+}
+
+func isPolicyAncestorStatusEqual(ns string, a, b *gwapiv1.PolicyAncestorStatus) bool {
+	return a.ControllerName == b.ControllerName && gatewayapi.IsParentRefEqual(a.AncestorRef, b.AncestorRef, ns)
+}
+
+// isReferencedBySpec returns true if ref is equal to any of the route's spec.ParentRefs.
+func isReferencedBySpec(ns string, ref gwapiv1.ParentReference, specParentRefs []gwapiv1.ParentReference) bool {
+	for _, specRef := range specParentRefs {
+		if gatewayapi.IsParentRefEqual(ref, specRef, ns) {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *gatewayAPIReconciler) updateStatusForGateway(ctx context.Context, gtw *gwapiv1.Gateway) {
@@ -762,13 +942,13 @@ func (r *gatewayAPIReconciler) updateStatusForGateway(ctx context.Context, gtw *
 		// to true in the Gateway API translator
 		status.UpdateGatewayStatusAccepted(gtw)
 		// update address field and programmed condition
-		status.UpdateGatewayStatusProgrammedCondition(gtw, svc, envoyObj, r.nodeAddressesForGateway(ctx, gtw, svc), r.envoyGateway.Provider.IsInfraManagedRemotely())
+		status.UpdateGatewayStatusProgrammedCondition(gtw, svc, envoyObj, r.nodeAddressesForGateway(ctx, gtw, svc), apihelpers.IsInfraManagedRemotely(r.envoyGateway.Provider))
 	}
 
 	key := utils.NamespacedName(gtw)
 
 	// publish status
-	r.statusUpdater.Send(Update{
+	r.statusUpdater.Send(ctx, Update{
 		NamespacedName: key,
 		Resource:       new(gwapiv1.Gateway),
 		Mutator: MutatorFunc(func(obj client.Object) client.Object {

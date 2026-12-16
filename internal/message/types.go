@@ -17,12 +17,20 @@ import (
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/endpoint"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
 	"github.com/envoyproxy/gateway/internal/ir"
 )
 
-// ProviderResources message
+// ProviderResources is the state shared between the provider and its consumers.
+// The provider publishes resources and endpoint updates for the Gateway API and
+// xDS runners, and the runners write statuses back for the provider to update.
 type ProviderResources struct {
+	// EndpointUpdates passes changed backend endpoints from the provider to the
+	// xDS runner, which pushes them to Envoy without waiting for full translation.
+	// It holds the latest endpoints of each backend the provider still tracks.
+	EndpointUpdates watchable.Map[ir.ServiceKey, *endpoint.BackendEndpoints]
+
 	// GatewayAPIResources is a map from a GatewayClass name to
 	// a group of gateway API and other related resources with trace context.
 	GatewayAPIResources watchable.Map[string, *resource.ControllerResourcesContext]
@@ -73,6 +81,7 @@ func (p *ProviderResources) GetResourcesKey() string {
 }
 
 func (p *ProviderResources) Close() {
+	p.EndpointUpdates.Close()
 	p.GatewayAPIResources.Close()
 	p.GatewayAPIStatuses.Close()
 	p.PolicyStatuses.Close()
@@ -141,8 +150,12 @@ func (e *ExtensionStatuses) Close() {
 }
 
 type XdsIRWithContext struct {
-	XdsIR   *ir.Xds
-	Context context.Context
+	XdsIR *ir.Xds
+	// ServiceAccount is the service account of the proxy fleet the XdsIR is
+	// served to. In gateway namespace mode the xDS server only serves a
+	// snapshot to the service account it was published for.
+	ServiceAccount types.NamespacedName
+	Context        context.Context
 	// StoredAt is when this value was Store()'d into the watchable map. Subscribers use it
 	// to record how long the value sat buffered in the map's internal queue before being
 	// dequeued; see RecordQueueWait.
@@ -170,7 +183,8 @@ func (x *XdsIRWithContext) StoredAtTime() time.Time {
 	return x.StoredAt
 }
 
-// DeepCopy creates a new ControllerResourcesContext.
+// DeepCopy creates an independent XdsIRWithContext, preserving shared HTTP
+// destination settings within the copied IR.
 // The Context field is preserved (not deep copied) since contexts are meant to be passed around.
 func (x *XdsIRWithContext) DeepCopy() *XdsIRWithContext {
 	if x == nil {
@@ -178,12 +192,13 @@ func (x *XdsIRWithContext) DeepCopy() *XdsIRWithContext {
 	}
 	var xdsIRCopy *ir.Xds
 	if x.XdsIR != nil {
-		xdsIRCopy = x.XdsIR.DeepCopy()
+		xdsIRCopy = copyXdsIR(x.XdsIR)
 	}
 	return &XdsIRWithContext{
-		XdsIR:    xdsIRCopy,
-		Context:  x.Context,
-		StoredAt: x.StoredAt,
+		XdsIR:          xdsIRCopy,
+		ServiceAccount: x.ServiceAccount,
+		Context:        x.Context,
+		StoredAt:       x.StoredAt,
 	}
 }
 
@@ -192,6 +207,9 @@ func (x *XdsIRWithContext) Equal(other *XdsIRWithContext) bool {
 		return true
 	}
 	if x == nil || other == nil {
+		return false
+	}
+	if x.ServiceAccount != other.ServiceAccount {
 		return false
 	}
 	if x.XdsIR == nil && other.XdsIR == nil {

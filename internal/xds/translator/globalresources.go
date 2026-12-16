@@ -16,6 +16,7 @@ import (
 	proto "google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
 
+	"github.com/envoyproxy/gateway/internal/envoygateway/config"
 	"github.com/envoyproxy/gateway/internal/ir"
 	"github.com/envoyproxy/gateway/internal/utils/cert"
 	"github.com/envoyproxy/gateway/internal/xds/types"
@@ -48,7 +49,7 @@ func (t *Translator) patchGlobalResources(tCtx *types.ResourceVersionTable, irXd
 			}
 		}
 
-		if containsWasm(irXds.HTTP) {
+		if containsRemoteWasms(irXds.HTTP) {
 			if err := t.createWasmHTTPServiceCluster(tCtx, irXds.GlobalResources.EnvoyClientCertificate, irXds.Metrics); err != nil {
 				errs = errors.Join(errs, err)
 			}
@@ -179,25 +180,32 @@ func (t *Translator) createRateLimitServiceCluster(tCtx *types.ResourceVersionTa
 		endpointType = EndpointTypeDNS
 	}
 
-	tSocket, err := buildEnvoyClientTLSSocket(globalResources.EnvoyClientCertificate)
+	// The rate limit service is a gRPC service. Health check connections are created outside
+	// the connection pool, so they don't get h2 from the HTTP/2 protocol options and fall back
+	// to the ALPN of the TLS context instead. Without it, a gRPC health check fails.
+	tSocket, err := buildEnvoyClientTLSSocket(globalResources.EnvoyClientCertificate, "h2")
 	if err != nil {
 		return err
 	}
 
-	return addXdsCluster(tCtx, &xdsClusterArgs{
+	args := &xdsClusterArgs{
 		name:         clusterName,
 		settings:     destination.Settings,
 		tSocket:      tSocket,
 		endpointType: endpointType,
 		metrics:      metrics,
 		metadata:     destination.Settings[0].Metadata,
-	})
+	}
+	applyTraffic(args, globalResources.RateLimitServiceClusterTraffic)
+
+	return addXdsCluster(tCtx, args)
 }
 
 // buildEnvoyClientTLSSocket builds the TLS socket for Envoy to connect to the control plane components.
-func buildEnvoyClientTLSSocket(envoyClientCertificate *ir.TLSCertificate) (*corev3.TransportSocket, error) {
+func buildEnvoyClientTLSSocket(envoyClientCertificate *ir.TLSCertificate, alpnProtocols ...string) (*corev3.TransportSocket, error) {
 	tlsCtx := &tlsv3.UpstreamTlsContext{
 		CommonTlsContext: &tlsv3.CommonTlsContext{
+			AlpnProtocols: alpnProtocols,
 			TlsParams: &tlsv3.TlsParameters{
 				TlsMaximumProtocolVersion: tlsv3.TlsParameters_TLSv1_3,
 			},
@@ -230,12 +238,19 @@ func buildEnvoyClientTLSSocket(envoyClientCertificate *ir.TLSCertificate) (*core
 	}, nil
 }
 
-func containsWasm(httpListeners []*ir.HTTPListener) bool {
+// containsRemoteWasms reports whether any route uses a remote Wasm code source
+// (HTTP/Image, served by the control-plane wasm HTTP service). Name-only
+// Wasm loads a path from EnvoyProxy.spec.wasmModules and does not need wasm_cluster.
+func containsRemoteWasms(httpListeners []*ir.HTTPListener) bool {
 	for _, httpListener := range httpListeners {
 		for _, route := range httpListener.Routes {
-			if route.EnvoyExtensions != nil &&
-				len(route.EnvoyExtensions.Wasms) > 0 {
-				return true
+			if route.EnvoyExtensions == nil {
+				continue
+			}
+			for _, w := range route.EnvoyExtensions.Wasms {
+				if w.Code != nil {
+					return true
+				}
 			}
 		}
 	}
@@ -246,7 +261,7 @@ func (t *Translator) createWasmHTTPServiceCluster(tCtx *types.ResourceVersionTab
 	ds := &ir.DestinationSetting{
 		Weight:    new(uint32(1)),
 		Protocol:  ir.HTTP2,
-		Endpoints: []*ir.DestinationEndpoint{ir.NewDestEndpoint(nil, wasmHTTPServiceFQDN(t.ControllerNamespace), wasmHTTPServicePort, false, nil)},
+		Endpoints: []*ir.DestinationEndpoint{ir.NewDestEndpoint(nil, wasmHTTPServiceFQDN(t.ControllerNamespace, t.DNSDomain), wasmHTTPServicePort, false, nil)},
 		Name:      destinationSettingName(wasmHTTPServiceClusterName),
 		// TODO: tracked with issue #6861
 		Metadata: nil,
@@ -267,6 +282,9 @@ func (t *Translator) createWasmHTTPServiceCluster(tCtx *types.ResourceVersionTab
 	})
 }
 
-func wasmHTTPServiceFQDN(controllerNamespace string) string {
-	return fmt.Sprintf("%s.%s.svc.cluster.local", wasmHTTPServiceHost, controllerNamespace)
+func wasmHTTPServiceFQDN(controllerNamespace, dnsDomain string) string {
+	if dnsDomain == "" {
+		dnsDomain = config.DefaultDNSDomain
+	}
+	return fmt.Sprintf("%s.%s.svc.%s", wasmHTTPServiceHost, controllerNamespace, dnsDomain)
 }

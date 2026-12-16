@@ -12,6 +12,10 @@ IP_FAMILY=${IP_FAMILY:-"ipv4"}
 CUSTOM_CNI=${CUSTOM_CNI:-"false"}
 ENABLE_CLUSTER_TRUST_BUNDLE=${ENABLE_CLUSTER_TRUST_BUNDLE:-"false"}
 
+if [[ -n "${KUBECONFIG:-}" ]]; then
+  mkdir -p "$(dirname "${KUBECONFIG%%:*}")"
+fi
+
 if [ "$CUSTOM_CNI" = "true" ]; then
   CNI_CONFIG="disableDefaultCNI: true"
 else
@@ -61,8 +65,9 @@ done
 fi
 
 ## Check if kind cluster already exists.
-if ${KIND} get clusters | grep -q "${CLUSTER_NAME}"; then
+if ${KIND} get clusters | grep -Fxq "${CLUSTER_NAME}"; then
   echo "Cluster ${CLUSTER_NAME} already exists."
+  ${KIND} export kubeconfig --name "${CLUSTER_NAME}"
 else
   echo "Creating kind cluster ${CLUSTER_NAME} with the following configuration:"
   echo "${KIND_CFG}"
@@ -78,25 +83,32 @@ ${KIND_CFG}
 EOF
 fi
 fi
+
+CURRENT_CONTEXT="$(kubectl config current-context)"
+if [[ "${CURRENT_CONTEXT}" != "kind-${CLUSTER_NAME}" ]]; then
+  echo "Expected kubectl context kind-${CLUSTER_NAME}, got ${CURRENT_CONTEXT}; refusing to configure another cluster." >&2
+  exit 1
+fi
+
 if [ "$CUSTOM_CNI" = "true" ]; then
 ## Install Calico
 # Determine the operating system
 OS=$(uname -s)
 case $OS in
     Darwin)
-        CILIUM_CLI_VERSION=$(curl -s https://raw.githubusercontent.com/cilium/cilium-cli/main/stable.txt)
+        CILIUM_CLI_VERSION=$(curl -sf --retry 5 --retry-all-errors https://raw.githubusercontent.com/cilium/cilium-cli/main/stable.txt)
         CLI_ARCH=amd64
         if [ "$(uname -m)" = "arm64" ]; then CLI_ARCH=arm64; fi
-        curl -L --fail --remote-name-all "https://github.com/cilium/cilium-cli/releases/download/${CILIUM_CLI_VERSION}/cilium-darwin-${CLI_ARCH}.tar.gz"{,.sha256sum}
+        curl -L --fail --retry 5 --retry-all-errors --remote-name-all "https://github.com/cilium/cilium-cli/releases/download/${CILIUM_CLI_VERSION}/cilium-darwin-${CLI_ARCH}.tar.gz"{,.sha256sum}
         shasum -a 256 -c cilium-darwin-${CLI_ARCH}.tar.gz.sha256sum
         tar xf cilium-darwin-${CLI_ARCH}.tar.gz
         rm cilium-darwin-${CLI_ARCH}.tar.gz{,.sha256sum}
         ;;
     Linux)
-        CILIUM_CLI_VERSION=$(curl -s https://raw.githubusercontent.com/cilium/cilium-cli/main/stable.txt)
+        CILIUM_CLI_VERSION=$(curl -sf --retry 5 --retry-all-errors https://raw.githubusercontent.com/cilium/cilium-cli/main/stable.txt)
         CLI_ARCH=amd64
         if [ "$(uname -m)" = "aarch64" ]; then CLI_ARCH=arm64; fi
-        curl -L --fail --remote-name-all "https://github.com/cilium/cilium-cli/releases/download/${CILIUM_CLI_VERSION}/cilium-linux-${CLI_ARCH}.tar.gz"{,.sha256sum}
+        curl -L --fail --retry 5 --retry-all-errors --remote-name-all "https://github.com/cilium/cilium-cli/releases/download/${CILIUM_CLI_VERSION}/cilium-linux-${CLI_ARCH}.tar.gz"{,.sha256sum}
         sha256sum --check cilium-linux-${CLI_ARCH}.tar.gz.sha256sum
         tar xf cilium-linux-${CLI_ARCH}.tar.gz
         rm cilium-linux-${CLI_ARCH}.tar.gz{,.sha256sum}

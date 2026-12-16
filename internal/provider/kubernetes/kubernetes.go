@@ -9,6 +9,8 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"reflect"
+	"sync"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -34,6 +36,7 @@ import (
 	gwapiv1b1 "sigs.k8s.io/gateway-api/apis/v1beta1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/apihelpers"
 	"github.com/envoyproxy/gateway/internal/envoygateway"
 	ec "github.com/envoyproxy/gateway/internal/envoygateway/config"
 	"github.com/envoyproxy/gateway/internal/infrastructure/kubernetes/proxy"
@@ -116,8 +119,8 @@ func newProvider(ctx context.Context, restCfg *rest.Config, svrCfg *ec.Server,
 		},
 	}
 
-	kubernetesConfigParams := svrCfg.EnvoyGateway.Provider.GetKubernetesConfiguration()
-	kubernetesInfrastructureConfigParams := svrCfg.EnvoyGateway.Provider.GetKubernetesInfrastructureConfiguration()
+	kubernetesConfigParams := apihelpers.GetKubernetesConfiguration(svrCfg.EnvoyGateway.Provider)
+	kubernetesInfrastructureConfigParams := apihelpers.GetKubernetesInfrastructureConfiguration(svrCfg.EnvoyGateway.Provider)
 
 	if metricsOpts != nil {
 		mgrOpts.Metrics = *metricsOpts
@@ -126,7 +129,7 @@ func newProvider(ctx context.Context, restCfg *rest.Config, svrCfg *ec.Server,
 	log.SetLogger(mgrOpts.Logger)
 	klog.SetLogger(mgrOpts.Logger)
 
-	restCfg.QPS, restCfg.Burst = kubernetesConfigParams.Client.RateLimit.GetQPSAndBurst()
+	restCfg.QPS, restCfg.Burst = apihelpers.GetQPSAndBurst(kubernetesConfigParams.Client.RateLimit)
 
 	if !ptr.Deref(kubernetesConfigParams.LeaderElection.Disable, false) {
 		mgrOpts.LeaderElection = true
@@ -211,7 +214,7 @@ func newProvider(ctx context.Context, restCfg *rest.Config, svrCfg *ec.Server,
 	// If GatewayNamespaceMode is enabled, we need to watch all namespaces for the envoy proxy infrastructure resources.
 	// If not, we only watch the controller namespace to avoid unnecessary RBAC permissions.
 	// A label selector is still applied in both cases to limit the cache to only the resources owned by EG to reduce memory and sync churn.
-	if svrCfg.EnvoyGateway.GatewayNamespaceMode() {
+	if apihelpers.GatewayNamespaceMode(svrCfg.EnvoyGateway) {
 		// Keep ServiceAccount/Deployment unfiltered because the Envoy Gateway controller service account and deployment
 		// are needed to watch for changes, and EG controller's labels can be customized by users while installation
 		// and may not be present in the cache.
@@ -279,7 +282,7 @@ func newProvider(ctx context.Context, restCfg *rest.Config, svrCfg *ec.Server,
 	// When configured with an explicit namespace watch list, scope the default
 	// cache to those namespaces and add type-specific controller namespace
 	// exceptions below.
-	if svrCfg.EnvoyGateway.WatchesNamespaces() {
+	if apihelpers.WatchesNamespaces(svrCfg.EnvoyGateway) {
 		watchedNamespaces := map[string]cache.Config{}
 		for _, watchNS := range kubernetesConfigParams.Watch.Namespaces {
 			watchedNamespaces[watchNS] = cache.Config{}
@@ -301,56 +304,56 @@ func newProvider(ctx context.Context, restCfg *rest.Config, svrCfg *ec.Server,
 		// user refs such as policy/filter ConfigMaps and Route backend Services,
 		// and the controller namespace for EG-owned proxy/ratelimit infra
 		// ConfigMaps and Services.
-		mgrOpts.Cache.ByObject[&corev1.ConfigMap{}] = cache.ByObject{
+		setByObject(mgrOpts.Cache.ByObject, &corev1.ConfigMap{}, cache.ByObject{
 			UnsafeDisableDeepCopy: new(true),
 			Transform:             composeTransforms(cache.TransformStripManagedFields(), transformConfigMapData),
 			Namespaces:            watchedAndControllerNamespaces,
-		}
-		mgrOpts.Cache.ByObject[&corev1.Service{}] = cache.ByObject{
+		})
+		setByObject(mgrOpts.Cache.ByObject, &corev1.Service{}, cache.ByObject{
 			UnsafeDisableDeepCopy: new(true),
 			Namespaces:            watchedAndControllerNamespaces,
-		}
-		mgrOpts.Cache.ByObject[&discoveryv1.EndpointSlice{}] = cache.ByObject{
+		})
+		setByObject(mgrOpts.Cache.ByObject, &discoveryv1.EndpointSlice{}, cache.ByObject{
 			UnsafeDisableDeepCopy: new(true),
 			Namespaces:            watchedAndControllerNamespaces,
-		}
-		if svrCfg.EnvoyGateway.GatewayNamespaceMode() {
+		})
+		if apihelpers.GatewayNamespaceMode(svrCfg.EnvoyGateway) {
 			// GatewayNamespaceMode still needs controller namespace access for
 			// EG controller resources and the xDS CA Secret.
-			mgrOpts.Cache.ByObject[&corev1.ServiceAccount{}] = cache.ByObject{
+			setByObject(mgrOpts.Cache.ByObject, &corev1.ServiceAccount{}, cache.ByObject{
 				UnsafeDisableDeepCopy: new(true),
 				Namespaces:            watchedAndControllerNamespaces,
-			}
-			mgrOpts.Cache.ByObject[&appsv1.Deployment{}] = cache.ByObject{
+			})
+			setByObject(mgrOpts.Cache.ByObject, &appsv1.Deployment{}, cache.ByObject{
 				UnsafeDisableDeepCopy: new(true),
 				Namespaces:            watchedAndControllerNamespaces,
-			}
-			mgrOpts.Cache.ByObject[&corev1.Secret{}] = cache.ByObject{
+			})
+			setByObject(mgrOpts.Cache.ByObject, &corev1.Secret{}, cache.ByObject{
 				UnsafeDisableDeepCopy: new(true),
 				Namespaces:            watchedAndControllerNamespaces,
-			}
+			})
 		} else {
 			// In normal mode, ServiceAccounts and Deployments are controller
 			// namespace infra, while Secrets cover watched namespaces for user
 			// refs and the controller namespace for EG-managed infra Secrets,
 			// including the OIDC HMAC Secret and Envoy's TLS Secret for
 			// connections to EG-managed control-plane services.
-			mgrOpts.Cache.ByObject[&corev1.ServiceAccount{}] = cache.ByObject{
+			setByObject(mgrOpts.Cache.ByObject, &corev1.ServiceAccount{}, cache.ByObject{
 				UnsafeDisableDeepCopy: new(true),
 				Namespaces: map[string]cache.Config{
 					svrCfg.ControllerNamespace: {},
 				},
-			}
-			mgrOpts.Cache.ByObject[&appsv1.Deployment{}] = cache.ByObject{
+			})
+			setByObject(mgrOpts.Cache.ByObject, &appsv1.Deployment{}, cache.ByObject{
 				UnsafeDisableDeepCopy: new(true),
 				Namespaces: map[string]cache.Config{
 					svrCfg.ControllerNamespace: {},
 				},
-			}
-			mgrOpts.Cache.ByObject[&corev1.Secret{}] = cache.ByObject{
+			})
+			setByObject(mgrOpts.Cache.ByObject, &corev1.Secret{}, cache.ByObject{
 				UnsafeDisableDeepCopy: new(true),
 				Namespaces:            watchedAndControllerNamespaces,
-			}
+			})
 		}
 	}
 	if kubernetesInfrastructureConfigParams.TopologyInjector == nil || !ptr.Deref(kubernetesInfrastructureConfigParams.TopologyInjector.Disable, false) {
@@ -396,6 +399,9 @@ func newProvider(ctx context.Context, restCfg *rest.Config, svrCfg *ec.Server,
 	if err := mgr.AddReadyzCheck("cache-sync", cacheReadyCheck(mgr)); err != nil {
 		return nil, fmt.Errorf("unable to set up ready check: %w", err)
 	}
+	if err := mgr.AddReadyzCheck("runners", func(_ *http.Request) error { return svrCfg.RunnersStarted() }); err != nil {
+		return nil, fmt.Errorf("unable to set up ready check: %w", err)
+	}
 
 	// Emit elected & continue with the tasks that require leadership.
 	go func() {
@@ -421,21 +427,38 @@ func (p *Provider) GetClient() client.Client {
 	return p.client
 }
 
-// Start starts the Provider synchronously until a message is received from ctx.
-func (p *Provider) Start(ctx context.Context) error {
-	errChan := make(chan error)
-	go func() {
-		errChan <- p.manager.Start(ctx)
-	}()
-	go signalProviderReady(ctx, p.manager.GetCache().WaitForCacheSync, p.providerReady)
-
-	// Wait for the manager to exit or an explicit stop.
-	select {
-	case <-ctx.Done():
+// GetAPIReader returns an uncached reader backed by the live API server. It is
+// used by the infrastructure runner for conflict checks that must observe
+// resources the label-filtered cache would miss.
+func (p *Provider) GetAPIReader() client.Reader {
+	if p.manager == nil {
 		return nil
-	case err := <-errChan:
-		return err
 	}
+	return p.manager.GetAPIReader()
+}
+
+// Start starts the Provider synchronously, blocking until the manager and
+// all of its registered runnables have exited.
+func (p *Provider) Start(ctx context.Context) error {
+	cacheCtx, cancel := context.WithCancel(ctx)
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		signalProviderReady(cacheCtx, p.manager.GetCache().WaitForCacheSync, p.providerReady)
+	})
+	defer func() {
+		// Cancel first so WaitForCacheSync unblocks even if manager.Start returned
+		// before ctx was canceled -- e.g. a startup failure such as a health-probe or
+		// metrics listener bind error, which controller-runtime surfaces before it ever
+		// starts the caches. Without this, wg.Wait() below would block forever waiting
+		// on ctx, which the caller won't cancel until this Start call returns.
+		cancel()
+		wg.Wait()
+	}()
+
+	// manager.Start blocks until ctx is done and every registered Runnable,
+	// including the status subscription runnable, has returned.
+	return p.manager.Start(ctx)
 }
 
 func signalProviderReady(
@@ -453,4 +476,17 @@ func signalProviderReady(
 	default:
 		close(providerReady)
 	}
+}
+
+// setByObject sets the cache options for obj's type, replacing any entry already
+// registered for that type. ByObject is keyed by object pointer, so a plain
+// assignment of a new &T{} adds a second entry for the same type instead of
+// replacing it, and the cache then keeps one of them at random.
+func setByObject(m map[client.Object]cache.ByObject, obj client.Object, opts cache.ByObject) {
+	for k := range m {
+		if reflect.TypeOf(k) == reflect.TypeOf(obj) {
+			delete(m, k)
+		}
+	}
+	m[obj] = opts
 }

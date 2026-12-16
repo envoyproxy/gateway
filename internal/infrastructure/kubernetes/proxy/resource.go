@@ -16,6 +16,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/apihelpers"
 	"github.com/envoyproxy/gateway/internal/cmd/envoy"
 	"github.com/envoyproxy/gateway/internal/envoygateway/config"
 	"github.com/envoyproxy/gateway/internal/infrastructure/common"
@@ -34,6 +35,12 @@ const (
 	envoyPodEnvVar = "ENVOY_POD_NAME"
 	// envoyZoneEnvVar is the Envoy pod locality zone name
 	envoyZoneEnvVar = "ENVOY_SERVICE_ZONE"
+	// shutdownManagerTmpVolumeName is the name of the emptyDir volume mounted at /tmp
+	// on the shutdown-manager container. The shutdown-manager signals drain completion
+	// by creating /tmp/shutdown-ready, which must keep working even when the
+	// securityContext replicated from the Envoy container enforces
+	// readOnlyRootFilesystem: true.
+	shutdownManagerTmpVolumeName = "shutdown-manager-tmp"
 )
 
 // ExpectedResourceHashedName returns expected resource hashed name including up to the 48 characters of the original name.
@@ -202,9 +209,15 @@ func expectedProxyContainers(infra *ir.ProxyInfra,
 			Command:                  []string{"envoy-gateway"},
 			Args:                     expectedShutdownManagerArgs(shutdownConfig),
 			Env:                      expectedContainerEnv(nil),
-			Resources:                *egv1a1.DefaultShutdownManagerContainerResourceRequirements(),
+			Resources:                *apihelpers.DefaultShutdownManagerContainerResourceRequirements(),
 			TerminationMessagePolicy: corev1.TerminationMessageReadFile,
 			TerminationMessagePath:   "/dev/termination-log",
+			VolumeMounts: []corev1.VolumeMount{
+				{
+					Name:      shutdownManagerTmpVolumeName,
+					MountPath: "/tmp",
+				},
+			},
 			StartupProbe: &corev1.Probe{
 				ProbeHandler: corev1.ProbeHandler{
 					HTTPGet: &corev1.HTTPGetAction{
@@ -404,34 +417,46 @@ func (r *ResourceRender) expectedVolumes(pod *egv1a1.KubernetesPodSpec) []corev1
 		},
 	}
 
-	volumes = append(volumes, sdsVolume)
+	// Writable /tmp for the shutdown-manager so it can create /tmp/shutdown-ready
+	// even when its securityContext (replicated from the Envoy container) sets
+	// readOnlyRootFilesystem: true.
+	volumes = append(volumes, sdsVolume, corev1.Volume{
+		Name: shutdownManagerTmpVolumeName,
+		VolumeSource: corev1.VolumeSource{
+			EmptyDir: &corev1.EmptyDirVolumeSource{},
+		},
+	})
+
 	return resource.ExpectedVolumes(pod, volumes)
 }
 
 func sdsConfigMapItems(gatewayNamespaceMode bool) []corev1.KeyToPath {
+	items := make([]corev1.KeyToPath, 0, 2)
 	if gatewayNamespaceMode {
-		return []corev1.KeyToPath{
-			{
+		items = append(items,
+			corev1.KeyToPath{
 				Key:  common.SdsCAFilename,
 				Path: common.SdsCAFilename,
 			},
-			{
+			corev1.KeyToPath{
 				Key:  common.SdsServiceAccountTokenFilename,
 				Path: common.SdsServiceAccountTokenFilename,
 			},
-		}
+		)
+	} else {
+		items = append(items,
+			corev1.KeyToPath{
+				Key:  common.SdsCAFilename,
+				Path: common.SdsCAFilename,
+			},
+			corev1.KeyToPath{
+				Key:  common.SdsCertFilename,
+				Path: common.SdsCertFilename,
+			},
+		)
 	}
 
-	return []corev1.KeyToPath{
-		{
-			Key:  common.SdsCAFilename,
-			Path: common.SdsCAFilename,
-		},
-		{
-			Key:  common.SdsCertFilename,
-			Path: common.SdsCertFilename,
-		},
-	}
+	return items
 }
 
 // expectedContainerEnv returns expected proxy container envs.
