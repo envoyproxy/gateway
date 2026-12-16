@@ -645,3 +645,97 @@ func TestTranslateUDPClientTrafficPolicyErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestTranslateIPTagging(t *testing.T) {
+	emptyHeader := ""
+	hostHeader := "Host"
+	invalidHeader := "bad\r\nheader"
+	colonHeader := ":authority"
+
+	tests := []struct {
+		name      string
+		in        *egv1a1.IPTagging
+		wantErrs  []string
+		expectNil bool
+	}{
+		{
+			name:      "nil ipTagging",
+			in:        nil,
+			expectNil: true,
+		},
+		{
+			name: "empty header name",
+			in: &egv1a1.IPTagging{
+				Header: &egv1a1.IPTaggingHeader{Name: &emptyHeader},
+				IPTags: []egv1a1.IPTag{{Name: "allowlist", CIDRs: []egv1a1.CIDR{"10.0.0.0/8"}}},
+			},
+			wantErrs: []string{"header.name must not be empty"},
+		},
+		{
+			name: "Host header name rejected",
+			in: &egv1a1.IPTagging{
+				Header: &egv1a1.IPTaggingHeader{Name: &hostHeader},
+				IPTags: []egv1a1.IPTag{{Name: "allowlist", CIDRs: []egv1a1.CIDR{"10.0.0.0/8"}}},
+			},
+			wantErrs: []string{"header.name cannot be the Host header"},
+		},
+		{
+			name: "header name with control characters rejected",
+			in: &egv1a1.IPTagging{
+				Header: &egv1a1.IPTaggingHeader{Name: &invalidHeader},
+				IPTags: []egv1a1.IPTag{{Name: "allowlist", CIDRs: []egv1a1.CIDR{"10.0.0.0/8"}}},
+			},
+			wantErrs: []string{"contains invalid characters"},
+		},
+		{
+			name: "pseudo-header name rejected",
+			in: &egv1a1.IPTagging{
+				Header: &egv1a1.IPTaggingHeader{Name: &colonHeader},
+				IPTags: []egv1a1.IPTag{{Name: "allowlist", CIDRs: []egv1a1.CIDR{"10.0.0.0/8"}}},
+			},
+			wantErrs: []string{"contains invalid characters"},
+		},
+		{
+			name:     "empty ipTags",
+			in:       &egv1a1.IPTagging{IPTags: []egv1a1.IPTag{}},
+			wantErrs: []string{"ipTags must have at least one entry"},
+		},
+		{
+			name: "empty tag name, control characters, duplicate names, empty cidrs, and invalid cidr",
+			in: &egv1a1.IPTagging{
+				IPTags: []egv1a1.IPTag{
+					{Name: "", CIDRs: []egv1a1.CIDR{}},
+					{Name: "bad\r\n", CIDRs: []egv1a1.CIDR{"10.0.0.0/8"}},
+					{Name: "dup", CIDRs: []egv1a1.CIDR{"10.0.0.0/8"}},
+					{Name: "dup", CIDRs: []egv1a1.CIDR{"10.0.0.0/33"}},
+				},
+			},
+			wantErrs: []string{
+				"ipTags[0].name must not be empty",
+				"ipTags[0].cidrs must have at least one CIDR",
+				"ipTags[1].name contains invalid control characters",
+				"ipTags[3].name \"dup\" is duplicated",
+				"ipTags[3].cidrs[0]:",
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			httpIR := &ir.HTTPListener{}
+			err := translateIPTagging(tc.in, httpIR)
+			if len(tc.wantErrs) == 0 {
+				require.NoError(t, err)
+				if tc.expectNil {
+					require.Nil(t, httpIR.IPTagging)
+				}
+				return
+			}
+			require.Error(t, err)
+			require.Nil(t, httpIR.IPTagging)
+			for _, want := range tc.wantErrs {
+				require.ErrorContains(t, err, want)
+			}
+		})
+	}
+}

@@ -2584,3 +2584,44 @@ func TestHTTPRoute_ClusterPerSettingReasons(t *testing.T) {
 	assert.Empty(t, route.ClusterPerSettingReasons())
 	assert.False(t, route.NeedsClusterPerSetting())
 }
+
+func TestIPTaggingValidate(t *testing.T) {
+	var nilIPTagging *IPTagging
+	require.NoError(t, nilIPTagging.Validate())
+
+	valid := &IPTagging{
+		IPTags: []IPTag{
+			{
+				Name:  "allowlist",
+				CIDRs: []*CIDRMatch{{CIDR: "10.0.0.0/8", MaskLen: 8}},
+			},
+		},
+	}
+	require.NoError(t, valid.Validate())
+
+	listener := happyHTTPListener
+	listener.IPTagging = valid
+	require.NoError(t, listener.Validate())
+
+	t.Run("empty ipTags", func(t *testing.T) {
+		err := (&IPTagging{}).Validate()
+		require.ErrorContains(t, err, "ipTagging.ipTags must not be empty")
+	})
+
+	t.Run("empty tag name, empty cidrs, and nil cidr", func(t *testing.T) {
+		invalid := &IPTagging{
+			IPTags: []IPTag{
+				{Name: "", CIDRs: nil},
+				{Name: "bad", CIDRs: []*CIDRMatch{nil}},
+			},
+		}
+		err := invalid.Validate()
+		require.ErrorContains(t, err, "ipTagging.ipTags[0].name must not be empty")
+		require.ErrorContains(t, err, "ipTagging.ipTags[0].cidrs must not be empty")
+		require.ErrorContains(t, err, "ipTagging.ipTags[1].cidrs[0] must not be nil")
+
+		invalidListener := happyHTTPListener
+		invalidListener.IPTagging = invalid
+		require.ErrorContains(t, invalidListener.Validate(), "ipTagging.ipTags[0].name must not be empty")
+	})
+}
