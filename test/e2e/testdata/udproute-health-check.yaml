@@ -1,6 +1,7 @@
 # The backend is a standalone Envoy whose DNS filter answers health.local with
 # a fixed record. Its reply only depends on the query, so the same DNS query
 # works both as the UDP health check probe and as the expected reply.
+# Both sockets bind "::" with ipv4_compat, so the backend answers on IPv4 and IPv6 pods.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -10,12 +11,12 @@ data:
   envoy.yaml: |
     admin:
       address:
-        socket_address: {address: 0.0.0.0, port_value: 9901}
+        socket_address: {address: "::", ipv4_compat: true, port_value: 9901}
     static_resources:
       listeners:
         - name: dns
           address:
-            socket_address: {protocol: UDP, address: 0.0.0.0, port_value: 5353}
+            socket_address: {protocol: UDP, address: "::", ipv4_compat: true, port_value: 5353}
           listener_filters:
             - name: envoy.filters.udp_listener.dns_filter
               typed_config:
