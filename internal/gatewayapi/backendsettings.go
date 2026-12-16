@@ -66,8 +66,6 @@ func translateExtServiceBackendSettings(policy *egv1a1.BackendSettings) (*ir.Tra
 
 	ret.ProxyProtocol = buildProxyProtocol(policy)
 
-	// These resources have no warning status like BackendTrafficPolicy, so an invalid payload
-	// rejects the resource instead of silently dropping the active check.
 	hc, err := buildHealthCheck(policy)
 	if err != nil {
 		return nil, fmt.Errorf("invalid health check: %w", err)
