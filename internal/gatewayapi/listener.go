@@ -495,13 +495,26 @@ func clearTLSOverlapsHostnamesForTLSPeers(httpsListeners, tlsListeners []*Listen
 				continue
 			}
 			if tlsListener.Hostname == nil || slices.ContainsFunc(listener.tls.certDNSNames, func(dnsName string) bool {
-				return areOverlappingHostnames(tlsListener.Hostname, new(gwapiv1.Hostname(dnsName)))
+				return listenerHostnameOverlapsCertificate(*tlsListener.Hostname, dnsName)
 			}) {
 				listener.httpIR.TLSOverlapsHostnames = nil
 				break
 			}
 		}
 	}
+}
+
+// listenerHostnameOverlapsCertificate reports whether a certificate DNS name covers a hostname the listener accepts.
+// A listener wildcard matches one or more labels, while a certificate wildcard matches exactly one.
+func listenerHostnameOverlapsCertificate(listenerHostname gwapiv1.Hostname, dnsName string) bool {
+	hostname := string(listenerHostname)
+	if hostname == dnsName {
+		return true
+	}
+	if hasWildcardPrefix(&listenerHostname) && wildcardHostnameMatchesHostname(hostname, dnsName) {
+		return true
+	}
+	return hostnameMatchesWithOther(&listenerHostname, new(gwapiv1.Hostname(dnsName)))
 }
 
 // checkOverlappingHostnames checks for overlapping hostnames between HTTPS listeners and sets

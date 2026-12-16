@@ -1942,3 +1942,49 @@ func TestProcessProxyReadyListener(t *testing.T) {
 		})
 	}
 }
+
+func TestClearTLSOverlapsHostnamesForTLSPeers(t *testing.T) {
+	tests := map[string]struct {
+		tlsHostname  *gwapiv1.Hostname
+		certDNSNames []string
+		wantCleared  bool
+	}{
+		"TLS listener without hostname":         {certDNSNames: []string{"foo.example.com"}, wantCleared: true},
+		"exact match":                           {tlsHostname: new(gwapiv1.Hostname("foo.example.com")), certDNSNames: []string{"foo.example.com"}, wantCleared: true},
+		"no overlap":                            {tlsHostname: new(gwapiv1.Hostname("foo.example.com")), certDNSNames: []string{"bar.example.com"}},
+		"listener wildcard matches one label":   {tlsHostname: new(gwapiv1.Hostname("*.example.com")), certDNSNames: []string{"foo.example.com"}, wantCleared: true},
+		"listener wildcard matches more labels": {tlsHostname: new(gwapiv1.Hostname("*.example.com")), certDNSNames: []string{"foo.bar.example.com"}, wantCleared: true},
+		"listener wildcard covers certificate wildcard": {
+			tlsHostname: new(gwapiv1.Hostname("*.example.com")), certDNSNames: []string{"*.bar.example.com"}, wantCleared: true,
+		},
+		"certificate wildcard matches one label": {tlsHostname: new(gwapiv1.Hostname("foo.example.com")), certDNSNames: []string{"*.example.com"}, wantCleared: true},
+		"certificate wildcard does not match more labels": {
+			tlsHostname: new(gwapiv1.Hostname("foo.bar.example.com")), certDNSNames: []string{"*.example.com"},
+		},
+		"certificate wildcard does not cover narrower listener wildcard": {
+			tlsHostname: new(gwapiv1.Hostname("*.bar.example.com")), certDNSNames: []string{"*.example.com"},
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			httpsListener := &ListenerContext{
+				Listener: &gwapiv1.Listener{Name: "https", Protocol: gwapiv1.HTTPSProtocolType, Port: 443},
+				tls:      ListenerTLSConfig{certDNSNames: tc.certDNSNames},
+				httpIR:   &ir.HTTPListener{TLSOverlapsHostnames: []string{"other.example.com"}},
+			}
+			tlsListener := &ListenerContext{
+				Listener: &gwapiv1.Listener{Name: "tls", Protocol: gwapiv1.TLSProtocolType, Port: 443, Hostname: tc.tlsHostname},
+			}
+			gateway := &GatewayContext{
+				Gateway: &gwapiv1.Gateway{Status: gwapiv1.GatewayStatus{Listeners: []gwapiv1.ListenerStatus{{Name: "https"}, {Name: "tls"}}}},
+			}
+			for i, listener := range []*ListenerContext{httpsListener, tlsListener} {
+				listener.gateway = gateway
+				listener.listenerStatusIdx = i
+			}
+
+			clearTLSOverlapsHostnamesForTLSPeers([]*ListenerContext{httpsListener}, []*ListenerContext{tlsListener})
+			assert.Equal(t, tc.wantCleared, httpsListener.httpIR.TLSOverlapsHostnames == nil)
+		})
+	}
+}
