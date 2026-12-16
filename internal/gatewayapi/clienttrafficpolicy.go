@@ -796,6 +796,12 @@ func (t *Translator) translateClientTrafficPolicyForListener(
 		// Translate Client IP Detection
 		translateClientIPDetection(policy.Spec.ClientIPDetection, httpIR)
 
+		// Translate IP Tagging
+		if err = translateIPTagging(policy.Spec.IPTagging, httpIR); err != nil {
+			err = perr.WithMessage(err, "IPTagging")
+			errs = errors.Join(errs, err)
+		}
+
 		// Translate Header Settings
 		if err = translateListenerHeaderSettings(policy.Spec.Headers, httpIR); err != nil {
 			err = perr.WithMessage(err, "Headers")
@@ -1093,6 +1099,85 @@ func translateClientIPDetection(clientIPDetection *egv1a1.ClientIPDetectionSetti
 	}
 
 	httpIR.ClientIPDetection = (*ir.ClientIPDetectionSettings)(clientIPDetection)
+}
+
+func translateIPTagging(ipTagging *egv1a1.IPTagging, httpIR *ir.HTTPListener) error {
+	if ipTagging == nil {
+		return nil
+	}
+
+	var errs error
+	irIPTagging := &ir.IPTagging{
+		Header: ipTagging.Header,
+		Tags:   make([]ir.IPTag, 0, len(ipTagging.Tags)),
+	}
+
+	if ipTagging.Header != nil {
+		headerName := *ipTagging.Header
+		switch {
+		case headerName == "":
+			errs = errors.Join(errs, errors.New("header must not be empty"))
+		case strings.EqualFold(headerName, "host"):
+			errs = errors.Join(errs, errors.New("header cannot be the Host header"))
+		case strings.ContainsAny(headerName, "\r\n\x00:"):
+			errs = errors.Join(errs, fmt.Errorf("header %q contains invalid characters", headerName))
+		}
+	}
+
+	if len(ipTagging.Tags) == 0 {
+		errs = errors.Join(errs, errors.New("tags must have at least one entry"))
+	}
+
+	seenTags := make(map[string]struct{}, len(ipTagging.Tags))
+	for i, tag := range ipTagging.Tags {
+		if tag.Name == "" {
+			errs = errors.Join(errs, fmt.Errorf("tags[%d].name must not be empty", i))
+		} else {
+			if hasForbiddenHTTPHeaderValueByte(tag.Name) {
+				errs = errors.Join(errs, fmt.Errorf("tags[%d].name contains invalid control characters", i))
+			}
+			if _, exists := seenTags[tag.Name]; exists {
+				errs = errors.Join(errs, fmt.Errorf("tags[%d].name %q is duplicated", i, tag.Name))
+			}
+			seenTags[tag.Name] = struct{}{}
+		}
+
+		if len(tag.CIDRs) == 0 {
+			errs = errors.Join(errs, fmt.Errorf("tags[%d].cidrs must have at least one CIDR", i))
+		}
+
+		cidrs := make([]*ir.CIDRMatch, 0, len(tag.CIDRs))
+		for j, rawCIDR := range tag.CIDRs {
+			cidrMatch, err := parseCIDR(string(rawCIDR))
+			if err != nil {
+				errs = errors.Join(errs, fmt.Errorf("tags[%d].cidrs[%d]: %w", i, j, err))
+				continue
+			}
+			cidrs = append(cidrs, cidrMatch)
+		}
+		irIPTagging.Tags = append(irIPTagging.Tags, ir.IPTag{
+			Name:  tag.Name,
+			CIDRs: cidrs,
+		})
+	}
+
+	if errs != nil {
+		return errs
+	}
+
+	httpIR.IPTagging = irIPTagging
+	return nil
+}
+
+// hasForbiddenHTTPHeaderValueByte reports whether s contains any ASCII control
+// byte forbidden in HTTP field values (0x00-0x1F or 0x7F DEL).
+func hasForbiddenHTTPHeaderValueByte(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
 }
 
 // maxRequestHeaderLimitKB is the maximum value (in KiB) that Envoy supports for

@@ -102,34 +102,39 @@ func newOrderedHTTPFilter(filter *hcmv3.HttpFilter) *OrderedHTTPFilter {
 		order = 0
 	case isFilterType(filter, egv1a1.EnvoyFilterHealthCheck):
 		order = 1
-	case isFilterType(filter, egv1a1.EnvoyFilterFault):
+	case isFilterType(filter, egv1a1.EnvoyFilterIPTagging):
+		// Ensure ip_tagging runs before route-dependent filters (fault, cors, csrf,
+		// header_mutation, ext_authz, rbac, rate limit) so downstream filters and
+		// routes see the IP tag header before evaluating per-route policies.
 		order = 2
-	case isFilterType(filter, egv1a1.EnvoyFilterCORS):
+	case isFilterType(filter, egv1a1.EnvoyFilterFault):
 		order = 3
+	case isFilterType(filter, egv1a1.EnvoyFilterCORS):
+		order = 4
 	case isFilterType(filter, egv1a1.EnvoyFilterCSRF):
 		// Ensure csrf runs after cors, so that preflight requests are answered by
 		// the cors filter, and before the authn/authz filters, so that cross-site
 		// mutating requests are rejected without invoking external auth services.
-		order = 4
+		order = 5
 	case isFilterType(filter, egv1a1.EnvoyFilterHeaderMutation):
 		// Ensure header mutation run before ext auth which might consume the header.
-		order = 5
-	case isFilterType(filter, egv1a1.EnvoyFilterExtAuthz):
 		order = 6
-	case isFilterType(filter, egv1a1.EnvoyFilterAPIKeyAuth):
+	case isFilterType(filter, egv1a1.EnvoyFilterExtAuthz):
 		order = 7
-	case isFilterType(filter, egv1a1.EnvoyFilterBasicAuth):
+	case isFilterType(filter, egv1a1.EnvoyFilterAPIKeyAuth):
 		order = 8
-	case isFilterType(filter, egv1a1.EnvoyFilterOAuth2):
+	case isFilterType(filter, egv1a1.EnvoyFilterBasicAuth):
 		order = 9
-	case isFilterType(filter, egv1a1.EnvoyFilterJWTAuthn):
+	case isFilterType(filter, egv1a1.EnvoyFilterOAuth2):
 		order = 10
-	case isFilterType(filter, egv1a1.EnvoyFilterSessionPersistence):
+	case isFilterType(filter, egv1a1.EnvoyFilterJWTAuthn):
 		order = 11
-	case isFilterType(filter, egv1a1.EnvoyFilterBuffer):
+	case isFilterType(filter, egv1a1.EnvoyFilterSessionPersistence):
 		order = 12
+	case isFilterType(filter, egv1a1.EnvoyFilterBuffer):
+		order = 13
 	case isFilterType(filter, egv1a1.EnvoyFilterLua):
-		order = 13 + mustGetFilterIndex(filter.Name)
+		order = 14 + mustGetFilterIndex(filter.Name)
 	case isFilterType(filter, egv1a1.EnvoyFilterExtProc):
 		order = 100 + mustGetFilterIndex(filter.Name)
 	case isFilterType(filter, egv1a1.EnvoyFilterWasm):
