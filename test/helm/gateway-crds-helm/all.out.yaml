@@ -37238,6 +37238,8 @@ spec:
 
                   - envoy.filters.http.health_check
 
+                  - envoy.filters.http.ip_tagging
+
                   - envoy.filters.http.fault
 
                   - envoy.filters.http.cors
@@ -37307,6 +37309,7 @@ spec:
                       - envoy.filters.http.fault
                       - envoy.filters.http.cors
                       - envoy.filters.http.csrf
+                      - envoy.filters.http.ip_tagging
                       - envoy.filters.http.header_mutation
                       - envoy.filters.http.ext_authz
                       - envoy.filters.http.api_key_auth
@@ -37342,6 +37345,7 @@ spec:
                       - envoy.filters.http.fault
                       - envoy.filters.http.cors
                       - envoy.filters.http.csrf
+                      - envoy.filters.http.ip_tagging
                       - envoy.filters.http.header_mutation
                       - envoy.filters.http.ext_authz
                       - envoy.filters.http.api_key_auth
@@ -37375,6 +37379,7 @@ spec:
                       - envoy.filters.http.fault
                       - envoy.filters.http.cors
                       - envoy.filters.http.csrf
+                      - envoy.filters.http.ip_tagging
                       - envoy.filters.http.header_mutation
                       - envoy.filters.http.ext_authz
                       - envoy.filters.http.api_key_auth

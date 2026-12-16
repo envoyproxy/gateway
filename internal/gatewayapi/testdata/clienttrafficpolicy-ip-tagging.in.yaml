@@ -1,0 +1,62 @@
+clientTrafficPolicies:
+- apiVersion: gateway.envoyproxy.io/v1alpha1
+  kind: ClientTrafficPolicy
+  metadata:
+    namespace: envoy-gateway
+    name: ip-tagging-minimal
+  spec:
+    ipTagging:
+      ipTags:
+      - name: allowlist
+        cidrs:
+        - 10.0.0.0/8
+    targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: gateway-1
+      sectionName: http-1
+- apiVersion: gateway.envoyproxy.io/v1alpha1
+  kind: ClientTrafficPolicy
+  metadata:
+    namespace: envoy-gateway
+    name: ip-tagging-full
+  spec:
+    ipTagging:
+      requestType: External
+      header:
+        name: x-custom-ip-tags
+        action: Append
+      ipTags:
+      - name: internal
+        cidrs:
+        - 10.0.0.0/8
+        - 192.168.1.0/24
+      - name: ipv6-partner
+        cidrs:
+        - 2001:db8::/32
+    targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: gateway-1
+      sectionName: http-2
+gateways:
+- apiVersion: gateway.networking.k8s.io/v1
+  kind: Gateway
+  metadata:
+    namespace: envoy-gateway
+    name: gateway-1
+  spec:
+    gatewayClassName: envoy-gateway-class
+    listeners:
+    - name: http-1
+      protocol: HTTP
+      port: 8081
+      allowedRoutes:
+        namespaces:
+          from: Same
+    - name: http-2
+      protocol: HTTP
+      port: 8082
+      allowedRoutes:
+        namespaces:
+          from: Same
