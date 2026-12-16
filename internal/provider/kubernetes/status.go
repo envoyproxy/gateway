@@ -8,13 +8,16 @@ package kubernetes
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
+	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -715,6 +718,21 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 		r.log.Info("envoyProxy status subscriber shutting down")
 	})
 
+	if r.subscriptions.xdsNACKs != nil {
+		// xDS NACK gateway status updater: both Store (NACK recorded) and Delete (NACK cleared on ACK)
+		// refresh the affected Gateway status(es).
+		workers.Go(func() {
+			message.HandleSubscription(r.log,
+				message.Metadata{Runner: string(egv1a1.LogComponentProviderRunner), Message: message.XDSNACKsMessageName},
+				r.subscriptions.xdsNACKs,
+				func(update message.Update[string, *message.XdsNACK], errChan chan error) {
+					r.handleXdsNACKUpdate(ctx, update.Key, errChan)
+				},
+			)
+			r.log.Info("xdsNACK status subscriber shutting down")
+		})
+	}
+
 	return &workers
 }
 
@@ -943,6 +961,11 @@ func (r *gatewayAPIReconciler) updateStatusForGateway(ctx context.Context, gtw *
 		status.UpdateGatewayStatusAccepted(gtw)
 		// update address field and programmed condition
 		status.UpdateGatewayStatusProgrammedCondition(gtw, svc, envoyObj, r.nodeAddressesForGateway(ctx, gtw, svc), apihelpers.IsInfraManagedRemotely(r.envoyGateway.Provider))
+		if r.resources != nil {
+			if nack, ok := r.resources.XdsNACKs.Load(r.irKeyForGateway(gtw)); ok && nack != nil {
+				status.UpdateGatewayStatusXdsNACKCondition(gtw, nack.Message)
+			}
+		}
 	}
 
 	key := utils.NamespacedName(gtw)
@@ -970,6 +993,56 @@ func (r *gatewayAPIReconciler) updateStatusForGateway(ctx context.Context, gtw *
 			return gCopy
 		}),
 	})
+}
+
+// irKeyForGateway returns the xDS IR key corresponding to gtw, accounting for mergeGateways mode.
+func (r *gatewayAPIReconciler) irKeyForGateway(gtw *gwapiv1.Gateway) string {
+	if r.isGatewayClassMerged(string(gtw.Spec.GatewayClassName)) {
+		return string(gtw.Spec.GatewayClassName)
+	}
+	return fmt.Sprintf("%s/%s", gtw.Namespace, gtw.Name)
+}
+
+// handleXdsNACKUpdate refreshes the status of the Gateway(s) backed by irKey when an xDS NACK
+// is recorded or cleared. In standard mode irKey is "<namespace>/<name>"; in mergeGateways mode
+// irKey is the GatewayClass name.
+func (r *gatewayAPIReconciler) handleXdsNACKUpdate(ctx context.Context, irKey string, errChan chan error) {
+	refreshGateway := func(gtw *gwapiv1.Gateway) {
+		gwKey := utils.NamespacedName(gtw)
+		if r.resources != nil {
+			if existing, ok := r.resources.GatewayStatuses.Load(gwKey); ok && existing != nil {
+				gtw.Status = *existing.DeepCopy()
+			}
+		}
+		r.updateStatusForGateway(ctx, gtw)
+	}
+
+	if namespace, name, ok := strings.Cut(irKey, "/"); ok {
+		gwKey := types.NamespacedName{Namespace: namespace, Name: name}
+		gtw := new(gwapiv1.Gateway)
+		if err := r.client.Get(ctx, gwKey, gtw); err != nil {
+			if kerrors.IsNotFound(err) {
+				return
+			}
+			r.log.Error(err, "gateway not found for xDS NACK update", "namespace", namespace, "name", name)
+			sendError(ctx, errChan, err)
+			return
+		}
+		refreshGateway(gtw)
+		return
+	}
+
+	gateways := new(gwapiv1.GatewayList)
+	if err := r.client.List(ctx, gateways, &client.ListOptions{
+		FieldSelector: fields.OneTermEqualSelector(classGatewayIndex, irKey),
+	}); err != nil {
+		r.log.Error(err, "failed to list gateways for merged GatewayClass xDS NACK update", "gatewayClass", irKey)
+		sendError(ctx, errChan, err)
+		return
+	}
+	for i := range gateways.Items {
+		refreshGateway(&gateways.Items[i])
+	}
 }
 
 // nodeAddressesForGateway returns the node addresses to use for the gateway status.
