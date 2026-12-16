@@ -516,6 +516,13 @@ func (r *gatewayAPIReconciler) reconcileGatewayClass(ctx context.Context, manage
 		}
 	}
 
+	// Resolve the Telemetry backendRefs of the EnvoyProxy default spec, which applies to every
+	// Gateway of this class that doesn't reference an EnvoyProxy itself.
+	if err := r.processEnvoyProxyDefaultSpec(ctx, gwcResourceMapping, gwcResource); err != nil {
+		gcLogger.Error(err, "transient error processing default EnvoyProxy spec")
+		return nil, err
+	}
+
 	// process envoy gateway secret refs
 	if err := r.processEnvoyProxySecretRef(ctx, gwcResource); err != nil {
 		if isTransientError(err) {
@@ -3441,6 +3448,23 @@ func (r *gatewayAPIReconciler) processEnvoyProxy(ctx context.Context, ep, gatewa
 
 	resourceMap.allAssociatedEnvoyProxies.Insert(key)
 	return nil
+}
+
+// processEnvoyProxyDefaultSpec resolves the Telemetry backendRefs of the EnvoyProxy default spec
+// from the EnvoyGateway configuration when there's no GatewayClass-level EnvoyProxy. Gateways
+// of the class that don't reference an EnvoyProxy use the default spec as is, so the backends it
+// references must be in the resourceTree even if no EnvoyProxy is processed. If there's a
+// GatewayClass-level EnvoyProxy, processEnvoyProxy already resolves the merged config.
+//
+// Like processEnvoyProxyTelemetryBackendRefs, it only returns transient errors.
+func (r *gatewayAPIReconciler) processEnvoyProxyDefaultSpec(ctx context.Context, resourceMap *resourceMappings, resourceTree *resource.Resources) error {
+	if resourceTree.EnvoyProxyForGatewayClass != nil || resourceTree.EnvoyProxyDefaultSpec == nil {
+		return nil
+	}
+
+	// The translation layer uses the default spec as an EnvoyProxy with no name or namespace.
+	defaultProxy := &egv1a1.EnvoyProxy{Spec: *resourceTree.EnvoyProxyDefaultSpec}
+	return r.processEnvoyProxyTelemetryBackendRefs(ctx, defaultProxy, resourceMap, resourceTree)
 }
 
 // processEnvoyProxyTelemetryBackendRefs registers the Telemetry backendRefs of the provided
