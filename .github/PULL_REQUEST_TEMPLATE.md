@@ -49,4 +49,3 @@ and add "N/A: <reason>".
 - [ ] **Generated files committed**: Ran `make gen-check` and committed the result if API/helm charts/modules changed.
 - [ ] **Scope & compatibility**: The PR is reasonably scoped (no unrelated changes) and preserves backward compatibility, or any breaking change is called out above and documented in `release-notes/current/breaking_changes/`.
 - [ ] **Codex review**: Requested a Codex review and addressed all of its comments.
-- [ ] **Copilot review**: Requested a Copilot review and addressed all of its comments.
