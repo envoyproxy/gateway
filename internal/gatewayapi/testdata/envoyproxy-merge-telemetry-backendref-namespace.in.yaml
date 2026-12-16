@@ -72,6 +72,21 @@ httpRoutes:
     - backendRefs:
       - name: service-1
         port: 8080
+referenceGrants:
+- apiVersion: gateway.networking.k8s.io/v1beta1
+  kind: ReferenceGrant
+  metadata:
+    namespace: envoy-gateway-system
+    name: allow-tenant-a-telemetry
+  spec:
+    from:
+    - group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      namespace: tenant-a
+    to:
+    - group: ""
+      kind: Service
+      name: otel-collector
 services:
 - apiVersion: v1
   kind: Service
