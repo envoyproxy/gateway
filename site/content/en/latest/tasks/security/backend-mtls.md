@@ -84,7 +84,13 @@ kubectl patch deployment backend --type=json --patch '
 
 ## Configure Envoy Proxy to use a client certificate
 
-Envoy Gateway supports two ways to configure client certificates for backend mTLS.
+To configure a default client certificate through Helm, set
+`config.envoyGateway.envoyProxy.backendTLS.clientCertificateRef.name` to the name of a Secret
+in the Envoy Gateway controller's namespace. Envoy Gateway uses that namespace when you omit
+`namespace` and watches the Secret for certificate rotation.
+
+You can also configure client certificates for specific resources.
+
 * Configure the [EnvoyProxy][] resource to specify a client certificate globally.
 * Configure a [Backend][] resource to specify a client certificate per backend.
 

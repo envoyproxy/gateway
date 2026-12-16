@@ -516,25 +516,36 @@ func (r *gatewayAPIReconciler) reconcileGatewayClass(ctx context.Context, manage
 		}
 	}
 
-	// process envoy gateway secret refs
-	if err := r.processEnvoyProxySecretRef(ctx, gwcResource); err != nil {
+	// A missing default Secret is reported when a TLS backend uses it.
+	if err := r.processEnvoyProxySecretRef(ctx, gwcResourceMapping, gwcResource, gwcResource.EnvoyProxyDefaultSpec,
+		types.NamespacedName{Namespace: r.namespace}); err != nil {
+		gcLogger.Error(err, "failed to process client certificate Secret for EnvoyGateway defaults")
 		if isTransientError(err) {
-			gcLogger.Error(err, "transient error processing TLS SecretRef for EnvoyProxy")
 			return nil, err
 		}
+	}
 
-		gcLogger.Error(err, "failed to process TLS SecretRef for EnvoyProxy for GatewayClass")
-		status.SetGatewayClassAccepted(
-			managedGC,
-			false,
-			string(gwapiv1.GatewayClassReasonAccepted),
-			fmt.Sprintf("%s: %v", status.MsgGatewayClassInvalidParams, err))
-		r.resources.GatewayClassStatuses.Store(utils.NamespacedName(managedGC), &managedGC.Status)
-		message.PublishMetric(message.Metadata{
-			Runner:  string(egv1a1.LogComponentProviderRunner),
-			Message: message.GatewayClassStatusMessageName,
-		}, 1)
-		failToProcessGCParamsRef = true
+	if ep := gwcResource.EnvoyProxyForGatewayClass; ep != nil {
+		err := r.processEnvoyProxySecretRef(ctx, gwcResourceMapping, gwcResource, &ep.Spec, utils.NamespacedName(ep))
+		if err != nil {
+			if isTransientError(err) {
+				gcLogger.Error(err, "transient error processing TLS SecretRef for EnvoyProxy")
+				return nil, err
+			}
+
+			gcLogger.Error(err, "failed to process TLS SecretRef for EnvoyProxy for GatewayClass")
+			status.SetGatewayClassAccepted(
+				managedGC,
+				false,
+				string(gwapiv1.GatewayClassReasonAccepted),
+				fmt.Sprintf("%s: %v", status.MsgGatewayClassInvalidParams, err))
+			r.resources.GatewayClassStatuses.Store(utils.NamespacedName(managedGC), &managedGC.Status)
+			message.PublishMetric(message.Metadata{
+				Runner:  string(egv1a1.LogComponentProviderRunner),
+				Message: message.GatewayClassStatusMessageName,
+			}, 1)
+			failToProcessGCParamsRef = true
+		}
 	}
 
 	if !failToProcessGCParamsRef {
@@ -750,24 +761,18 @@ func (r *gatewayAPIReconciler) loadGatewayClassStatusToDelete() sets.Set[types.N
 	return res
 }
 
-func (r *gatewayAPIReconciler) processEnvoyProxySecretRef(ctx context.Context, gwcResource *resource.Resources) error {
-	if gwcResource.EnvoyProxyForGatewayClass == nil || gwcResource.EnvoyProxyForGatewayClass.Spec.BackendTLS == nil || gwcResource.EnvoyProxyForGatewayClass.Spec.BackendTLS.ClientCertificateRef == nil {
+func (r *gatewayAPIReconciler) processEnvoyProxySecretRef(
+	ctx context.Context,
+	resourceMap *resourceMappings,
+	resourceTree *resource.Resources,
+	spec *egv1a1.EnvoyProxySpec,
+	owner types.NamespacedName,
+) error {
+	if key := envoyProxyClientCertificateSecret(spec, owner.Namespace); key.Name == "" {
 		return nil
 	}
-	certRef := gwcResource.EnvoyProxyForGatewayClass.Spec.BackendTLS.ClientCertificateRef
-	if refsSecret(certRef) {
-		if err := r.processSecretRef(
-			ctx,
-			newResourceMapping(),
-			gwcResource,
-			resource.KindGateway,
-			gwcResource.EnvoyProxyForGatewayClass.Namespace,
-			resource.KindEnvoyProxy,
-			*certRef); err != nil {
-			return err
-		}
-	}
-	return nil
+	ref := apihelpers.GetBackendTLSClientCertificateRef(spec)
+	return r.processSecretRef(ctx, resourceMap, resourceTree, resource.KindEnvoyProxy, owner.Namespace, owner.Name, *ref)
 }
 
 // managedGatewayClasses returns a list of GatewayClass objects that are managed by the Envoy Gateway Controller.
@@ -3363,15 +3368,8 @@ func (r *gatewayAPIReconciler) processGatewayParamsRef(ctx context.Context, gtw 
 	}
 
 	// Missing secret shouldn't stop the Gateway infrastructure from coming up
-	if ep.Spec.BackendTLS != nil && ep.Spec.BackendTLS.ClientCertificateRef != nil {
-		certRef := ep.Spec.BackendTLS.ClientCertificateRef
-		if refsSecret(certRef) {
-			if err := r.processSecretRef(ctx,
-				resourceMap, resourceTree, resource.KindGateway,
-				gtw.Namespace, gtw.Name, *certRef); err != nil {
-				r.log.Error(err, "failed to process ClientCertificateRef for EnvoyProxy", "namespace", gtw.Namespace, "name", gtw.Name)
-			}
-		}
+	if err := r.processEnvoyProxySecretRef(ctx, resourceMap, resourceTree, &ep.Spec, utils.NamespacedName(ep)); err != nil {
+		r.log.Error(err, "failed to process ClientCertificateRef for EnvoyProxy", "namespace", gtw.Namespace, "name", gtw.Name)
 	}
 
 	resourceTree.EnvoyProxiesForGateways = append(resourceTree.EnvoyProxiesForGateways, ep)

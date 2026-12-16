@@ -18,6 +18,7 @@ import (
 	mcsapiv1a1 "sigs.k8s.io/mcs-api/pkg/apis/v1alpha1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/apihelpers"
 	"github.com/envoyproxy/gateway/internal/endpoint"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/status"
@@ -40,6 +41,8 @@ type GatewayContext struct {
 	gatewayEnvoyProxy *egv1a1.EnvoyProxy
 
 	backendTLS *egv1a1.BackendTLSConfig
+	// The client certificate can come from a different layer than the merged EnvoyProxy metadata.
+	backendTLSClientCertOwner *ResourceMetadata
 }
 
 type ResourceMetadata struct {
@@ -51,7 +54,7 @@ type ResourceMetadata struct {
 // GetBackendTLSConfig returns the BackendTLSConfig for the Gateway.
 // Precedence order (highest to lowest):
 // 1. Gateway.spec.tls.backend configuration
-// 2. EnvoyProxy.spec.backendTLS (attached to Gateway or GatewayClass)
+// 2. BackendTLS from the effective EnvoyProxy configuration
 //
 // TODO: Merging fields in EnvoyProxy and Gateway TLS configs should be considered.
 func (g *GatewayContext) GetBackendTLSConfig() (*egv1a1.BackendTLSConfig, *ResourceMetadata) {
@@ -69,6 +72,9 @@ func (g *GatewayContext) GetBackendTLSConfig() (*egv1a1.BackendTLSConfig, *Resou
 		}
 	}
 	if g.envoyProxy != nil && g.envoyProxy.Spec.BackendTLS != nil {
+		if g.backendTLSClientCertOwner != nil {
+			return g.envoyProxy.Spec.BackendTLS, g.backendTLSClientCertOwner
+		}
 		return g.envoyProxy.Spec.BackendTLS, &ResourceMetadata{
 			Namespace: g.envoyProxy.Namespace,
 			Name:      g.envoyProxy.Name,
@@ -97,10 +103,7 @@ func (g *GatewayContext) ResetListeners() {
 }
 
 // attachEnvoyProxy merges EnvoyProxy configurations from multiple levels and attaches the result.
-// Returns an error if the merge fails, which should be logged by the caller.
-// On error, the envoyProxy is still set using fallback priority-based selection
-// so the gateway can continue to function, but administrators should investigate the merge failure.
-func (g *GatewayContext) attachEnvoyProxy(resources *resource.Resources, epMap map[types.NamespacedName]*egv1a1.EnvoyProxy) error {
+func (g *GatewayContext) attachEnvoyProxy(resources *resource.Resources, epMap map[types.NamespacedName]*egv1a1.EnvoyProxy, controllerNamespace string) error {
 	// Priority order (highest to lowest):
 	// 1. Gateway-level EnvoyProxy (via parametersRef)
 	// 2. GatewayClass-level EnvoyProxy
@@ -120,18 +123,31 @@ func (g *GatewayContext) attachEnvoyProxy(resources *resource.Resources, epMap m
 		}
 	}
 
-	// Merge all EnvoyProxy configs. On error, MergeEnvoyProxyConfigs returns a fallback
-	// configuration so the gateway can continue to function.
-	//
 	// Invalid fields are unset on each layer before merging, so an invalid override is ignored
 	// and the valid value it would have overridden in a less specific layer still applies. The
 	// EnvoyGateway default spec is validated strictly when the configuration is loaded.
-	merged, err := MergeEnvoyProxyConfigs(
+	gatewayClassProxy := validation.DropInvalidFields(resources.EnvoyProxyForGatewayClass)
+	merged, err := mergeEnvoyProxyConfigs(
 		resources.EnvoyProxyDefaultSpec,
-		validation.DropInvalidFields(resources.EnvoyProxyForGatewayClass),
+		gatewayClassProxy,
 		gatewayProxy,
 	)
-	g.envoyProxy = merged
+	g.envoyProxy = merged.proxy
+	g.backendTLSClientCertOwner = nil
+	if source := merged.clientCertificateSource; source != nil && apihelpers.GetBackendTLSClientCertificateRef(&source.Spec) != nil {
+		if source == gatewayClassProxy || source == gatewayProxy {
+			g.backendTLSClientCertOwner = &ResourceMetadata{
+				Namespace: source.Namespace,
+				Name:      source.Name,
+				Kind:      egv1a1.KindEnvoyProxy,
+			}
+		} else {
+			g.backendTLSClientCertOwner = &ResourceMetadata{
+				Namespace: controllerNamespace,
+				Kind:      egv1a1.KindEnvoyGateway,
+			}
+		}
+	}
 	return err
 }
 

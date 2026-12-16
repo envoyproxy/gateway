@@ -320,19 +320,10 @@ func backendEnvoyProxyTelemetryIndexFunc(rawObj client.Object) []string {
 
 func secretEnvoyProxyIndexFunc(rawObj client.Object) []string {
 	ep := rawObj.(*egv1a1.EnvoyProxy)
-	var secretReferences []string
-	if ep.Spec.BackendTLS != nil {
-		if ep.Spec.BackendTLS.ClientCertificateRef != nil {
-			if *ep.Spec.BackendTLS.ClientCertificateRef.Kind == resource.KindSecret {
-				secretReferences = append(secretReferences,
-					types.NamespacedName{
-						Namespace: gatewayapi.NamespaceDerefOr(ep.Spec.BackendTLS.ClientCertificateRef.Namespace, ep.Namespace),
-						Name:      string(ep.Spec.BackendTLS.ClientCertificateRef.Name),
-					}.String())
-			}
-		}
+	if key := envoyProxyClientCertificateSecret(&ep.Spec, ep.Namespace); key.Name != "" {
+		return []string{key.String()}
 	}
-	return secretReferences
+	return nil
 }
 
 func accessLogRefs(ep *egv1a1.EnvoyProxy) []string {

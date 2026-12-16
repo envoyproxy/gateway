@@ -18,6 +18,7 @@ import (
 	mcsapiv1a1 "sigs.k8s.io/mcs-api/pkg/apis/v1alpha1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/apihelpers"
 	"github.com/envoyproxy/gateway/internal/gatewayapi"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
 )
@@ -136,6 +137,16 @@ func isListenerEntryTerminatesTLS(listenerEntry *gwapiv1.ListenerEntry) bool {
 func refsSecret(ref *gwapiv1.SecretObjectReference) bool {
 	return (ref.Group == nil || *ref.Group == corev1.GroupName) &&
 		(ref.Kind == nil || *ref.Kind == resource.KindSecret)
+}
+
+// envoyProxyClientCertificateSecret returns the key of a valid local Secret reference.
+func envoyProxyClientCertificateSecret(spec *egv1a1.EnvoyProxySpec, namespace string) types.NamespacedName {
+	ref := apihelpers.GetBackendTLSClientCertificateRef(spec)
+	if namespace == "" || ref == nil || ref.Name == "" || !refsSecret(ref) ||
+		gatewayapi.NamespaceDerefOr(ref.Namespace, namespace) != namespace {
+		return types.NamespacedName{}
+	}
+	return types.NamespacedName{Namespace: namespace, Name: string(ref.Name)}
 }
 
 // validateBackendRef validates that ref is a reference to a local Service.

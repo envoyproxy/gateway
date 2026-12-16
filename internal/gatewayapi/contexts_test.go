@@ -286,7 +286,7 @@ func TestAttachEnvoyProxy(t *testing.T) {
 			}
 
 			// Call attachEnvoyProxy
-			err := gCtx.attachEnvoyProxy(resources, epMap)
+			err := gCtx.attachEnvoyProxy(resources, epMap, "envoy-gateway-system")
 			require.NoError(t, err)
 
 			// Verify results
