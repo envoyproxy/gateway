@@ -580,6 +580,8 @@ func checkOverlappingCertificates(httpsListeners []*ListenerContext) {
 		}
 	}
 
+	// Listeners overlapping an SDS certificate cannot list every overlapping hostname.
+	opaqueOverlaps := sets.New[*ListenerContext]()
 	for _, listener := range httpsListeners {
 		if hasInvalidCondition(listener) || validListenerCountByPort[listener.Port] < 2 {
 			continue
@@ -604,6 +606,7 @@ func checkOverlappingCertificates(httpsListeners []*ListenerContext) {
 		if !disableHTTP2 {
 			continue
 		}
+		opaqueOverlaps.Insert(listener)
 		if listener.httpIR != nil {
 			listener.httpIR.TLSOverlaps = true
 		}
@@ -702,15 +705,15 @@ func checkOverlappingCertificates(httpsListeners []*ListenerContext) {
 		}
 	}
 
-	setTLSOverlapsHostnames(httpsListeners)
+	setTLSOverlapsHostnames(httpsListeners, opaqueOverlaps)
 }
 
 // setTLSOverlapsHostnames records, for each listener, the hostnames of all the other listeners on the same port
 // whose certificate SANs overlap with it, and marks those listeners as having overlapping TLS config.
 // Unlike the OverlappingTLSConfig condition, which only reports one overlapping listener, this must cover
 // every overlap because an HTTP/2 client may coalesce requests for any of those hostnames onto this
-// listener's connections.
-func setTLSOverlapsHostnames(httpsListeners []*ListenerContext) {
+// listener's connections. Listeners with an opaque overlap get no hostnames, so they keep the ALPN downgrade.
+func setTLSOverlapsHostnames(httpsListeners []*ListenerContext, opaqueOverlaps sets.Set[*ListenerContext]) {
 	overlapsHostnames := make([]sets.Set[string], len(httpsListeners))
 	for i := range httpsListeners {
 		if httpsListeners[i].httpIR == nil || hasInvalidCondition(httpsListeners[i]) {
@@ -743,7 +746,7 @@ func setTLSOverlapsHostnames(httpsListeners []*ListenerContext) {
 	}
 
 	for i, hostnames := range overlapsHostnames {
-		if hostnames != nil {
+		if hostnames != nil && !opaqueOverlaps.Has(httpsListeners[i]) {
 			httpsListeners[i].httpIR.TLSOverlapsHostnames = sets.List(hostnames)
 		}
 	}

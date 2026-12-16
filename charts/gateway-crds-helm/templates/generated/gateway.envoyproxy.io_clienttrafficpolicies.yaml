@@ -2216,13 +2216,14 @@ spec:
                   overlappingTLSHandling:
                     description: |-
                       OverlappingTLSHandling controls how overlapping TLS listeners handle HTTP/2
-                      requests. MisdirectedRequest keeps HTTP/2 enabled and returns 421 Misdirected Request
-                      when the request authority does not match the connection's SNI, as described
-                      in [GEP-3567](https://gateway-api.sigs.k8s.io/geps/gep-3567/).
+                      requests, as described in [GEP-3567](https://gateway-api.sigs.k8s.io/geps/gep-3567/).
                       When unset or set to DowngradeToHTTP1, the existing ALPN downgrade is preserved
-                      unless alpnProtocols is explicitly configured. The downgrade is also preserved when
-                      the overlapping certificate cannot be determined (e.g. SDS), as no 421 routes can be
-                      generated in that case.
+                      unless alpnProtocols is explicitly configured.
+                      MisdirectedRequest keeps HTTP/2 enabled and returns 421 Misdirected Request for
+                      HTTP/2 requests whose host belongs to another listener with an overlapping
+                      certificate. The host is not otherwise checked against the SNI, and HTTP/1.1 and
+                      HTTP/3 requests are not checked. The downgrade is preserved when an overlapping
+                      certificate is served over SDS, as its hostnames cannot be inspected.
                     enum:
                     - DowngradeToHTTP1
                     - MisdirectedRequest

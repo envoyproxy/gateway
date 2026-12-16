@@ -425,6 +425,7 @@ type HTTPListener struct {
 	TLSOverlaps bool `json:"tlsOverlaps,omitempty" yaml:"tlsOverlaps,omitempty"`
 	// TLSOverlapsHostnames contains the hostnames of the other listeners whose certificate SANs overlap with this
 	// listener's certificate SANs. HTTP/2 requests for these hostnames may be coalesced onto this listener's connections.
+	// It is empty when an overlapping certificate is served over SDS, which keeps the ALPN downgrade.
 	TLSOverlapsHostnames []string `json:"tlsOverlapsHostnames,omitempty" yaml:"tlsOverlapsHostnames,omitempty"`
 	// OverlappingTLSHandling controls how this listener handles HTTP/2 when its TLS configuration overlaps another
 	// listener. An empty value preserves the default ALPN downgrade.

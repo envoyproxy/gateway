@@ -77,7 +77,9 @@ type OrderedHTTPFilters []*OrderedHTTPFilter
 // newOrderedHTTPFilter gives each HTTP filter a rational order.
 // This is needed because the order of the filters is important.
 // For example:
-//   - the custom_response filter should be placed first to ensure it sees local replies.
+//   - the downstream protocol filter is internal and placed first, so the 421 route for misdirected requests is
+//     selected before other filters act on the route.
+//   - the custom_response filter should be placed next to ensure it sees local replies.
 //   - the health_check filter should be placed next because external load balancer determines whether envoy should
 //     receive traffic based on the health check result which only depending on the current draining state of the envoy,
 //     result should not be affected by other filters, or else user traffic disruption may happen.

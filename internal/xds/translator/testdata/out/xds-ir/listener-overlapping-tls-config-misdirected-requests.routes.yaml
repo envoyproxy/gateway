@@ -39,6 +39,14 @@
           stringMatch:
             exact: HTTP/2
         prefix: /
+    - directResponse:
+        status: 421
+      match:
+        connectMatcher: {}
+        filterState:
+        - key: envoy-gateway.downstream_protocol
+          stringMatch:
+            exact: HTTP/2
 - ignorePortInHostMatching: true
   name: envoy-gateway/gateway-1/https-2
   virtualHosts:
@@ -70,6 +78,19 @@
     - directResponse:
         status: 421
       match:
+        connectMatcher: {}
+        filterState:
+        - key: envoy-gateway.downstream_protocol
+          stringMatch:
+            exact: HTTP/2
+        headers:
+        - name: :authority
+          stringMatch:
+            safeRegex:
+              regex: ^foo\.example\.com(:\d+)?$
+    - directResponse:
+        status: 421
+      match:
         filterState:
         - key: envoy-gateway.downstream_protocol
           stringMatch:
@@ -80,6 +101,19 @@
             safeRegex:
               regex: ^bar\.example\.com(:\d+)?$
         prefix: /
+    - directResponse:
+        status: 421
+      match:
+        connectMatcher: {}
+        filterState:
+        - key: envoy-gateway.downstream_protocol
+          stringMatch:
+            exact: HTTP/2
+        headers:
+        - name: :authority
+          stringMatch:
+            safeRegex:
+              regex: ^bar\.example\.com(:\d+)?$
     - match:
         prefix: /
       metadata:
