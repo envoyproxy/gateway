@@ -654,6 +654,15 @@ func irBackendClusterName(key *BackendClusterKey) string {
 	return base + "/" + strings.ToLower(string(key.Protocol))
 }
 
+// irBackendClusterStatName names a BackendCluster's stats after its backend, in the same
+// <namespace>/<name> format that %BACKEND_REFS% uses, so stat names stay the same when
+// merging is turned on. The kind is left out: a Service and a Backend with the
+// same name in one namespace is rare and isn't worth longer stat names. A new operator can
+// add it if needed.
+func irBackendClusterStatName(key *BackendClusterKey) string {
+	return fmt.Sprintf("%s/%s", key.Namespace, key.Name)
+}
+
 func irExtensionResourceName(key *ExtensionResourceKey) string {
 	if key.Group == "" {
 		return fmt.Sprintf("%s/%s/%s", strings.ToLower(key.Kind), key.Namespace, key.Name)
@@ -679,7 +688,7 @@ func (t *Translator) irTLSConfigs(config *ListenerTLSConfig, gwIR *ir.Xds, gatew
 			tlsListenerConfigs.Certificates[i] = t.getTLSCertificateFromExtensionRef(secret.extensionSecret, gwIR, gatewayCtx)
 			continue
 		}
-		tlsListenerConfigs.Certificates[i] = getTLSCertificateFromSecret(secret.kubernetesSecret)
+		tlsListenerConfigs.Certificates[i] = t.getTLSCertificateFromSecret(secret.kubernetesSecret)
 	}
 
 	if config.frontendTLSValidation != nil && config.frontendTLSValidation.ValidateError == nil {
@@ -716,9 +725,14 @@ func isValidClientCertificateRef(tlsSecret *corev1.Secret) bool {
 	return tlsSecret.Data[corev1.TLSCertKey] != nil && tlsSecret.Data[corev1.TLSPrivateKeyKey] != nil
 }
 
-func getTLSCertificateFromSecret(tlsSecret *corev1.Secret) ir.TLSCertificate {
+func (t *Translator) getTLSCertificateFromSecret(tlsSecret *corev1.Secret) ir.TLSCertificate {
 	if tlsSecret.Type == egv1a1.SDSSecretType {
-		sdsConfig, _ := ir.NewSDSConfig(tlsSecret)
+		sdsConfig, downgraded, _ := ir.NewSDSConfig(tlsSecret)
+		if downgraded {
+			t.Logger.Sugar().Warn("SDS reference secret has no tlsSettings for an https URL, falling back to http",
+				"secret", types.NamespacedName{Namespace: tlsSecret.Namespace, Name: tlsSecret.Name},
+			)
+		}
 		return ir.TLSCertificate{Name: irTLSListenerConfigName(tlsSecret), SDS: sdsConfig}
 	}
 

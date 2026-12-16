@@ -29,6 +29,32 @@
           dnsLookupFamily: V4_PREFERRED
           dnsRefreshRate: 30s
           name: envoy-gateway-dfp-cache-v4_preferred-30000ms-default
+          resolvedAddressFilter:
+            ranges:
+            - addressPrefix: 0.0.0.0
+              prefixLen: 32
+            - addressPrefix: '::'
+              prefixLen: 128
+            - addressPrefix: 127.0.0.0
+              prefixLen: 8
+            - addressPrefix: ::1
+              prefixLen: 128
+            - addressPrefix: ::ffff:127.0.0.0
+              prefixLen: 104
+            - addressPrefix: 169.254.0.0
+              prefixLen: 16
+            - addressPrefix: ::ffff:169.254.0.0
+              prefixLen: 112
+            - addressPrefix: 'fe80::'
+              prefixLen: 10
+            - addressPrefix: 100.100.100.200
+              prefixLen: 32
+            - addressPrefix: fd00:ec2::254
+              prefixLen: 128
+            - addressPrefix: fd20:ce::254
+              prefixLen: 128
+            - addressPrefix: fd00:baba::254
+              prefixLen: 128
         portValue: 443
     - name: envoy.filters.network.tcp_proxy
       typedConfig:

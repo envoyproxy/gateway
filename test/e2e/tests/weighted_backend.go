@@ -8,17 +8,37 @@
 package tests
 
 import (
+	"context"
 	"fmt"
+	"math"
 	"regexp"
 	"testing"
+	"time"
 
+	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"sigs.k8s.io/gateway-api/conformance/utils/http"
 	"sigs.k8s.io/gateway-api/conformance/utils/kubernetes"
+	"sigs.k8s.io/gateway-api/conformance/utils/roundtripper"
 	"sigs.k8s.io/gateway-api/conformance/utils/suite"
+	"sigs.k8s.io/gateway-api/conformance/utils/tlog"
 )
 
-const sendRequests = 50
+// sendRequests is the number of requests sent per weighted-routing check.
+// Envoy picks a weighted backend at random for each request, so the observed
+// split follows a binomial distribution; more samples tighten it relative to
+// the expected ratio.
+const sendRequests = 200
+
+// weightToleranceSigmas is how many standard deviations the observed count may
+// deviate from the expected count before the check fails. 4σ keeps the false
+// failure rate around 1 in 10,000 per backend.
+const weightToleranceSigmas = 4
+
+// minWeightTolerance keeps a small absolute slack for deterministic splits
+// (0% or 100%), matching the previous fixed tolerance.
+const minWeightTolerance = 3
 
 func init() {
 	ConformanceTests = append(ConformanceTests, WeightedBackendTest)
@@ -95,10 +115,23 @@ func runWeightedBackendTest(t *testing.T, suite *suite.ConformanceTestSuite, gat
 
 	weightMap := make(map[string]int)
 	for range sendRequests {
-		cReq, cResp, err := suite.RoundTripper.CaptureRoundTrip(req)
-		if err != nil {
-			t.Errorf("failed to get expected response: %v", err)
-		}
+		var (
+			cReq  *roundtripper.CapturedRequest
+			cResp *roundtripper.CapturedResponse
+		)
+		// Retry on network errors (e.g. "no route to host" while a newly assigned
+		// LoadBalancer IP is still being announced) instead of failing the test.
+		// The first attempt runs immediately, so healthy samples are not delayed.
+		pollErr := wait.PollUntilContextTimeout(t.Context(), time.Second, suite.TimeoutConfig.MaxTimeToConsistency, true, func(_ context.Context) (bool, error) {
+			var err error
+			cReq, cResp, err = suite.RoundTripper.CaptureRoundTrip(req)
+			if err != nil {
+				tlog.Logf(t, "failed to capture round trip due to network error: %v, retrying...", err)
+				return false, nil
+			}
+			return true, nil
+		})
+		require.NoError(t, pollErr, "failed to get response from %s", gwAddr)
 
 		if err := http.CompareRoundTrip(t, &req, cReq, cResp, expectedResponse); err != nil {
 			t.Errorf("failed to compare request and response: %v", err)
@@ -107,7 +140,7 @@ func runWeightedBackendTest(t *testing.T, suite *suite.ConformanceTestSuite, gat
 		podName := cReq.Pod
 		if len(podName) == 0 {
 			// it shouldn't be missing here
-			t.Errorf("failed to get pod header in response: %v", err)
+			t.Errorf("failed to get pod header in response")
 		} else {
 			// all we need is the pod Name prefix
 			podNamePrefix := extractPodNamePrefix(podName, backendName)
@@ -115,14 +148,24 @@ func runWeightedBackendTest(t *testing.T, suite *suite.ConformanceTestSuite, gat
 		}
 	}
 
-	// We iterate over the actual traffic Map with podNamePrefix as the key to get the actual traffic.
-	// Given an offset of 3, we expect the expected traffic to be within the actual traffic [actual-3,actual+3] interval.
+	// We iterate over the actual traffic Map with podNamePrefix as the key to get the actual traffic,
+	// and allow it to deviate from the expected traffic by a tolerance derived from the binomial distribution.
 	for prefix, actual := range weightMap {
 		expect := expectedOutput[prefix]
-		if !AlmostEquals(actual, expect, 3) {
-			t.Errorf("The actual traffic weights are not consistent with the expected routing weights, actual %s %d, expected %s %d", prefix, actual, prefix, expect)
+		tolerance := weightTolerance(expect, sendRequests)
+		if !AlmostEquals(actual, expect, tolerance) {
+			t.Errorf("The actual traffic weights are not consistent with the expected routing weights, actual %s %d, expected %s %d (tolerance %d)", prefix, actual, prefix, expect, tolerance)
 		}
 	}
+}
+
+// weightTolerance returns the allowed deviation for a backend expected to receive
+// expect out of total requests. Each request lands on the backend with probability
+// p = expect/total, so the count has standard deviation sqrt(total*p*(1-p)).
+func weightTolerance(expect, total int) int {
+	p := float64(expect) / float64(total)
+	stddev := math.Sqrt(float64(total) * p * (1 - p))
+	return max(minWeightTolerance, int(math.Ceil(weightToleranceSigmas*stddev)))
 }
 
 func extractPodNamePrefix(podName, prefix string) string {

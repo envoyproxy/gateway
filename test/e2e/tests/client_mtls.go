@@ -229,6 +229,7 @@ func dialWithTLSVersion(t *testing.T, gwAddr string, baseTLSConfig *tls.Config, 
 	tlsConfig := baseTLSConfig.Clone()
 	tlsConfig.MinVersion = version
 	tlsConfig.MaxVersion = version
+	// nolint:gosec
 	tlsConfig.CipherSuites = []uint16{tls.TLS_RSA_WITH_AES_128_CBC_SHA, tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256}
 
 	conn, err := tls.Dial("tcp", gwAddr, tlsConfig)

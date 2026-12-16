@@ -19,7 +19,6 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -29,6 +28,7 @@ import (
 	mcsapiv1a1 "sigs.k8s.io/mcs-api/pkg/apis/v1alpha1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/endpoint"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/status"
 	"github.com/envoyproxy/gateway/internal/ir"
@@ -1032,6 +1032,12 @@ func (t *Translator) routeDestinationForListener(
 			continue
 		}
 		backendCluster := t.getOrCreateBackendCluster(gwIR, bd.backendClusterKey, bd.ds)
+		// statName is only set when clusterStatName is configured. Its route operators can't be
+		// resolved for a cluster shared by several routes, so the merged cluster's stats are
+		// named after the backend instead: what %BACKEND_REFS% expands to for a single backendRef.
+		if statName != nil && backendCluster.StatName == nil {
+			backendCluster.StatName = new(irBackendClusterStatName(bd.backendClusterKey))
+		}
 		destination.BackendClusterRefs = append(destination.BackendClusterRefs, &ir.BackendClusterRef{Name: backendCluster.Name, Weight: bd.ds.Weight})
 	}
 	return destination
@@ -1863,41 +1869,48 @@ func translateSessionPersistence(sp *gwapiv1.SessionPersistence, route RouteCont
 		return nil, nil
 	}
 
-	var sessionName string
-	switch {
-	case sp.SessionName == nil:
-		// SessionName is optional on the gateway-api, but envoy requires it
-		// so we generate the one here.
-
-		// We generate a unique session name per route.
-		// `/` isn't allowed in the header key, so we replace it with `-`. That
-		// replacement alone is ambiguous (e.g. a-b/c and a/b-c), so a short hash
-		// of the original name is appended to keep names collision-free.
-		destName := irRouteDestinationName(route, ruleIdx)
-		sum := sha256.Sum256([]byte(destName))
-		sessionName = strings.ReplaceAll(destName, "/", "-") + "-" + hex.EncodeToString(sum[:4])
-	case *sp.SessionName == "":
-		// The CRD only bounds the maximum length, but envoy rejects an empty
-		// cookie or header name, which would fail the whole xDS update.
-		return nil, status.NewRouteStatusError(
-			errors.New("sessionName must not be empty"),
-			gwapiv1.RouteReasonUnsupportedValue,
-		)
-	default:
-		sessionName = *sp.SessionName
-	}
-
 	switch {
 	case sp.Type == nil || // Cookie-based session persistence is default.
 		*sp.Type == gwapiv1.CookieBasedSessionPersistence:
+		// The session cookie is always issued with Path=/, as recommended by
+		// GEP-1619, so a path override would be silently ignored.
+		if sp.Cookie != nil && sp.Cookie.Path != nil && *sp.Cookie.Path != "/" {
+			return nil, status.NewRouteStatusError(
+				errors.New("cookie path override is not supported, the session cookie is always issued with Path=/"),
+				gwapiv1.RouteReasonUnsupportedValue,
+			)
+		}
+		var sessionName string
+		switch {
+		case sp.Cookie == nil || sp.Cookie.Name == nil:
+			// Cookie name is optional on the gateway-api, but envoy requires it
+			// so we generate the one here.
+
+			// We generate a unique session name per route.
+			// `/` isn't allowed in the header key, so we replace it with `-`. That
+			// replacement alone is ambiguous (e.g. a-b/c and a/b-c), so a short hash
+			// of the original name is appended to keep names collision-free.
+			destName := irRouteDestinationName(route, ruleIdx)
+			sum := sha256.Sum256([]byte(destName))
+			sessionName = strings.ReplaceAll(destName, "/", "-") + "-" + hex.EncodeToString(sum[:4])
+		case *sp.Cookie.Name == "":
+			// The CRD only bounds the maximum length, but envoy rejects an empty
+			// cookie or header name, which would fail the whole xDS update.
+			return nil, status.NewRouteStatusError(
+				errors.New("cookie name must not be empty"),
+				gwapiv1.RouteReasonUnsupportedValue,
+			)
+		default:
+			sessionName = string(*sp.Cookie.Name)
+		}
 		out := &ir.SessionPersistence{
 			Cookie: &ir.CookieBasedSessionPersistence{
 				Name: sessionName,
 			},
 		}
 		if sp.AbsoluteTimeout != nil &&
-			sp.CookieConfig != nil && sp.CookieConfig.LifetimeType != nil &&
-			*sp.CookieConfig.LifetimeType == gwapiv1.PermanentCookieLifetimeType {
+			sp.Cookie != nil && sp.Cookie.LifetimeType != nil &&
+			*sp.Cookie.LifetimeType == gwapiv1.PermanentCookieLifetimeType {
 			ttl, err := time.ParseDuration(string(*sp.AbsoluteTimeout))
 			if err != nil {
 				return nil, status.NewRouteStatusError(err, gwapiv1.RouteReasonUnsupportedValue)
@@ -1906,9 +1919,17 @@ func translateSessionPersistence(sp *gwapiv1.SessionPersistence, route RouteCont
 		}
 		return out, nil
 	case *sp.Type == gwapiv1.HeaderBasedSessionPersistence:
+		// header.name is Core-required by the CRD, but envoy rejects an empty
+		// header name, which would fail the whole xDS update.
+		if sp.Header == nil || sp.Header.Name == "" {
+			return nil, status.NewRouteStatusError(
+				errors.New("header name must not be empty"),
+				gwapiv1.RouteReasonUnsupportedValue,
+			)
+		}
 		return &ir.SessionPersistence{
 			Header: &ir.HeaderBasedSessionPersistence{
-				Name: sessionName,
+				Name: string(sp.Header.Name),
 			},
 		}, nil
 	default:
@@ -2471,6 +2492,7 @@ func (t *Translator) processTLSRouteParentRefs(tlsRoute *TLSRouteContext, resour
 		var (
 			routeBackendDestinations []routeBackendRefDestination
 			resolveErrs              = &status.MultiStatusError{}
+			noEndpointsErrs          = &status.MultiStatusError{}
 			destName                 = irRouteDestinationName(tlsRoute, -1 /*rule index*/)
 			routeRuleMetadata        = buildResourceMetadata(tlsRoute, nil)
 		)
@@ -2503,7 +2525,13 @@ func (t *Translator) processTLSRouteParentRefs(tlsRoute *TLSRouteContext, resour
 				// backendDest.ds will never be nil here because processDestination returns an empty DestinationSetting for invalid backendRefs.
 				backendDest, _, err := t.processBackendRef(destName, i, backendRefCtx, parentRef, tlsRoute, resources, gatewayCtx, btpRoutingType, xdsIR, mergeIncompatible)
 				if err != nil {
-					resolveErrs.Add(err)
+					// Gateway API conformance: When backendRef Service exists but has no endpoints,
+					// the ResolvedRefs condition should NOT be set to False.
+					if err.Reason() == status.RouteReasonEndpointsNotFound {
+						noEndpointsErrs.Add(err)
+					} else {
+						resolveErrs.Add(err)
+					}
 					continue
 				}
 
@@ -2559,6 +2587,15 @@ func (t *Translator) processTLSRouteParentRefs(tlsRoute *TLSRouteContext, resour
 				gwapiv1.RouteReasonResolvedRefs,
 				"Resolved all the Object references for the Route",
 			)
+		}
+		if !noEndpointsErrs.Empty() {
+			status.SetRouteStatusCondition(routeStatus,
+				parentRef.routeParentStatusIdx,
+				tlsRoute.GetGeneration(),
+				status.RouteConditionBackendsAvailable,
+				metav1.ConditionFalse,
+				noEndpointsErrs.Reason(),
+				noEndpointsErrs.Error())
 		}
 
 		// need to check hostname intersection if there are listeners
@@ -2723,6 +2760,7 @@ func (t *Translator) processUDPRouteParentRefs(udpRoute *UDPRouteContext, resour
 		var (
 			routeBackendDestinations []routeBackendRefDestination
 			resolveErrs              = &status.MultiStatusError{}
+			noEndpointsErrs          = &status.MultiStatusError{}
 			destName                 = irRouteDestinationName(udpRoute, -1 /*rule index*/)
 			routeRuleMetadata        = buildResourceMetadata(udpRoute, udpRoute.Spec.Rules[0].Name)
 		)
@@ -2742,7 +2780,13 @@ func (t *Translator) processUDPRouteParentRefs(udpRoute *UDPRouteContext, resour
 			// backendDest.ds will never be nil here because processDestination returns an empty DestinationSetting for invalid backendRefs.
 			backendDest, _, err := t.processBackendRef(destName, i, backendRefCtx, parentRef, udpRoute, resources, gatewayCtx, btpRoutingType, xdsIR, mergeIncompatible)
 			if err != nil {
-				resolveErrs.Add(err)
+				// Gateway API conformance: When backendRef Service exists but has no endpoints,
+				// the ResolvedRefs condition should NOT be set to False.
+				if err.Reason() == status.RouteReasonEndpointsNotFound {
+					noEndpointsErrs.Add(err)
+				} else {
+					resolveErrs.Add(err)
+				}
 				continue
 			}
 
@@ -2770,6 +2814,15 @@ func (t *Translator) processUDPRouteParentRefs(udpRoute *UDPRouteContext, resour
 				gwapiv1.RouteReasonResolvedRefs,
 				"Resolved all the Object references for the Route",
 			)
+		}
+		if !noEndpointsErrs.Empty() {
+			status.SetRouteStatusCondition(routeStatus,
+				parentRef.routeParentStatusIdx,
+				udpRoute.GetGeneration(),
+				status.RouteConditionBackendsAvailable,
+				metav1.ConditionFalse,
+				noEndpointsErrs.Reason(),
+				noEndpointsErrs.Error())
 		}
 
 		// Skip parent refs that did not accept the route
@@ -2888,6 +2941,7 @@ func (t *Translator) processTCPRouteParentRefs(tcpRoute *TCPRouteContext, resour
 		var (
 			routeBackendDestinations []routeBackendRefDestination
 			resolveErrs              = &status.MultiStatusError{}
+			noEndpointsErrs          = &status.MultiStatusError{}
 			destName                 = irRouteDestinationName(tcpRoute, -1 /*rule index*/)
 			routeRuleMetadata        = buildResourceMetadata(tcpRoute, tcpRoute.Spec.Rules[0].Name)
 		)
@@ -2906,7 +2960,13 @@ func (t *Translator) processTCPRouteParentRefs(tcpRoute *TCPRouteContext, resour
 			backendDest, _, err := t.processBackendRef(destName, i, backendRefCtx, parentRef, tcpRoute, resources, gatewayCtx, btpRoutingType, xdsIR, mergeIncompatible)
 			// skip adding the route and provide the reason via route status.
 			if err != nil {
-				resolveErrs.Add(err)
+				// Gateway API conformance: When backendRef Service exists but has no endpoints,
+				// the ResolvedRefs condition should NOT be set to False.
+				if err.Reason() == status.RouteReasonEndpointsNotFound {
+					noEndpointsErrs.Add(err)
+				} else {
+					resolveErrs.Add(err)
+				}
 				continue
 			}
 
@@ -2934,6 +2994,15 @@ func (t *Translator) processTCPRouteParentRefs(tcpRoute *TCPRouteContext, resour
 				gwapiv1.RouteReasonResolvedRefs,
 				"Resolved all the Object references for the Route",
 			)
+		}
+		if !noEndpointsErrs.Empty() {
+			status.SetRouteStatusCondition(routeStatus,
+				parentRef.routeParentStatusIdx,
+				tcpRoute.GetGeneration(),
+				status.RouteConditionBackendsAvailable,
+				metav1.ConditionFalse,
+				noEndpointsErrs.Reason(),
+				noEndpointsErrs.Error())
 		}
 
 		// Skip parent refs that did not accept the route
@@ -3204,6 +3273,7 @@ func (t *Translator) processServiceImportDestinationSetting(
 	var (
 		endpoints []*ir.DestinationEndpoint
 		addrType  *ir.DestinationAddressType
+		source    *ir.EndpointSource
 		protocol  = defaultProtocol
 	)
 
@@ -3236,8 +3306,8 @@ func (t *Translator) processServiceImportDestinationSetting(
 	// Route to endpoints by default, or if service routing is enabled but ServiceImport is headless
 	useEndpointRouting := !t.IsServiceRouting(envoyProxy, btpRoutingType) || isHeadless
 	if useEndpointRouting {
-		endpointSlices := t.GetEndpointSlicesForBackend(backendNamespace, string(backendRef.Name), resource.KindServiceImport)
-		endpoints, addrType = getIREndpointsFromEndpointSlices(endpointSlices, servicePort.Name, getServicePortProtocol(servicePort.Protocol))
+		endpoints, addrType, source = t.serviceEndpoints(serviceImport, resource.KindServiceImport,
+			servicePort.Name, getServicePortProtocol(servicePort.Protocol))
 		if len(endpoints) == 0 {
 			return nil, status.NewRouteStatusError(
 				fmt.Errorf("no ready endpoints for the related ServiceImport %s/%s", backendNamespace, backendRef.Name),
@@ -3257,6 +3327,7 @@ func (t *Translator) processServiceImportDestinationSetting(
 		Protocol:           protocol,
 		ForceHTTP1Upstream: forceHTTP1Upstream,
 		Endpoints:          endpoints,
+		EndpointSource:     source,
 		AddressType:        addrType,
 		Metadata:           buildResourceMetadata(serviceImport, new(gwapiv1.SectionName(strconv.Itoa(int(*backendRef.Port))))),
 	}, nil
@@ -3273,6 +3344,7 @@ func (t *Translator) processServiceDestinationSetting(
 	var (
 		endpoints []*ir.DestinationEndpoint
 		addrType  *ir.DestinationAddressType
+		source    *ir.EndpointSource
 	)
 	protocol := defaultProtocol
 
@@ -3316,8 +3388,8 @@ func (t *Translator) processServiceDestinationSetting(
 	// Route to endpoints by default, or if service routing is enabled but service is headless
 	useEndpointRouting := !t.IsServiceRouting(envoyProxy, btpRoutingType) || isHeadless
 	if useEndpointRouting {
-		endpointSlices := t.GetEndpointSlicesForBackend(backendNamespace, string(backendRef.Name), KindDerefOr(backendRef.Kind, resource.KindService))
-		endpoints, addrType = getIREndpointsFromEndpointSlices(endpointSlices, servicePort.Name, getServicePortProtocol(servicePort.Protocol))
+		endpoints, addrType, source = t.serviceEndpoints(service, resource.KindService,
+			servicePort.Name, getServicePortProtocol(servicePort.Protocol))
 		if len(endpoints) == 0 {
 			return nil, status.NewRouteStatusError(
 				fmt.Errorf("no ready endpoints for the related Service %s/%s", backendNamespace, backendRef.Name),
@@ -3335,6 +3407,7 @@ func (t *Translator) processServiceDestinationSetting(
 		Protocol:           protocol,
 		ForceHTTP1Upstream: forceHTTP1Upstream,
 		Endpoints:          endpoints,
+		EndpointSource:     source,
 		AddressType:        addrType,
 		PreferLocal:        processPreferLocalZone(service),
 		Metadata:           buildResourceMetadata(service, new(gwapiv1.SectionName(strconv.Itoa(int(*backendRef.Port))))),
@@ -3551,67 +3624,20 @@ func (t *Translator) processAllowedListenersForParentRefs(
 	return relevantRoute
 }
 
-func getIREndpointsFromEndpointSlices(endpointSlices []*discoveryv1.EndpointSlice, portName string, portProtocol corev1.Protocol) ([]*ir.DestinationEndpoint, *ir.DestinationAddressType) {
-	var (
-		dstEndpoints []*ir.DestinationEndpoint
-		dstAddrType  *ir.DestinationAddressType
-	)
-
-	addrTypeMap := make(map[ir.DestinationAddressType]int)
-	for _, endpointSlice := range endpointSlices {
-		if endpointSlice.AddressType == discoveryv1.AddressTypeFQDN {
-			addrTypeMap[ir.FQDN]++
-		} else {
-			addrTypeMap[ir.IP]++
-		}
-		endpoints := getIREndpointsFromEndpointSlice(endpointSlice, portName, portProtocol)
-		dstEndpoints = append(dstEndpoints, endpoints...)
+// TODO(robin): Always populate Resources.BackendEndpoints, including when the fast
+// path is disabled, and use them for full translation. Remove Resources.EndpointSlices
+// once its remaining consumers use the captured backend endpoints: https://github.com/envoyproxy/gateway/issues/10712
+func (t *Translator) serviceEndpoints(backend client.Object, kind, portName string, protocol corev1.Protocol) ([]*ir.DestinationEndpoint, *ir.DestinationAddressType, *ir.EndpointSource) {
+	// With the fast path enabled, use the provider's captured endpoints and revision
+	// together so the publisher can compare them with fast updates.
+	if backendEndpoints := t.BackendEndpointsByKey[ir.ServiceKey{Kind: kind, Namespace: backend.GetNamespace(), Name: backend.GetName()}]; backendEndpoints != nil {
+		return backendEndpoints.ForPort(portName, protocol)
 	}
-
-	for addrTypeState, addrTypeCounts := range addrTypeMap {
-		if addrTypeCounts == len(endpointSlices) {
-			dstAddrType = new(addrTypeState)
-			break
-		}
-	}
-
-	if len(addrTypeMap) > 0 && dstAddrType == nil {
-		dstAddrType = new(ir.MIXED)
-	}
-
-	return dstEndpoints, dstAddrType
-}
-
-func getIREndpointsFromEndpointSlice(endpointSlice *discoveryv1.EndpointSlice, portName string, portProtocol corev1.Protocol) []*ir.DestinationEndpoint {
-	var endpoints []*ir.DestinationEndpoint
-	for _, endpoint := range endpointSlice.Endpoints {
-		for _, endpointPort := range endpointSlice.Ports {
-			// Check if the endpoint port matches the service port
-			if *endpointPort.Name != portName || *endpointPort.Protocol != portProtocol {
-				continue
-			}
-			conditions := endpoint.Conditions
-
-			// Unknown Serving/Terminating (nil) should fall-back to Ready, see https://pkg.go.dev/k8s.io/api/discovery/v1#EndpointConditions
-			// So drain the endpoint if:
-			// 1. Both `Terminating` and `Serving` are != null, and either `Terminating=true` or `Serving=false`
-			// 2. Or `Ready=false`
-			var draining bool
-			if conditions.Serving != nil && conditions.Terminating != nil {
-				draining = *conditions.Terminating || !*conditions.Serving
-			} else {
-				draining = conditions.Ready != nil && !*conditions.Ready
-			}
-
-			for _, address := range endpoint.Addresses {
-				ep := ir.NewDestEndpoint(nil, address, uint32(*endpointPort.Port), draining, endpoint.Zone)
-				endpoints = append(endpoints, ep)
-			}
-
-		}
-	}
-
-	return endpoints
+	// When no matching backend endpoints are available, derive endpoints from
+	// Resources.EndpointSlices without attaching a revision for fast updates.
+	slices := t.GetEndpointSlicesForBackend(backend.GetNamespace(), backend.GetName(), kind)
+	endpoints, addressType := endpoint.FromSlices(slices, portName, protocol)
+	return endpoints, addressType, nil
 }
 
 // isCustomBackendResource checks if the given group and kind match any of the configured custom backend resources

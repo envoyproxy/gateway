@@ -1,0 +1,1 @@
+Fixed a loopback RBAC bypass (GHSA-4mhq-wpmx-f3h2) in DynamicResolver HTTP routes where case variants (e.g. `LOCALHOST`), fully-qualified hostnames with a trailing dot (e.g. `localhost.`), and subdomains of `localhost` (e.g. `probe.localhost`) were not matched by the per-route deny patterns, allowing requests targeting the Envoy admin interface to pass the loopback RBAC filter.

@@ -857,9 +857,9 @@ spec:
                 properties:
                   maxConnections:
                     default: 1024
-                    description: The maximum number of connections that Envoy will
-                      establish to the referenced backend defined within a xRoute
-                      rule.
+                    description: |-
+                      The maximum number of connections that Envoy will establish to the referenced backend defined within a xRoute rule.
+                      For a UDPRoute, this limits the number of concurrent UDP sessions. The other circuit breaker thresholds are ignored.
                     format: int64
                     maximum: 4294967295
                     minimum: 0
@@ -2807,6 +2807,14 @@ spec:
                                 This is optional and if not specified, the default behavior is to reduce the rate limit counters by 1 on
                                 the request path and do not reduce the rate limit counters on the response path.
                               properties:
+                                refundOnResponse:
+                                  description: |-
+                                    RefundOnResponse gives the request cost back to the counters when the stream is closed
+                                    instead of consuming another cost. This tracks the number of requests in flight for
+                                    each descriptor, which can be used to limit concurrency.
+
+                                    This is only supported for a Number request cost and HTTP Global Rate Limits.
+                                  type: boolean
                                 request:
                                   description: |-
                                     Request specifies the number to reduce the rate limit counters
@@ -2865,8 +2873,6 @@ spec:
 
                                     This is optional and if not specified, the rate limit counters are not reduced
                                     on the response path.
-
-                                    Currently, this is only supported for HTTP Global Rate Limits.
                                   properties:
                                     from:
                                       description: From specifies where to get the
@@ -2906,6 +2912,12 @@ spec:
                                       specified
                                     rule: '!(has(self.number) && has(self.metadata))'
                               type: object
+                              x-kubernetes-validations:
+                              - message: refundOnResponse requires a Number request
+                                  cost and cannot be used with a response cost
+                                rule: '!has(self.refundOnResponse) || !self.refundOnResponse
+                                  || (has(self.request) && self.request.from == ''Number''
+                                  && has(self.request.number) && !has(self.response))'
                             limit:
                               description: |-
                                 Limit holds the rate limit values.
@@ -3219,6 +3231,14 @@ spec:
                                 This is optional and if not specified, the default behavior is to reduce the rate limit counters by 1 on
                                 the request path and do not reduce the rate limit counters on the response path.
                               properties:
+                                refundOnResponse:
+                                  description: |-
+                                    RefundOnResponse gives the request cost back to the counters when the stream is closed
+                                    instead of consuming another cost. This tracks the number of requests in flight for
+                                    each descriptor, which can be used to limit concurrency.
+
+                                    This is only supported for a Number request cost and HTTP Global Rate Limits.
+                                  type: boolean
                                 request:
                                   description: |-
                                     Request specifies the number to reduce the rate limit counters
@@ -3277,8 +3297,6 @@ spec:
 
                                     This is optional and if not specified, the rate limit counters are not reduced
                                     on the response path.
-
-                                    Currently, this is only supported for HTTP Global Rate Limits.
                                   properties:
                                     from:
                                       description: From specifies where to get the
@@ -3318,6 +3336,12 @@ spec:
                                       specified
                                     rule: '!(has(self.number) && has(self.metadata))'
                               type: object
+                              x-kubernetes-validations:
+                              - message: refundOnResponse requires a Number request
+                                  cost and cannot be used with a response cost
+                                rule: '!has(self.refundOnResponse) || !self.refundOnResponse
+                                  || (has(self.request) && self.request.from == ''Number''
+                                  && has(self.request.number) && !has(self.response))'
                             limit:
                               description: |-
                                 Limit holds the rate limit values.
@@ -3409,8 +3433,10 @@ spec:
                         maxItems: 16
                         type: array
                         x-kubernetes-validations:
-                        - message: response cost is not supported for Local Rate Limits
-                          rule: self.all(r, !has(r.cost) || !has(r.cost.response))
+                        - message: response cost and refundOnResponse are not supported
+                            for Local Rate Limits
+                          rule: self.all(r, !has(r.cost) || (!has(r.cost.response)
+                            && (!has(r.cost.refundOnResponse) || !r.cost.refundOnResponse)))
                         - message: limit fromMetadata is not supported for Local Rate
                             Limits
                           rule: self.all(r, !has(r.limit.fromMetadata))
@@ -4139,6 +4165,7 @@ spec:
                       resources, SectionName is interpreted as the following:
 
                       * Gateway: Listener name
+                      * ListenerSet: Listener name
                       * HTTPRoute: HTTPRouteRule name
                       * Service: Port name
 
@@ -4193,6 +4220,7 @@ spec:
                         resources, SectionName is interpreted as the following:
 
                         * Gateway: Listener name
+                        * ListenerSet: Listener name
                         * HTTPRoute: HTTPRouteRule name
                         * Service: Port name
 
@@ -6521,6 +6549,7 @@ spec:
                       resources, SectionName is interpreted as the following:
 
                       * Gateway: Listener name
+                      * ListenerSet: Listener name
                       * HTTPRoute: HTTPRouteRule name
                       * Service: Port name
 
@@ -6575,6 +6604,7 @@ spec:
                         resources, SectionName is interpreted as the following:
 
                         * Gateway: Listener name
+                        * ListenerSet: Listener name
                         * HTTPRoute: HTTPRouteRule name
                         * Service: Port name
 
@@ -7845,9 +7875,9 @@ spec:
                           properties:
                             maxConnections:
                               default: 1024
-                              description: The maximum number of connections that
-                                Envoy will establish to the referenced backend defined
-                                within a xRoute rule.
+                              description: |-
+                                The maximum number of connections that Envoy will establish to the referenced backend defined within a xRoute rule.
+                                For a UDPRoute, this limits the number of concurrent UDP sessions. The other circuit breaker thresholds are ignored.
                               format: int64
                               maximum: 4294967295
                               minimum: 0
@@ -9464,9 +9494,9 @@ spec:
                           properties:
                             maxConnections:
                               default: 1024
-                              description: The maximum number of connections that
-                                Envoy will establish to the referenced backend defined
-                                within a xRoute rule.
+                              description: |-
+                                The maximum number of connections that Envoy will establish to the referenced backend defined within a xRoute rule.
+                                For a UDPRoute, this limits the number of concurrent UDP sessions. The other circuit breaker thresholds are ignored.
                               format: int64
                               maximum: 4294967295
                               minimum: 0
@@ -11203,6 +11233,7 @@ spec:
                       resources, SectionName is interpreted as the following:
 
                       * Gateway: Listener name
+                      * ListenerSet: Listener name
                       * HTTPRoute: HTTPRouteRule name
                       * Service: Port name
 
@@ -11257,6 +11288,7 @@ spec:
                         resources, SectionName is interpreted as the following:
 
                         * Gateway: Listener name
+                        * ListenerSet: Listener name
                         * HTTPRoute: HTTPRouteRule name
                         * Service: Port name
 
@@ -13590,6 +13622,11 @@ spec:
                   MergeType controls how this EnvoyProxy merges with less specific configurations
                   in the hierarchy (EnvoyGateway defaults < GatewayClass < Gateway).
                   If unset, this EnvoyProxy completely replaces less specific settings.
+                  When merging, if this EnvoyProxy sets envoyDeployment or envoyDaemonSet and a less
+                  specific configuration sets the other, the less specific workload is converted to
+                  the selected kind: its container, pod and name settings are kept, and settings that
+                  only apply to the previous kind (including its patch, and envoyHpa when switching
+                  to envoyDaemonSet) are dropped.
                   Note: this field has no effect when set in EnvoyGateway's default EnvoyProxySpec.
                 enum:
                 - Replace
@@ -24269,7 +24306,7 @@ spec:
                             items:
                               format: cidr
                               type: string
-                            maxItems: 64
+                            maxItems: 512
                             type: array
                           name:
                             description: |-
@@ -24679,10 +24716,9 @@ spec:
                                             properties:
                                               maxConnections:
                                                 default: 1024
-                                                description: The maximum number of
-                                                  connections that Envoy will establish
-                                                  to the referenced backend defined
-                                                  within a xRoute rule.
+                                                description: |-
+                                                  The maximum number of connections that Envoy will establish to the referenced backend defined within a xRoute rule.
+                                                  For a UDPRoute, this limits the number of concurrent UDP sessions. The other circuit breaker thresholds are ignored.
                                                 format: int64
                                                 maximum: 4294967295
                                                 minimum: 0
@@ -26495,10 +26531,9 @@ spec:
                                             properties:
                                               maxConnections:
                                                 default: 1024
-                                                description: The maximum number of
-                                                  connections that Envoy will establish
-                                                  to the referenced backend defined
-                                                  within a xRoute rule.
+                                                description: |-
+                                                  The maximum number of connections that Envoy will establish to the referenced backend defined within a xRoute rule.
+                                                  For a UDPRoute, this limits the number of concurrent UDP sessions. The other circuit breaker thresholds are ignored.
                                                 format: int64
                                                 maximum: 4294967295
                                                 minimum: 0
@@ -28260,6 +28295,9 @@ spec:
                           `%ROUTE_RULE_NUMBER%`: name of the Gateway API xRoute section
                           `%BACKEND_REFS%`: names of all backends referenced in `<NAMESPACE>/<NAME>|<NAMESPACE>/<NAME>|...` format
                           Only xDS Clusters created for HTTPRoute and GRPCRoute are currently supported.
+                          A cluster shared by several routes through MergeBackends has no single route, so this
+                          pattern isn't applied to it. Its stats are named `<NAMESPACE>/<NAME>` after the backend
+                          instead, the value the `%BACKEND_REFS%` operator expands to for a rule with one backendRef.
                           Default: `%ROUTE_KIND%/%ROUTE_NAMESPACE%/%ROUTE_NAME%/rule/%ROUTE_RULE_NUMBER%`
                           Example: `httproute/my-ns/my-route/rule/0`
                         maxLength: 1024
@@ -28735,9 +28773,9 @@ spec:
                                       properties:
                                         maxConnections:
                                           default: 1024
-                                          description: The maximum number of connections
-                                            that Envoy will establish to the referenced
-                                            backend defined within a xRoute rule.
+                                          description: |-
+                                            The maximum number of connections that Envoy will establish to the referenced backend defined within a xRoute rule.
+                                            For a UDPRoute, this limits the number of concurrent UDP sessions. The other circuit breaker thresholds are ignored.
                                           format: int64
                                           maximum: 4294967295
                                           minimum: 0
@@ -30673,9 +30711,9 @@ spec:
                                 properties:
                                   maxConnections:
                                     default: 1024
-                                    description: The maximum number of connections
-                                      that Envoy will establish to the referenced
-                                      backend defined within a xRoute rule.
+                                    description: |-
+                                      The maximum number of connections that Envoy will establish to the referenced backend defined within a xRoute rule.
+                                      For a UDPRoute, this limits the number of concurrent UDP sessions. The other circuit breaker thresholds are ignored.
                                     format: int64
                                     maximum: 4294967295
                                     minimum: 0
@@ -32285,6 +32323,15 @@ spec:
                                   when creating a new trace instance. If set to false, a 64bit trace
                                   id will be used.
                                 type: boolean
+                              traceContextMode:
+                                description: |-
+                                  TraceContextMode determines which trace context headers are used to extract
+                                  the trace context from downstream requests and to inject it into upstream requests.
+                                  Defaults to UseB3.
+                                enum:
+                                - UseB3
+                                - UseB3WithW3CPropagation
+                                type: string
                             type: object
                         required:
                         - type
@@ -32449,6 +32496,26 @@ spec:
                 x-kubernetes-list-map-keys:
                 - name
                 x-kubernetes-list-type: map
+              xds:
+                description: XDS configures the xDS resources generated for this proxy.
+                properties:
+                  metadata:
+                    description: Metadata configures the metadata included in xDS
+                      resources.
+                    properties:
+                      endpoint:
+                        description: Endpoint configures metadata included on individual
+                          load balancing endpoints.
+                        properties:
+                          pod:
+                            description: |-
+                              Pod configures Pod metadata for Pod-backed upstream endpoints.
+                              Enabling this increases the size of xDS endpoint resources.
+                              When omitted, Pod metadata is disabled.
+                            type: object
+                        type: object
+                    type: object
+                type: object
             type: object
             x-kubernetes-validations:
             - message: only one of luaValidation or lua may be set
@@ -33609,6 +33676,8 @@ spec:
                           description: |-
                             Name is a user-friendly name for the rule.
                             If not specified, Envoy Gateway will generate a unique name for the rule.
+                            The name is reported as the matched policy in access logs and RBAC metadata,
+                            so it should be unique within the policy. "default" is reported when no rule matches.
                           maxLength: 253
                           minLength: 1
                           type: string
@@ -34473,9 +34542,9 @@ spec:
                             properties:
                               maxConnections:
                                 default: 1024
-                                description: The maximum number of connections that
-                                  Envoy will establish to the referenced backend defined
-                                  within a xRoute rule.
+                                description: |-
+                                  The maximum number of connections that Envoy will establish to the referenced backend defined within a xRoute rule.
+                                  For a UDPRoute, this limits the number of concurrent UDP sessions. The other circuit breaker thresholds are ignored.
                                 format: int64
                                 maximum: 4294967295
                                 minimum: 0
@@ -36144,9 +36213,9 @@ spec:
                             properties:
                               maxConnections:
                                 default: 1024
-                                description: The maximum number of connections that
-                                  Envoy will establish to the referenced backend defined
-                                  within a xRoute rule.
+                                description: |-
+                                  The maximum number of connections that Envoy will establish to the referenced backend defined within a xRoute rule.
+                                  For a UDPRoute, this limits the number of concurrent UDP sessions. The other circuit breaker thresholds are ignored.
                                 format: int64
                                 maximum: 4294967295
                                 minimum: 0
@@ -38130,9 +38199,9 @@ spec:
                                   properties:
                                     maxConnections:
                                       default: 1024
-                                      description: The maximum number of connections
-                                        that Envoy will establish to the referenced
-                                        backend defined within a xRoute rule.
+                                      description: |-
+                                        The maximum number of connections that Envoy will establish to the referenced backend defined within a xRoute rule.
+                                        For a UDPRoute, this limits the number of concurrent UDP sessions. The other circuit breaker thresholds are ignored.
                                       format: int64
                                       maximum: 4294967295
                                       minimum: 0
@@ -40290,9 +40359,9 @@ spec:
                             properties:
                               maxConnections:
                                 default: 1024
-                                description: The maximum number of connections that
-                                  Envoy will establish to the referenced backend defined
-                                  within a xRoute rule.
+                                description: |-
+                                  The maximum number of connections that Envoy will establish to the referenced backend defined within a xRoute rule.
+                                  For a UDPRoute, this limits the number of concurrent UDP sessions. The other circuit breaker thresholds are ignored.
                                 format: int64
                                 maximum: 4294967295
                                 minimum: 0
@@ -41839,6 +41908,7 @@ spec:
                       resources, SectionName is interpreted as the following:
 
                       * Gateway: Listener name
+                      * ListenerSet: Listener name
                       * HTTPRoute: HTTPRouteRule name
                       * Service: Port name
 
@@ -41893,6 +41963,7 @@ spec:
                         resources, SectionName is interpreted as the following:
 
                         * Gateway: Listener name
+                        * ListenerSet: Listener name
                         * HTTPRoute: HTTPRouteRule name
                         * Service: Port name
 
@@ -42061,23 +42132,30 @@ spec:
             - message: this policy can only have a targetRef.group of gateway.networking.k8s.io
               rule: 'has(self.targetRef) ? self.targetRef.group == ''gateway.networking.k8s.io''
                 : true'
-            - message: this policy can only have a targetRef.kind of Gateway/ListenerSet/HTTPRoute/GRPCRoute/TCPRoute/UDPRoute
+            - message: this policy can only have a targetRef.kind of Gateway/ListenerSet/HTTPRoute/GRPCRoute/TCPRoute/TLSRoute/UDPRoute
               rule: 'has(self.targetRef) ? self.targetRef.kind in [''Gateway'', ''ListenerSet'',
-                ''HTTPRoute'', ''GRPCRoute'', ''TCPRoute'', ''UDPRoute''] : true'
+                ''HTTPRoute'', ''GRPCRoute'', ''TCPRoute'', ''TLSRoute'', ''UDPRoute'']
+                : true'
             - message: this policy can only have a targetRefs[*].group of gateway.networking.k8s.io
               rule: 'has(self.targetRefs) ? self.targetRefs.all(ref, ref.group ==
                 ''gateway.networking.k8s.io'') : true '
-            - message: this policy can only have a targetRefs[*].kind of Gateway/ListenerSet/HTTPRoute/GRPCRoute/TCPRoute/UDPRoute
+            - message: this policy can only have a targetRefs[*].kind of Gateway/ListenerSet/HTTPRoute/GRPCRoute/TCPRoute/TLSRoute/UDPRoute
               rule: 'has(self.targetRefs) ? self.targetRefs.all(ref, ref.kind in [''Gateway'',
-                ''ListenerSet'', ''HTTPRoute'', ''GRPCRoute'', ''TCPRoute'', ''UDPRoute''])
-                : true '
+                ''ListenerSet'', ''HTTPRoute'', ''GRPCRoute'', ''TCPRoute'', ''TLSRoute'',
+                ''UDPRoute'']) : true '
             - message: mergeType can only be used with xRoute targets
               rule: '!has(self.mergeType) || ((!has(self.targetRef) || self.targetRef.kind
-                in [''HTTPRoute'', ''GRPCRoute'', ''TCPRoute'', ''UDPRoute'']) &&
-                (!has(self.targetRefs) || self.targetRefs.all(ref, ref.kind in [''HTTPRoute'',
-                ''GRPCRoute'', ''TCPRoute'', ''UDPRoute''])) && (!has(self.targetSelectors)
-                || self.targetSelectors.all(sel, sel.kind in [''HTTPRoute'', ''GRPCRoute'',
-                ''TCPRoute'', ''UDPRoute''])))'
+                in [''HTTPRoute'', ''GRPCRoute'', ''TCPRoute'', ''TLSRoute'', ''UDPRoute''])
+                && (!has(self.targetRefs) || self.targetRefs.all(ref, ref.kind in
+                [''HTTPRoute'', ''GRPCRoute'', ''TCPRoute'', ''TLSRoute'', ''UDPRoute'']))
+                && (!has(self.targetSelectors) || self.targetSelectors.all(sel, sel.kind
+                in [''HTTPRoute'', ''GRPCRoute'', ''TCPRoute'', ''TLSRoute'', ''UDPRoute''])))'
+            - message: sectionName is not supported for TCPRoute/TLSRoute targets
+              rule: 'has(self.targetRef) ? !(self.targetRef.kind in [''TCPRoute'',
+                ''TLSRoute''] && has(self.targetRef.sectionName)) : true'
+            - message: sectionName is not supported for TCPRoute/TLSRoute targets
+              rule: 'has(self.targetRefs) ? self.targetRefs.all(ref, !(ref.kind in
+                [''TCPRoute'', ''TLSRoute''] && has(ref.sectionName))) : true'
             - message: if authorization.rules.principal.jwt is used, jwt must be defined,
                 unless mergeType is set and the jwt providers are inherited from the
                 parent policy
@@ -42428,8 +42506,8 @@ apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
   annotations:
-    api-approved.kubernetes.io: https://github.com/kubernetes-sigs/gateway-api/pull/4530
-    gateway.networking.k8s.io/bundle-version: v1.6.1
+    api-approved.kubernetes.io: https://github.com/kubernetes-sigs/gateway-api/pull/5371
+    gateway.networking.k8s.io/bundle-version: v1.7.0
     gateway.networking.k8s.io/channel: standard
   labels:
     gateway.networking.k8s.io/policy: Direct
@@ -42595,6 +42673,7 @@ spec:
                         resources, SectionName is interpreted as the following:
 
                         * Gateway: Listener name
+                        * ListenerSet: Listener name
                         * HTTPRoute: HTTPRouteRule name
                         * Service: Port name
 
@@ -43271,6 +43350,7 @@ spec:
                         resources, SectionName is interpreted as the following:
 
                         * Gateway: Listener name
+                        * ListenerSet: Listener name
                         * HTTPRoute: HTTPRouteRule name
                         * Service: Port name
 
@@ -43809,8 +43889,8 @@ apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
   annotations:
-    api-approved.kubernetes.io: https://github.com/kubernetes-sigs/gateway-api/pull/4530
-    gateway.networking.k8s.io/bundle-version: v1.6.1
+    api-approved.kubernetes.io: https://github.com/kubernetes-sigs/gateway-api/pull/5371
+    gateway.networking.k8s.io/bundle-version: v1.7.0
     gateway.networking.k8s.io/channel: standard
   name: gatewayclasses.gateway.networking.k8s.io
 spec:
@@ -43900,7 +43980,7 @@ spec:
                 pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*\/[A-Za-z0-9\/\-._~%!$&'()*+,;=:]+$
                 type: string
                 x-kubernetes-validations:
-                - message: Value is immutable
+                - message: field is immutable
                   rule: self == oldSelf
               description:
                 description: Description helps describe a GatewayClass with more details.
@@ -44144,7 +44224,7 @@ spec:
                 pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*\/[A-Za-z0-9\/\-._~%!$&'()*+,;=:]+$
                 type: string
                 x-kubernetes-validations:
-                - message: Value is immutable
+                - message: field is immutable
                   rule: self == oldSelf
               description:
                 description: Description helps describe a GatewayClass with more details.
@@ -44326,8 +44406,8 @@ apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
   annotations:
-    api-approved.kubernetes.io: https://github.com/kubernetes-sigs/gateway-api/pull/4530
-    gateway.networking.k8s.io/bundle-version: v1.6.1
+    api-approved.kubernetes.io: https://github.com/kubernetes-sigs/gateway-api/pull/5371
+    gateway.networking.k8s.io/bundle-version: v1.7.0
     gateway.networking.k8s.io/channel: standard
   name: gateways.gateway.networking.k8s.io
 spec:
@@ -45769,6 +45849,7 @@ spec:
                   * "Accepted"
                   * "Programmed"
                   * "Ready"
+                  * "AddressesAssigned"
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -47403,6 +47484,7 @@ spec:
                   * "Accepted"
                   * "Programmed"
                   * "Ready"
+                  * "AddressesAssigned"
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -47622,8 +47704,8 @@ apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
   annotations:
-    api-approved.kubernetes.io: https://github.com/kubernetes-sigs/gateway-api/pull/4530
-    gateway.networking.k8s.io/bundle-version: v1.6.1
+    api-approved.kubernetes.io: https://github.com/kubernetes-sigs/gateway-api/pull/5371
+    gateway.networking.k8s.io/bundle-version: v1.7.0
     gateway.networking.k8s.io/channel: standard
   name: grpcroutes.gateway.networking.k8s.io
 spec:
@@ -47734,11 +47816,30 @@ spec:
                   the implementation. The implementation MUST raise an 'Accepted' Condition
                   with a status of `False` in the corresponding RouteParentStatus.
 
+                  In the event that multiple GRPCRoutes specify intersecting hostnames (e.g.
+                  overlapping wildcard matching and exact matching hostnames), precedence must
+                  be given to rules from the GRPCRoute with the largest number of:
+
+                  * Characters in a matching non-wildcard hostname.
+                  * Characters in a matching hostname.
+
+                  When multiple GRPCRoutes attach to the same Listener and yield identical
+                  Listener/Route intersected hostnames, implementations SHOULD evaluate
+                  precedence using the original hostnames configured on the Route, not the
+                  calculated Listener/Route hostname intersection.
+
+                  Resolving Route precedence using original Route hostname specificity is an
+                  Extended feature. Implementations that support this behavior SHOULD claim
+                  support for the `GatewayRouteHostnameIntersectionPrecedence` feature.
+                  Implementations that do not support this feature MAY evaluate precedence
+                  using the calculated Listener/Route hostname intersection.
+
                   If a Route (A) of type HTTPRoute or GRPCRoute is attached to a
                   Listener and that listener already has another Route (B) of the other
                   type attached and the intersection of the hostnames of A and B is
-                  non-empty, then the implementation MUST accept exactly one of these two
-                  routes, determined by the following criteria, in order:
+                  non-empty, then the implementation MAY reject one of the two routes.
+                  An implementation that does so MUST accept exactly one of them,
+                  determined by the following criteria, in order:
 
                   * The oldest Route based on creation timestamp.
                   * The Route appearing first in alphabetical order by
@@ -49427,6 +49528,9 @@ spec:
                     : 0) : 0) + (self.size() > 14 ? (has(self[14].matches) ? self[14].matches.size()
                     : 0) : 0) + (self.size() > 15 ? (has(self[15].matches) ? self[15].matches.size()
                     : 0) : 0) <= 128'
+                - message: Rule name must be unique within the route
+                  rule: self.all(l1, !has(l1.name) || self.exists_one(l2, has(l2.name)
+                    && l1.name == l2.name))
             type: object
           status:
             description: Status defines the current state of GRPCRoute.
@@ -49699,8 +49803,8 @@ apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
   annotations:
-    api-approved.kubernetes.io: https://github.com/kubernetes-sigs/gateway-api/pull/4530
-    gateway.networking.k8s.io/bundle-version: v1.6.1
+    api-approved.kubernetes.io: https://github.com/kubernetes-sigs/gateway-api/pull/5371
+    gateway.networking.k8s.io/bundle-version: v1.7.0
     gateway.networking.k8s.io/channel: standard
   name: httproutes.gateway.networking.k8s.io
 spec:
@@ -49801,8 +49905,16 @@ spec:
                   * Characters in a matching non-wildcard hostname.
                   * Characters in a matching hostname.
 
-                  If ties exist across multiple Routes, the matching precedence rules for
-                  HTTPRouteMatches takes over.
+                  When multiple HTTPRoutes attach to the same Listener and yield identical
+                  Listener/Route intersected hostnames, implementations SHOULD evaluate
+                  precedence using the original hostnames configured on the Route, not the
+                  calculated Listener/Route hostname intersection.
+
+                  Resolving Route precedence using original Route hostname specificity is an
+                  Extended feature. Implementations that support this behavior SHOULD claim
+                  support for the `GatewayRouteHostnameIntersectionPrecedence` feature.
+                  Implementations that do not support this feature MAY evaluate precedence
+                  using the calculated Listener/Route hostname intersection.
 
                   Support: Core
                 items:
@@ -50881,7 +50993,7 @@ spec:
                                         Accepted Condition for the Route to `status: False`, with a
                                         Reason of `UnsupportedValue`.
 
-                                        Support: Core
+                                        Support: statusCode 301 and 302 are Core; all others are Extended.
                                       enum:
                                       - 301
                                       - 302
@@ -52135,7 +52247,7 @@ spec:
                                   Accepted Condition for the Route to `status: False`, with a
                                   Reason of `UnsupportedValue`.
 
-                                  Support: Core
+                                  Support: statusCode 301 and 302 are Core; all others are Extended.
                                 enum:
                                 - 301
                                 - 302
@@ -52779,6 +52891,104 @@ spec:
                       minLength: 1
                       pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                       type: string
+                    retry:
+                      description: |-
+                        Retry defines the configuration for when to retry an HTTP request.
+
+                        A request is retried when attempts is greater than 0 and the backend did
+                        not process it. This is the case when the connection could not be
+                        established, or when the backend explicitly rejected the request, either
+                        before processing it or with one of the configured status codes.
+
+                        Support: Extended
+                      properties:
+                        attempts:
+                          default: 1
+                          description: |-
+                            Attempts specifies the maximum number of times an individual request
+                            from the Gateway to a backend should be retried in addition to the
+                            initial request.
+
+                            If the maximum number of retries has been attempted without a successful
+                            response from the backend, the Gateway MUST return an error.
+
+                            An explicit zero value MUST disable retries.
+
+                            Support: Extended
+                          minimum: 0
+                          type: integer
+                        backoff:
+                          description: |-
+                            Backoff specifies the base interval for a backoff strategy between
+                            retry attempts and is represented in Gateway API Duration formatting.
+                            The duration a Gateway waits before a retry attempt is determined
+                            by the base interval and the implementation's retry strategy.
+
+                            Implementations MAY add random jitter and MAY cap the delay at an
+                            implementation-defined maximum, which SHOULD NOT be less than the base
+                            interval. The precise backoff curve and jitter calculation are
+                            implementation-specific and not exposed in the Gateway API specification.
+                            Implementations typically apply exponential backoff with jitter to
+                            mitigate thundering-herd issues.
+
+                            If a Request timeout (`rules[].timeouts.request`) is configured on the
+                            route, the entire duration of the initial request and any retry attempts
+                            MUST not exceed the Request timeout duration. If any retry attempts are
+                            still in progress when the Request timeout duration has been reached,
+                            these SHOULD be canceled if possible and the Gateway MUST immediately
+                            return a timeout error.
+
+                            If a BackendRequest timeout (`rules[].timeouts.backendRequest`) is
+                            configured on the route, any retry attempts which reach the configured
+                            BackendRequest timeout duration without a response SHOULD be canceled if
+                            possible and the Gateway SHOULD schedule the next retry attempt according
+                            to the configured backoff.
+
+                            If a BackendRequest timeout is _not_ configured on the route, retry
+                            attempts MAY time out after an implementation default duration, or MAY
+                            remain pending until a configured Request timeout or implementation
+                            default duration for total request time is reached.
+
+                            When this field is unspecified, the backoff strategy and base interval
+                            are implementation-specific.
+
+                            Implementations which retry immediately with no backoff MUST NOT advertise
+                            support for this field and MUST set the Accepted Condition for the Route
+                            to `status: False` with a Reason of `UnsupportedValue` when this field is
+                            set.
+
+                            Support: Implementation-specific
+                          pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                          type: string
+                        codes:
+                          description: |-
+                            Codes defines the HTTP response status codes for which a backend request
+                            should be retried.
+
+                            Support: Extended
+                          items:
+                            description: |-
+                              HTTPRouteRetryStatusCode defines an HTTP response status code for
+                              which a backend request should be retried.
+
+                              Implementations MUST support the following status codes as retriable:
+
+                              * 500
+                              * 502
+                              * 503
+                              * 504
+
+                              Implementations MAY support specifying additional discrete values in the
+                              500-599 range.
+
+                              Implementations MAY support specifying discrete values in the 400-499 range,
+                              which are often inadvisable to retry.
+                            maximum: 599
+                            minimum: 400
+                            type: integer
+                          type: array
+                          x-kubernetes-list-type: set
+                      type: object
                     timeouts:
                       description: |-
                         Timeouts defines the timeouts that can be configured for an HTTP request.
@@ -52887,6 +53097,9 @@ spec:
                 type: array
                 x-kubernetes-list-type: atomic
                 x-kubernetes-validations:
+                - message: Rule name must be unique within the route
+                  rule: self.all(l1, !has(l1.name) || self.exists_one(l2, has(l2.name)
+                    && l1.name == l2.name))
                 - message: While 16 rules and 64 matches per rule are allowed, the
                     total number of matches across all rules in a route must be less
                     than 128
@@ -53251,8 +53464,16 @@ spec:
                   * Characters in a matching non-wildcard hostname.
                   * Characters in a matching hostname.
 
-                  If ties exist across multiple Routes, the matching precedence rules for
-                  HTTPRouteMatches takes over.
+                  When multiple HTTPRoutes attach to the same Listener and yield identical
+                  Listener/Route intersected hostnames, implementations SHOULD evaluate
+                  precedence using the original hostnames configured on the Route, not the
+                  calculated Listener/Route hostname intersection.
+
+                  Resolving Route precedence using original Route hostname specificity is an
+                  Extended feature. Implementations that support this behavior SHOULD claim
+                  support for the `GatewayRouteHostnameIntersectionPrecedence` feature.
+                  Implementations that do not support this feature MAY evaluate precedence
+                  using the calculated Listener/Route hostname intersection.
 
                   Support: Core
                 items:
@@ -54331,7 +54552,7 @@ spec:
                                         Accepted Condition for the Route to `status: False`, with a
                                         Reason of `UnsupportedValue`.
 
-                                        Support: Core
+                                        Support: statusCode 301 and 302 are Core; all others are Extended.
                                       enum:
                                       - 301
                                       - 302
@@ -55585,7 +55806,7 @@ spec:
                                   Accepted Condition for the Route to `status: False`, with a
                                   Reason of `UnsupportedValue`.
 
-                                  Support: Core
+                                  Support: statusCode 301 and 302 are Core; all others are Extended.
                                 enum:
                                 - 301
                                 - 302
@@ -56229,6 +56450,104 @@ spec:
                       minLength: 1
                       pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                       type: string
+                    retry:
+                      description: |-
+                        Retry defines the configuration for when to retry an HTTP request.
+
+                        A request is retried when attempts is greater than 0 and the backend did
+                        not process it. This is the case when the connection could not be
+                        established, or when the backend explicitly rejected the request, either
+                        before processing it or with one of the configured status codes.
+
+                        Support: Extended
+                      properties:
+                        attempts:
+                          default: 1
+                          description: |-
+                            Attempts specifies the maximum number of times an individual request
+                            from the Gateway to a backend should be retried in addition to the
+                            initial request.
+
+                            If the maximum number of retries has been attempted without a successful
+                            response from the backend, the Gateway MUST return an error.
+
+                            An explicit zero value MUST disable retries.
+
+                            Support: Extended
+                          minimum: 0
+                          type: integer
+                        backoff:
+                          description: |-
+                            Backoff specifies the base interval for a backoff strategy between
+                            retry attempts and is represented in Gateway API Duration formatting.
+                            The duration a Gateway waits before a retry attempt is determined
+                            by the base interval and the implementation's retry strategy.
+
+                            Implementations MAY add random jitter and MAY cap the delay at an
+                            implementation-defined maximum, which SHOULD NOT be less than the base
+                            interval. The precise backoff curve and jitter calculation are
+                            implementation-specific and not exposed in the Gateway API specification.
+                            Implementations typically apply exponential backoff with jitter to
+                            mitigate thundering-herd issues.
+
+                            If a Request timeout (`rules[].timeouts.request`) is configured on the
+                            route, the entire duration of the initial request and any retry attempts
+                            MUST not exceed the Request timeout duration. If any retry attempts are
+                            still in progress when the Request timeout duration has been reached,
+                            these SHOULD be canceled if possible and the Gateway MUST immediately
+                            return a timeout error.
+
+                            If a BackendRequest timeout (`rules[].timeouts.backendRequest`) is
+                            configured on the route, any retry attempts which reach the configured
+                            BackendRequest timeout duration without a response SHOULD be canceled if
+                            possible and the Gateway SHOULD schedule the next retry attempt according
+                            to the configured backoff.
+
+                            If a BackendRequest timeout is _not_ configured on the route, retry
+                            attempts MAY time out after an implementation default duration, or MAY
+                            remain pending until a configured Request timeout or implementation
+                            default duration for total request time is reached.
+
+                            When this field is unspecified, the backoff strategy and base interval
+                            are implementation-specific.
+
+                            Implementations which retry immediately with no backoff MUST NOT advertise
+                            support for this field and MUST set the Accepted Condition for the Route
+                            to `status: False` with a Reason of `UnsupportedValue` when this field is
+                            set.
+
+                            Support: Implementation-specific
+                          pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                          type: string
+                        codes:
+                          description: |-
+                            Codes defines the HTTP response status codes for which a backend request
+                            should be retried.
+
+                            Support: Extended
+                          items:
+                            description: |-
+                              HTTPRouteRetryStatusCode defines an HTTP response status code for
+                              which a backend request should be retried.
+
+                              Implementations MUST support the following status codes as retriable:
+
+                              * 500
+                              * 502
+                              * 503
+                              * 504
+
+                              Implementations MAY support specifying additional discrete values in the
+                              500-599 range.
+
+                              Implementations MAY support specifying discrete values in the 400-499 range,
+                              which are often inadvisable to retry.
+                            maximum: 599
+                            minimum: 400
+                            type: integer
+                          type: array
+                          x-kubernetes-list-type: set
+                      type: object
                     timeouts:
                       description: |-
                         Timeouts defines the timeouts that can be configured for an HTTP request.
@@ -56337,6 +56656,9 @@ spec:
                 type: array
                 x-kubernetes-list-type: atomic
                 x-kubernetes-validations:
+                - message: Rule name must be unique within the route
+                  rule: self.all(l1, !has(l1.name) || self.exists_one(l2, has(l2.name)
+                    && l1.name == l2.name))
                 - message: While 16 rules and 64 matches per rule are allowed, the
                     total number of matches across all rules in a route must be less
                     than 128
@@ -56623,8 +56945,8 @@ apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
   annotations:
-    api-approved.kubernetes.io: https://github.com/kubernetes-sigs/gateway-api/pull/4530
-    gateway.networking.k8s.io/bundle-version: v1.6.1
+    api-approved.kubernetes.io: https://github.com/kubernetes-sigs/gateway-api/pull/5371
+    gateway.networking.k8s.io/bundle-version: v1.7.0
     gateway.networking.k8s.io/channel: standard
   name: listenersets.gateway.networking.k8s.io
 spec:
@@ -57402,8 +57724,8 @@ apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
   annotations:
-    api-approved.kubernetes.io: https://github.com/kubernetes-sigs/gateway-api/pull/4530
-    gateway.networking.k8s.io/bundle-version: v1.6.1
+    api-approved.kubernetes.io: https://github.com/kubernetes-sigs/gateway-api/pull/5371
+    gateway.networking.k8s.io/bundle-version: v1.7.0
     gateway.networking.k8s.io/channel: standard
   name: referencegrants.gateway.networking.k8s.io
 spec:
@@ -57758,8 +58080,8 @@ apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
   annotations:
-    api-approved.kubernetes.io: https://github.com/kubernetes-sigs/gateway-api/pull/4530
-    gateway.networking.k8s.io/bundle-version: v1.6.1
+    api-approved.kubernetes.io: https://github.com/kubernetes-sigs/gateway-api/pull/5371
+    gateway.networking.k8s.io/bundle-version: v1.7.0
     gateway.networking.k8s.io/channel: standard
   name: tcproutes.gateway.networking.k8s.io
 spec:
@@ -59055,8 +59377,8 @@ apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
   annotations:
-    api-approved.kubernetes.io: https://github.com/kubernetes-sigs/gateway-api/pull/4530
-    gateway.networking.k8s.io/bundle-version: v1.6.1
+    api-approved.kubernetes.io: https://github.com/kubernetes-sigs/gateway-api/pull/5371
+    gateway.networking.k8s.io/bundle-version: v1.7.0
     gateway.networking.k8s.io/channel: standard
   name: tlsroutes.gateway.networking.k8s.io
 spec:
@@ -59114,6 +59436,25 @@ spec:
                   1. IPs are not allowed in SNI hostnames per RFC 6066.
                   2. A hostname may be prefixed with a wildcard label (`*.`). The wildcard
                      label must appear by itself as the first label.
+
+
+                  In the event that multiple TLSRoutes specify intersecting hostnames (e.g.
+                  overlapping wildcard matching and exact matching hostnames), precedence must
+                  be given to rules from the TLSRoute with the largest number of:
+
+                  * Characters in a matching non-wildcard hostname.
+                  * Characters in a matching hostname.
+
+                  When multiple TLSRoutes attach to the same Listener and yield identical
+                  Listener/Route intersected hostnames, implementations SHOULD evaluate
+                  precedence using the original hostnames configured on the Route, not the
+                  calculated Listener/Route hostname intersection.
+
+                  Resolving Route precedence using original Route hostname specificity is an
+                  Extended feature. Implementations that support this behavior SHOULD claim
+                  support for the `GatewayRouteHostnameIntersectionPrecedence` feature.
+                  Implementations that do not support this feature MAY evaluate precedence
+                  using the calculated Listener/Route hostname intersection.
                 items:
                   description: |-
                     Hostname is the fully qualified domain name of a network host. This matches
@@ -60522,6 +60863,25 @@ spec:
                   1. IPs are not allowed in SNI hostnames per RFC 6066.
                   2. A hostname may be prefixed with a wildcard label (`*.`). The wildcard
                      label must appear by itself as the first label.
+
+
+                  In the event that multiple TLSRoutes specify intersecting hostnames (e.g.
+                  overlapping wildcard matching and exact matching hostnames), precedence must
+                  be given to rules from the TLSRoute with the largest number of:
+
+                  * Characters in a matching non-wildcard hostname.
+                  * Characters in a matching hostname.
+
+                  When multiple TLSRoutes attach to the same Listener and yield identical
+                  Listener/Route intersected hostnames, implementations SHOULD evaluate
+                  precedence using the original hostnames configured on the Route, not the
+                  calculated Listener/Route hostname intersection.
+
+                  Resolving Route precedence using original Route hostname specificity is an
+                  Extended feature. Implementations that support this behavior SHOULD claim
+                  support for the `GatewayRouteHostnameIntersectionPrecedence` feature.
+                  Implementations that do not support this feature MAY evaluate precedence
+                  using the calculated Listener/Route hostname intersection.
                 items:
                   description: |-
                     Hostname is the fully qualified domain name of a network host. This matches
@@ -61183,8 +61543,8 @@ apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
   annotations:
-    api-approved.kubernetes.io: https://github.com/kubernetes-sigs/gateway-api/pull/4530
-    gateway.networking.k8s.io/bundle-version: v1.6.1
+    api-approved.kubernetes.io: https://github.com/kubernetes-sigs/gateway-api/pull/5371
+    gateway.networking.k8s.io/bundle-version: v1.7.0
     gateway.networking.k8s.io/channel: standard
   name: udproutes.gateway.networking.k8s.io
 spec:
@@ -62499,7 +62859,7 @@ apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
   annotations:
-    gateway.networking.k8s.io/bundle-version: v1.6.1
+    gateway.networking.k8s.io/bundle-version: v1.7.0
     gateway.networking.k8s.io/channel: standard
   name: "safe-upgrades.gateway.networking.k8s.io"
 spec:
@@ -62520,14 +62880,9 @@ spec:
       reason: Invalid
     - expression: "object.spec.group != 'gateway.networking.k8s.io' ||
         (has(object.metadata.annotations) && object.metadata.annotations.exists(k, k == 'gateway.networking.k8s.io/bundle-version') &&
-        (
-          matches(object.metadata.annotations['gateway.networking.k8s.io/bundle-version'], '-(rc)') ||
-          (
-            !matches(object.metadata.annotations['gateway.networking.k8s.io/bundle-version'], 'v1.[0-5].\\\\d+') &&
-            !matches(object.metadata.annotations['gateway.networking.k8s.io/bundle-version'], 'v0')
-          )
-        ))" #TODO Kubernetes 1.37: Migrate to kubernetes semver library
-      message: "Installing CRDs with version before v1.5.0 is prohibited by default. Uninstall ValidatingAdmissionPolicy safe-upgrades.gateway.networking.k8s.io to install older versions."
+        !matches(object.metadata.annotations['gateway.networking.k8s.io/bundle-version'], 'v1.[0-6].\\\\d+') &&
+        !matches(object.metadata.annotations['gateway.networking.k8s.io/bundle-version'], 'v0'))" #TODO Kubernetes 1.37: Migrate to kubernetes semver library
+      message: "Installing CRDs with version before v1.7.0 is prohibited by default. Uninstall ValidatingAdmissionPolicy safe-upgrades.gateway.networking.k8s.io to install older versions."
       reason: Invalid
 ---
 # Source: gateway-crds-helm/templates/standard-gatewayapi-crds.yaml
@@ -62535,7 +62890,7 @@ apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
   annotations:
-    gateway.networking.k8s.io/bundle-version: v1.6.1
+    gateway.networking.k8s.io/bundle-version: v1.7.0
     gateway.networking.k8s.io/channel: standard
   name: safe-upgrades.gateway.networking.k8s.io
 spec:
