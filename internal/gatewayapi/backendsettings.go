@@ -706,6 +706,11 @@ func buildActiveHealthCheck(policy egv1a1.HealthCheck) *ir.ActiveHealthCheck {
 			}
 		}
 	}
+	// CEL requires the checker block for the chosen type, but the file provider skips CEL.
+	// Drop the active check rather than emit one with no checker, which fails xDS validation.
+	if irHC.HTTP == nil && irHC.TCP == nil && irHC.GRPC == nil && irHC.UDP == nil {
+		return nil
+	}
 
 	if hc.Overrides != nil {
 		irHC.Overrides = buildHealthCheckOverrides(hc.Overrides)
