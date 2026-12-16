@@ -1025,6 +1025,45 @@ func TestDaemonSet(t *testing.T) {
 			},
 		},
 		{
+			caseName: "with-init-containers",
+			infra:    newTestInfra(),
+			daemonset: &egv1a1.KubernetesDaemonSetSpec{
+				Strategy: egv1a1.DefaultKubernetesDaemonSetStrategy(),
+				Pod: &egv1a1.KubernetesPodSpec{
+					Volumes: []corev1.Volume{
+						{
+							Name: "custom-libs",
+							VolumeSource: corev1.VolumeSource{
+								EmptyDir: &corev1.EmptyDirVolumeSource{},
+							},
+						},
+					},
+				},
+				Container: &egv1a1.KubernetesContainerSpec{
+					VolumeMounts: []corev1.VolumeMount{
+						{
+							Name:      "custom-libs",
+							MountPath: "/lib/filter_foo.so",
+						},
+					},
+				},
+				InitContainers: []corev1.Container{
+					{
+						Name:    "install-filter-foo",
+						Image:   "alpine:3.11.3",
+						Command: []string{"/bin/sh", "-c"},
+						Args:    []string{"echo \"Installing filter-foo\"; wget -q https://example.com/download/filter_foo_v1.0.0.tgz -O - | tar -xz --directory=/lib filter_foo.so; echo \"Done\";"},
+						VolumeMounts: []corev1.VolumeMount{
+							{
+								Name:      "custom-libs",
+								MountPath: "/lib",
+							},
+						},
+					},
+				},
+			},
+		},
+		{
 			caseName: "volumes",
 			infra:    newTestInfra(),
 			daemonset: &egv1a1.KubernetesDaemonSetSpec{
