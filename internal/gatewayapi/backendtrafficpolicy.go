@@ -2026,7 +2026,8 @@ func (t *Translator) buildClusterTrafficFeatures(policy *egv1a1.BackendTrafficPo
 		errs = errors.Join(errs, err)
 	}
 	pp = buildProxyProtocol(&policy.Spec.BackendSettings)
-	hc = buildHealthCheck(&policy.Spec.BackendSettings)
+	// An invalid payload only drops the active check here; the callers report it as a warning.
+	hc, _ = buildHealthCheck(&policy.Spec.BackendSettings)
 	if cb, err = buildCircuitBreaker(&policy.Spec.BackendSettings); err != nil {
 		err = perr.WithMessage(err, "CircuitBreaker")
 		errs = errors.Join(errs, err)

@@ -68,10 +68,11 @@ func translateExtServiceBackendSettings(policy *egv1a1.BackendSettings) (*ir.Tra
 
 	// These resources have no warning status like BackendTrafficPolicy, so an invalid payload
 	// rejects the resource instead of silently dropping the active check.
-	if err := validateHealthCheckPayloads(policy.HealthCheck); err != nil {
+	hc, err := buildHealthCheck(policy)
+	if err != nil {
 		return nil, fmt.Errorf("invalid health check: %w", err)
 	}
-	ret.HealthCheck = buildHealthCheck(policy)
+	ret.HealthCheck = hc
 
 	// The name for non-policy DNS settings is not used in xDS generation for now, so leave it empty.
 	ret.DNS = translateDNS(policy, "")
@@ -84,7 +85,6 @@ func translateExtServiceBackendSettings(policy *egv1a1.BackendSettings) (*ir.Tra
 
 	ret.HTTP1 = translateBackendHTTP1Settings(policy.HTTP1)
 
-	var err error
 	if ret.Retry, err = buildRetry(policy.Retry); err != nil {
 		return nil, err
 	}
@@ -544,28 +544,29 @@ func buildProxyProtocol(policy *egv1a1.BackendSettings) *ir.ProxyProtocol {
 	return pp
 }
 
-func buildHealthCheck(policy *egv1a1.BackendSettings) *ir.HealthCheck {
+// buildHealthCheck returns an error along with the health check when an active check payload is
+// invalid. Envoy rejects the whole cluster over such a payload, so the active check is dropped and
+// the rest is kept; the caller decides whether to warn or reject the resource.
+func buildHealthCheck(policy *egv1a1.BackendSettings) (*ir.HealthCheck, error) {
 	if policy.HealthCheck == nil {
-		return nil
+		return nil, nil
 	}
 
 	irhc := &ir.HealthCheck{}
 	irhc.Passive = buildPassiveHealthCheck(*policy.HealthCheck)
 	irhc.Active = buildActiveHealthCheck(*policy.HealthCheck)
 	irhc.PanicThreshold = policy.HealthCheck.PanicThreshold
-	if validateHealthCheckPayloads(policy.HealthCheck) != nil {
-		// Envoy rejects the whole cluster over an oversized payload, so drop only the active check.
-		// BackendTrafficPolicy reports it as a warning through validateHealthCheckPayloads, and
-		// translateExtServiceBackendSettings rejects the resource before getting here.
+	err := validateHealthCheckPayloads(policy.HealthCheck)
+	if err != nil {
 		irhc.Active = nil
 		if irhc.Passive == nil && irhc.PanicThreshold == nil {
-			return nil
+			return nil, err
 		}
 	}
 	if irhc.Active != nil && policy.HealthCheck.Active != nil && policy.HealthCheck.Active.HealthCheckLog != nil {
 		irhc.Active.BackendHealthCheckLog = translateHealthCheckLog(policy.HealthCheck.Active.HealthCheckLog)
 	}
-	return irhc
+	return irhc, err
 }
 
 // Health check payload size limits, taken from Envoy.
