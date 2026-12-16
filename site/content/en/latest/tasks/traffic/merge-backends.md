@@ -29,6 +29,7 @@ It brings little benefit in these cases:
 Since the number of clusters follows the number of backends instead of the number of route rules:
 
 * **Smaller xDS configuration**: fewer clusters and endpoint assignments are sent to and stored by each Envoy Proxy.
+* **Lower Envoy Proxy memory usage**: each cluster carries its own endpoints, health check state, connection pools, and stats, so fewer clusters use less memory.
 * **Less health check traffic**: each Envoy Proxy checks a backend's endpoints once, not once per route rule.
 * **Fewer metrics**: there is one set of cluster metrics per backend.
 * **Better connection reuse**: all routes to a backend share its upstream connection pools.
