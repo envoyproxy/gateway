@@ -2822,7 +2822,7 @@ func (r *gatewayAPIReconciler) watchResources(ctx context.Context, mgr manager.M
 				handler.TypedEnqueueRequestsFromMapFunc(func(ctx context.Context, si *mcsapiv1a1.ServiceImport) []reconcile.Request {
 					return r.enqueueClass(ctx, si)
 				}),
-				predicate.TypedGenerationChangedPredicate[*mcsapiv1a1.ServiceImport]{},
+				metadataPredicate[*mcsapiv1a1.ServiceImport](),
 				predicate.NewTypedPredicateFuncs(func(si *mcsapiv1a1.ServiceImport) bool {
 					return r.validateServiceImportForReconcile(si)
 				}))); err != nil {
@@ -2872,7 +2872,7 @@ func (r *gatewayAPIReconciler) watchResources(ctx context.Context, mgr manager.M
 	} else {
 		// Watch Backend CRUDs and process affected *Route objects.
 		backendPredicates := []predicate.TypedPredicate[*egv1a1.Backend]{
-			predicate.TypedGenerationChangedPredicate[*egv1a1.Backend]{},
+			metadataPredicate[*egv1a1.Backend](),
 			predicate.NewTypedPredicateFuncs(func(be *egv1a1.Backend) bool {
 				return r.validateBackendForReconcile(be)
 			}),

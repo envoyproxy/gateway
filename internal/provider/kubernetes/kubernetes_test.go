@@ -15,6 +15,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"maps"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -40,6 +41,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 	gwapiv1a2 "sigs.k8s.io/gateway-api/apis/v1alpha2"
+	mcsapiv1a1 "sigs.k8s.io/mcs-api/pkg/apis/v1alpha1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/apihelpers"
@@ -84,6 +86,8 @@ func TestProvider(t *testing.T) {
 
 	// Disable webhook server for provider test to avoid non-existent cert errors
 	svr.EnvoyGateway.Provider.Kubernetes.TopologyInjector = &egv1a1.EnvoyGatewayTopologyInjector{Disable: new(true)}
+	// The Backend watch is only set up when the Backend API is enabled.
+	svr.EnvoyGateway.ExtensionAPIs = &egv1a1.ExtensionAPISettings{EnableBackend: true}
 	require.NoError(t, err)
 	resources, provider, err := newProviderWithMetricsServerDisabled(t, cliCfg, svr)
 	require.NoError(t, err)
@@ -112,6 +116,7 @@ func TestProvider(t *testing.T) {
 		"tlsroute":                             testTLSRoute,
 		"stale service cleanup route deletion": testServiceCleanupForMultipleRoutes,
 		"clustertrustbundle v1":                testClusterTrustBundleV1,
+		"backend metadata change":              testBackendMetadataChange,
 	}
 	for name, tc := range testcases {
 		t.Run(name, func(t *testing.T) {
@@ -1585,6 +1590,144 @@ func requireResourceReady(t *testing.T, resources *message.ProviderResources, ga
 		}
 		return cmpFunc(res)
 	}, defaultWait, defaultTick)
+}
+
+// testBackendMetadataChange verifies that label and annotation changes on the objects a route can
+// reference as a backend trigger a reconcile, even though they don't bump metadata.generation.
+func testBackendMetadataChange(ctx context.Context, t *testing.T, provider *Provider, resources *message.ProviderResources) {
+	cli := provider.manager.GetClient()
+
+	gc := test.GetGatewayClass("backend-metadata-test", egv1a1.GatewayControllerName, nil)
+	require.NoError(t, cli.Create(ctx, gc))
+	defer func() {
+		require.NoError(t, cli.Delete(ctx, gc))
+	}()
+
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "backend-metadata-test"}}
+	require.NoError(t, cli.Create(ctx, ns))
+
+	gw := test.GetGateway(types.NamespacedName{Namespace: ns.Name, Name: "backend-metadata-test"}, gc.Name, 8080)
+	require.NoError(t, cli.Create(ctx, gw))
+	defer func() {
+		require.NoError(t, cli.Delete(ctx, gw))
+	}()
+
+	svcName := types.NamespacedName{Namespace: ns.Name, Name: "service"}
+	svcImportName := types.NamespacedName{Namespace: ns.Name, Name: "service-import"}
+	backendName := types.NamespacedName{Namespace: ns.Name, Name: "backend"}
+
+	testcases := []struct {
+		name       string
+		obj        client.Object
+		backendRef gwapiv1.BackendObjectReference
+		// published returns the object from the resources the provider published, or nil.
+		published func(*resource.Resources) client.Object
+	}{
+		{
+			name:       "Service",
+			obj:        test.GetService(svcName, nil, map[string]int32{"http": 8080}),
+			backendRef: test.GetServiceBackendRef(svcName, 8080),
+			published: func(res *resource.Resources) client.Object {
+				return findObject(res.Services, svcName)
+			},
+		},
+		{
+			name: "ServiceImport",
+			obj: &mcsapiv1a1.ServiceImport{
+				ObjectMeta: metav1.ObjectMeta{Namespace: svcImportName.Namespace, Name: svcImportName.Name},
+				Spec: mcsapiv1a1.ServiceImportSpec{
+					Type:  mcsapiv1a1.ClusterSetIP,
+					IPs:   []string{"1.1.1.1"},
+					Ports: []mcsapiv1a1.ServicePort{{Port: 8080, Protocol: corev1.ProtocolTCP}},
+				},
+			},
+			backendRef: test.GetServiceImportBackendRef(svcImportName, 8080),
+			published: func(res *resource.Resources) client.Object {
+				return findObject(res.ServiceImports, svcImportName)
+			},
+		},
+		{
+			name: "Backend",
+			obj: &egv1a1.Backend{
+				ObjectMeta: metav1.ObjectMeta{Namespace: backendName.Namespace, Name: backendName.Name},
+				Spec: egv1a1.BackendSpec{
+					Endpoints: []egv1a1.BackendEndpoint{{
+						IP: &egv1a1.IPEndpoint{Address: "1.1.1.1", Port: 8080},
+					}},
+				},
+			},
+			backendRef: gwapiv1.BackendObjectReference{
+				Group: new(gwapiv1.Group(egv1a1.GroupName)),
+				Kind:  new(gwapiv1.Kind(egv1a1.KindBackend)),
+				Name:  gwapiv1.ObjectName(backendName.Name),
+				Port:  new(gwapiv1.PortNumber(8080)),
+			},
+			published: func(res *resource.Resources) client.Object {
+				return findObject(res.Backends, backendName)
+			},
+		},
+	}
+	for _, tc := range testcases {
+		t.Run(tc.name, func(t *testing.T) {
+			route := test.GetHTTPRoute(utils.NamespacedName(tc.obj), gw.Name, tc.backendRef, "")
+			require.NoError(t, cli.Create(ctx, route))
+			defer func() {
+				require.NoError(t, cli.Delete(ctx, route))
+			}()
+			require.Eventually(t, func() bool {
+				return cli.Get(ctx, utils.NamespacedName(route), &gwapiv1.HTTPRoute{}) == nil
+			}, defaultWait, defaultTick)
+
+			// Create the backend last, so that no other pending event can pick up the changes below.
+			require.NoError(t, cli.Create(ctx, tc.obj))
+			defer func() {
+				require.NoError(t, cli.Delete(ctx, tc.obj))
+			}()
+			requireResourceReady(t, resources, gc.Name, func(res *resource.Resources) bool {
+				return tc.published(res) != nil
+			})
+			generation := tc.obj.GetGeneration()
+
+			steps := []struct {
+				name        string
+				labels      map[string]string
+				annotations map[string]string
+			}{
+				{name: "add label", labels: map[string]string{"merge": "true"}},
+				{name: "remove label"},
+				{name: "add annotation", annotations: map[string]string{"gateway.envoyproxy.io/test": "true"}},
+				{name: "remove annotation"},
+			}
+			for _, step := range steps {
+				patch := client.MergeFrom(tc.obj.DeepCopyObject().(client.Object))
+				tc.obj.SetLabels(step.labels)
+				tc.obj.SetAnnotations(step.annotations)
+				require.NoError(t, cli.Patch(ctx, tc.obj, patch), step.name)
+				require.Equal(t, generation, tc.obj.GetGeneration(), step.name)
+
+				require.Eventually(t, func() bool {
+					res, ok := getGatewayClassFromResources(resources, gc.Name)
+					if !ok {
+						return false
+					}
+					got := tc.published(res)
+					return got != nil &&
+						maps.Equal(got.GetLabels(), step.labels) &&
+						maps.Equal(got.GetAnnotations(), step.annotations)
+				}, defaultWait, defaultTick, "%s was not reconciled", step.name)
+			}
+		})
+	}
+}
+
+// findObject returns the object with the given name, or nil if there is none.
+func findObject[T client.Object](objs []T, name types.NamespacedName) client.Object {
+	for _, obj := range objs {
+		if utils.NamespacedName(obj) == name {
+			return obj
+		}
+	}
+	return nil
 }
 
 // testClusterTrustBundleV1 verifies that ClusterTrustBundles are discovered, fetched and watched
