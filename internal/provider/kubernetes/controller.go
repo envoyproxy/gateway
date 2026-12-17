@@ -80,6 +80,7 @@ type gatewayAPIReconciler struct {
 	envoyGateway         *egv1a1.EnvoyGateway
 	mergeGateways        sets.Set[string]
 	mergeGatewaysMu      sync.RWMutex
+	gatewayStatusMu      sync.Mutex
 	resources            *message.ProviderResources
 	subscriptions        *subscriptions
 	extGVKs              []schema.GroupVersionKind

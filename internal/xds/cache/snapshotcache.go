@@ -95,6 +95,8 @@ type snapshotCache struct {
 	deltaStreamDuration   streamDurationMap
 	lastSnapshot          snapshotMap
 	nacks                 irNACKMap
+	streamOpenSeq         streamSeqMap
+	nextStreamSeq         uint64
 	deltaResponses        deltaResponseMap
 	onNACKChange          OnNACKChangeFunc
 	log                   *zap.SugaredLogger
@@ -244,6 +246,7 @@ func NewSnapshotCache(ads bool, logger logging.Logger) SnapshotCacheWithCallback
 		log:                   wrappedLogger,
 		lastSnapshot:          make(snapshotMap),
 		nacks:                 make(irNACKMap),
+		streamOpenSeq:         make(streamSeqMap),
 		deltaResponses:        make(deltaResponseMap),
 		bindings:              make(map[string]*irKeyBinding),
 		streamIDNodeInfo:      make(nodeInfoMap),
@@ -277,6 +280,7 @@ func (s *snapshotCache) OnStreamOpen(_ context.Context, streamID int64, _ string
 
 	s.streamIDNodeInfo[streamID] = nil
 	s.streamDuration[streamID] = time.Now()
+	s.registerStreamOpen(streamKey{id: streamID, isDelta: false})
 
 	return nil
 }
@@ -301,6 +305,8 @@ func (s *snapshotCache) OnStreamClosed(_ context.Context, streamID int64, node *
 
 	delete(s.streamIDNodeInfo, streamID)
 	delete(s.streamDuration, streamID)
+	sk := streamKey{id: streamID, isDelta: false}
+	defer delete(s.streamOpenSeq, sk)
 
 	if node.GetId() == "" {
 		return
@@ -315,7 +321,7 @@ func (s *snapshotCache) OnStreamClosed(_ context.Context, streamID int64, node *
 		// the snapshot for this node so it doesn't get stale data when it reconnects.
 		s.ClearSnapshot(node.Id)
 	} else {
-		s.clearStreamNACKs(node.Id, streamID, false)
+		s.clearStreamNACKs(node.Id, sk)
 	}
 }
 
@@ -411,6 +417,7 @@ func (s *snapshotCache) OnDeltaStreamOpen(_ context.Context, streamID int64, _ s
 	// Ensure that we're adding the streamID to the Node ID list.
 	s.deltaStreamIDNodeInfo[streamID] = nil
 	s.deltaStreamDuration[streamID] = time.Now()
+	s.registerStreamOpen(streamKey{id: streamID, isDelta: true})
 
 	return nil
 }
@@ -436,6 +443,8 @@ func (s *snapshotCache) OnDeltaStreamClosed(_ context.Context, streamID int64, n
 	delete(s.deltaStreamIDNodeInfo, streamID)
 	delete(s.deltaStreamDuration, streamID)
 	delete(s.deltaResponses, streamID)
+	sk := streamKey{id: streamID, isDelta: true}
+	defer delete(s.streamOpenSeq, sk)
 
 	if node.GetId() == "" {
 		return
@@ -450,7 +459,7 @@ func (s *snapshotCache) OnDeltaStreamClosed(_ context.Context, streamID int64, n
 		// the snapshot for this node so it doesn't get stale data when it reconnects.
 		s.ClearSnapshot(node.Id)
 	} else {
-		s.clearStreamNACKs(node.Id, streamID, true)
+		s.clearStreamNACKs(node.Id, sk)
 	}
 }
 

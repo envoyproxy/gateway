@@ -89,6 +89,8 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 				if update.Delete {
 					return
 				}
+				r.gatewayStatusMu.Lock()
+				defer r.gatewayStatusMu.Unlock()
 				// Get gateway object
 				gtw := new(gwapiv1.Gateway)
 				if err := r.client.Get(ctx, update.Key, gtw); err != nil {
@@ -96,8 +98,14 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 					sendError(ctx, errChan, err)
 					return
 				}
+				translatedStatus := update.Value
+				if r.resources != nil {
+					if latest, ok := r.resources.GatewayStatuses.Load(update.Key); ok && latest != nil {
+						translatedStatus = latest
+					}
+				}
 				// Set the updated Status and call the status update
-				gtw.Status = *update.Value
+				gtw.Status = *translatedStatus.DeepCopy()
 				r.updateStatusForGateway(ctx, gtw)
 			},
 		)
@@ -935,36 +943,39 @@ func isReferencedBySpec(ns string, ref gwapiv1.ParentReference, specParentRefs [
 }
 
 func (r *gatewayAPIReconciler) updateStatusForGateway(ctx context.Context, gtw *gwapiv1.Gateway) {
+	r.enqueueGatewayStatusUpdate(ctx, gtw, false)
+}
+
+func (r *gatewayAPIReconciler) enqueueGatewayStatusUpdate(ctx context.Context, gtw *gwapiv1.Gateway, requireTranslatedStatus bool) {
 	// nil check for unit tests.
 	if r.statusUpdater == nil {
 		return
 	}
 
-	gatewayAccepted := status.GatewayAccepted(gtw)
-	if gatewayAccepted {
-		// Get envoyObjects
-		envoyObj, err := r.envoyObjectForGateway(ctx, gtw)
-		if err != nil {
-			r.log.Info("failed to get Deployment for gateway",
-				"namespace", gtw.Namespace, "name", gtw.Name)
-		}
-
-		// Get service
-		svc, err := r.envoyServiceForGateway(ctx, gtw)
-		if err != nil {
-			r.log.Info("failed to get Service for gateway",
-				"namespace", gtw.Namespace, "name", gtw.Name)
-		}
-		// Not already explicitly rejected (e.g. invalid EnvoyProxy/address) earlier in translation,
-		// so derive Accepted from the per-listener Accepted conditions the translator already set.
-		// TODO (huabing): this is tricky and confusing for later readers, we should remove this and set the accepted condition
-		// to true in the Gateway API translator
-		status.UpdateGatewayStatusAccepted(gtw)
-		// update address field and programmed condition
-		status.UpdateGatewayStatusProgrammedCondition(gtw, svc, envoyObj, r.nodeAddressesForGateway(ctx, gtw, svc), apihelpers.IsInfraManagedRemotely(r.envoyGateway.Provider))
+	// Pre-fetch the backing Envoy workload, Service, and node addresses before queueing
+	// the mutation so they are available even if GatewayStatuses transitions to Accepted
+	// before the queued mutator executes.
+	envoyObj, err := r.envoyObjectForGateway(ctx, gtw)
+	if err != nil {
+		r.log.Info("failed to get Deployment for gateway",
+			"namespace", gtw.Namespace, "name", gtw.Name)
 	}
 
+	svc, err := r.envoyServiceForGateway(ctx, gtw)
+	if err != nil {
+		r.log.Info("failed to get Service for gateway",
+			"namespace", gtw.Namespace, "name", gtw.Name)
+	}
+
+	var nodeAddrs status.NodeAddresses
+	if r.store != nil {
+		nodeAddrs = r.nodeAddressesForGateway(ctx, gtw, svc)
+	}
+	isInfraRemote := r.envoyGateway != nil && apihelpers.IsInfraManagedRemotely(r.envoyGateway.Provider)
+
 	key := utils.NamespacedName(gtw)
+	fallbackStatus := gtw.Status.DeepCopy()
+	fallbackGeneration := gtw.Generation
 
 	// publish status
 	r.statusUpdater.Send(ctx, Update{
@@ -975,25 +986,46 @@ func (r *gatewayAPIReconciler) updateStatusForGateway(ctx context.Context, gtw *
 			if !ok {
 				panic(fmt.Sprintf("unsupported object type %T", obj))
 			}
-			statusCopy := gtw.Status.DeepCopy()
+
+			baseStatus := fallbackStatus.DeepCopy()
+			if r.resources != nil {
+				if latest, ok := r.resources.GatewayStatuses.Load(key); ok && latest != nil {
+					baseStatus = latest.DeepCopy()
+				} else if requireTranslatedStatus {
+					// Gateway was removed from GatewayStatuses before this NACK refresh ran;
+					// return the live object unchanged so a stale status is never written.
+					return g.DeepCopy()
+				}
+			}
+
+			observedGen := gatewayStatusObservedGeneration(baseStatus, fallbackGeneration)
 			gCopy := &gwapiv1.Gateway{
 				TypeMeta:   g.TypeMeta,
 				ObjectMeta: g.ObjectMeta,
 				Spec:       g.Spec,
-				Status:     status.MergeGatewayStatus(&g.Status, statusCopy),
+				Status:     status.MergeGatewayStatus(&g.Status, baseStatus),
 			}
+			gCopy.Generation = observedGen
+
+			if status.GatewayAccepted(gCopy) {
+				// Not already explicitly rejected (e.g. invalid EnvoyProxy/address) earlier in translation,
+				// so derive Accepted from the per-listener Accepted conditions the translator already set.
+				// TODO (huabing): this is tricky and confusing for later readers, we should remove this and set the accepted condition
+				// to true in the Gateway API translator
+				status.UpdateGatewayStatusAccepted(gCopy)
+				// update address field and programmed condition
+				status.UpdateGatewayStatusProgrammedCondition(gCopy, svc, envoyObj, nodeAddrs, isInfraRemote)
+			}
+
 			// Apply the NACK overlay serially inside the mutator so concurrent updates from
-			// gatewayStatuses and xdsNACKs cannot overwrite a newer XdsNACKs state.
+			// gatewayStatuses and xdsNACKs cannot overwrite a newer GatewayStatuses or XdsNACKs state.
 			if status.GatewayAccepted(gCopy) && r.resources != nil {
 				if nack, ok := r.resources.XdsNACKs.Load(r.irKeyForGateway(gCopy)); ok && nack != nil {
-					statusGW := gwapiv1.Gateway{
-						ObjectMeta: metav1.ObjectMeta{Generation: gtw.Generation},
-						Status:     gCopy.Status,
-					}
-					status.UpdateGatewayStatusXdsNACKCondition(&statusGW, nack.Message)
-					gCopy.Status = statusGW.Status
+					status.UpdateGatewayStatusXdsNACKCondition(gCopy, nack.Message)
 				}
 			}
+
+			gCopy.Generation = g.Generation
 			setLastTransitionTimeInConditions(gCopy.Status.Conditions, metav1.Now())
 			for i := range gCopy.Status.Listeners {
 				setLastTransitionTimeInConditions(gCopy.Status.Listeners[i].Conditions, metav1.Now())
@@ -1001,6 +1033,22 @@ func (r *gatewayAPIReconciler) updateStatusForGateway(ctx context.Context, gtw *
 			return gCopy
 		}),
 	})
+}
+
+func gatewayStatusObservedGeneration(st *gwapiv1.GatewayStatus, fallback int64) int64 {
+	var gen int64
+	for i := range st.Conditions {
+		gen = max(gen, st.Conditions[i].ObservedGeneration)
+	}
+	for i := range st.Listeners {
+		for j := range st.Listeners[i].Conditions {
+			gen = max(gen, st.Listeners[i].Conditions[j].ObservedGeneration)
+		}
+	}
+	if gen > 0 {
+		return gen
+	}
+	return fallback
 }
 
 // irKeyForGateway returns the xDS IR key corresponding to gtw, accounting for mergeGateways mode.
@@ -1015,30 +1063,36 @@ func (r *gatewayAPIReconciler) irKeyForGateway(gtw *gwapiv1.Gateway) string {
 // is recorded or cleared. In standard mode irKey is "<namespace>/<name>"; in mergeGateways mode
 // irKey is the GatewayClass name.
 func (r *gatewayAPIReconciler) handleXdsNACKUpdate(ctx context.Context, irKey string, errChan chan error) {
-	refreshGateway := func(gtw *gwapiv1.Gateway) {
-		gwKey := utils.NamespacedName(gtw)
+	refreshGateway := func(gwKey types.NamespacedName) {
+		r.gatewayStatusMu.Lock()
+		defer r.gatewayStatusMu.Unlock()
+
+		var existing *gwapiv1.GatewayStatus
 		if r.resources != nil {
-			existing, ok := r.resources.GatewayStatuses.Load(gwKey)
+			var ok bool
+			existing, ok = r.resources.GatewayStatuses.Load(gwKey)
 			if !ok || existing == nil {
 				return
 			}
-			gtw.Status = *existing.DeepCopy()
 		}
-		r.updateStatusForGateway(ctx, gtw)
-	}
 
-	if namespace, name, ok := strings.Cut(irKey, "/"); ok {
-		gwKey := types.NamespacedName{Namespace: namespace, Name: name}
 		gtw := new(gwapiv1.Gateway)
 		if err := r.client.Get(ctx, gwKey, gtw); err != nil {
 			if kerrors.IsNotFound(err) {
 				return
 			}
-			r.log.Error(err, "failed to get gateway for xDS NACK update", "namespace", namespace, "name", name)
+			r.log.Error(err, "failed to get gateway for xDS NACK update", "namespace", gwKey.Namespace, "name", gwKey.Name)
 			sendError(ctx, errChan, err)
 			return
 		}
-		refreshGateway(gtw)
+		if existing != nil {
+			gtw.Status = *existing.DeepCopy()
+		}
+		r.enqueueGatewayStatusUpdate(ctx, gtw, true)
+	}
+
+	if namespace, name, ok := strings.Cut(irKey, "/"); ok {
+		refreshGateway(types.NamespacedName{Namespace: namespace, Name: name})
 		return
 	}
 
@@ -1051,7 +1105,7 @@ func (r *gatewayAPIReconciler) handleXdsNACKUpdate(ctx context.Context, irKey st
 		return
 	}
 	for i := range gateways.Items {
-		refreshGateway(&gateways.Items[i])
+		refreshGateway(utils.NamespacedName(&gateways.Items[i]))
 	}
 }
 

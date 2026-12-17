@@ -30,17 +30,20 @@ type OnNACKChangeFunc func(irKey string, summary *NACKSummary)
 // a misbehaving client that never responds cannot cause unbounded memory growth.
 const maxInFlightDeltaResponses = 64
 
+type streamKey struct {
+	id      int64
+	isDelta bool
+}
+
 type nodeNACK struct {
 	typeURL       string
-	streamID      int64
-	isDelta       bool
 	responseNonce string
 	code          int32
 	message       string
 }
 
-func sameNACKResponse(n nodeNACK, streamID int64, isDelta bool, responseNonce string) bool {
-	return n.streamID == streamID && n.isDelta == isDelta && n.responseNonce == responseNonce
+func sameNACKResponse(existingStream streamKey, existingNonce string, reqStream streamKey, reqNonce string) bool {
+	return existingStream == reqStream && existingNonce == reqNonce
 }
 
 type deltaResponseRecord struct {
@@ -49,16 +52,44 @@ type deltaResponseRecord struct {
 	removed []string
 }
 
-// irNACKMap maps irKey -> nodeID -> typeURL -> resourceName ("" for whole-type) -> active NACK.
-type irNACKMap map[string]map[string]map[string]map[string]nodeNACK
+// irNACKMap maps irKey -> nodeID -> streamKey -> typeURL -> resourceName ("" for whole-type) -> active NACK.
+// Keeping per-stream ownership ensures that when two overlapping streams for the same node both NACK a
+// resource, closing either stream first preserves the still-open stream's rejection record.
+type irNACKMap map[string]map[string]map[streamKey]map[string]map[string]nodeNACK
 
-// deltaResponseMap maps streamID -> typeURL -> ordered in-flight delta responses.
+// streamSeqMap tracks the monotonic open order of active xDS streams so a newer replacement stream's
+// ACK/unsubscribe can retire rejections from an older overlapping stream without allowing a delayed
+// ACK from an older dying stream to wipe out a rejection recorded on a newer stream.
+type streamSeqMap map[streamKey]uint64
+
+// deltaResponseMap maps streamID -> typeURL -> ordered recent delta responses.
 type deltaResponseMap map[int64]map[string][]deltaResponseRecord
 
 func (s *snapshotCache) SetOnNACKChange(fn OnNACKChangeFunc) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.onNACKChange = fn
+}
+
+// registerStreamOpen assigns a monotonic open sequence to sk.
+// Must be called with s.mu held.
+func (s *snapshotCache) registerStreamOpen(sk streamKey) uint64 {
+	s.nextStreamSeq++
+	if s.streamOpenSeq == nil {
+		s.streamOpenSeq = make(streamSeqMap)
+	}
+	s.streamOpenSeq[sk] = s.nextStreamSeq
+	return s.nextStreamSeq
+}
+
+// ensureStreamSeq returns the open sequence for sk, assigning one lazily if OnStreamOpen
+// was bypassed (for example in direct callback unit tests).
+// Must be called with s.mu held.
+func (s *snapshotCache) ensureStreamSeq(sk streamKey) uint64 {
+	if seq, ok := s.streamOpenSeq[sk]; ok {
+		return seq
+	}
+	return s.registerStreamOpen(sk)
 }
 
 // recordDeltaResponse remembers the resource names included in an outgoing DeltaDiscoveryResponse
@@ -95,20 +126,34 @@ func (s *snapshotCache) recordDeltaResponse(streamID int64, resp *discoveryv3.De
 		s.deltaResponses[streamID] = byType
 	}
 	records := byType[typeURL]
-	records = append(records, deltaResponseRecord{
+	rec := deltaResponseRecord{
 		nonce:   resp.GetNonce(),
 		updated: updated,
 		removed: removed,
-	})
-	if len(records) > maxInFlightDeltaResponses {
-		records = records[len(records)-maxInFlightDeltaResponses:]
+	}
+	// Replace in place if the same nonce is resent in a synthetic test; otherwise append.
+	replaced := false
+	for i := len(records) - 1; i >= 0; i-- {
+		if records[i].nonce == rec.nonce {
+			records[i] = rec
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		records = append(records, rec)
+		if len(records) > maxInFlightDeltaResponses {
+			records = records[len(records)-maxInFlightDeltaResponses:]
+		}
 	}
 	byType[typeURL] = records
 }
 
-// consumeDeltaResponse removes and returns the tracked response record matching (streamID, typeURL, nonce).
+// lookupDeltaResponse returns the tracked response record matching (streamID, typeURL, nonce).
+// Entries remain in the bounded per-stream ring until evicted or until the stream closes so a
+// repeated request echoing the same nonce still resolves to its exact resource set.
 // Must be called with s.mu held.
-func (s *snapshotCache) consumeDeltaResponse(streamID int64, typeURL, nonce string) (deltaResponseRecord, bool) {
+func (s *snapshotCache) lookupDeltaResponse(streamID int64, typeURL, nonce string) (deltaResponseRecord, bool) {
 	if nonce == "" {
 		return deltaResponseRecord{}, false
 	}
@@ -117,18 +162,9 @@ func (s *snapshotCache) consumeDeltaResponse(streamID int64, typeURL, nonce stri
 		return deltaResponseRecord{}, false
 	}
 	records := byType[typeURL]
-	for i, rec := range records {
-		if rec.nonce == nonce {
-			records = slices.Delete(records, i, i+1)
-			if len(records) == 0 {
-				delete(byType, typeURL)
-			} else {
-				byType[typeURL] = records
-			}
-			if len(byType) == 0 {
-				delete(s.deltaResponses, streamID)
-			}
-			return rec, true
+	for i := len(records) - 1; i >= 0; i-- {
+		if records[i].nonce == nonce {
+			return records[i], true
 		}
 	}
 	return deltaResponseRecord{}, false
@@ -136,15 +172,18 @@ func (s *snapshotCache) consumeDeltaResponse(streamID int64, typeURL, nonce stri
 
 // handleSotWNACKOrACK updates NACK state for a State-of-the-World DiscoveryRequest.
 // Each SotW response carries the full set of resources for typeURL, so an ACK for a
-// newer nonce clears all tracked NACKs for (irKey, nodeID, typeURL).
+// newer nonce clears all tracked NACKs for (irKey, nodeID, typeURL) on this or older streams.
 // Must be called with s.mu held.
 func (s *snapshotCache) handleSotWNACKOrACK(streamID int64, irKey, nodeID, typeURL, responseNonce string, errDetail *statusv3.Status) {
 	if irKey == "" || nodeID == "" || typeURL == "" {
 		return
 	}
 
+	sk := streamKey{id: streamID, isDelta: false}
+	reqSeq := s.ensureStreamSeq(sk)
+
 	if errDetail != nil {
-		s.recordNACKs(streamID, false, irKey, nodeID, typeURL, responseNonce, []string{""}, nil, errDetail)
+		s.recordNACKs(sk, reqSeq, irKey, nodeID, typeURL, responseNonce, []string{""}, nil, nil, errDetail)
 		return
 	}
 
@@ -153,32 +192,35 @@ func (s *snapshotCache) handleSotWNACKOrACK(streamID int64, irKey, nodeID, typeU
 		return
 	}
 
-	s.clearTypeNACKsIfNewerNonce(streamID, false, irKey, nodeID, typeURL, responseNonce)
+	s.clearTypeNACKsIfNewerNonce(sk, reqSeq, irKey, nodeID, typeURL, responseNonce)
 }
 
 // handleDeltaNACKOrACK updates NACK state for a DeltaDiscoveryRequest.
 // Delta responses only carry changed/removed resources, so a Delta NACK is scoped to
 // the rejected resource(s) from the correlated response (retiring any earlier NACKs on
-// other resources accepted in the same delta), and a subsequent Delta ACK or explicit
-// unsubscribe clears NACKs for the acknowledged or unsubscribed resources.
+// other resources accepted in the same delta as well as any resources explicitly unsubscribed
+// in the same request), and a subsequent Delta ACK or explicit unsubscribe clears NACKs
+// for the acknowledged or unsubscribed resources.
 // Must be called with s.mu held.
 func (s *snapshotCache) handleDeltaNACKOrACK(streamID int64, irKey, nodeID, typeURL, responseNonce string, unsubscribed []string, errDetail *statusv3.Status) {
 	if irKey == "" || nodeID == "" || typeURL == "" {
 		return
 	}
 
-	rec, hasRecord := s.consumeDeltaResponse(streamID, typeURL, responseNonce)
+	sk := streamKey{id: streamID, isDelta: true}
+	reqSeq := s.ensureStreamSeq(sk)
+	rec, hasRecord := s.lookupDeltaResponse(streamID, typeURL, responseNonce)
 
 	if errDetail != nil {
 		resourceKeys := []string{""}
 		var repairedKeys []string
 		if hasRecord {
 			if rejected, repaired := rejectedDeltaResourceNames(rec, errDetail.Message); len(rejected) > 0 {
-				resourceKeys = rejected
+				resourceKeys = filterUnsubscribedFromRejected(rejected, unsubscribed)
 				repairedKeys = repaired
 			}
 		}
-		s.recordNACKs(streamID, true, irKey, nodeID, typeURL, responseNonce, resourceKeys, repairedKeys, errDetail)
+		s.recordNACKs(sk, reqSeq, irKey, nodeID, typeURL, responseNonce, resourceKeys, repairedKeys, unsubscribed, errDetail)
 		return
 	}
 
@@ -199,7 +241,26 @@ func (s *snapshotCache) handleDeltaNACKOrACK(streamID int64, irKey, nodeID, type
 		}
 	}
 
-	s.clearDeltaNACKKeys(streamID, irKey, nodeID, typeURL, responseNonce, unsubscribed, ackedCandidates)
+	s.clearDeltaNACKKeys(sk, reqSeq, irKey, nodeID, typeURL, responseNonce, unsubscribed, ackedCandidates)
+}
+
+// filterUnsubscribedFromRejected excludes resources that Envoy explicitly unsubscribed in the same
+// DeltaDiscoveryRequest from fallback batch rejection lists whenever at least one other rejected
+// resource remains, so an unsubscribed resource cannot stay marooned without future updates.
+func filterUnsubscribedFromRejected(rejected, unsubscribed []string) []string {
+	if len(unsubscribed) == 0 || len(rejected) <= 1 {
+		return rejected
+	}
+	filtered := make([]string, 0, len(rejected))
+	for _, name := range rejected {
+		if !slices.Contains(unsubscribed, name) {
+			filtered = append(filtered, name)
+		}
+	}
+	if len(filtered) > 0 {
+		return filtered
+	}
+	return rejected
 }
 
 // rejectedDeltaResourceNames splits a rejected delta response's resources into those that failed
@@ -282,32 +343,65 @@ func isResourceNameChar(b byte) bool {
 		b == '-' || b == '_' || b == '/'
 }
 
-func (s *snapshotCache) recordNACKs(streamID int64, isDelta bool, irKey, nodeID, typeURL, responseNonce string, resourceKeys, repairedKeys []string, errDetail *statusv3.Status) {
+func (s *snapshotCache) recordNACKs(
+	sk streamKey,
+	reqSeq uint64,
+	irKey, nodeID, typeURL, responseNonce string,
+	resourceKeys, repairedKeys, unsubscribed []string,
+	errDetail *statusv3.Status,
+) {
 	prevSummary := s.summarizeNACKs(irKey)
 	byNode := s.nacks[irKey]
 	if byNode == nil {
-		byNode = make(map[string]map[string]map[string]nodeNACK)
+		byNode = make(map[string]map[streamKey]map[string]map[string]nodeNACK)
 		s.nacks[irKey] = byNode
 	}
-	byType := byNode[nodeID]
+	byStream := byNode[nodeID]
+	if byStream == nil {
+		byStream = make(map[streamKey]map[string]map[string]nodeNACK)
+		byNode[nodeID] = byStream
+	}
+
+	// Retire explicitly unsubscribed resources and repaired resources from partially rejected
+	// delta batches across this stream and any older overlapping streams of the same node.
+	if len(unsubscribed) > 0 || len(repairedKeys) > 0 {
+		for existingSK, existingByType := range byStream {
+			if s.streamOpenSeq[existingSK] > reqSeq {
+				continue
+			}
+			existingByRes := existingByType[typeURL]
+			if len(existingByRes) == 0 {
+				continue
+			}
+			for _, unsubKey := range unsubscribed {
+				delete(existingByRes, unsubKey)
+			}
+			for _, repKey := range repairedKeys {
+				if existing, ok := existingByRes[repKey]; ok && !sameNACKResponse(existingSK, existing.responseNonce, sk, responseNonce) {
+					delete(existingByRes, repKey)
+				}
+			}
+			if len(existingByRes) == 0 {
+				delete(existingByType, typeURL)
+			}
+			if len(existingByType) == 0 {
+				delete(byStream, existingSK)
+			}
+		}
+	}
+
+	byType := byStream[sk]
 	if byType == nil {
 		byType = make(map[string]map[string]nodeNACK)
-		byNode[nodeID] = byType
+		byStream[sk] = byType
 	}
 	byRes := byType[typeURL]
 	if byRes == nil {
 		byRes = make(map[string]nodeNACK)
 		byType[typeURL] = byRes
 	}
-	for _, repKey := range repairedKeys {
-		if existing, ok := byRes[repKey]; ok && !sameNACKResponse(existing, streamID, isDelta, responseNonce) {
-			delete(byRes, repKey)
-		}
-	}
 	entry := nodeNACK{
 		typeURL:       typeURL,
-		streamID:      streamID,
-		isDelta:       isDelta,
 		responseNonce: responseNonce,
 		code:          errDetail.Code,
 		message:       errDetail.Message,
@@ -319,78 +413,43 @@ func (s *snapshotCache) recordNACKs(streamID int64, isDelta bool, irKey, nodeID,
 	s.notifyIfNACKChanged(irKey, prevSummary, nextSummary)
 }
 
-func (s *snapshotCache) clearTypeNACKsIfNewerNonce(streamID int64, isDelta bool, irKey, nodeID, typeURL, responseNonce string) {
+func (s *snapshotCache) clearTypeNACKsIfNewerNonce(sk streamKey, reqSeq uint64, irKey, nodeID, typeURL, responseNonce string) {
 	byNode := s.nacks[irKey]
 	if byNode == nil {
 		return
 	}
-	byType := byNode[nodeID]
-	if byType == nil {
-		return
-	}
-	byRes := byType[typeURL]
-	if len(byRes) == 0 {
+	byStream := byNode[nodeID]
+	if len(byStream) == 0 {
 		return
 	}
 
-	var keysToClear []string
-	for resKey, existing := range byRes {
-		if !sameNACKResponse(existing, streamID, isDelta, responseNonce) {
-			keysToClear = append(keysToClear, resKey)
-		}
-	}
-	if len(keysToClear) == 0 {
-		return
-	}
-
-	s.deleteResourceNACKKeys(irKey, nodeID, typeURL, keysToClear)
-}
-
-func (s *snapshotCache) clearDeltaNACKKeys(streamID int64, irKey, nodeID, typeURL, responseNonce string, unsubscribed, ackedCandidates []string) {
-	byNode := s.nacks[irKey]
-	if byNode == nil {
-		return
-	}
-	byType := byNode[nodeID]
-	if byType == nil {
-		return
-	}
-	byRes := byType[typeURL]
-	if len(byRes) == 0 {
-		return
-	}
-
-	var keysToClear []string
-	for _, resKey := range unsubscribed {
-		if _, ok := byRes[resKey]; ok {
-			keysToClear = append(keysToClear, resKey)
-		}
-	}
-	for _, resKey := range ackedCandidates {
-		if existing, ok := byRes[resKey]; ok && !sameNACKResponse(existing, streamID, true, responseNonce) {
-			keysToClear = append(keysToClear, resKey)
-		}
-	}
-	if len(keysToClear) == 0 {
-		return
-	}
-
-	s.deleteResourceNACKKeys(irKey, nodeID, typeURL, keysToClear)
-}
-
-func (s *snapshotCache) deleteResourceNACKKeys(irKey, nodeID, typeURL string, keysToClear []string) {
 	prevSummary := s.summarizeNACKs(irKey)
-	byNode := s.nacks[irKey]
-	byType := byNode[nodeID]
-	byRes := byType[typeURL]
-
-	for _, resKey := range keysToClear {
-		delete(byRes, resKey)
+	changed := false
+	for existingSK, byType := range byStream {
+		if s.streamOpenSeq[existingSK] > reqSeq {
+			continue
+		}
+		byRes := byType[typeURL]
+		if len(byRes) == 0 {
+			continue
+		}
+		for resKey, existing := range byRes {
+			if !sameNACKResponse(existingSK, existing.responseNonce, sk, responseNonce) {
+				delete(byRes, resKey)
+				changed = true
+			}
+		}
+		if len(byRes) == 0 {
+			delete(byType, typeURL)
+		}
+		if len(byType) == 0 {
+			delete(byStream, existingSK)
+		}
 	}
-	if len(byRes) == 0 {
-		delete(byType, typeURL)
+	if !changed {
+		return
 	}
-	if len(byType) == 0 {
+	if len(byStream) == 0 {
 		delete(byNode, nodeID)
 	}
 	if len(byNode) == 0 {
@@ -400,18 +459,76 @@ func (s *snapshotCache) deleteResourceNACKKeys(irKey, nodeID, typeURL string, ke
 	s.notifyIfNACKChanged(irKey, prevSummary, nextSummary)
 }
 
-// clearStreamNACKs removes active NACKs recorded on a closed stream for a node that still has
-// another active stream (e.g. during overlapping pod reconnection).
+func (s *snapshotCache) clearDeltaNACKKeys(sk streamKey, reqSeq uint64, irKey, nodeID, typeURL, responseNonce string, unsubscribed, ackedCandidates []string) {
+	if len(unsubscribed) == 0 && len(ackedCandidates) == 0 {
+		return
+	}
+	byNode := s.nacks[irKey]
+	if byNode == nil {
+		return
+	}
+	byStream := byNode[nodeID]
+	if len(byStream) == 0 {
+		return
+	}
+
+	prevSummary := s.summarizeNACKs(irKey)
+	changed := false
+	for existingSK, byType := range byStream {
+		if s.streamOpenSeq[existingSK] > reqSeq {
+			continue
+		}
+		byRes := byType[typeURL]
+		if len(byRes) == 0 {
+			continue
+		}
+		for _, resKey := range unsubscribed {
+			if _, ok := byRes[resKey]; ok {
+				delete(byRes, resKey)
+				changed = true
+			}
+		}
+		for _, resKey := range ackedCandidates {
+			if existing, ok := byRes[resKey]; ok && !sameNACKResponse(existingSK, existing.responseNonce, sk, responseNonce) {
+				delete(byRes, resKey)
+				changed = true
+			}
+		}
+		if len(byRes) == 0 {
+			delete(byType, typeURL)
+		}
+		if len(byType) == 0 {
+			delete(byStream, existingSK)
+		}
+	}
+	if !changed {
+		return
+	}
+	if len(byStream) == 0 {
+		delete(byNode, nodeID)
+	}
+	if len(byNode) == 0 {
+		delete(s.nacks, irKey)
+	}
+	nextSummary := s.summarizeNACKs(irKey)
+	s.notifyIfNACKChanged(irKey, prevSummary, nextSummary)
+}
+
+// clearStreamNACKs removes active NACKs owned by a closing stream for a node that still has
+// another active stream (e.g. during overlapping pod reconnection), without disturbing NACKs
+// recorded independently on other still-open streams.
 // Must be called with s.mu held.
-func (s *snapshotCache) clearStreamNACKs(nodeID string, streamID int64, isDelta bool) {
+func (s *snapshotCache) clearStreamNACKs(nodeID string, sk streamKey) {
 	if nodeID == "" || len(s.nacks) == 0 {
 		return
 	}
 
 	var affected []string
 	for irKey, byNode := range s.nacks {
-		if _, ok := byNode[nodeID]; ok {
-			affected = append(affected, irKey)
+		if byStream, ok := byNode[nodeID]; ok {
+			if _, hasStream := byStream[sk]; hasStream {
+				affected = append(affected, irKey)
+			}
 		}
 	}
 	slices.Sort(affected)
@@ -419,18 +536,9 @@ func (s *snapshotCache) clearStreamNACKs(nodeID string, streamID int64, isDelta 
 	for _, irKey := range affected {
 		prevSummary := s.summarizeNACKs(irKey)
 		byNode := s.nacks[irKey]
-		byType := byNode[nodeID]
-		for typeURL, byRes := range byType {
-			for resKey, n := range byRes {
-				if n.streamID == streamID && n.isDelta == isDelta {
-					delete(byRes, resKey)
-				}
-			}
-			if len(byRes) == 0 {
-				delete(byType, typeURL)
-			}
-		}
-		if len(byType) == 0 {
+		byStream := byNode[nodeID]
+		delete(byStream, sk)
+		if len(byStream) == 0 {
 			delete(byNode, nodeID)
 		}
 		if len(byNode) == 0 {
@@ -480,7 +588,7 @@ func (s *snapshotCache) clearIRKeyNACKs(irKey string) {
 	s.notifyIfNACKChanged(irKey, prevSummary, nil)
 }
 
-// summarizeNACKs aggregates active NACKs for irKey deterministically across nodes,
+// summarizeNACKs aggregates active NACKs for irKey deterministically across nodes, streams,
 // resource types, and resources, deduplicating identical rejections reported by multiple proxy replicas.
 // Must be called with s.mu held.
 func (s *snapshotCache) summarizeNACKs(irKey string) *NACKSummary {
@@ -497,17 +605,19 @@ func (s *snapshotCache) summarizeNACKs(irKey string) *NACKSummary {
 	seen := make(map[uniqueRejection]struct{})
 	var rejections []uniqueRejection
 
-	for _, byType := range byNode {
-		for _, byRes := range byType {
-			for _, n := range byRes {
-				key := uniqueRejection{
-					typeURL: n.typeURL,
-					code:    n.code,
-					message: strings.TrimSpace(n.message),
-				}
-				if _, exists := seen[key]; !exists {
-					seen[key] = struct{}{}
-					rejections = append(rejections, key)
+	for _, byStream := range byNode {
+		for _, byType := range byStream {
+			for _, byRes := range byType {
+				for _, n := range byRes {
+					key := uniqueRejection{
+						typeURL: n.typeURL,
+						code:    n.code,
+						message: strings.TrimSpace(n.message),
+					}
+					if _, exists := seen[key]; !exists {
+						seen[key] = struct{}{}
+						rejections = append(rejections, key)
+					}
 				}
 			}
 		}

@@ -1815,6 +1815,198 @@ func Test_updateStatusForGateway_XdsNACK_RespectsNotAcceptedAndGeneration(t *tes
 	})
 }
 
+func Test_handleXdsNACKUpdate_ReloadsLatestTranslatedStatusInMutator(t *testing.T) {
+	ctx := context.Background()
+	const (
+		gwNS      = "default"
+		gwName    = "eg"
+		ctrlNS    = "envoy-gateway-system"
+		className = "eg"
+	)
+	gwKey := types.NamespacedName{Namespace: gwNS, Name: gwName}
+	gtw := &gwapiv1.Gateway{
+		ObjectMeta: metav1.ObjectMeta{Namespace: gwNS, Name: gwName, Generation: 1},
+		Spec:       gwapiv1.GatewaySpec{GatewayClassName: className},
+	}
+	labels := gatewayapi.OwnerLabels(gtw, false)
+	svc := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ctrlNS, Name: "envoy-default-eg", Labels: labels},
+		Spec:       corev1.ServiceSpec{Type: corev1.ServiceTypeLoadBalancer},
+		Status: corev1.ServiceStatus{
+			LoadBalancer: corev1.LoadBalancerStatus{
+				Ingress: []corev1.LoadBalancerIngress{{IP: "192.0.2.40"}},
+			},
+		},
+	}
+	dep := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ctrlNS, Name: "envoy-default-eg", Labels: labels},
+		Status:     appsv1.DeploymentStatus{Replicas: 1, AvailableReplicas: 1},
+	}
+
+	resources := new(message.ProviderResources)
+	defer resources.Close()
+
+	// Initial translated status v1 has two listeners (http and https).
+	resources.GatewayStatuses.Store(gwKey, &gwapiv1.GatewayStatus{
+		Listeners: []gwapiv1.ListenerStatus{
+			{
+				Name: "http",
+				Conditions: []metav1.Condition{
+					{Type: string(gwapiv1.ListenerConditionAccepted), Status: metav1.ConditionTrue, Reason: "Accepted", ObservedGeneration: 1},
+				},
+			},
+			{
+				Name: "https",
+				Conditions: []metav1.Condition{
+					{Type: string(gwapiv1.ListenerConditionAccepted), Status: metav1.ConditionTrue, Reason: "Accepted", ObservedGeneration: 1},
+				},
+			},
+		},
+	})
+	resources.XdsNACKs.Store("default/eg", &message.XdsNACK{Message: "http still rejected"})
+
+	updater := &fakeUpdater{updates: make(chan Update, 2)}
+	r := newTestNACKGatewayReconciler(t, resources, updater, nil, gtw, svc, dep)
+
+	// Queue an xDS NACK refresh while v1 is in GatewayStatuses.
+	errChan := make(chan error, 1)
+	r.handleXdsNACKUpdate(ctx, "default/eg", errChan)
+	u := <-updater.updates
+
+	// Before the queued mutation executes, translation publishes v2 (removing https, ObservedGeneration: 2).
+	resources.GatewayStatuses.Store(gwKey, &gwapiv1.GatewayStatus{
+		Listeners: []gwapiv1.ListenerStatus{
+			{
+				Name: "http",
+				Conditions: []metav1.Condition{
+					{Type: string(gwapiv1.ListenerConditionAccepted), Status: metav1.ConditionTrue, Reason: "Accepted", ObservedGeneration: 2},
+				},
+			},
+		},
+	})
+
+	liveGW := gtw.DeepCopy()
+	liveGW.Generation = 2
+	mutated := u.Mutator.Mutate(liveGW).(*gwapiv1.Gateway)
+	require.Len(t, mutated.Status.Listeners, 1)
+	require.Equal(t, gwapiv1.SectionName("http"), mutated.Status.Listeners[0].Name)
+	cond := findGatewayProgrammedCondition(mutated.Status.Conditions)
+	require.NotNil(t, cond)
+	require.Equal(t, metav1.ConditionFalse, cond.Status)
+	require.Equal(t, string(gwapiv1.GatewayReasonInvalid), cond.Reason)
+	require.Equal(t, int64(2), cond.ObservedGeneration)
+	require.Equal(t, "http still rejected", cond.Message)
+
+	// If GatewayStatuses removes the Gateway before a queued NACK mutation runs, the live status is left untouched.
+	resources.GatewayStatuses.Delete(gwKey)
+	unchanged := u.Mutator.Mutate(mutated.DeepCopy()).(*gwapiv1.Gateway)
+	require.Equal(t, mutated.Status, unchanged.Status)
+
+	// Non-existent Gateway on single-Gateway IR key is a clean no-op.
+	r.handleXdsNACKUpdate(ctx, "default/missing", errChan)
+	require.Empty(t, errChan)
+}
+
+func Test_updateStatusFromSubscriptions_GatewayStatusesAndXdsNACKSerialized(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	const (
+		gwNS      = "default"
+		gwName    = "eg"
+		ctrlNS    = "envoy-gateway-system"
+		className = "eg"
+	)
+	gwKey := types.NamespacedName{Namespace: gwNS, Name: gwName}
+	gtw := &gwapiv1.Gateway{
+		ObjectMeta: metav1.ObjectMeta{Namespace: gwNS, Name: gwName, Generation: 3},
+		Spec:       gwapiv1.GatewaySpec{GatewayClassName: className},
+	}
+	labels := gatewayapi.OwnerLabels(gtw, false)
+	svc := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ctrlNS, Name: "envoy-default-eg", Labels: labels},
+		Spec:       corev1.ServiceSpec{Type: corev1.ServiceTypeLoadBalancer},
+		Status: corev1.ServiceStatus{
+			LoadBalancer: corev1.LoadBalancerStatus{
+				Ingress: []corev1.LoadBalancerIngress{{IP: "192.0.2.50"}},
+			},
+		},
+	}
+	dep := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ctrlNS, Name: "envoy-default-eg", Labels: labels},
+		Status:     appsv1.DeploymentStatus{Replicas: 1, AvailableReplicas: 1},
+	}
+
+	resources := new(message.ProviderResources)
+	defer resources.Close()
+
+	updater := &fakeUpdater{updates: make(chan Update, 16)}
+	r := newTestNACKGatewayReconciler(t, resources, updater, nil, gtw, svc, dep)
+	r.subscriptions.gatewayStatuses = resources.GatewayStatuses.Subscribe(ctx)
+	r.subscriptions.xdsNACKs = resources.XdsNACKs.Subscribe(ctx)
+
+	go r.updateStatusFromSubscriptions(ctx, false)
+
+	// Publish an initial GatewayStatus (with top-level ObservedGeneration) and concurrent NACK updates.
+	resources.GatewayStatuses.Store(gwKey, &gwapiv1.GatewayStatus{
+		Conditions: []metav1.Condition{
+			{Type: string(gwapiv1.GatewayConditionAccepted), Status: metav1.ConditionTrue, Reason: "Accepted", ObservedGeneration: 3},
+		},
+		Listeners: []gwapiv1.ListenerStatus{
+			{
+				Name: "http",
+				Conditions: []metav1.Condition{
+					{Type: string(gwapiv1.ListenerConditionAccepted), Status: metav1.ConditionTrue, Reason: "Accepted", ObservedGeneration: 3},
+				},
+			},
+			{
+				Name: "https",
+				Conditions: []metav1.Condition{
+					{Type: string(gwapiv1.ListenerConditionAccepted), Status: metav1.ConditionTrue, Reason: "Accepted", ObservedGeneration: 3},
+				},
+			},
+		},
+	})
+	resources.XdsNACKs.Store("default/eg", &message.XdsNACK{Message: "listener rejected"})
+
+	// Update GatewayStatuses removing https, then exercise Delete (skipped by gatewayStatuses subscriber).
+	resources.GatewayStatuses.Store(gwKey, &gwapiv1.GatewayStatus{
+		Listeners: []gwapiv1.ListenerStatus{
+			{
+				Name: "http",
+				Conditions: []metav1.Condition{
+					{Type: string(gwapiv1.ListenerConditionAccepted), Status: metav1.ConditionTrue, Reason: "Accepted", ObservedGeneration: 3},
+				},
+			},
+		},
+	})
+
+	var latest *gwapiv1.Gateway
+	require.Eventually(t, func() bool {
+		for {
+			select {
+			case u := <-updater.updates:
+				base := gtw.DeepCopy()
+				if latest != nil {
+					base = latest.DeepCopy()
+				}
+				latest = u.Mutator.Mutate(base).(*gwapiv1.Gateway)
+			default:
+				if latest == nil || len(latest.Status.Listeners) != 1 {
+					return false
+				}
+				cond := findGatewayProgrammedCondition(latest.Status.Conditions)
+				return cond != nil &&
+					cond.Status == metav1.ConditionFalse &&
+					cond.Reason == string(gwapiv1.GatewayReasonInvalid) &&
+					cond.Message == "listener rejected"
+			}
+		}
+	}, 5*time.Second, 20*time.Millisecond)
+
+	resources.GatewayStatuses.Delete(gwKey)
+}
+
 func Test_mergePolicyAncestorStatus(t *testing.T) {
 	const (
 		ours  = gwapiv1.GatewayController("gateway.envoyproxy.io/gatewayclass-controller")
