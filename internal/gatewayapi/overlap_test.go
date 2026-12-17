@@ -20,7 +20,7 @@ import (
 // routesOverlap is a test helper that returns true if two routes produce the
 // same canonical overlap key (i.e., they match the same set of requests).
 func routesOverlap(a, b *ir.HTTPRoute) bool {
-	return buildOverlapKey(a) == buildOverlapKey(b)
+	return buildOverlapKey(a, a.Hostname) == buildOverlapKey(b, b.Hostname)
 }
 
 func TestBuildOverlapKey(t *testing.T) {
@@ -347,6 +347,49 @@ func TestBuildOverlapKey(t *testing.T) {
 				PathMatch: &ir.StringMatch{Exact: new("/foo")},
 			},
 			overlap: true,
+		},
+		{
+			name: "exact and wildcard hostnames intersecting into the same listener hostname do not overlap",
+			// Both routes resolve to the same listener hostname, but they match
+			// different sets of requests, so the intersection must not be used
+			// for overlap detection.
+			a: &ir.HTTPRoute{
+				Hostname:  "a.example.com",
+				PathMatch: &ir.StringMatch{Exact: new("/foo")},
+			},
+			b: &ir.HTTPRoute{
+				Hostname:  "*.example.com",
+				PathMatch: &ir.StringMatch{Exact: new("/foo")},
+			},
+			overlap: false,
+		},
+		{
+			name: "identical wildcard hostnames are detected as overlap",
+			a: &ir.HTTPRoute{
+				Hostname:  "*.example.com",
+				PathMatch: &ir.StringMatch{Exact: new("/foo")},
+			},
+			b: &ir.HTTPRoute{
+				Hostname:  "*.example.com",
+				PathMatch: &ir.StringMatch{Exact: new("/foo")},
+			},
+			overlap: true,
+		},
+		{
+			name: "hostname-less route and exact hostname route do not overlap",
+			// The hostname-less route has no route hostname (empty origin), so
+			// its overlap key differs from the exact-hostname route's, even
+			// though both may match the same requests on a listener serving
+			// a.example.com. The conflict is resolved deterministically by
+			// hostname specificity instead of being reported as an overlap.
+			a: &ir.HTTPRoute{
+				PathMatch: &ir.StringMatch{Exact: new("/foo")},
+			},
+			b: &ir.HTTPRoute{
+				Hostname:  "a.example.com",
+				PathMatch: &ir.StringMatch{Exact: new("/foo")},
+			},
+			overlap: false,
 		},
 	}
 

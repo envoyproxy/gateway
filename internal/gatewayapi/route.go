@@ -1986,11 +1986,18 @@ func (t *Translator) processHTTPRouteParentRefListener(route RouteContext, route
 			hasHostnameIntersection = true
 			listener.IncrementAttachedRoutes()
 		}
-		hosts := computeHosts(GetHostnames(route), listener)
-		if len(hosts) == 0 {
+		if !listener.IsReady() {
 			continue
 		}
-		if !listener.IsReady() {
+
+		// Record, for each intersecting host, the route hostname that produced
+		// it, so the route's own hostname specificity is preserved for hostname
+		// conflict resolution. A host can be produced by several route
+		// hostnames, e.g. a route with ["abc.example.com", "*.example.com"];
+		// computeHostsWithRouteHostname keeps the most specific one.
+		hostRouteHostname := computeHostsWithRouteHostname(GetHostnames(route), listener)
+		hosts := slices.Sorted(maps.Keys(hostRouteHostname))
+		if len(hosts) == 0 {
 			continue
 		}
 
@@ -2027,6 +2034,7 @@ func (t *Translator) processHTTPRouteParentRefListener(route RouteContext, route
 				underscoredHost := strings.ReplaceAll(host, ".", "_")
 				routeRoute.Name = fmt.Sprintf("%s/%s", routeRoute.Name, underscoredHost)
 				routeRoute.Hostname = host
+				t.routeHostnameByHTTPRoute[routeRoute] = hostRouteHostname[host]
 
 				if routeWithBackends.routeBackendDestinations != nil {
 					routeRoute.Destination = t.routeDestinationForListener(
@@ -2121,7 +2129,7 @@ func (t *Translator) checkRouteOverlaps(httpRoutes []*HTTPRouteContext, grpcRout
 					continue
 				}
 				rKey := routeKey(r.Metadata.Kind, r.Metadata.Namespace, r.Metadata.Name)
-				k := buildOverlapKey(r)
+				k := buildOverlapKey(r, t.routeHostnameByHTTPRoute[r])
 				if buckets[k] == nil {
 					buckets[k] = make(map[string]struct{})
 				}
@@ -2203,6 +2211,72 @@ func (t *Translator) checkRouteOverlaps(httpRoutes []*HTTPRouteContext, grpcRout
 				status.RouteReasonRouteRulesOverlap,
 				msg,
 			)
+		}
+	}
+}
+
+// resolveTCPRouteSNIConflicts ensures that every SNI of a TCP listener is owned
+// by exactly one route. Envoy rejects listeners that define multiple filter
+// chains with the same matching rules, so when the hostnames of several routes
+// intersect into the same SNI, only the route with the most specific route
+// hostname keeps it (ties go to the oldest route). Routes that lose all their
+// SNIs are dropped, since a filter chain without server names would match every
+// connection. SNIs that are distinct match criteria (e.g. an exact and a
+// wildcard SNI) are left untouched: Envoy resolves those by most-specific
+// filter chain match.
+func (t *Translator) resolveTCPRouteSNIConflicts(xdsIR resource.XdsIRMap) {
+	type sniOwner struct {
+		route       *ir.TCPRoute
+		specificity int
+	}
+
+	for _, irItem := range xdsIR {
+		for _, tcpListener := range irItem.TCP {
+			// First pass: find the owner of every SNI. Routes are iterated in
+			// insertion (creationTimestamp) order and a claim is only replaced
+			// by a strictly more specific one, so ties keep the oldest route.
+			owners := make(map[string]*sniOwner, len(tcpListener.Routes))
+			for _, route := range tcpListener.Routes {
+				if route.TLS == nil || route.TLS.TLSInspectorConfig == nil {
+					continue
+				}
+				// Fall back to the specificity of the SNI itself when the route
+				// hostname that produced it is unknown (e.g. routes built
+				// outside of ProcessTLSRoutes).
+				originBySNI := t.sniRouteHostnameByTCPRoute[route]
+				for _, sni := range route.TLS.TLSInspectorConfig.SNIs {
+					specificity := hostnameSpecificity(sni)
+					if origin, ok := originBySNI[sni]; ok {
+						specificity = hostnameSpecificity(origin)
+					}
+					if owner, ok := owners[sni]; !ok || specificity > owner.specificity {
+						owners[sni] = &sniOwner{route: route, specificity: specificity}
+					}
+				}
+			}
+
+			// Second pass: keep only the SNIs owned by each route, and drop the
+			// routes that lost all of them.
+			var kept []*ir.TCPRoute
+			for _, route := range tcpListener.Routes {
+				if route.TLS == nil || route.TLS.TLSInspectorConfig == nil {
+					kept = append(kept, route)
+					continue
+				}
+				snIs := route.TLS.TLSInspectorConfig.SNIs
+				owned := make([]string, 0, len(snIs))
+				for _, sni := range snIs {
+					if owners[sni].route == route {
+						owned = append(owned, sni)
+					}
+				}
+				if len(owned) == 0 {
+					continue
+				}
+				route.TLS.TLSInspectorConfig.SNIs = owned
+				kept = append(kept, route)
+			}
+			tcpListener.Routes = kept
 		}
 	}
 }
@@ -2306,9 +2380,14 @@ func (t *Translator) checkIneffectiveBackendPriority(httpRoutes []*HTTPRouteCont
 // Header names are normalized to lowercase since HTTP header names are
 // case-insensitive, and slice-valued matches (headers, query params, cookies)
 // are sorted so that ordering does not affect equality.
-func buildOverlapKey(r *ir.HTTPRoute) overlapKey {
+func buildOverlapKey(r *ir.HTTPRoute, routeHostname string) overlapKey {
 	k := overlapKey{
-		hostname: r.Hostname,
+		// Use the route hostname, before being intersected with the listener
+		// hostname, rather than the intersection itself: routes with an exact
+		// hostname and routes with a wildcard hostname can intersect into the
+		// same listener hostname while still matching different sets of
+		// requests, so they must not be reported as overlapping.
+		hostname: routeHostname,
 		headers:  stringMatchSliceKey(r.HeaderMatches, true),
 		query:    stringMatchSliceKey(r.QueryParamMatches, false),
 		cookies:  stringMatchSliceKey(r.CookieMatches, false),
@@ -2613,6 +2692,11 @@ func (t *Translator) processTLSRouteParentRefs(tlsRoute *TLSRouteContext, resour
 				continue
 			}
 
+			// Record, for each intersecting host (SNI), the route hostname that
+			// produced it, so SNI conflicts between TLSRoutes whose hostnames
+			// intersect can be resolved by hostname specificity.
+			sniRouteHostname := computeHostsWithRouteHostname(GetHostnames(tlsRoute), listener)
+
 			irKey := t.getIRKey(listener.gateway.Gateway)
 			gwXdsIR := xdsIR[irKey]
 			irListener := gwXdsIR.GetTCPListener(irListenerName(listener))
@@ -2672,6 +2756,7 @@ func (t *Translator) processTLSRouteParentRefs(tlsRoute *TLSRouteContext, resour
 					),
 					Metadata: routeRuleMetadata,
 				}
+				t.sniRouteHostnameByTCPRoute[irRoute] = sniRouteHostname
 				irListener.Routes = append(irListener.Routes, irRoute)
 			}
 		}
