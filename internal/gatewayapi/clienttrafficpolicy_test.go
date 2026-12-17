@@ -379,6 +379,7 @@ func TestCtpSpecHasClusterScopedFieldsExhaustive(t *testing.T) {
 		"GRPC":                false,
 		"HealthCheck":         false,
 		"Scheme":              false,
+		"IPTagging":           false,
 	}
 
 	actualFields := structFieldNames(reflect.TypeOf(egv1a1.ClientTrafficPolicySpec{}), map[string]bool{"PolicyTargetReferences": true})
