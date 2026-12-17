@@ -289,6 +289,10 @@ func (r *gatewayAPIReconciler) isBackendReferencingSecret(nsName *types.Namespac
 }
 
 func (r *gatewayAPIReconciler) validateClusterTrustBundleForReconcile(ctb client.Object) bool {
+	if r.isGatewayReferencingClusterTrustBundle(ctb) {
+		return true
+	}
+
 	if !r.backendAPIDisabled() {
 		if r.isBackendReferencingClusterTrustBundle(ctb) {
 			return true
@@ -446,6 +450,35 @@ func (r *gatewayAPIReconciler) isGatewayReferencingSecret(nsName *types.Namespac
 	for i := range gwList.Items {
 		gw := &gwList.Items[i]
 		if r.validateGatewayForReconcile(gw) {
+			return true
+		}
+	}
+	return false
+}
+
+// isGatewayReferencingConfigMap returns true if any Gateway managed by this
+// controller references the ConfigMap, e.g. as a frontend TLS CA certificate.
+func (r *gatewayAPIReconciler) isGatewayReferencingConfigMap(nsName *types.NamespacedName) bool {
+	return r.isGatewayReferencingObject(configMapGatewayIndex, nsName.String())
+}
+
+// isGatewayReferencingClusterTrustBundle returns true if any Gateway managed by this
+// controller references the ClusterTrustBundle as a frontend TLS CA certificate.
+func (r *gatewayAPIReconciler) isGatewayReferencingClusterTrustBundle(ctb client.Object) bool {
+	return r.isGatewayReferencingObject(clusterTrustBundleGatewayIndex, ctb.GetName())
+}
+
+func (r *gatewayAPIReconciler) isGatewayReferencingObject(index, key string) bool {
+	gwList := &gwapiv1.GatewayList{}
+	if err := r.client.List(context.Background(), gwList, &client.ListOptions{
+		FieldSelector: fields.OneTermEqualSelector(index, key),
+	}); err != nil {
+		r.log.Error(err, "unable to find associated Gateways")
+		return false
+	}
+
+	for i := range gwList.Items {
+		if r.validateGatewayForReconcile(&gwList.Items[i]) {
 			return true
 		}
 	}
@@ -1035,6 +1068,11 @@ func (r *gatewayAPIReconciler) validateConfigMapForReconcile(obj client.Object) 
 	if !ok {
 		r.log.Info("unexpected object type, bypassing reconciliation", "object", obj)
 		return false
+	}
+
+	cmNsName := utils.NamespacedName(configMap)
+	if r.isGatewayReferencingConfigMap(&cmNsName) {
+		return true
 	}
 
 	if r.ctpCRDExists {

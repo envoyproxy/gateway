@@ -425,6 +425,42 @@ func TestValidateConfigMapForReconcile(t *testing.T) {
 		expect        bool
 	}{
 		{
+			name: "references Gateway spec.tls frontend default CA config map",
+			configs: []client.Object{
+				test.GetGatewayClass("test-gc", egv1a1.GatewayControllerName, nil),
+				getGatewayWithTLS("test-gc", frontendCATLSConfig(gwapiv1.ObjectReference{
+					Kind: resource.KindConfigMap,
+					Name: "ca-cm",
+				})),
+			},
+			configMap: test.GetConfigMap(types.NamespacedName{Namespace: "default", Name: "ca-cm"}, nil, nil),
+			expect:    true,
+		},
+		{
+			name: "references Gateway spec.tls frontend per-port CA config map",
+			configs: []client.Object{
+				test.GetGatewayClass("test-gc", egv1a1.GatewayControllerName, nil),
+				getGatewayWithTLS("test-gc", perPortFrontendCATLSConfig(gwapiv1.ObjectReference{
+					Kind: resource.KindConfigMap,
+					Name: "ca-cm",
+				})),
+			},
+			configMap: test.GetConfigMap(types.NamespacedName{Namespace: "default", Name: "ca-cm"}, nil, nil),
+			expect:    true,
+		},
+		{
+			name: "references Gateway spec.tls frontend CA config map of unmanaged gateway class",
+			configs: []client.Object{
+				test.GetGatewayClass("test-gc", "not.configured/controller", nil),
+				getGatewayWithTLS("test-gc", frontendCATLSConfig(gwapiv1.ObjectReference{
+					Kind: resource.KindConfigMap,
+					Name: "ca-cm",
+				})),
+			},
+			configMap: test.GetConfigMap(types.NamespacedName{Namespace: "default", Name: "ca-cm"}, nil, nil),
+			expect:    false,
+		},
+		{
 			name: "references Backend TLS config map",
 			configs: []client.Object{
 				&egv1a1.Backend{
@@ -623,6 +659,7 @@ func TestValidateConfigMapForReconcile(t *testing.T) {
 		r.client = fakeclient.NewClientBuilder().
 			WithScheme(envoygateway.GetScheme()).
 			WithObjects(tc.configs...).
+			WithIndex(&gwapiv1.Gateway{}, configMapGatewayIndex, configMapGatewayIndexFunc).
 			WithIndex(&gwapiv1.BackendTLSPolicy{}, configMapBtlsIndex, configMapBtlsIndexFunc).
 			WithIndex(&egv1a1.Backend{}, configMapBackendIndex, configMapBackendIndexFunc).
 			WithIndex(&egv1a1.EnvoyExtensionPolicy{}, configMapEepIndex, configMapEepIndexFunc).
@@ -673,6 +710,42 @@ func TestValidateBackendTrafficPolicyForReconcileWithRedirectResponseOverride(t 
 
 // TestValidateSecretForReconcile tests the validateSecretForReconcile
 // predicate function.
+// getGatewayWithTLS returns a Gateway in the default namespace with the given spec.tls.
+func getGatewayWithTLS(gwclass string, tls *gwapiv1.GatewayTLSConfig) *gwapiv1.Gateway {
+	gw := test.GetGateway(types.NamespacedName{Namespace: "default", Name: "gateway-tls"}, gwclass, 8443)
+	gw.Spec.TLS = tls
+	return gw
+}
+
+func frontendCATLSConfig(refs ...gwapiv1.ObjectReference) *gwapiv1.GatewayTLSConfig {
+	return &gwapiv1.GatewayTLSConfig{
+		Frontend: &gwapiv1.FrontendTLSConfig{
+			Default: gwapiv1.TLSConfig{
+				Validation: &gwapiv1.FrontendTLSValidation{
+					CACertificateRefs: refs,
+				},
+			},
+		},
+	}
+}
+
+func perPortFrontendCATLSConfig(refs ...gwapiv1.ObjectReference) *gwapiv1.GatewayTLSConfig {
+	return &gwapiv1.GatewayTLSConfig{
+		Frontend: &gwapiv1.FrontendTLSConfig{
+			PerPort: []gwapiv1.TLSPortConfig{
+				{
+					Port: 8443,
+					TLS: gwapiv1.TLSConfig{
+						Validation: &gwapiv1.FrontendTLSValidation{
+							CACertificateRefs: refs,
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
 func TestValidateSecretForReconcile(t *testing.T) {
 	mtlsEnabledEnvoyProxyConfig := &egv1a1.EnvoyProxy{
 		ObjectMeta: metav1.ObjectMeta{
@@ -756,6 +829,60 @@ func TestValidateSecretForReconcile(t *testing.T) {
 			},
 			secret: test.GetSecret(types.NamespacedName{Name: "secret"}),
 			expect: false,
+		},
+		{
+			name: "references gateway spec.tls backend client certificate",
+			configs: []client.Object{
+				test.GetGatewayClass("test-gc", egv1a1.GatewayControllerName, nil),
+				getGatewayWithTLS("test-gc", &gwapiv1.GatewayTLSConfig{
+					Backend: &gwapiv1.GatewayBackendTLS{
+						ClientCertificateRef: &gwapiv1.SecretObjectReference{
+							Name: "client-cert",
+						},
+					},
+				}),
+			},
+			secret: test.GetSecret(types.NamespacedName{Namespace: "default", Name: "client-cert"}),
+			expect: true,
+		},
+		{
+			name: "references gateway spec.tls backend client certificate of unmanaged gateway class",
+			configs: []client.Object{
+				test.GetGatewayClass("test-gc", "not.configured/controller", nil),
+				getGatewayWithTLS("test-gc", &gwapiv1.GatewayTLSConfig{
+					Backend: &gwapiv1.GatewayBackendTLS{
+						ClientCertificateRef: &gwapiv1.SecretObjectReference{
+							Name: "client-cert",
+						},
+					},
+				}),
+			},
+			secret: test.GetSecret(types.NamespacedName{Namespace: "default", Name: "client-cert"}),
+			expect: false,
+		},
+		{
+			name: "references gateway spec.tls frontend default CA certificate",
+			configs: []client.Object{
+				test.GetGatewayClass("test-gc", egv1a1.GatewayControllerName, nil),
+				getGatewayWithTLS("test-gc", frontendCATLSConfig(gwapiv1.ObjectReference{
+					Kind: resource.KindSecret,
+					Name: "ca-secret",
+				})),
+			},
+			secret: test.GetSecret(types.NamespacedName{Namespace: "default", Name: "ca-secret"}),
+			expect: true,
+		},
+		{
+			name: "references gateway spec.tls frontend per-port CA certificate",
+			configs: []client.Object{
+				test.GetGatewayClass("test-gc", egv1a1.GatewayControllerName, nil),
+				getGatewayWithTLS("test-gc", perPortFrontendCATLSConfig(gwapiv1.ObjectReference{
+					Kind: resource.KindSecret,
+					Name: "ca-secret",
+				})),
+			},
+			secret: test.GetSecret(types.NamespacedName{Namespace: "default", Name: "ca-secret"}),
+			expect: true,
 		},
 		{
 			name: "references SecurityPolicy OIDC",
@@ -2693,6 +2820,19 @@ func TestValidateClusterTrustBundleForReconcile(t *testing.T) {
 			expect: true,
 		},
 		{
+			name: "referenced by Gateway spec.tls frontend",
+			configs: []client.Object{
+				gc,
+				getGatewayWithTLS(gc.Name, frontendCATLSConfig(gwapiv1.ObjectReference{
+					Group: "certificates.k8s.io",
+					Kind:  resource.KindClusterTrustBundle,
+					Name:  gwapiv1.ObjectName(ctb.Name),
+				})),
+			},
+			ctb:    ctb,
+			expect: true,
+		},
+		{
 			name: "ClusterTrustBundle not referenced",
 			configs: []client.Object{
 				gc,
@@ -2726,6 +2866,7 @@ func TestValidateClusterTrustBundleForReconcile(t *testing.T) {
 		r.client = fakeclient.NewClientBuilder().
 			WithScheme(envoygateway.GetScheme()).
 			WithObjects(tc.configs...).
+			WithIndex(&gwapiv1.Gateway{}, clusterTrustBundleGatewayIndex, clusterTrustBundleGatewayIndexFunc).
 			WithIndex(&egv1a1.Backend{}, clusterTrustBundleBackendIndex, clusterTrustBundleBackendIndexFunc).
 			WithIndex(&gwapiv1.BackendTLSPolicy{}, clusterTrustBundleBtlsIndex, clusterTrustBundleBtlsIndexFunc).
 			WithIndex(&egv1a1.ClientTrafficPolicy{}, clusterTrustBundleCtpIndex, clusterTrustBundleCtpIndexFunc).
