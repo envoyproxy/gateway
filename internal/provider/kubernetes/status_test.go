@@ -2007,6 +2007,136 @@ func Test_updateStatusFromSubscriptions_GatewayStatusesAndXdsNACKSerialized(t *t
 	resources.GatewayStatuses.Delete(gwKey)
 }
 
+func Test_updateStatusForGateway_XdsNACK_PreservesForeignConditionTransitionTimes(t *testing.T) {
+	const (
+		gwNS                = "default"
+		gwName              = "eg"
+		ctrlNS              = "envoy-gateway-system"
+		className           = "eg"
+		foreignGatewayType  = "example.com/GatewayAudited"
+		foreignListenerType = "example.com/ListenerAudited"
+	)
+	foreignTime := metav1.NewTime(time.Date(2025, 6, 15, 12, 0, 0, 0, time.UTC))
+	gwKey := types.NamespacedName{Namespace: gwNS, Name: gwName}
+
+	gtw := &gwapiv1.Gateway{
+		ObjectMeta: metav1.ObjectMeta{Namespace: gwNS, Name: gwName, Generation: 2},
+		Spec:       gwapiv1.GatewaySpec{GatewayClassName: className},
+		Status: gwapiv1.GatewayStatus{
+			Conditions: []metav1.Condition{
+				{
+					Type:               foreignGatewayType,
+					Status:             metav1.ConditionTrue,
+					Reason:             "Audited",
+					Message:            "owned by external controller",
+					ObservedGeneration: 1,
+					LastTransitionTime: foreignTime,
+				},
+			},
+			Listeners: []gwapiv1.ListenerStatus{
+				{
+					Name: "http",
+					Conditions: []metav1.Condition{
+						{
+							Type:               foreignListenerType,
+							Status:             metav1.ConditionTrue,
+							Reason:             "Audited",
+							Message:            "listener owned by external controller",
+							ObservedGeneration: 1,
+							LastTransitionTime: foreignTime,
+						},
+					},
+				},
+			},
+		},
+	}
+
+	labels := gatewayapi.OwnerLabels(gtw, false)
+	svc := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ctrlNS, Name: "envoy-default-eg", Labels: labels},
+		Spec:       corev1.ServiceSpec{Type: corev1.ServiceTypeLoadBalancer},
+		Status: corev1.ServiceStatus{
+			LoadBalancer: corev1.LoadBalancerStatus{
+				Ingress: []corev1.LoadBalancerIngress{{IP: "192.0.2.60"}},
+			},
+		},
+	}
+	dep := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ctrlNS, Name: "envoy-default-eg", Labels: labels},
+		Status:     appsv1.DeploymentStatus{Replicas: 1, AvailableReplicas: 1},
+	}
+
+	resources := new(message.ProviderResources)
+	defer resources.Close()
+	resources.GatewayStatuses.Store(gwKey, &gwapiv1.GatewayStatus{
+		Listeners: []gwapiv1.ListenerStatus{
+			{
+				Name: "http",
+				Conditions: []metav1.Condition{
+					{
+						Type:               string(gwapiv1.ListenerConditionAccepted),
+						Status:             metav1.ConditionTrue,
+						Reason:             string(gwapiv1.ListenerReasonAccepted),
+						ObservedGeneration: 2,
+					},
+				},
+			},
+		},
+	})
+
+	updater := &fakeUpdater{updates: make(chan Update, 2)}
+	r := newTestNACKGatewayReconciler(t, resources, updater, nil, gtw, svc, dep)
+
+	assertForeignTimestampsPreserved := func(got *gwapiv1.Gateway) {
+		t.Helper()
+		var foundGWForeign bool
+		for _, c := range got.Status.Conditions {
+			if c.Type == foreignGatewayType {
+				foundGWForeign = true
+				require.True(t, c.LastTransitionTime.Equal(&foreignTime),
+					"expected foreign Gateway condition LastTransitionTime %v, got %v", foreignTime, c.LastTransitionTime)
+			}
+		}
+		require.True(t, foundGWForeign, "expected foreign Gateway condition to be preserved")
+
+		require.Len(t, got.Status.Listeners, 1)
+		var foundListenerForeign bool
+		for _, c := range got.Status.Listeners[0].Conditions {
+			if c.Type == foreignListenerType {
+				foundListenerForeign = true
+				require.True(t, c.LastTransitionTime.Equal(&foreignTime),
+					"expected foreign Listener condition LastTransitionTime %v, got %v", foreignTime, c.LastTransitionTime)
+			}
+		}
+		require.True(t, foundListenerForeign, "expected foreign Listener condition to be preserved")
+	}
+
+	// 1. Record an xDS NACK and verify Programmed=False while foreign LastTransitionTime values stay intact.
+	resources.XdsNACKs.Store("default/eg", &message.XdsNACK{Message: "rejected config"})
+	errChan := make(chan error, 1)
+	r.handleXdsNACKUpdate(context.Background(), "default/eg", errChan)
+	require.Empty(t, errChan)
+
+	u := <-updater.updates
+	afterNACK := u.Mutator.Mutate(gtw.DeepCopy()).(*gwapiv1.Gateway)
+	cond := findGatewayProgrammedCondition(afterNACK.Status.Conditions)
+	require.NotNil(t, cond)
+	require.Equal(t, metav1.ConditionFalse, cond.Status)
+	assertForeignTimestampsPreserved(afterNACK)
+
+	// 2. Clear the xDS NACK and verify Programmed=True while foreign LastTransitionTime values still stay intact.
+	resources.XdsNACKs.Delete("default/eg")
+	r.handleXdsNACKUpdate(context.Background(), "default/eg", errChan)
+	require.Empty(t, errChan)
+
+	u = <-updater.updates
+	afterACK := u.Mutator.Mutate(afterNACK.DeepCopy()).(*gwapiv1.Gateway)
+	cond = findGatewayProgrammedCondition(afterACK.Status.Conditions)
+	require.NotNil(t, cond)
+	require.Equal(t, metav1.ConditionTrue, cond.Status)
+	assertForeignTimestampsPreserved(afterACK)
+}
+
 func Test_mergePolicyAncestorStatus(t *testing.T) {
 	const (
 		ours  = gwapiv1.GatewayController("gateway.envoyproxy.io/gatewayclass-controller")

@@ -999,38 +999,44 @@ func (r *gatewayAPIReconciler) enqueueGatewayStatusUpdate(ctx context.Context, g
 			}
 
 			observedGen := gatewayStatusObservedGeneration(baseStatus, fallbackGeneration)
-			gCopy := &gwapiv1.Gateway{
+			computed := &gwapiv1.Gateway{
 				TypeMeta:   g.TypeMeta,
 				ObjectMeta: g.ObjectMeta,
 				Spec:       g.Spec,
-				Status:     status.MergeGatewayStatus(&g.Status, baseStatus),
+				Status:     *baseStatus,
 			}
-			gCopy.Generation = observedGen
+			computed.Generation = observedGen
 
-			if status.GatewayAccepted(gCopy) {
+			if status.GatewayAccepted(computed) {
 				// Not already explicitly rejected (e.g. invalid EnvoyProxy/address) earlier in translation,
 				// so derive Accepted from the per-listener Accepted conditions the translator already set.
 				// TODO (huabing): this is tricky and confusing for later readers, we should remove this and set the accepted condition
 				// to true in the Gateway API translator
-				status.UpdateGatewayStatusAccepted(gCopy)
+				status.UpdateGatewayStatusAccepted(computed)
 				// update address field and programmed condition
-				status.UpdateGatewayStatusProgrammedCondition(gCopy, svc, envoyObj, nodeAddrs, isInfraRemote)
+				status.UpdateGatewayStatusProgrammedCondition(computed, svc, envoyObj, nodeAddrs, isInfraRemote)
 			}
 
 			// Apply the NACK overlay serially inside the mutator so concurrent updates from
 			// gatewayStatuses and xdsNACKs cannot overwrite a newer GatewayStatuses or XdsNACKs state.
-			if status.GatewayAccepted(gCopy) && r.resources != nil {
-				if nack, ok := r.resources.XdsNACKs.Load(r.irKeyForGateway(gCopy)); ok && nack != nil {
-					status.UpdateGatewayStatusXdsNACKCondition(gCopy, nack.Message)
+			if status.GatewayAccepted(computed) && r.resources != nil {
+				if nack, ok := r.resources.XdsNACKs.Load(r.irKeyForGateway(computed)); ok && nack != nil {
+					status.UpdateGatewayStatusXdsNACKCondition(computed, nack.Message)
 				}
 			}
 
-			gCopy.Generation = g.Generation
-			setLastTransitionTimeInConditions(gCopy.Status.Conditions, metav1.Now())
-			for i := range gCopy.Status.Listeners {
-				setLastTransitionTimeInConditions(gCopy.Status.Listeners[i].Conditions, metav1.Now())
+			now := metav1.Now()
+			setLastTransitionTimeInConditions(computed.Status.Conditions, now)
+			for i := range computed.Status.Listeners {
+				setLastTransitionTimeInConditions(computed.Status.Listeners[i].Conditions, now)
 			}
-			return gCopy
+
+			return &gwapiv1.Gateway{
+				TypeMeta:   g.TypeMeta,
+				ObjectMeta: g.ObjectMeta,
+				Spec:       g.Spec,
+				Status:     status.MergeGatewayStatus(&g.Status, &computed.Status),
+			}
 		}),
 	})
 }
