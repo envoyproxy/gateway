@@ -965,7 +965,7 @@ func (r *gatewayAPIReconciler) updateStatusForGateway(ctx context.Context, gtw *
 				TypeMeta:   g.TypeMeta,
 				ObjectMeta: g.ObjectMeta,
 				Spec:       g.Spec,
-				Status:     *statusCopy,
+				Status:     status.MergeGatewayStatus(&g.Status, statusCopy),
 			}
 			return gCopy
 		}),
