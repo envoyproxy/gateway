@@ -57,6 +57,15 @@ gateways:
       port: 80
       protocol: HTTP
   status:
+    conditions:
+    - lastTransitionTime: null
+      message: 'For Gateway envoy-gateway/gateway-1, the following envoyService.extraPorts
+        were not added to the Service, because a listener of the Gateway uses the
+        same name, or the same port number and protocol; the port of the listener
+        is used: "hbone" (80/TCP)'
+      reason: ExtraPortConflict
+      status: "True"
+      type: Warning
     listeners:
     - attachedRoutes: 0
       conditions:

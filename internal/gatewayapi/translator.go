@@ -1013,37 +1013,37 @@ func (t *Translator) IRKey(gatewayNN types.NamespacedName) string {
 	return irStringKey(gatewayNN.Namespace, gatewayNN.Name)
 }
 
-// processExtraPortConflicts sets a warning on the EnvoyProxy for each port of envoyService.extraPorts that
-// is not added to the Service of a Gateway, because a listener of the Gateway has the same name, or the
-// same port number and protocol: the port of the listener takes precedence, see appendExtraServicePorts in
-// the Kubernetes infrastructure provider. The warning goes on the EnvoyProxy that the Gateway references, or
-// else on the one that the GatewayClass references. Extra ports that come only from the default EnvoyProxy
-// spec of the EnvoyGateway configuration have no resource to warn on, and are logged.
+// processExtraPortConflicts reports each port of envoyService.extraPorts that is not added to the Service of a
+// Gateway, because a listener of the Gateway has the same name, or the same port number and protocol: the port
+// of the listener takes precedence, see appendExtraServicePorts in the Kubernetes infrastructure provider.
+// The Gateway gets a Warning condition, which is removed again when there is no conflict. The EnvoyProxy that
+// the Gateway references, or else the one that the GatewayClass references, gets the same warning. Extra
+// ports that come only from the default EnvoyProxy spec of the EnvoyGateway configuration have no
+// EnvoyProxy to warn on, so only the Gateway and the log report them.
 func (t *Translator) processExtraPortConflicts(gateways []*GatewayContext, infraIR resource.InfraIRMap, resources *resource.Resources) {
 	for _, gCtx := range gateways {
-		if gCtx.envoyProxy == nil {
-			continue
+		var conflicts []string
+		if gCtx.envoyProxy != nil {
+			// Read the field without GetEnvoyProxyProvider, which sets a default provider on the EnvoyProxy,
+			// and the translated EnvoyProxy is kept in the IR.
+			provider := gCtx.envoyProxy.Spec.Provider
+			gwInfra := infraIR[t.getIRKey(gCtx.Gateway)]
+			if provider != nil && provider.Kubernetes != nil && provider.Kubernetes.EnvoyService != nil &&
+				len(provider.Kubernetes.EnvoyService.ExtraPorts) > 0 && gwInfra != nil && gwInfra.Proxy != nil {
+				conflicts = extraPortConflicts(gwInfra.Proxy.Listeners, provider.Kubernetes.EnvoyService.ExtraPorts)
+			}
 		}
-		// Read the field without GetEnvoyProxyProvider, which sets a default provider on the EnvoyProxy,
-		// and the translated EnvoyProxy is kept in the IR.
-		provider := gCtx.envoyProxy.Spec.Provider
-		if provider == nil || provider.Kubernetes == nil || provider.Kubernetes.EnvoyService == nil ||
-			len(provider.Kubernetes.EnvoyService.ExtraPorts) == 0 {
-			continue
-		}
-		gwInfra := infraIR[t.getIRKey(gCtx.Gateway)]
-		if gwInfra == nil || gwInfra.Proxy == nil {
-			continue
-		}
-		conflicts := extraPortConflicts(gwInfra.Proxy.Listeners, provider.Kubernetes.EnvoyService.ExtraPorts)
-		if len(conflicts) == 0 {
-			continue
-		}
+
 		gwName := utils.NamespacedName(gCtx.Gateway).String()
+		warning := status.ExtraPortConflictWarning(gwName, conflicts)
+		// The Gateway always gets its own condition, or loses the one an earlier translation set.
+		status.SetGatewayExtraPortConflictWarning(gCtx.Gateway, warning)
+		if warning == nil {
+			continue
+		}
 		t.Logger.Info("Ignoring envoyService.extraPorts that conflict with a listener port",
 			"gateway", gwName, "ports", strings.Join(conflicts, ", "))
 
-		warning := status.ExtraPortConflictWarning(gwName, conflicts)
 		switch {
 		case gCtx.envoyProxyFromGateway && gCtx.gatewayEnvoyProxy != nil:
 			status.AddEnvoyProxyWarning(gCtx.gatewayEnvoyProxy, &gwapiv1.ParentReference{

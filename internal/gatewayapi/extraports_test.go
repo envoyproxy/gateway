@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
@@ -91,4 +92,32 @@ func countOf(s, sub string) int {
 		}
 	}
 	return n
+}
+
+func TestSetGatewayExtraPortConflictWarning(t *testing.T) {
+	gw := &gwapiv1.Gateway{}
+	other := metav1.Condition{Type: string(gwapiv1.GatewayConditionProgrammed), Status: metav1.ConditionTrue, Reason: "Programmed"}
+	gw.Status.Conditions = []metav1.Condition{other}
+
+	// Without a conflict nothing is added, and the other conditions stay (control).
+	status.SetGatewayExtraPortConflictWarning(gw, nil)
+	require.Equal(t, []metav1.Condition{other}, gw.Status.Conditions)
+
+	status.SetGatewayExtraPortConflictWarning(gw, status.ExtraPortConflictWarning("ns/gw", []string{`"hbone" (15008/TCP)`}))
+	cond := meta.FindStatusCondition(gw.Status.Conditions, string(status.GatewayConditionWarning))
+	require.NotNil(t, cond)
+	assert.Equal(t, metav1.ConditionTrue, cond.Status)
+	assert.Equal(t, string(status.GatewayReasonExtraPortConflict), cond.Reason)
+	assert.Contains(t, cond.Message, `"hbone" (15008/TCP)`)
+	assert.Len(t, gw.Status.Conditions, 2)
+
+	// The condition goes away when the conflict is gone.
+	status.SetGatewayExtraPortConflictWarning(gw, nil)
+	assert.Nil(t, meta.FindStatusCondition(gw.Status.Conditions, string(status.GatewayConditionWarning)))
+	assert.Len(t, gw.Status.Conditions, 1)
+
+	// A Warning condition with another reason is not ours to remove.
+	gw.Status.Conditions = append(gw.Status.Conditions, metav1.Condition{Type: string(status.GatewayConditionWarning), Status: metav1.ConditionTrue, Reason: "Other"})
+	status.SetGatewayExtraPortConflictWarning(gw, nil)
+	assert.NotNil(t, meta.FindStatusCondition(gw.Status.Conditions, string(status.GatewayConditionWarning)))
 }

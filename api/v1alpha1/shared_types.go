@@ -407,7 +407,7 @@ type KubernetesServiceSpec struct {
 	// listener, or the same name as one, is not added to the Service: the port of the
 	// listener takes precedence. This is also the case when the listener is added to the
 	// Gateway after the port is listed here. The conflict is reported in the Warning
-	// condition of the EnvoyProxy.
+	// condition of the EnvoyProxy and in the Warning condition of the Gateway.
 	//
 	// +optional
 	// +listType=map
