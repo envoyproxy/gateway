@@ -326,10 +326,10 @@ func computeHostsWithRouteHostname(routeHostnames []string, listenerContext *Lis
 		return map[string]string{"*": "*"}
 	}
 
-	hostnamesSet := map[string]string{}
+	routeHostnameByHost := map[string]string{}
 	insert := func(host, routeHostname string) {
-		if cur, ok := hostnamesSet[host]; !ok || hostnameSpecificity(routeHostname) > hostnameSpecificity(cur) {
-			hostnamesSet[host] = routeHostname
+		if cur, ok := routeHostnameByHost[host]; !ok || hostnameSpecificity(routeHostname) > hostnameSpecificity(cur) {
+			routeHostnameByHost[host] = routeHostname
 		}
 	}
 
@@ -418,15 +418,15 @@ func computeHostsWithRouteHostname(routeHostnames []string, listenerContext *Lis
 		// Equal specificity means an identical hostname, where the winner is picked by
 		// the hostnameConflictLoser guard above: only the loser reaches this loop with
 		// the winner as its sibling, so the two can never delete each other's hosts.
-		for h := range hostnamesSet {
+		for h := range routeHostnameByHost {
 			if hostnameMatches(siblingHostname, h) &&
 				hostnameSpecificity(siblingHostname) >= hostnameSpecificity(listenerHostnameVal) {
-				delete(hostnamesSet, h)
+				delete(routeHostnameByHost, h)
 			}
 		}
 	}
 
-	return hostnamesSet
+	return routeHostnameByHost
 }
 
 // routeIntersectsListener reports whether the route hostnames intersect the listener's

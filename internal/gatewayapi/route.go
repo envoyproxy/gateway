@@ -2028,7 +2028,7 @@ func (t *Translator) processHTTPRouteParentRefListener(route RouteContext, route
 				underscoredHost := strings.ReplaceAll(host, ".", "_")
 				routeRoute.Name = fmt.Sprintf("%s/%s", routeRoute.Name, underscoredHost)
 				routeRoute.Hostname = host
-				if routeHostname := routeHostnameByHost[host]; routeHostname != "" && routeHostname != host {
+				if routeHostname := routeHostnameByHost[host]; routeHostname != host {
 					routeRoute.RouteHostname = routeHostname
 				}
 
