@@ -62,3 +62,7 @@ xds:
             name: grpcroute/default/backend/rule/0/match/0/www_grpc-example_com
             route:
               cluster: grpcroute/default/backend/rule/0
+            typedPerFilterConfig:
+              envoy.filters.http.grpc_web:
+                '@type': type.googleapis.com/envoy.config.route.v3.FilterConfig
+                config: {}

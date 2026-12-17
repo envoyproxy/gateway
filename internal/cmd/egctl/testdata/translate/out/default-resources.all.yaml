@@ -1246,7 +1246,8 @@ xds:
                     initialStreamWindowSize: 65536
                     maxConcurrentStreams: 100
                   httpFilters:
-                  - name: envoy.filters.http.grpc_web
+                  - disabled: true
+                    name: envoy.filters.http.grpc_web
                     typedConfig:
                       '@type': type.googleapis.com/envoy.extensions.filters.http.grpc_web.v3.GrpcWeb
                   - name: envoy.filters.http.grpc_stats
@@ -1598,3 +1599,7 @@ xds:
               name: grpcroute/default/backend/rule/0/match/0/www_grpc-example_com
               route:
                 cluster: grpcroute/default/backend/rule/0
+              typedPerFilterConfig:
+                envoy.filters.http.grpc_web:
+                  '@type': type.googleapis.com/envoy.config.route.v3.FilterConfig
+                  config: {}

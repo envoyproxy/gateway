@@ -152,7 +152,8 @@
               requestTrailerMode: SKIP
               responseHeaderMode: SKIP
               responseTrailerMode: SKIP
-        - name: envoy.filters.http.grpc_web
+        - disabled: true
+          name: envoy.filters.http.grpc_web
           typedConfig:
             '@type': type.googleapis.com/envoy.extensions.filters.http.grpc_web.v3.GrpcWeb
         - name: envoy.filters.http.grpc_stats
