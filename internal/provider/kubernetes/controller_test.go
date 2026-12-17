@@ -1120,6 +1120,75 @@ func TestProcessEnvoyProxyTelemetryReferenceGrantMerged(t *testing.T) {
 	require.ElementsMatch(t, []*gwapiv1b1.ReferenceGrant{adminGrant, tenantGrant}, resourceTree.ReferenceGrants)
 }
 
+func TestProcessEnvoyProxyDefaultSpec(t *testing.T) {
+	defaultSpec := &egv1a1.EnvoyProxySpec{
+		Telemetry: &egv1a1.ProxyTelemetry{
+			AccessLog: &egv1a1.ProxyAccessLog{
+				Settings: []egv1a1.ProxyAccessLogSetting{{
+					Sinks: []egv1a1.ProxyAccessLogSink{{
+						Type: egv1a1.ProxyAccessLogSinkTypeOpenTelemetry,
+						OpenTelemetry: &egv1a1.OpenTelemetryEnvoyProxyAccessLog{
+							BackendCluster: egv1a1.BackendCluster{
+								BackendRefs: []egv1a1.BackendRef{{
+									BackendObjectReference: gwapiv1.BackendObjectReference{
+										Name:      "backend",
+										Namespace: gatewayapi.NamespacePtr("default"),
+										Port:      new(gwapiv1.PortNumber(4317)),
+									},
+								}},
+							},
+						},
+					}},
+				}},
+			},
+		},
+	}
+
+	testCases := []struct {
+		name            string
+		defaultSpec     *egv1a1.EnvoyProxySpec
+		classProxy      *egv1a1.EnvoyProxy
+		wantBackendRefs []string
+	}{
+		{
+			name:            "default spec without a GatewayClass EnvoyProxy",
+			defaultSpec:     defaultSpec,
+			wantBackendRefs: []string{"default/backend"},
+		},
+		{
+			// processEnvoyProxy resolves the merged config of the GatewayClass EnvoyProxy.
+			name:        "default spec with a GatewayClass EnvoyProxy",
+			defaultSpec: defaultSpec,
+			classProxy:  &egv1a1.EnvoyProxy{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "class"}},
+		},
+		{
+			name: "no default spec",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &gatewayAPIReconciler{
+				log:          logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
+				client:       fakeclient.NewClientBuilder().WithScheme(envoygateway.GetScheme()).Build(),
+				envoyGateway: &egv1a1.EnvoyGateway{},
+			}
+
+			resourceTree := resource.NewResources()
+			resourceTree.EnvoyProxyDefaultSpec = tc.defaultSpec
+			resourceTree.EnvoyProxyForGatewayClass = tc.classProxy
+			resourceMap := newResourceMapping()
+			require.NoError(t, r.processEnvoyProxyDefaultSpec(context.Background(), resourceMap, resourceTree))
+
+			got := make([]string, 0, len(resourceMap.allAssociatedBackendRefs))
+			for _, ref := range resourceMap.allAssociatedBackendRefs {
+				got = append(got, fmt.Sprintf("%s/%s", gatewayapi.NamespaceDerefOr(ref.Namespace, ""), ref.Name))
+			}
+			require.ElementsMatch(t, tc.wantBackendRefs, got)
+		})
+	}
+}
+
 func TestProcessEnvoyExtensionPolicyObjectRefs(t *testing.T) {
 	testCases := []struct {
 		name                 string
