@@ -1674,6 +1674,108 @@ func TestValidateBackendForReconcileEnvoyProxyTelemetry(t *testing.T) {
 	}
 }
 
+func TestValidateBackendForReconcileDefaultEnvoyProxyTelemetry(t *testing.T) {
+	backendRef := func(namespace *gwapiv1.Namespace, name string) egv1a1.BackendCluster {
+		return egv1a1.BackendCluster{BackendRefs: []egv1a1.BackendRef{{
+			BackendObjectReference: gwapiv1.BackendObjectReference{
+				Name:      gwapiv1.ObjectName(name),
+				Namespace: namespace,
+				Port:      new(gwapiv1.PortNumber(4317)),
+			},
+		}}}
+	}
+	// The default spec isn't an EnvoyProxy in the cluster, so the EnvoyProxy index doesn't cover it.
+	defaultSpec := &egv1a1.EnvoyProxySpec{
+		Telemetry: &egv1a1.ProxyTelemetry{
+			AccessLog: &egv1a1.ProxyAccessLog{
+				Settings: []egv1a1.ProxyAccessLogSetting{{
+					Sinks: []egv1a1.ProxyAccessLogSink{{
+						Type:          egv1a1.ProxyAccessLogSinkTypeOpenTelemetry,
+						OpenTelemetry: &egv1a1.OpenTelemetryEnvoyProxyAccessLog{BackendCluster: backendRef(gatewayapi.NamespacePtr("monitoring"), "accesslog-collector")},
+					}},
+				}},
+			},
+			Metrics: &egv1a1.ProxyMetrics{
+				Sinks: []egv1a1.ProxyMetricSink{{
+					Type:          egv1a1.MetricSinkTypeOpenTelemetry,
+					OpenTelemetry: &egv1a1.ProxyOpenTelemetrySink{BackendCluster: backendRef(gatewayapi.NamespacePtr("monitoring"), "metrics-collector")},
+				}},
+			},
+			// A backendRef without a namespace resolves to the namespace of the EnvoyProxy
+			// it's merged into.
+			Tracing: &egv1a1.ProxyTracing{
+				Provider: egv1a1.TracingProvider{
+					Type:           egv1a1.TracingProviderTypeOpenTelemetry,
+					BackendCluster: backendRef(nil, "tracing-collector"),
+				},
+			},
+		},
+	}
+
+	testCases := []struct {
+		name        string
+		defaultSpec *egv1a1.EnvoyProxySpec
+		svc         types.NamespacedName
+		expect      bool
+	}{
+		{
+			name:        "access log backendRef",
+			defaultSpec: defaultSpec,
+			svc:         types.NamespacedName{Namespace: "monitoring", Name: "accesslog-collector"},
+			expect:      true,
+		},
+		{
+			name:        "metrics backendRef",
+			defaultSpec: defaultSpec,
+			svc:         types.NamespacedName{Namespace: "monitoring", Name: "metrics-collector"},
+			expect:      true,
+		},
+		{
+			name:        "backendRef in another namespace",
+			defaultSpec: defaultSpec,
+			svc:         types.NamespacedName{Namespace: "default", Name: "accesslog-collector"},
+			expect:      false,
+		},
+		{
+			name:        "backendRef without a namespace",
+			defaultSpec: defaultSpec,
+			svc:         types.NamespacedName{Namespace: "tenant", Name: "tracing-collector"},
+			expect:      true,
+		},
+		{
+			name:        "unreferenced backend",
+			defaultSpec: defaultSpec,
+			svc:         types.NamespacedName{Namespace: "monitoring", Name: "other"},
+			expect:      false,
+		},
+		{
+			name:   "no default spec",
+			svc:    types.NamespacedName{Namespace: "monitoring", Name: "accesslog-collector"},
+			expect: false,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := gatewayAPIReconciler{
+				log:         logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
+				epCRDExists: true,
+				envoyGateway: &egv1a1.EnvoyGateway{
+					EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{EnvoyProxy: tc.defaultSpec},
+				},
+				client: fakeclient.NewClientBuilder().
+					WithScheme(envoygateway.GetScheme()).
+					WithIndex(&gwapiv1.HTTPRoute{}, backendHTTPRouteIndex, backendHTTPRouteIndexFunc).
+					WithIndex(&egv1a1.EnvoyProxy{}, backendEnvoyProxyTelemetryIndex, backendEnvoyProxyTelemetryIndexFunc).
+					Build(),
+			}
+
+			backend := &egv1a1.Backend{ObjectMeta: metav1.ObjectMeta{Namespace: tc.svc.Namespace, Name: tc.svc.Name}}
+			require.Equal(t, tc.expect, r.validateBackendForReconcile(backend))
+		})
+	}
+}
+
 func TestValidateServiceForReconcile(t *testing.T) {
 	sampleGateway := test.GetGateway(types.NamespacedName{Namespace: "default", Name: "scheduled-status-test"}, "test-gc", 8080)
 	mergeGatewaysConfig := test.GetEnvoyProxy(types.NamespacedName{Namespace: "default", Name: "merge-gateways-config"}, true)
