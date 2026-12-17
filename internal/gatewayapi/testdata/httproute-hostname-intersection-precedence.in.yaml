@@ -1,0 +1,120 @@
+gateways:
+  - apiVersion: gateway.networking.k8s.io/v1
+    kind: Gateway
+    metadata:
+      namespace: envoy-gateway
+      name: gateway-1
+    spec:
+      gatewayClassName: envoy-gateway-class
+      listeners:
+        - name: exact
+          protocol: HTTP
+          port: 80
+          hostname: abc.example.com
+          allowedRoutes:
+            namespaces:
+              from: All
+        - name: wildcard
+          protocol: HTTP
+          port: 8080
+          hostname: "*.example.com"
+          allowedRoutes:
+            namespaces:
+              from: All
+httpRoutes:
+  # Older route with a wildcard hostname, narrowed to abc.example.com by the exact listener.
+  # Its longer path must still rank below the newer route with the exact hostname.
+  - apiVersion: gateway.networking.k8s.io/v1
+    kind: HTTPRoute
+    metadata:
+      namespace: default
+      name: wildcard-hostname-older
+      creationTimestamp: "2026-01-01T00:00:00Z"
+    spec:
+      parentRefs:
+        - namespace: envoy-gateway
+          name: gateway-1
+          sectionName: exact
+      hostnames:
+        - "*.example.com"
+      rules:
+        - matches:
+            - path:
+                type: PathPrefix
+                value: /path/prefix
+              headers:
+                - type: Exact
+                  name: Header-B
+                  value: B
+          backendRefs:
+            - name: service-1
+              port: 8080
+  - apiVersion: gateway.networking.k8s.io/v1
+    kind: HTTPRoute
+    metadata:
+      namespace: default
+      name: exact-hostname-newer
+      creationTimestamp: "2026-01-02T00:00:00Z"
+    spec:
+      parentRefs:
+        - namespace: envoy-gateway
+          name: gateway-1
+          sectionName: exact
+      hostnames:
+        - abc.example.com
+      rules:
+        - matches:
+            - path:
+                type: PathPrefix
+                value: /path
+              headers:
+                - type: Exact
+                  name: Header-A
+                  value: A
+          backendRefs:
+            - name: service-2
+              port: 8080
+  # Older route with a less specific wildcard hostname, narrowed to *.example.com by the
+  # wildcard listener. It must rank below the newer route with hostname *.example.com.
+  - apiVersion: gateway.networking.k8s.io/v1
+    kind: HTTPRoute
+    metadata:
+      namespace: default
+      name: less-specific-wildcard-hostname-older
+      creationTimestamp: "2026-01-01T00:00:00Z"
+    spec:
+      parentRefs:
+        - namespace: envoy-gateway
+          name: gateway-1
+          sectionName: wildcard
+      hostnames:
+        - "*.com"
+      rules:
+        - matches:
+            - path:
+                type: PathPrefix
+                value: /path/prefix
+          backendRefs:
+            - name: service-1
+              port: 8080
+  - apiVersion: gateway.networking.k8s.io/v1
+    kind: HTTPRoute
+    metadata:
+      namespace: default
+      name: more-specific-wildcard-hostname-newer
+      creationTimestamp: "2026-01-02T00:00:00Z"
+    spec:
+      parentRefs:
+        - namespace: envoy-gateway
+          name: gateway-1
+          sectionName: wildcard
+      hostnames:
+        - "*.example.com"
+      rules:
+        - matches:
+            - path:
+                type: PathPrefix
+                value: /path
+          backendRefs:
+            - name: service-2
+              port: 8080
