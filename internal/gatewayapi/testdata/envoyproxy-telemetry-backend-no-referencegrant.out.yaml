@@ -29,6 +29,13 @@ envoyProxiesForGateways:
         reason: Accepted
         status: "True"
         type: Accepted
+      - lastTransitionTime: null
+        message: 'The following invalid fields were ignored: telemetry.accessLog.settings[0].sinks[0]:
+          backend ref to Service monitoring/otel-collector from namespace envoy-gateway
+          not permitted by any ReferenceGrant'
+        reason: InvalidField
+        status: "True"
+        type: Warning
 - apiVersion: gateway.envoyproxy.io/v1alpha1
   kind: EnvoyProxy
   metadata:
@@ -58,6 +65,13 @@ envoyProxiesForGateways:
         reason: Accepted
         status: "True"
         type: Accepted
+      - lastTransitionTime: null
+        message: 'The following invalid fields were ignored: telemetry.tracing.provider.backendRefs:
+          backend ref to Service monitoring/otel-collector from namespace envoy-gateway
+          not permitted by any ReferenceGrant'
+        reason: InvalidField
+        status: "True"
+        type: Warning
 - apiVersion: gateway.envoyproxy.io/v1alpha1
   kind: EnvoyProxy
   metadata:
@@ -87,6 +101,13 @@ envoyProxiesForGateways:
         reason: Accepted
         status: "True"
         type: Accepted
+      - lastTransitionTime: null
+        message: 'The following invalid fields were ignored: telemetry.metrics.sinks[0]:
+          backend ref to Service monitoring/otel-collector from namespace envoy-gateway
+          not permitted by any ReferenceGrant'
+        reason: InvalidField
+        status: "True"
+        type: Warning
 gateways:
 - apiVersion: gateway.networking.k8s.io/v1
   kind: Gateway
@@ -108,13 +129,6 @@ gateways:
       port: 80
       protocol: HTTP
   status:
-    conditions:
-    - lastTransitionTime: null
-      message: 'Invalid access log backendRefs in the referenced EnvoyProxy: backend
-        ref to Service monitoring/otel-collector not permitted by any ReferenceGrant'
-      reason: InvalidParameters
-      status: "False"
-      type: Accepted
     listeners:
     - attachedRoutes: 0
       conditions:
@@ -159,13 +173,6 @@ gateways:
       port: 80
       protocol: HTTP
   status:
-    conditions:
-    - lastTransitionTime: null
-      message: 'Invalid tracing backendRefs in the referenced EnvoyProxy: backend
-        ref to Service monitoring/otel-collector not permitted by any ReferenceGrant'
-      reason: InvalidParameters
-      status: "False"
-      type: Accepted
     listeners:
     - attachedRoutes: 0
       conditions:
@@ -210,13 +217,6 @@ gateways:
       port: 80
       protocol: HTTP
   status:
-    conditions:
-    - lastTransitionTime: null
-      message: 'Invalid metrics backendRefs in the referenced EnvoyProxy: backend
-        ref to Service monitoring/otel-collector not permitted by any ReferenceGrant'
-      reason: InvalidParameters
-      status: "False"
-      type: Accepted
     listeners:
     - attachedRoutes: 0
       conditions:
@@ -275,6 +275,13 @@ infraIR:
               reason: Accepted
               status: "True"
               type: Accepted
+            - lastTransitionTime: null
+              message: 'The following invalid fields were ignored: telemetry.accessLog.settings[0].sinks[0]:
+                backend ref to Service monitoring/otel-collector from namespace envoy-gateway
+                not permitted by any ReferenceGrant'
+              reason: InvalidField
+              status: "True"
+              type: Warning
       listeners:
       - name: envoy-gateway/gateway-accesslog/http
         ports:
@@ -323,6 +330,13 @@ infraIR:
               reason: Accepted
               status: "True"
               type: Accepted
+            - lastTransitionTime: null
+              message: 'The following invalid fields were ignored: telemetry.metrics.sinks[0]:
+                backend ref to Service monitoring/otel-collector from namespace envoy-gateway
+                not permitted by any ReferenceGrant'
+              reason: InvalidField
+              status: "True"
+              type: Warning
       listeners:
       - name: envoy-gateway/gateway-metrics/http
         ports:
@@ -371,6 +385,13 @@ infraIR:
               reason: Accepted
               status: "True"
               type: Accepted
+            - lastTransitionTime: null
+              message: 'The following invalid fields were ignored: telemetry.tracing.provider.backendRefs:
+                backend ref to Service monitoring/otel-collector from namespace envoy-gateway
+                not permitted by any ReferenceGrant'
+              reason: InvalidField
+              status: "True"
+              type: Warning
       listeners:
       - name: envoy-gateway/gateway-tracing/http
         ports:
@@ -389,6 +410,7 @@ infraIR:
       namespace: envoy-gateway-system
 xdsIR:
   envoy-gateway/gateway-accesslog:
+    accessLog: {}
     globalResources:
       proxyServiceCluster:
         metadata:
@@ -470,6 +492,11 @@ xdsIR:
         escapedSlashesAction: UnescapeAndRedirect
         mergeSlashes: true
       port: 10080
+    metrics:
+      enableCircuitBreakerRemainingStats: false
+      enablePerEndpointStats: false
+      enableRequestResponseSizesStats: false
+      enableVirtualHostStats: false
     readyListener:
       address: 0.0.0.0
       ipFamily: IPv4

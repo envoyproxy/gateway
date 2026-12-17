@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -20,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
@@ -216,6 +218,9 @@ type Translator struct {
 
 	// oidcDiscoveryCache is the cache for OIDC configurations discovered from issuer's well-known URL.
 	oidcDiscoveryCache *oidcDiscoveryCache
+
+	// envoyProxyWarnings collects the Warning condition of each EnvoyProxy ancestor, so it is written once.
+	envoyProxyWarnings []*envoyProxyWarnings
 
 	// Logger is the logger used by the translator.
 	Logger logging.Logger
@@ -763,13 +768,130 @@ func (t *Translator) GetRelevantGateways(resources *resource.Resources) (
 func (t *Translator) setEnvoyProxyWarnings(ep *egv1a1.EnvoyProxy, ancestor *gwapiv1.ParentReference,
 	invalidFields []validation.InvalidField, extra ...*status.EnvoyProxyWarning,
 ) {
-	warnings := []*status.EnvoyProxyWarning{status.DeprecatedFieldsWarning(deprecatedFieldsUsedInEnvoyProxy(ep))}
+	pre := []*status.EnvoyProxyWarning{status.DeprecatedFieldsWarning(deprecatedFieldsUsedInEnvoyProxy(ep))}
 	if t.EnvoyProxyPatchDisabled {
-		warnings = append(warnings, status.PatchDisabledWarning(disabledPatchFieldsUsedInEnvoyProxy(ep)))
+		pre = append(pre, status.PatchDisabledWarning(disabledPatchFieldsUsedInEnvoyProxy(ep)))
 	}
+	status.SetEnvoyProxyWarnings(ep, ancestor, envoyProxyWarningList(pre, invalidFields, extra)...)
+	t.recordEnvoyProxyWarnings(ep, ancestor, pre, invalidFields, extra)
+}
+
+// envoyProxyWarningList assembles the warnings of an EnvoyProxy: the invalid fields in the middle, so
+// the fields a later phase adds extend that list rather than repeat its heading.
+func envoyProxyWarningList(pre []*status.EnvoyProxyWarning, invalidFields []validation.InvalidField,
+	post []*status.EnvoyProxyWarning,
+) []*status.EnvoyProxyWarning {
+	warnings := make([]*status.EnvoyProxyWarning, 0, len(pre)+1+len(post))
+	warnings = append(warnings, pre...)
 	warnings = append(warnings, status.InvalidFieldsWarning(invalidFields))
-	warnings = append(warnings, extra...)
-	status.SetEnvoyProxyWarnings(ep, ancestor, warnings...)
+	warnings = append(warnings, post...)
+	return warnings
+}
+
+// envoyProxyWarnings is the Warning condition computed for one EnvoyProxy ancestor, together with
+// the fields a later phase found to be ignored.
+type envoyProxyWarnings struct {
+	ep       *egv1a1.EnvoyProxy
+	ancestor *gwapiv1.ParentReference
+	// pre and post are the warnings around the invalid fields, in the order they are set.
+	pre  []*status.EnvoyProxyWarning
+	post []*status.EnvoyProxyWarning
+	// invalid are the EnvoyProxy fields validation ignored.
+	invalid []validation.InvalidField
+	// ignored are the fields listener processing ignored, which are not set yet.
+	ignored []validation.InvalidField
+}
+
+// recordEnvoyProxyWarnings remembers the warnings set on ep for ancestor, so
+// flushEnvoyProxyWarnings can write the same warnings plus the fields found later in one go.
+func (t *Translator) recordEnvoyProxyWarnings(ep *egv1a1.EnvoyProxy, ancestor *gwapiv1.ParentReference,
+	pre []*status.EnvoyProxyWarning, invalid []validation.InvalidField, post []*status.EnvoyProxyWarning,
+) {
+	if ep == nil || ancestor == nil {
+		return
+	}
+	if w := t.findEnvoyProxyWarnings(ep, ancestor); w != nil {
+		w.pre, w.invalid, w.post = pre, invalid, post
+		return
+	}
+	t.envoyProxyWarnings = append(t.envoyProxyWarnings, &envoyProxyWarnings{
+		ep:       ep,
+		ancestor: ancestor,
+		pre:      pre,
+		invalid:  invalid,
+		post:     post,
+	})
+}
+
+// recordIgnoredFields records fields that listener processing ignored on ep for ancestor.
+func (t *Translator) recordIgnoredFields(ep *egv1a1.EnvoyProxy, ancestor *gwapiv1.ParentReference,
+	fields ...validation.InvalidField,
+) {
+	if ep == nil || ancestor == nil || len(fields) == 0 {
+		return
+	}
+	w := t.findEnvoyProxyWarnings(ep, ancestor)
+	if w == nil {
+		// no earlier phase warned about this EnvoyProxy, so nothing was written for it yet.
+		w = &envoyProxyWarnings{ep: ep, ancestor: ancestor}
+		t.envoyProxyWarnings = append(t.envoyProxyWarnings, w)
+	}
+	// Gateways sharing an EnvoyProxy report the same field, so keep it once.
+	w.ignored = appendUniqueFields(w.ignored, fields...)
+}
+
+func appendUniqueFields(to []validation.InvalidField, fields ...validation.InvalidField) []validation.InvalidField {
+	for _, field := range fields {
+		if !slices.ContainsFunc(to, func(f validation.InvalidField) bool { return f.Error() == field.Error() }) {
+			to = append(to, field)
+		}
+	}
+	return to
+}
+
+func (t *Translator) findEnvoyProxyWarnings(ep *egv1a1.EnvoyProxy, ancestor *gwapiv1.ParentReference) *envoyProxyWarnings {
+	for _, w := range t.envoyProxyWarnings {
+		if w.ep == ep && sameAncestorRef(w.ancestor, ancestor) {
+			return w
+		}
+	}
+	return nil
+}
+
+// flushEnvoyProxyWarnings sets the Warning condition of each EnvoyProxy ancestor once, including
+// the fields listener processing ignored, and logs the ignored fields of each EnvoyProxy once.
+func (t *Translator) flushEnvoyProxyWarnings() {
+	// a shared EnvoyProxy has an entry per ancestor, so log it once with the fields of all of them.
+	var proxies []*egv1a1.EnvoyProxy
+	ignored := map[*egv1a1.EnvoyProxy][]validation.InvalidField{}
+	for _, w := range t.envoyProxyWarnings {
+		if len(w.ignored) == 0 {
+			continue
+		}
+		invalid := slices.Concat(w.invalid, w.ignored)
+		status.SetEnvoyProxyWarnings(w.ep, w.ancestor, envoyProxyWarningList(w.pre, invalid, w.post)...)
+		if _, ok := ignored[w.ep]; !ok {
+			proxies = append(proxies, w.ep)
+		}
+		ignored[w.ep] = appendUniqueFields(ignored[w.ep], w.ignored...)
+	}
+	for _, ep := range proxies {
+		t.Logger.Info("Ignoring invalid telemetry configuration in the referenced EnvoyProxy",
+			"envoyproxy", ep.Name, "namespace", ep.Namespace,
+			"error", errors.Join(fieldErrors(ignored[ep])...).Error())
+	}
+	t.envoyProxyWarnings = nil
+}
+
+// sameAncestorRef reports whether a and b identify the same ancestor.
+func sameAncestorRef(a, b *gwapiv1.ParentReference) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return ptr.Deref(a.Group, "") == ptr.Deref(b.Group, "") &&
+		ptr.Deref(a.Kind, "") == ptr.Deref(b.Kind, "") &&
+		ptr.Deref(a.Namespace, "") == ptr.Deref(b.Namespace, "") &&
+		a.Name == b.Name
 }
 
 // gatewayUnsupportedFieldsUsedInEnvoyProxy returns the fields set on the given EnvoyProxy that

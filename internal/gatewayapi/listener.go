@@ -11,6 +11,7 @@ import (
 	"math"
 	"net"
 	"net/netip"
+	"reflect"
 	"strconv"
 	"strings"
 
@@ -30,6 +31,7 @@ import (
 	"github.com/envoyproxy/gateway/internal/utils"
 	"github.com/envoyproxy/gateway/internal/utils/naming"
 	netutils "github.com/envoyproxy/gateway/internal/utils/net"
+	"github.com/envoyproxy/gateway/internal/validation"
 	"github.com/envoyproxy/gateway/internal/xds/bootstrap"
 )
 
@@ -433,6 +435,9 @@ func (t *Translator) ProcessListeners(gateways []*GatewayContext, xdsIR resource
 	}
 
 	t.checkOverlappingTLSConfig(gateways)
+
+	// write the EnvoyProxy warnings once, after every Gateway added its telemetry fields.
+	t.flushEnvoyProxyWarnings()
 }
 
 // checkOverlappingTLSConfig checks for overlapping hostnames and certificates between listeners and sets
@@ -787,34 +792,281 @@ func getDrainStrategy(envoyProxy *egv1a1.EnvoyProxy) egv1a1.DrainStrategy {
 	return *envoyProxy.Spec.Shutdown.DrainStrategy
 }
 
+type telemetryFeature int
+
+const (
+	telemetryAccessLog telemetryFeature = iota
+	telemetryTracing
+	telemetryMetrics
+)
+
+const (
+	tracingBackendRefsField     = "provider.backendRefs"
+	tracingBackendSettingsField = "provider.backendSettings"
+	// backendTLSClientCertField is relative to the EnvoyProxy spec, unlike backendSettings.
+	backendTLSClientCertField = "backendTLS.clientCertificateRef"
+)
+
+// errTelemetryRefNotPermitted marks a cross-namespace telemetry backendRef without a ReferenceGrant.
+var errTelemetryRefNotPermitted = errors.New("not permitted by any ReferenceGrant")
+
+// fieldError tags err with the EnvoyProxy field it comes from.
+type fieldError struct {
+	field string
+	err   error
+}
+
+func (e *fieldError) Error() string {
+	return e.err.Error()
+}
+
+func (e *fieldError) Unwrap() error {
+	return e.err
+}
+
+// telemetryError locates a translation failure in the effective EnvoyProxy.
+type telemetryError struct {
+	feature telemetryFeature
+	// index is the access log setting or metrics sink index, -1 for tracing.
+	index int
+	// sink is the access log sink index, -1 when the error is not about a sink.
+	sink int
+	// field is the failing path below the entry, if any, or backendTLSClientCertField.
+	field string
+	err   error
+}
+
+// newTelemetryError locates the error of a telemetry backend.
+func newTelemetryError(feature telemetryFeature, index, sink int, err error) *telemetryError {
+	e := &telemetryError{feature: feature, index: index, sink: sink, err: err}
+	var fe *fieldError
+	tagged := errors.As(err, &fe)
+	switch {
+	case tagged && fe.field == backendTLSClientCertField:
+		// set outside telemetry and shared by every telemetry backend.
+		e.field = fe.field
+	case feature != telemetryTracing:
+		// a list entry is owned as a whole.
+	case tagged:
+		// tracing is merged field by field, so name the field.
+		e.field = "provider." + fe.field
+	default:
+		e.field = tracingBackendRefsField
+	}
+	return e
+}
+
+// path returns the failing path, with list indices mapped back to the source by indices.
+func (e *telemetryError) path(indices validation.TelemetryIndices) string {
+	if e.field == backendTLSClientCertField {
+		return e.field
+	}
+	var path string
+	switch e.feature {
+	case telemetryAccessLog:
+		index, sink := indices.AccessLog(e.index, e.sink)
+		path = fmt.Sprintf("telemetry.accessLog.settings[%d]", index)
+		if sink >= 0 {
+			path += fmt.Sprintf(".sinks[%d]", sink)
+		}
+	case telemetryTracing:
+		path = "telemetry.tracing"
+	case telemetryMetrics:
+		path = fmt.Sprintf("telemetry.metrics.sinks[%d]", indices.MetricSink(e.index))
+	}
+	if e.field != "" {
+		path += "." + e.field
+	}
+	return path
+}
+
+func (e *telemetryError) Error() string {
+	return fmt.Sprintf("%s: %v", e.path(validation.TelemetryIndices{}), e.err)
+}
+
+func (e *telemetryError) Unwrap() error {
+	return e.err
+}
+
+// setIn reports whether spec sets the field e failed on.
+func (e *telemetryError) setIn(spec *egv1a1.EnvoyProxySpec) bool {
+	if e.field == backendTLSClientCertField {
+		return spec.BackendTLS != nil && spec.BackendTLS.ClientCertificateRef != nil
+	}
+	telemetry := spec.Telemetry
+	if telemetry == nil {
+		return false
+	}
+	// lists are replaced on merge, so the layer that sets one owns all its entries.
+	switch e.feature {
+	case telemetryAccessLog:
+		return telemetry.AccessLog != nil && len(telemetry.AccessLog.Settings) > 0
+	case telemetryTracing:
+		if telemetry.Tracing == nil {
+			return false
+		}
+		if e.field == tracingBackendSettingsField {
+			return telemetry.Tracing.Provider.BackendSettings != nil
+		}
+		return len(telemetry.Tracing.Provider.BackendRefs) > 0
+	case telemetryMetrics:
+		return telemetry.Metrics != nil && len(telemetry.Metrics.Sinks) > 0
+	}
+	return false
+}
+
 func (t *Translator) processProxyObservability(gwCtx *GatewayContext, xdsIR *ir.Xds, proxyInfra *ir.ProxyInfra, resources *resource.Resources) {
-	var err error
 	envoyProxy := proxyInfra.Config
 
-	xdsIR.AccessLog, err = t.processAccessLog(gwCtx, envoyProxy, resources)
-	if err != nil {
-		status.UpdateGatewayStatusNotAccepted(gwCtx.Gateway, gwapiv1.GatewayReasonInvalidParameters,
-			fmt.Sprintf("Invalid access log backendRefs in the referenced EnvoyProxy: %v", err))
-		return
-	}
+	// translate each feature independently and warn instead of rejecting the Gateway.
+	var errs []error
 
-	xdsIR.Tracing, err = t.processTracing(gwCtx, envoyProxy, t.MergeGateways, resources)
+	accessLog, err := t.processAccessLog(gwCtx, envoyProxy, resources)
 	if err != nil {
-		status.UpdateGatewayStatusNotAccepted(gwCtx.Gateway, gwapiv1.GatewayReasonInvalidParameters,
-			fmt.Sprintf("Invalid tracing backendRefs in the referenced EnvoyProxy: %v", err))
-		return
+		errs = append(errs, err)
 	}
+	xdsIR.AccessLog = accessLog
 
-	var resolvedSinks []ir.ResolvedMetricSink
-	xdsIR.Metrics, resolvedSinks, err = t.processMetrics(gwCtx, envoyProxy, resources)
+	tracing, err := t.processTracing(gwCtx, envoyProxy, t.MergeGateways, resources)
 	if err != nil {
-		status.UpdateGatewayStatusNotAccepted(gwCtx.Gateway, gwapiv1.GatewayReasonInvalidParameters,
-			fmt.Sprintf("Invalid metrics backendRefs in the referenced EnvoyProxy: %v", err))
-		return
+		errs = append(errs, err)
 	}
+	xdsIR.Tracing = tracing
+
+	metrics, resolvedSinks, err := t.processMetrics(gwCtx, envoyProxy, resources)
+	if err != nil {
+		errs = append(errs, err)
+	}
+	xdsIR.Metrics = metrics
 	proxyInfra.ResolvedMetricSinks = resolvedSinks
 
 	xdsIR.HealthCheckLog = processHealthCheckLog(envoyProxy)
+
+	if len(errs) == 0 {
+		return
+	}
+
+	// a merged config can take each field from a different layer, so warn the layer that sets it.
+	layers := telemetryLayers(gwCtx, resources)
+	seen := sets.New[string]()
+	var unowned []validation.InvalidField
+	for _, err := range utilerrors.Flatten(utilerrors.NewAggregate(errs)).Errors() {
+		var te *telemetryError
+		if !errors.As(err, &te) {
+			continue
+		}
+		owners := ownerTelemetryLayers(layers, te, envoyProxy)
+		field := validation.InvalidField{Path: te.path(validation.TelemetryIndices{}), Err: te.err}
+		switch {
+		case len(owners) > 0:
+			// only list entries have indices, and a list has a single owner.
+			field.Path = te.path(owners[0].indices)
+			// grants are checked from the effective namespace, so warn the most specific layer.
+			if errors.Is(te.err, errTelemetryRefNotPermitted) && owners[0] != layers[0] {
+				field.Path += fmt.Sprintf(" (inherited from EnvoyProxy %s/%s)", owners[0].source.Namespace, owners[0].source.Name)
+				owners = layers[:1]
+			}
+		case len(layers) > 0:
+			// no layer sets the field, so it comes from the EnvoyGateway defaults; warn the most specific layer.
+			owners = layers[:1]
+			field.Path += " (from the EnvoyGateway envoyProxy defaults)"
+		}
+		// a backendTLS failure repeats for every telemetry backend.
+		if seen.Has(field.Error()) {
+			continue
+		}
+		seen.Insert(field.Error())
+		if len(owners) == 0 {
+			// there is no EnvoyProxy object to warn, so the field can only be logged.
+			unowned = append(unowned, field)
+			continue
+		}
+		for _, layer := range owners {
+			t.recordIgnoredFields(layer.source, layer.ancestor, field)
+		}
+	}
+	if len(unowned) > 0 {
+		t.Logger.Info("Ignoring invalid telemetry configuration in the EnvoyGateway envoyProxy defaults",
+			"gateway", gwCtx.Name, "namespace", gwCtx.Namespace, "error", errors.Join(fieldErrors(unowned)...).Error())
+	}
+}
+
+// telemetryLayer is an EnvoyProxy merged into the effective one.
+type telemetryLayer struct {
+	// source is the EnvoyProxy the warning is reported on.
+	source *egv1a1.EnvoyProxy
+	// merged is DropInvalidFields(source), and indices map its telemetry lists back to source.
+	merged   *egv1a1.EnvoyProxy
+	indices  validation.TelemetryIndices
+	ancestor *gwapiv1.ParentReference
+}
+
+func newTelemetryLayer(source *egv1a1.EnvoyProxy, ancestor gwapiv1.ParentReference) *telemetryLayer {
+	merged, indices := validation.DropInvalidFieldsWithIndices(source)
+	return &telemetryLayer{source: source, merged: merged, indices: indices, ancestor: &ancestor}
+}
+
+// telemetryLayers returns the EnvoyProxy layers that can supply telemetry, most specific first.
+func telemetryLayers(gwCtx *GatewayContext, resources *resource.Resources) []*telemetryLayer {
+	var layers []*telemetryLayer
+	if gwCtx.envoyProxyFromGateway && gwCtx.gatewayEnvoyProxy != nil {
+		layers = append(layers, newTelemetryLayer(gwCtx.gatewayEnvoyProxy, getAncestorRefForPolicy(utils.NamespacedName(gwCtx.Gateway), nil)))
+		// without a merge type, the Gateway-level EnvoyProxy replaces the GatewayClass-level one.
+		if mergeTypeOf(gwCtx.gatewayEnvoyProxy) == egv1a1.Replace {
+			return layers
+		}
+	}
+	if resources.EnvoyProxyForGatewayClass != nil && resources.GatewayClass != nil {
+		layers = append(layers, newTelemetryLayer(resources.EnvoyProxyForGatewayClass,
+			getAncestorRefForGatewayClassPolicy(gwapiv1.ObjectName(resources.GatewayClass.Name), nil)))
+	}
+	return layers
+}
+
+// ownerTelemetryLayers returns the layers that set the field e failed on in effective.
+func ownerTelemetryLayers(layers []*telemetryLayer, e *telemetryError, effective *egv1a1.EnvoyProxy) []*telemetryLayer {
+	if e.field == backendTLSClientCertField {
+		// the reference is merged field by field, so the most specific layer owns it only if it sets all of it.
+		var setting []*telemetryLayer
+		for _, layer := range layers {
+			if e.setIn(&layer.merged.Spec) {
+				setting = append(setting, layer)
+			}
+		}
+		if len(setting) > 0 && effective != nil && effective.Spec.BackendTLS != nil &&
+			reflect.DeepEqual(setting[0].merged.Spec.BackendTLS.ClientCertificateRef, effective.Spec.BackendTLS.ClientCertificateRef) {
+			return setting[:1]
+		}
+		return setting
+	}
+	if e.feature == telemetryTracing && e.field == tracingBackendSettingsField {
+		// backendSettings is merged field by field, so warn the layers whose own value fails the same way.
+		var setting, failing []*telemetryLayer
+		for _, layer := range layers {
+			if !e.setIn(&layer.merged.Spec) {
+				continue
+			}
+			setting = append(setting, layer)
+			// the errors are untyped, so the message is what identifies the same failure.
+			// translation can write through the settings, so probe a copy of the source.
+			_, err := translateExtServiceBackendSettings(layer.merged.Spec.Telemetry.Tracing.Provider.BackendSettings.DeepCopy())
+			if err != nil && err.Error() == e.err.Error() {
+				failing = append(failing, layer)
+			}
+		}
+		if len(failing) > 0 {
+			return failing
+		}
+		// the error comes from the merged value.
+		return setting
+	}
+
+	for _, layer := range layers {
+		if e.setIn(&layer.merged.Spec) {
+			return []*telemetryLayer{layer}
+		}
+	}
+	return nil
 }
 
 func (t *Translator) processInfraIRListener(listener *ListenerContext, infraIR resource.InfraIRMap, irKey string, servicePort *protocolPort, containerPort int32) {
@@ -866,6 +1118,8 @@ func (t *Translator) processAccessLog(gwCtx *GatewayContext, envoyproxy *egv1a1.
 	}
 
 	irAccessLog := &ir.AccessLog{}
+	// collect errors per sink, so one bad sink does not drop the rest.
+	var errs []error
 	// translate the access log configuration to the IR
 	for i, accessLog := range envoyproxy.Spec.Telemetry.AccessLog.Settings {
 		var accessLogType *ir.ProxyAccessLogType
@@ -907,26 +1161,23 @@ func (t *Translator) processAccessLog(gwCtx *GatewayContext, envoyproxy *egv1a1.
 			formatType = egv1a1.ProxyAccessLogFormatTypeText
 		}
 
-		var (
-			validExprs []string
-			errs       []error
-		)
+		// matches are ANDed, so dropping one invalid match would log more; skip the whole setting.
+		var celErrs []error
 		for _, expr := range accessLog.Matches {
 			if !validCELExpression(expr) {
-				errs = append(errs, fmt.Errorf("invalid CEL expression: %s", expr))
-				continue
+				celErrs = append(celErrs, fmt.Errorf("invalid CEL expression: %s", expr))
 			}
-			validExprs = append(validExprs, expr)
 		}
-		if len(errs) > 0 {
-			return nil, utilerrors.NewAggregate(errs)
+		if len(celErrs) > 0 {
+			errs = append(errs, &telemetryError{feature: telemetryAccessLog, index: i, sink: -1, field: "matches", err: utilerrors.NewAggregate(celErrs)})
+			continue
 		}
 
 		if len(accessLog.Sinks) == 0 {
 			if formatType == egv1a1.ProxyAccessLogFormatTypeText {
 				al := &ir.TextAccessLog{
 					Format:     format.Text,
-					CELMatches: validExprs,
+					CELMatches: accessLog.Matches,
 					LogType:    accessLogType,
 					Path:       "/dev/stdout",
 				}
@@ -934,7 +1185,7 @@ func (t *Translator) processAccessLog(gwCtx *GatewayContext, envoyproxy *egv1a1.
 			} else {
 				al := &ir.JSONAccessLog{
 					JSON:       ir.MapToSlice(format.JSON),
-					CELMatches: validExprs,
+					CELMatches: accessLog.Matches,
 					LogType:    accessLogType,
 					Path:       "/dev/stdout",
 				}
@@ -953,7 +1204,7 @@ func (t *Translator) processAccessLog(gwCtx *GatewayContext, envoyproxy *egv1a1.
 					al := &ir.TextAccessLog{
 						Format:     format.Text,
 						Path:       sink.File.Path,
-						CELMatches: validExprs,
+						CELMatches: accessLog.Matches,
 						LogType:    accessLogType,
 					}
 					irAccessLog.Text = append(irAccessLog.Text, al)
@@ -962,7 +1213,7 @@ func (t *Translator) processAccessLog(gwCtx *GatewayContext, envoyproxy *egv1a1.
 					al := &ir.JSONAccessLog{
 						JSON:       ir.MapToSlice(format.JSON),
 						Path:       sink.File.Path,
-						CELMatches: validExprs,
+						CELMatches: accessLog.Matches,
 						LogType:    accessLogType,
 					}
 					irAccessLog.JSON = append(irAccessLog.JSON, al)
@@ -985,7 +1236,8 @@ func (t *Translator) processAccessLog(gwCtx *GatewayContext, envoyproxy *egv1a1.
 				// TODO: how to get authority from the backendRefs?
 				ds, traffic, err := t.processBackendRefsForTelemetry(settingName, sink.ALS.BackendCluster, envoyproxy.Namespace, resources, envoyproxy, gwCtx)
 				if err != nil {
-					return nil, err
+					errs = append(errs, newTelemetryError(telemetryAccessLog, i, j, err))
+					continue
 				}
 				// ALS should always use GRPC protocol. Setting this adds http2 by default to the cluster.
 				for _, setting := range ds {
@@ -1001,7 +1253,7 @@ func (t *Translator) processAccessLog(gwCtx *GatewayContext, envoyproxy *egv1a1.
 					},
 					Traffic:    traffic,
 					Type:       sink.ALS.Type,
-					CELMatches: validExprs,
+					CELMatches: accessLog.Matches,
 					LogType:    accessLogType,
 				}
 
@@ -1030,7 +1282,8 @@ func (t *Translator) processAccessLog(gwCtx *GatewayContext, envoyproxy *egv1a1.
 				settingName := irDestinationSettingName(destName, -1)
 				ds, traffic, err := t.processBackendRefsForTelemetry(settingName, sink.OpenTelemetry.BackendCluster, envoyproxy.Namespace, resources, envoyproxy, gwCtx)
 				if err != nil {
-					return nil, err
+					errs = append(errs, newTelemetryError(telemetryAccessLog, i, j, err))
+					continue
 				}
 				// TODO: update when OTLP/HTTP is completely supported (logs, traces, metrics)
 				for _, d := range ds {
@@ -1038,7 +1291,7 @@ func (t *Translator) processAccessLog(gwCtx *GatewayContext, envoyproxy *egv1a1.
 				}
 
 				al := &ir.OpenTelemetryAccessLog{
-					CELMatches:         validExprs,
+					CELMatches:         accessLog.Matches,
 					ResourceAttributes: ir.MapToSlice(sink.OpenTelemetry.GetResourceAttributes()),
 					Headers:            sink.OpenTelemetry.Headers,
 					Authority:          getAuthorityFromDestination(ds),
@@ -1075,6 +1328,9 @@ func (t *Translator) processAccessLog(gwCtx *GatewayContext, envoyproxy *egv1a1.
 			}
 		}
 	}
+	if len(errs) > 0 {
+		return irAccessLog, utilerrors.NewAggregate(errs)
+	}
 	return irAccessLog, nil
 }
 
@@ -1093,7 +1349,7 @@ func (t *Translator) processTracing(gwCtx *GatewayContext, envoyproxy *egv1a1.En
 	settingName := irDestinationSettingName(destName, -1)
 	ds, traffic, err := t.processBackendRefsForTelemetry(settingName, tracing.Provider.BackendCluster, envoyproxy.Namespace, resources, envoyproxy, gwCtx)
 	if err != nil {
-		return nil, err
+		return nil, newTelemetryError(telemetryTracing, -1, -1, err)
 	}
 	if tracing.Provider.Type == egv1a1.TracingProviderTypeOpenTelemetry {
 		// TODO: update when OTLP/HTTP is completely supported (logs, traces, metrics)
@@ -1284,6 +1540,7 @@ func (t *Translator) processMetrics(gwCtx *GatewayContext, envoyproxy *egv1a1.En
 	}
 
 	var resolvedSinks []ir.ResolvedMetricSink
+	var errs []error
 	seen := sets.New[string]()
 
 	for i, sink := range envoyproxy.Spec.Telemetry.Metrics.Sinks {
@@ -1295,7 +1552,8 @@ func (t *Translator) processMetrics(gwCtx *GatewayContext, envoyproxy *egv1a1.En
 		settingName := irDestinationSettingName(destName, -1)
 		ds, _, err := t.processBackendRefsForTelemetry(settingName, sink.OpenTelemetry.BackendCluster, envoyproxy.Namespace, resources, envoyproxy, gwCtx)
 		if err != nil {
-			return nil, nil, err
+			errs = append(errs, newTelemetryError(telemetryMetrics, i, -1, err))
+			continue
 		}
 		// TODO: update when OTLP/HTTP is completely supported (logs, traces, metrics)
 		for _, d := range ds {
@@ -1335,12 +1593,16 @@ func (t *Translator) processMetrics(gwCtx *GatewayContext, envoyproxy *egv1a1.En
 		}
 	}
 
-	return &ir.Metrics{
+	irMetrics := &ir.Metrics{
 		EnableVirtualHostStats:             ptr.Deref(envoyproxy.Spec.Telemetry.Metrics.EnableVirtualHostStats, false),
 		EnablePerEndpointStats:             ptr.Deref(envoyproxy.Spec.Telemetry.Metrics.EnablePerEndpointStats, false),
 		EnableRequestResponseSizesStats:    ptr.Deref(envoyproxy.Spec.Telemetry.Metrics.EnableRequestResponseSizesStats, false),
 		EnableCircuitBreakerRemainingStats: ptr.Deref(envoyproxy.Spec.Telemetry.Metrics.EnableCircuitBreakerRemainingStats, false),
-	}, resolvedSinks, nil
+	}
+	if len(errs) > 0 {
+		return irMetrics, resolvedSinks, utilerrors.NewAggregate(errs)
+	}
+	return irMetrics, resolvedSinks, nil
 }
 
 func (t *Translator) processProxyGRPCSettings(
@@ -1365,7 +1627,7 @@ func (t *Translator) processBackendRefsForTelemetry(name string, backendCluster 
 ) ([]*ir.DestinationSetting, *ir.TrafficFeatures, error) {
 	traffic, err := translateExtServiceBackendSettings(backendCluster.BackendSettings)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, &fieldError{field: "backendSettings", err: err}
 	}
 
 	parent := gwapiv1.ParentReference{
@@ -1425,7 +1687,8 @@ func (t *Translator) processBackendRefsForTelemetry(name string, backendCluster 
 				resources.ReferenceGrants,
 			) {
 				if !t.PermissiveTelemetryReferenceGrant {
-					return nil, nil, fmt.Errorf("backend ref to %s %s/%s not permitted by any ReferenceGrant", kind, ns, ref.Name)
+					return nil, nil, fmt.Errorf("backend ref to %s %s/%s from namespace %s %w",
+						kind, ns, ref.Name, envoyProxy.Namespace, errTelemetryRefNotPermitted)
 				}
 				t.Logger.Info("cross-namespace Telemetry backendRef has no matching ReferenceGrant; "+
 					"allowing due to PermissiveTelemetryReferenceGrant runtime flag",

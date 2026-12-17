@@ -1619,6 +1619,43 @@ func TestValidateEnvoyProxyFields(t *testing.T) {
 			},
 		},
 		{
+			name: "access log and metrics sinks keep their source indices",
+			proxy: &egv1a1.EnvoyProxy{Spec: egv1a1.EnvoyProxySpec{
+				Telemetry: &egv1a1.ProxyTelemetry{
+					AccessLog: &egv1a1.ProxyAccessLog{
+						Settings: []egv1a1.ProxyAccessLogSetting{
+							{
+								Format: &egv1a1.ProxyAccessLogFormat{Type: new(egv1a1.ProxyAccessLogFormatTypeText)},
+								Sinks:  []egv1a1.ProxyAccessLogSink{fileSink},
+							},
+							{
+								Format: textFormat,
+								Sinks: []egv1a1.ProxyAccessLogSink{
+									{Type: egv1a1.ProxyAccessLogSinkTypeFile},
+									fileSink,
+									{Type: egv1a1.ProxyAccessLogSinkTypeFile, File: &egv1a1.FileEnvoyProxyAccessLog{Path: "/dev/stderr"}},
+								},
+							},
+						},
+					},
+					Metrics: &egv1a1.ProxyMetrics{
+						Sinks: []egv1a1.ProxyMetricSink{
+							{Type: egv1a1.MetricSinkTypeOpenTelemetry},
+							{
+								Type:          egv1a1.MetricSinkTypeOpenTelemetry,
+								OpenTelemetry: &egv1a1.ProxyOpenTelemetrySink{Host: new("otel-collector"), Port: 4317},
+							},
+						},
+					},
+				},
+			}},
+			wantPaths: []string{
+				"telemetry.accessLog.settings[0].format",
+				"telemetry.accessLog.settings[1].sinks[0]",
+				"telemetry.metrics.sinks[0]",
+			},
+		},
+		{
 			name: "filterOrder with a cycle is dropped",
 			proxy: &egv1a1.EnvoyProxy{Spec: egv1a1.EnvoyProxySpec{
 				FilterOrder: []egv1a1.FilterPosition{
@@ -1665,7 +1702,7 @@ func TestValidateEnvoyProxyFields(t *testing.T) {
 			require.Equal(t, tc.wantFatal || len(tc.wantPaths) > 0, ValidateEnvoyProxy(tc.proxy) != nil)
 
 			original := tc.proxy.DeepCopy()
-			sanitized := DropInvalidFields(tc.proxy)
+			sanitized, indices := DropInvalidFieldsWithIndices(tc.proxy)
 			require.Equal(t, original, tc.proxy, "DropInvalidFields must not modify its input")
 			remaining, _ := ValidateEnvoyProxyFields(sanitized)
 			require.Empty(t, remaining, "DropInvalidFields must clear every field ValidateEnvoyProxyFields reports")
@@ -1674,6 +1711,29 @@ func TestValidateEnvoyProxyFields(t *testing.T) {
 			}
 			if len(tc.wantPaths) == 0 {
 				require.Same(t, tc.proxy, sanitized)
+			}
+
+			// every kept entry maps back to the same source entry.
+			if sanitized.Spec.Telemetry == nil {
+				return
+			}
+			if al := sanitized.Spec.Telemetry.AccessLog; al != nil {
+				for i, setting := range al.Settings {
+					for j, sink := range setting.Sinks {
+						si, sj := indices.AccessLog(i, j)
+						src := tc.proxy.Spec.Telemetry.AccessLog.Settings[si]
+						require.Equal(t, src.Format, setting.Format)
+						require.Equal(t, src.Sinks[sj], sink)
+					}
+					si, sj := indices.AccessLog(i, -1)
+					require.Equal(t, -1, sj)
+					require.Equal(t, tc.proxy.Spec.Telemetry.AccessLog.Settings[si].Format, setting.Format)
+				}
+			}
+			if m := sanitized.Spec.Telemetry.Metrics; m != nil {
+				for i, sink := range m.Sinks {
+					require.Equal(t, tc.proxy.Spec.Telemetry.Metrics.Sinks[indices.MetricSink(i)], sink)
+				}
 			}
 		})
 	}
