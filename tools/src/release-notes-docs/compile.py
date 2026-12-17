@@ -42,7 +42,8 @@ SECTIONS = [
 
 
 def fragment_sort_key(filename):
-    # Files are named <pr-number>-<slug>.md; sort numerically by PR then by name.
+    # Files are named [<pr-number>-]<slug>.md; sort numerically by PR then by name, with
+    # files without a PR number last.
     m = re.match(r"^(\d+)", filename)
     return (0, int(m.group(1)), filename) if m else (1, 0, filename)
 

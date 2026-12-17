@@ -3018,6 +3018,22 @@ _Appears in:_
 | `printOptions` | _[JSONPrintOptions](#jsonprintoptions)_ |  false  |  | PrintOptions defines how the gRPC response is printed as JSON. |
 | `ignoreUnknownQueryParameters` | _boolean_ |  false  |  | IgnoreUnknownQueryParameters ignores the query parameters that can't be mapped to<br />a field of the gRPC request.<br />If false, a request with such a parameter is not transcoded and is sent to the<br />backend as is. |
 | `convertGRPCStatus` | _boolean_ |  false  |  | ConvertGRPCStatus converts the gRPC status of an error response to the HTTP<br />status code and a JSON body. |
+| `bodySize` | _[GRPCJSONTranscoderBodySize](#grpcjsontranscoderbodysize)_ |  false  |  | BodySize defines the maximum size of the request and response bodies to transcode. |
+
+
+#### GRPCJSONTranscoderBodySize
+
+
+
+GRPCJSONTranscoderBodySize defines the maximum size of the bodies to transcode.
+
+_Appears in:_
+- [GRPCJSONTranscoder](#grpcjsontranscoder)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `maxRequest` | _[Quantity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#quantity-resource-api)_ |  false  |  | MaxRequest is the maximum size of a request body to transcode. A larger body is rejected<br />with HTTP 413. A JSON body is checked per chunk unless requestBuffer buffers it first.<br />If not set, the stream buffer limit is used, 32Ki for HTTP/1.1 and 64Ki for HTTP/2 by default.<br />Must be at most 4294967295 bytes.<br />For example, 1Mi, 64Mi etc.<br />Note that when the suffix is not provided, the value is interpreted as bytes. |
+| `maxResponse` | _[Quantity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#quantity-resource-api)_ |  false  |  | MaxResponse is the maximum size of a gRPC response to transcode. A larger unary response<br />is replaced with HTTP 500. A server stream is reset when the data held at once exceeds it.<br />If not set, the stream buffer limit is used, 32Ki for HTTP/1.1 and 64Ki for HTTP/2 by default.<br />Must be at most 4294967295 bytes.<br />For example, 1Mi, 64Mi etc.<br />Note that when the suffix is not provided, the value is interpreted as bytes. |
 
 
 #### GRPCSettings
@@ -4076,6 +4092,24 @@ _Appears in:_
 | `addWhitespace` | _boolean_ |  false  |  | AddWhitespace adds spaces, line breaks and indentation to the JSON output. |
 | `alwaysPrintPrimitiveFields` | _boolean_ |  false  |  | AlwaysPrintPrimitiveFields prints the primitive fields even when they have<br />default values. |
 | `preserveProtoFieldNames` | _boolean_ |  false  |  | PreserveProtoFieldNames uses the field names in the proto file instead of<br />lowerCamelCase names. |
+| `alwaysPrintEnumsAsInts` | _boolean_ |  false  |  | AlwaysPrintEnumsAsInts prints enums as integers instead of names. |
+| `streamFormat` | _[JSONStreamFormat](#jsonstreamformat)_ |  false  |  | StreamFormat defines how the messages of a streaming response are printed.<br />Defaults to Array. |
+
+
+#### JSONStreamFormat
+
+_Underlying type:_ _string_
+
+JSONStreamFormat defines how the messages of a streaming response are printed.
+
+_Appears in:_
+- [JSONPrintOptions](#jsonprintoptions)
+
+| Value | Description |
+| ----- | ----------- |
+| `Array` | Print the messages as a JSON array, which the client can only parse when the<br />stream ends.<br /> | 
+| `NewlineDelimited` | Print one JSON message per line.<br /> | 
+| `SSE` | Print the messages as Server-Sent Events, each framed as `data: <message>`.<br /> | 
 
 
 #### JWT
