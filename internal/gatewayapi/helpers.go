@@ -307,12 +307,9 @@ func computeHosts(routeHostnames []string, listenerContext *ListenerContext) []s
 	return sets.List(sets.KeySet(computeHostsWithRouteHostname(routeHostnames, listenerContext)))
 }
 
-// computeHostsWithRouteHostname returns the same hosts as computeHosts, each mapped to
-// the route hostname that produced it. When several route hostnames intersect the
-// listener as the same host, the most specific one is kept (see hostnameSpecificity),
-// since Gateway API resolves precedence between routes by their own hostnames rather
-// than by the intersected host. The value is empty when the route has no hostnames and
-// inherits the listener's.
+// computeHostsWithRouteHostname returns the hosts computed by computeHosts, each mapped
+// to the most specific route hostname that produced it, or "" when the route has no
+// hostnames. The route hostname decides precedence between routes that share a host.
 func computeHostsWithRouteHostname(routeHostnames []string, listenerContext *ListenerContext) map[string]string {
 	var listenerHostnameVal string
 	if listenerContext != nil && listenerContext.Hostname != nil {
