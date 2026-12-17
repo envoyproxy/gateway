@@ -984,9 +984,14 @@ func (r *gatewayAPIReconciler) updateStatusForGateway(ctx context.Context, gtw *
 			}
 			// Apply the NACK overlay serially inside the mutator so concurrent updates from
 			// gatewayStatuses and xdsNACKs cannot overwrite a newer XdsNACKs state.
-			if gatewayAccepted && r.resources != nil {
+			if status.GatewayAccepted(gCopy) && r.resources != nil {
 				if nack, ok := r.resources.XdsNACKs.Load(r.irKeyForGateway(gCopy)); ok && nack != nil {
-					status.UpdateGatewayStatusXdsNACKCondition(gCopy, nack.Message)
+					statusGW := gwapiv1.Gateway{
+						ObjectMeta: metav1.ObjectMeta{Generation: gtw.Generation},
+						Status:     gCopy.Status,
+					}
+					status.UpdateGatewayStatusXdsNACKCondition(&statusGW, nack.Message)
+					gCopy.Status = statusGW.Status
 				}
 			}
 			setLastTransitionTimeInConditions(gCopy.Status.Conditions, metav1.Now())
@@ -1013,9 +1018,11 @@ func (r *gatewayAPIReconciler) handleXdsNACKUpdate(ctx context.Context, irKey st
 	refreshGateway := func(gtw *gwapiv1.Gateway) {
 		gwKey := utils.NamespacedName(gtw)
 		if r.resources != nil {
-			if existing, ok := r.resources.GatewayStatuses.Load(gwKey); ok && existing != nil {
-				gtw.Status = *existing.DeepCopy()
+			existing, ok := r.resources.GatewayStatuses.Load(gwKey)
+			if !ok || existing == nil {
+				return
 			}
+			gtw.Status = *existing.DeepCopy()
 		}
 		r.updateStatusForGateway(ctx, gtw)
 	}
@@ -1027,7 +1034,7 @@ func (r *gatewayAPIReconciler) handleXdsNACKUpdate(ctx context.Context, irKey st
 			if kerrors.IsNotFound(err) {
 				return
 			}
-			r.log.Error(err, "gateway not found for xDS NACK update", "namespace", namespace, "name", name)
+			r.log.Error(err, "failed to get gateway for xDS NACK update", "namespace", namespace, "name", name)
 			sendError(ctx, errChan, err)
 			return
 		}

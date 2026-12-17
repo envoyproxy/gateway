@@ -32,9 +32,15 @@ const maxInFlightDeltaResponses = 64
 
 type nodeNACK struct {
 	typeURL       string
+	streamID      int64
+	isDelta       bool
 	responseNonce string
 	code          int32
 	message       string
+}
+
+func sameNACKResponse(n nodeNACK, streamID int64, isDelta bool, responseNonce string) bool {
+	return n.streamID == streamID && n.isDelta == isDelta && n.responseNonce == responseNonce
 }
 
 type deltaResponseRecord struct {
@@ -132,13 +138,13 @@ func (s *snapshotCache) consumeDeltaResponse(streamID int64, typeURL, nonce stri
 // Each SotW response carries the full set of resources for typeURL, so an ACK for a
 // newer nonce clears all tracked NACKs for (irKey, nodeID, typeURL).
 // Must be called with s.mu held.
-func (s *snapshotCache) handleSotWNACKOrACK(irKey, nodeID, typeURL, responseNonce string, errDetail *statusv3.Status) {
+func (s *snapshotCache) handleSotWNACKOrACK(streamID int64, irKey, nodeID, typeURL, responseNonce string, errDetail *statusv3.Status) {
 	if irKey == "" || nodeID == "" || typeURL == "" {
 		return
 	}
 
 	if errDetail != nil {
-		s.recordNACKs(irKey, nodeID, typeURL, responseNonce, []string{""}, errDetail)
+		s.recordNACKs(streamID, false, irKey, nodeID, typeURL, responseNonce, []string{""}, nil, errDetail)
 		return
 	}
 
@@ -147,15 +153,16 @@ func (s *snapshotCache) handleSotWNACKOrACK(irKey, nodeID, typeURL, responseNonc
 		return
 	}
 
-	s.clearTypeNACKsIfNewerNonce(irKey, nodeID, typeURL, responseNonce)
+	s.clearTypeNACKsIfNewerNonce(streamID, false, irKey, nodeID, typeURL, responseNonce)
 }
 
 // handleDeltaNACKOrACK updates NACK state for a DeltaDiscoveryRequest.
 // Delta responses only carry changed/removed resources, so a Delta NACK is scoped to
-// the rejected resource(s) from the correlated response, and a subsequent Delta ACK
-// only clears NACKs for resources actually updated or removed in that ACKed delta.
+// the rejected resource(s) from the correlated response (retiring any earlier NACKs on
+// other resources accepted in the same delta), and a subsequent Delta ACK or explicit
+// unsubscribe clears NACKs for the acknowledged or unsubscribed resources.
 // Must be called with s.mu held.
-func (s *snapshotCache) handleDeltaNACKOrACK(streamID int64, irKey, nodeID, typeURL, responseNonce string, errDetail *statusv3.Status) {
+func (s *snapshotCache) handleDeltaNACKOrACK(streamID int64, irKey, nodeID, typeURL, responseNonce string, unsubscribed []string, errDetail *statusv3.Status) {
 	if irKey == "" || nodeID == "" || typeURL == "" {
 		return
 	}
@@ -164,60 +171,118 @@ func (s *snapshotCache) handleDeltaNACKOrACK(streamID int64, irKey, nodeID, type
 
 	if errDetail != nil {
 		resourceKeys := []string{""}
+		var repairedKeys []string
 		if hasRecord {
-			if names := rejectedDeltaResourceNames(rec, errDetail.Message); len(names) > 0 {
-				resourceKeys = names
+			if rejected, repaired := rejectedDeltaResourceNames(rec, errDetail.Message); len(rejected) > 0 {
+				resourceKeys = rejected
+				repairedKeys = repaired
 			}
 		}
-		s.recordNACKs(irKey, nodeID, typeURL, responseNonce, resourceKeys, errDetail)
+		s.recordNACKs(streamID, true, irKey, nodeID, typeURL, responseNonce, resourceKeys, repairedKeys, errDetail)
 		return
 	}
 
-	// An empty response_nonce is an initial subscription or resource subscribe/unsubscribe, not an ACK.
-	if responseNonce == "" {
-		return
+	// An empty response_nonce is an initial subscription or resource subscribe/unsubscribe, not an ACK,
+	// though explicit unsubscribes still retire NACKs for removed non-wildcard resources (e.g. RDS/EDS/SDS).
+	var ackedCandidates []string
+	if responseNonce != "" {
+		if !hasRecord {
+			// No tracked delta response for this nonce (e.g. a direct callback invocation without
+			// OnStreamDeltaResponse); only clear whole-type fallback entries so per-resource
+			// Delta NACKs are never dropped by an uncorrelated ACK.
+			ackedCandidates = []string{""}
+		} else {
+			ackedCandidates = make([]string, 0, len(rec.updated)+len(rec.removed)+1)
+			ackedCandidates = append(ackedCandidates, "")
+			ackedCandidates = append(ackedCandidates, rec.updated...)
+			ackedCandidates = append(ackedCandidates, rec.removed...)
+		}
 	}
 
-	if !hasRecord {
-		// No tracked delta response for this nonce (e.g. a direct callback invocation without
-		// OnStreamDeltaResponse); only clear whole-type fallback entries so per-resource
-		// Delta NACKs are never dropped by an uncorrelated ACK.
-		s.clearResourceNACKs(irKey, nodeID, typeURL, responseNonce, []string{""})
-		return
-	}
-
-	ackedResources := make([]string, 0, len(rec.updated)+len(rec.removed)+1)
-	ackedResources = append(ackedResources, "")
-	ackedResources = append(ackedResources, rec.updated...)
-	ackedResources = append(ackedResources, rec.removed...)
-	s.clearResourceNACKs(irKey, nodeID, typeURL, responseNonce, ackedResources)
+	s.clearDeltaNACKKeys(streamID, irKey, nodeID, typeURL, responseNonce, unsubscribed, ackedCandidates)
 }
 
-// rejectedDeltaResourceNames picks which resource names from a rejected delta response
-// should be tracked as NACKed. When a multi-resource delta is rejected and Envoy's error
-// message names specific resource(s) from that delta, only those named resources are
-// tracked so unaffected resources in the same batch do not stay stuck in NACK state.
-func rejectedDeltaResourceNames(rec deltaResponseRecord, errMsg string) []string {
+// rejectedDeltaResourceNames splits a rejected delta response's resources into those that failed
+// and those that were accepted in the same batch. When a multi-resource delta is rejected and
+// Envoy's error message names specific resource(s) from that delta, only those named resources
+// are tracked as NACKed, while the remaining resources in the delta can have earlier NACKs retired.
+func rejectedDeltaResourceNames(rec deltaResponseRecord, errMsg string) (rejected, repaired []string) {
 	all := make([]string, 0, len(rec.updated)+len(rec.removed))
-	all = append(all, rec.updated...)
-	all = append(all, rec.removed...)
+	seen := make(map[string]struct{}, len(rec.updated)+len(rec.removed))
+	for _, name := range rec.updated {
+		if _, ok := seen[name]; !ok {
+			seen[name] = struct{}{}
+			all = append(all, name)
+		}
+	}
+	for _, name := range rec.removed {
+		if _, ok := seen[name]; !ok {
+			seen[name] = struct{}{}
+			all = append(all, name)
+		}
+	}
 	if len(all) <= 1 || errMsg == "" {
-		return all
+		return all, nil
 	}
 
-	var matched []string
+	var matched, unmatched []string
 	for _, name := range all {
-		if strings.Contains(errMsg, name) {
+		if containsResourceName(errMsg, name) {
 			matched = append(matched, name)
+		} else {
+			unmatched = append(unmatched, name)
 		}
 	}
 	if len(matched) > 0 {
-		return matched
+		return matched, unmatched
 	}
-	return all
+	return all, nil
 }
 
-func (s *snapshotCache) recordNACKs(irKey, nodeID, typeURL, responseNonce string, resourceKeys []string, errDetail *statusv3.Status) {
+// containsResourceName reports whether name appears in errMsg as a complete resource
+// identifier rather than a prefix or substring of a longer identifier (e.g. "http" vs "https").
+// Trailing or leading "." / ":" delimiters (common in Envoy errors like "listener foo: bad"
+// or "foo.") remain valid boundaries when not immediately followed/preceded by another name char.
+func containsResourceName(errMsg, name string) bool {
+	if name == "" || len(name) > len(errMsg) {
+		return false
+	}
+	for offset := 0; offset+len(name) <= len(errMsg); {
+		idx := strings.Index(errMsg[offset:], name)
+		if idx < 0 {
+			return false
+		}
+		start := offset + idx
+		end := start + len(name)
+		leftOK := start == 0 || isResourceBoundary(errMsg, start-1, start-2)
+		rightOK := end == len(errMsg) || isResourceBoundary(errMsg, end, end+1)
+		if leftOK && rightOK {
+			return true
+		}
+		offset = start + 1
+	}
+	return false
+}
+
+func isResourceBoundary(s string, adjIdx, outerIdx int) bool {
+	adj := s[adjIdx]
+	if isResourceNameChar(adj) {
+		return false
+	}
+	if (adj == '.' || adj == ':') && outerIdx >= 0 && outerIdx < len(s) && isResourceNameChar(s[outerIdx]) {
+		return false
+	}
+	return true
+}
+
+func isResourceNameChar(b byte) bool {
+	return (b >= 'a' && b <= 'z') ||
+		(b >= 'A' && b <= 'Z') ||
+		(b >= '0' && b <= '9') ||
+		b == '-' || b == '_' || b == '/'
+}
+
+func (s *snapshotCache) recordNACKs(streamID int64, isDelta bool, irKey, nodeID, typeURL, responseNonce string, resourceKeys, repairedKeys []string, errDetail *statusv3.Status) {
 	prevSummary := s.summarizeNACKs(irKey)
 	byNode := s.nacks[irKey]
 	if byNode == nil {
@@ -234,8 +299,15 @@ func (s *snapshotCache) recordNACKs(irKey, nodeID, typeURL, responseNonce string
 		byRes = make(map[string]nodeNACK)
 		byType[typeURL] = byRes
 	}
+	for _, repKey := range repairedKeys {
+		if existing, ok := byRes[repKey]; ok && !sameNACKResponse(existing, streamID, isDelta, responseNonce) {
+			delete(byRes, repKey)
+		}
+	}
 	entry := nodeNACK{
 		typeURL:       typeURL,
+		streamID:      streamID,
+		isDelta:       isDelta,
 		responseNonce: responseNonce,
 		code:          errDetail.Code,
 		message:       errDetail.Message,
@@ -247,7 +319,7 @@ func (s *snapshotCache) recordNACKs(irKey, nodeID, typeURL, responseNonce string
 	s.notifyIfNACKChanged(irKey, prevSummary, nextSummary)
 }
 
-func (s *snapshotCache) clearTypeNACKsIfNewerNonce(irKey, nodeID, typeURL, responseNonce string) {
+func (s *snapshotCache) clearTypeNACKsIfNewerNonce(streamID int64, isDelta bool, irKey, nodeID, typeURL, responseNonce string) {
 	byNode := s.nacks[irKey]
 	if byNode == nil {
 		return
@@ -263,7 +335,7 @@ func (s *snapshotCache) clearTypeNACKsIfNewerNonce(irKey, nodeID, typeURL, respo
 
 	var keysToClear []string
 	for resKey, existing := range byRes {
-		if existing.responseNonce != responseNonce {
+		if !sameNACKResponse(existing, streamID, isDelta, responseNonce) {
 			keysToClear = append(keysToClear, resKey)
 		}
 	}
@@ -274,7 +346,7 @@ func (s *snapshotCache) clearTypeNACKsIfNewerNonce(irKey, nodeID, typeURL, respo
 	s.deleteResourceNACKKeys(irKey, nodeID, typeURL, keysToClear)
 }
 
-func (s *snapshotCache) clearResourceNACKs(irKey, nodeID, typeURL, responseNonce string, resourceKeys []string) {
+func (s *snapshotCache) clearDeltaNACKKeys(streamID int64, irKey, nodeID, typeURL, responseNonce string, unsubscribed, ackedCandidates []string) {
 	byNode := s.nacks[irKey]
 	if byNode == nil {
 		return
@@ -289,8 +361,13 @@ func (s *snapshotCache) clearResourceNACKs(irKey, nodeID, typeURL, responseNonce
 	}
 
 	var keysToClear []string
-	for _, resKey := range resourceKeys {
-		if existing, ok := byRes[resKey]; ok && existing.responseNonce != responseNonce {
+	for _, resKey := range unsubscribed {
+		if _, ok := byRes[resKey]; ok {
+			keysToClear = append(keysToClear, resKey)
+		}
+	}
+	for _, resKey := range ackedCandidates {
+		if existing, ok := byRes[resKey]; ok && !sameNACKResponse(existing, streamID, true, responseNonce) {
 			keysToClear = append(keysToClear, resKey)
 		}
 	}
@@ -321,6 +398,47 @@ func (s *snapshotCache) deleteResourceNACKKeys(irKey, nodeID, typeURL string, ke
 	}
 	nextSummary := s.summarizeNACKs(irKey)
 	s.notifyIfNACKChanged(irKey, prevSummary, nextSummary)
+}
+
+// clearStreamNACKs removes active NACKs recorded on a closed stream for a node that still has
+// another active stream (e.g. during overlapping pod reconnection).
+// Must be called with s.mu held.
+func (s *snapshotCache) clearStreamNACKs(nodeID string, streamID int64, isDelta bool) {
+	if nodeID == "" || len(s.nacks) == 0 {
+		return
+	}
+
+	var affected []string
+	for irKey, byNode := range s.nacks {
+		if _, ok := byNode[nodeID]; ok {
+			affected = append(affected, irKey)
+		}
+	}
+	slices.Sort(affected)
+
+	for _, irKey := range affected {
+		prevSummary := s.summarizeNACKs(irKey)
+		byNode := s.nacks[irKey]
+		byType := byNode[nodeID]
+		for typeURL, byRes := range byType {
+			for resKey, n := range byRes {
+				if n.streamID == streamID && n.isDelta == isDelta {
+					delete(byRes, resKey)
+				}
+			}
+			if len(byRes) == 0 {
+				delete(byType, typeURL)
+			}
+		}
+		if len(byType) == 0 {
+			delete(byNode, nodeID)
+		}
+		if len(byNode) == 0 {
+			delete(s.nacks, irKey)
+		}
+		nextSummary := s.summarizeNACKs(irKey)
+		s.notifyIfNACKChanged(irKey, prevSummary, nextSummary)
+	}
 }
 
 // clearNodeNACKs removes any active NACKs for a disconnected Envoy node.

@@ -70,6 +70,8 @@ type SnapshotCacheWithCallbacks interface {
 	// ServiceAccountBindingForVersion returns the binding the snapshot version of irKey was published under.
 	ServiceAccountBindingForVersion(irKey, version string) (ServiceAccountBinding, bool)
 	// SetOnNACKChange registers a callback invoked whenever the active xDS NACK state for an irKey changes.
+	// The callback is invoked synchronously while holding the snapshot cache lock, so implementations must
+	// be non-blocking and must not call back into the cache.
 	SetOnNACKChange(fn OnNACKChangeFunc)
 }
 
@@ -312,6 +314,8 @@ func (s *snapshotCache) OnStreamClosed(_ context.Context, streamID int64, node *
 		// Only snapshots for nodes with active connections are updated, we need to clear
 		// the snapshot for this node so it doesn't get stale data when it reconnects.
 		s.ClearSnapshot(node.Id)
+	} else {
+		s.clearStreamNACKs(node.Id, streamID, false)
 	}
 }
 
@@ -371,7 +375,7 @@ func (s *snapshotCache) OnStreamRequest(_ context.Context, streamID int64, req *
 		errorMessage = status.Message
 		xdsNACKTotal.With(nodeIDLabel.Value(nodeID), typeURLLabel.Value(req.GetTypeUrl())).Increment()
 	}
-	s.handleSotWNACKOrACK(cluster, nodeID, req.GetTypeUrl(), req.GetResponseNonce(), req.ErrorDetail)
+	s.handleSotWNACKOrACK(streamID, cluster, nodeID, req.GetTypeUrl(), req.GetResponseNonce(), req.ErrorDetail)
 
 	s.log.Debugf("handling v3 xDS resource request, version_info %s, response_nonce %s, nodeID %s, node_version %s, resource_names %v, type_url %s, errorCode %d, errorMessage %s",
 		req.VersionInfo, req.ResponseNonce,
@@ -445,6 +449,8 @@ func (s *snapshotCache) OnDeltaStreamClosed(_ context.Context, streamID int64, n
 		// Only snapshots for nodes with active connections are updated, we need to clear
 		// the snapshot for this node so it doesn't get stale data when it reconnects.
 		s.ClearSnapshot(node.Id)
+	} else {
+		s.clearStreamNACKs(node.Id, streamID, true)
 	}
 }
 
@@ -505,7 +511,7 @@ func (s *snapshotCache) OnStreamDeltaRequest(_ context.Context, streamID int64, 
 		errorMessage = status.Message
 		xdsNACKTotal.With(nodeIDLabel.Value(nodeID), typeURLLabel.Value(req.GetTypeUrl())).Increment()
 	}
-	s.handleDeltaNACKOrACK(streamID, cluster, nodeID, req.GetTypeUrl(), req.GetResponseNonce(), req.ErrorDetail)
+	s.handleDeltaNACKOrACK(streamID, cluster, nodeID, req.GetTypeUrl(), req.GetResponseNonce(), req.GetResourceNamesUnsubscribe(), req.ErrorDetail)
 	s.log.Debugf("handling v3 xDS resource request, response_nonce %s, nodeID %s, node_version %s, resource_names_subscribe %v, resource_names_unsubscribe %v, type_url %s, errorCode %d, errorMessage %s",
 		req.ResponseNonce,
 		nodeID, nodeVersion,

@@ -29,8 +29,10 @@ import (
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/envoygateway"
 	"github.com/envoyproxy/gateway/internal/gatewayapi"
+	"github.com/envoyproxy/gateway/internal/gatewayapi/status"
 	"github.com/envoyproxy/gateway/internal/logging"
 	"github.com/envoyproxy/gateway/internal/message"
+	"github.com/envoyproxy/gateway/internal/utils"
 )
 
 func TestEnvoyEndpointNodeNamesForService(t *testing.T) {
@@ -1585,6 +1587,18 @@ func Test_updateStatusFromSubscriptions_XdsNACK_MergedGateways(t *testing.T) {
 
 	resources := new(message.ProviderResources)
 	defer resources.Close()
+	acceptedStatus := &gwapiv1.GatewayStatus{
+		Listeners: []gwapiv1.ListenerStatus{
+			{
+				Name: "http",
+				Conditions: []metav1.Condition{
+					{Type: string(gwapiv1.ListenerConditionAccepted), Status: metav1.ConditionTrue, Reason: "Accepted"},
+				},
+			},
+		},
+	}
+	resources.GatewayStatuses.Store(utils.NamespacedName(gw1), acceptedStatus.DeepCopy())
+	resources.GatewayStatuses.Store(utils.NamespacedName(gw2), acceptedStatus.DeepCopy())
 
 	updater := &fakeUpdater{updates: make(chan Update, 4)}
 	r := newTestNACKGatewayReconciler(t, resources, updater, []string{className}, gw1, gw2, svc, dep)
@@ -1684,6 +1698,121 @@ func Test_updateStatusForGateway_NACKOverlayRaceInMutator(t *testing.T) {
 	require.NotNil(t, cond)
 	require.Equal(t, metav1.ConditionTrue, cond.Status)
 	require.Equal(t, string(gwapiv1.GatewayReasonProgrammed), cond.Reason)
+}
+
+func Test_updateStatusFromSubscriptions_XdsNACK_SkipsUntranslatedGateway(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	const className = "merged-eg"
+	gwKnown := &gwapiv1.Gateway{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "known", Generation: 1},
+		Spec:       gwapiv1.GatewaySpec{GatewayClassName: className},
+	}
+	gwUntranslated := &gwapiv1.Gateway{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "untranslated", Generation: 1},
+		Spec:       gwapiv1.GatewaySpec{GatewayClassName: className},
+	}
+
+	resources := new(message.ProviderResources)
+	defer resources.Close()
+	resources.GatewayStatuses.Store(utils.NamespacedName(gwKnown), &gwapiv1.GatewayStatus{
+		Listeners: []gwapiv1.ListenerStatus{
+			{
+				Name: "http",
+				Conditions: []metav1.Condition{
+					{Type: string(gwapiv1.ListenerConditionAccepted), Status: metav1.ConditionTrue, Reason: "Accepted"},
+				},
+			},
+		},
+	})
+
+	updater := &fakeUpdater{updates: make(chan Update, 4)}
+	r := newTestNACKGatewayReconciler(t, resources, updater, []string{className}, gwKnown, gwUntranslated)
+	r.subscriptions.xdsNACKs = resources.XdsNACKs.Subscribe(ctx)
+
+	go r.updateStatusFromSubscriptions(ctx, false)
+
+	resources.XdsNACKs.Store(className, &message.XdsNACK{Message: "bad config"})
+
+	select {
+	case u := <-updater.updates:
+		require.Equal(t, utils.NamespacedName(gwKnown), u.NamespacedName)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for known Gateway update")
+	}
+
+	select {
+	case u := <-updater.updates:
+		t.Fatalf("unexpected status update for untranslated Gateway %s", u.NamespacedName)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func Test_updateStatusForGateway_XdsNACK_RespectsNotAcceptedAndGeneration(t *testing.T) {
+	t.Run("not accepted listeners prevent NACK Programmed override", func(t *testing.T) {
+		gtw := &gwapiv1.Gateway{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "eg", Generation: 2},
+			Spec:       gwapiv1.GatewaySpec{GatewayClassName: "eg"},
+			Status: gwapiv1.GatewayStatus{
+				Listeners: []gwapiv1.ListenerStatus{
+					{
+						Name: "http",
+						Conditions: []metav1.Condition{
+							{Type: string(gwapiv1.ListenerConditionAccepted), Status: metav1.ConditionFalse, Reason: "Invalid"},
+						},
+					},
+				},
+			},
+		}
+		resources := new(message.ProviderResources)
+		defer resources.Close()
+		resources.XdsNACKs.Store("default/eg", &message.XdsNACK{Message: "stale nack"})
+
+		updater := &fakeUpdater{updates: make(chan Update, 1)}
+		r := newTestNACKGatewayReconciler(t, resources, updater, nil, gtw)
+		r.updateStatusForGateway(context.Background(), gtw.DeepCopy())
+
+		u := <-updater.updates
+		mutated := u.Mutator.Mutate(gtw.DeepCopy()).(*gwapiv1.Gateway)
+		require.False(t, status.GatewayAccepted(mutated))
+		cond := findGatewayProgrammedCondition(mutated.Status.Conditions)
+		require.NotNil(t, cond)
+		require.NotEqual(t, string(gwapiv1.GatewayReasonInvalid), cond.Reason)
+		require.NotContains(t, cond.Message, "stale nack")
+	})
+
+	t.Run("NACK condition keeps translator ObservedGeneration", func(t *testing.T) {
+		gtw := &gwapiv1.Gateway{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "eg", Generation: 4},
+			Spec:       gwapiv1.GatewaySpec{GatewayClassName: "eg"},
+			Status: gwapiv1.GatewayStatus{
+				Listeners: []gwapiv1.ListenerStatus{
+					{
+						Name: "http",
+						Conditions: []metav1.Condition{
+							{Type: string(gwapiv1.ListenerConditionAccepted), Status: metav1.ConditionTrue, Reason: "Accepted"},
+						},
+					},
+				},
+			},
+		}
+		resources := new(message.ProviderResources)
+		defer resources.Close()
+		resources.XdsNACKs.Store("default/eg", &message.XdsNACK{Message: "nack msg"})
+
+		updater := &fakeUpdater{updates: make(chan Update, 1)}
+		r := newTestNACKGatewayReconciler(t, resources, updater, nil, gtw)
+		r.updateStatusForGateway(context.Background(), gtw.DeepCopy())
+
+		u := <-updater.updates
+		liveObj := gtw.DeepCopy()
+		liveObj.Generation = 7
+		mutated := u.Mutator.Mutate(liveObj).(*gwapiv1.Gateway)
+		cond := findGatewayProgrammedCondition(mutated.Status.Conditions)
+		require.NotNil(t, cond)
+		require.Equal(t, int64(4), cond.ObservedGeneration)
+	})
 }
 
 func Test_mergePolicyAncestorStatus(t *testing.T) {
