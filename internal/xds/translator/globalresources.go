@@ -43,7 +43,7 @@ func (t *Translator) patchGlobalResources(tCtx *types.ResourceVersionTable, irXd
 			errs = errors.Join(errs, err)
 		}
 
-		if containsGlobalRateLimit(irXds.HTTP) {
+		if containsGlobalRateLimit(irXds.HTTP) && irXds.DedicatedRateLimit == nil {
 			if err := t.createRateLimitServiceCluster(tCtx, irXds.GlobalResources, irXds.Metrics); err != nil {
 				errs = errors.Join(errs, err)
 			}
@@ -53,6 +53,13 @@ func (t *Translator) patchGlobalResources(tCtx *types.ResourceVersionTable, irXd
 			if err := t.createWasmHTTPServiceCluster(tCtx, irXds.GlobalResources.EnvoyClientCertificate, irXds.Metrics); err != nil {
 				errs = errors.Join(errs, err)
 			}
+		}
+	}
+
+	// A Gateway with a dedicated rate limit service calls it instead of the shared one.
+	if irXds.DedicatedRateLimit != nil && containsGlobalRateLimit(irXds.HTTP) {
+		if err := t.createDedicatedRateLimitServiceCluster(tCtx, irXds.DedicatedRateLimit, irXds.Metrics); err != nil {
+			errs = errors.Join(errs, err)
 		}
 	}
 	return errs

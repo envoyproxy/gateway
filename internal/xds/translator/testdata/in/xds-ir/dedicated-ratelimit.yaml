@@ -1,0 +1,50 @@
+dedicatedRateLimit:
+  nodeID: "urn:envoy-gateway:ratelimit:default:gateway-1"
+  host: "envoy-ratelimit-gw-0123456789abcdef.envoy-gateway-system.svc.cluster.local"
+  port: 8081
+  timeout: 50ms
+  failClosed: true
+  traffic:
+    circuitBreaker:
+      maxConnections: 100
+  clientCertificate:
+    name: ratelimit-client/default/gateway-1
+    privateKey: a2V5LWRhdGE=
+    certificate: Y2VydC1kYXRh
+  caCertificate: Y2EtZGF0YQ==
+globalResources:
+  envoyClientCertificate:
+    name: envoy-gateway-system/envoy
+    privateKey: a2V5LWRhdGE=
+    certificate: Y2VydC1kYXRh
+http:
+- name: "first-listener"
+  address: "::"
+  port: 10080
+  hostnames:
+  - "*"
+  path:
+    mergeSlashes: true
+    escapedSlashesAction: UnescapeAndRedirect
+  routes:
+  - name: "first-route"
+    hostname: "*"
+    traffic:
+      rateLimit:
+        global:
+          rules:
+          - headerMatches:
+            - name: "x-user-id"
+              exact: "one"
+            limit:
+              requests: 5
+              unit: second
+    pathMatch:
+      exact: "foo/bar"
+    destination:
+      name: "first-route-dest"
+      settings:
+      - endpoints:
+        - host: "1.2.3.4"
+          port: 50000
+        name: "first-route-dest/backend/0"

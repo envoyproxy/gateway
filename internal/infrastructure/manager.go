@@ -9,11 +9,13 @@ import (
 	"context"
 	"fmt"
 
+	"k8s.io/apimachinery/pkg/types"
 	k8scli "sigs.k8s.io/controller-runtime/pkg/client"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/apihelpers"
 	"github.com/envoyproxy/gateway/internal/envoygateway/config"
+	"github.com/envoyproxy/gateway/internal/globalratelimit/scope"
 	"github.com/envoyproxy/gateway/internal/infrastructure/host"
 	"github.com/envoyproxy/gateway/internal/infrastructure/kubernetes"
 	"github.com/envoyproxy/gateway/internal/infrastructure/remote"
@@ -40,6 +42,15 @@ type Manager interface {
 	CreateOrUpdateRateLimitInfra(ctx context.Context) error
 	// DeleteRateLimitInfra deletes rate limit infra.
 	DeleteRateLimitInfra(ctx context.Context) error
+	// CreateOrUpdateDedicatedRateLimitInfra creates or updates the dedicated rate limit service
+	// of a Gateway. Infrastructure that can't provision dedicated rate limit services does nothing.
+	CreateOrUpdateDedicatedRateLimitInfra(ctx context.Context, infra *ir.RateLimitInfra) error
+	// DeleteDedicatedRateLimitInfra deletes the dedicated rate limit service of the Gateway gateway
+	// running in namespace, if any.
+	DeleteDedicatedRateLimitInfra(ctx context.Context, gateway types.NamespacedName, namespace string) error
+	// ListDedicatedRateLimitInfra returns the dedicated rate limit services that exist, so they
+	// can be removed after a restart. On error, it also returns those it found.
+	ListDedicatedRateLimitInfra(ctx context.Context) ([]scope.Instance, error)
 }
 
 // NewManager returns a new infrastructure Manager.

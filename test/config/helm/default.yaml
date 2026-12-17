@@ -1,1 +1,6 @@
 # the default configuration for the gateway helm chart
+# Lets the controller write the Secrets of dedicated rate limit services, which the e2e
+# config enables (extensionApis.enableDedicatedRateLimit in envoy-gateway-config/base.yaml).
+dedicatedRateLimit:
+  rbac:
+    enabled: true

@@ -15,6 +15,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,6 +29,8 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
 
+	"github.com/envoyproxy/gateway/internal/globalratelimit/scope"
+	"github.com/envoyproxy/gateway/internal/infrastructure/kubernetes/proxy"
 	"github.com/envoyproxy/gateway/internal/infrastructure/kubernetes/ratelimit"
 	kube "github.com/envoyproxy/gateway/internal/kubernetes"
 	"github.com/envoyproxy/gateway/internal/utils/file"
@@ -354,8 +357,9 @@ func sampleAggregatedConfigDump(configDump protoreflect.ProtoMessage) aggregated
 }
 
 type fakeCLIClient struct {
-	pods []corev1.Pod
-	cm   *corev1.ConfigMap
+	pods      []corev1.Pod
+	cm        *corev1.ConfigMap
+	clientset kubernetes.Interface
 }
 
 func (f *fakeCLIClient) RESTConfig() *rest.Config {
@@ -366,7 +370,12 @@ func (f *fakeCLIClient) Pod(types.NamespacedName) (*corev1.Pod, error) {
 	return nil, nil
 }
 
-func (f *fakeCLIClient) PodsForSelector(string, ...string) (*corev1.PodList, error) {
+func (f *fakeCLIClient) PodsForSelector(namespace string, selectors ...string) (*corev1.PodList, error) {
+	if f.clientset != nil {
+		return f.clientset.CoreV1().Pods(namespace).List(context.Background(), metav1.ListOptions{
+			LabelSelector: strings.Join(selectors, ","),
+		})
+	}
 	return &corev1.PodList{Items: f.pods}, nil
 }
 
@@ -375,10 +384,47 @@ func (f *fakeCLIClient) PodExec(types.NamespacedName, string, string) (stdout, s
 }
 
 func (f *fakeCLIClient) Kube() kubernetes.Interface {
+	if f.clientset != nil {
+		return f.clientset
+	}
 	if f.cm == nil {
 		return fake.NewSimpleClientset()
 	}
 	return fake.NewSimpleClientset(f.cm)
+}
+
+func TestFetchRunningEnvoyPodsByGatewayLabels(t *testing.T) {
+	const ns = "envoy-gateway-system"
+	gateway := types.NamespacedName{Namespace: "default", Name: "eg"}
+	pod := func(name string, labels map[string]string) *corev1.Pod {
+		return &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: labels},
+			Status:     corev1.PodStatus{Phase: corev1.PodRunning},
+		}
+	}
+	proxyPod := func(name, owner string) *corev1.Pod {
+		labels := proxy.EnvoyAppLabel()
+		labels[scope.LabelOwningGatewayName] = owner
+		labels[scope.LabelOwningGatewayNamespace] = gateway.Namespace
+		return pod(name, labels)
+	}
+	cli := &fakeCLIClient{clientset: fake.NewSimpleClientset(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}},
+		proxyPod("proxy-eg", gateway.Name),
+		proxyPod("proxy-other", "other"),
+		pod("dedicated-rls", scope.GatewayIdentity(gateway).Labels()),
+	)}
+	selectors := []string{
+		scope.LabelOwningGatewayName + "=" + gateway.Name,
+		scope.LabelOwningGatewayNamespace + "=" + gateway.Namespace,
+	}
+	for _, all := range []bool{false, true} {
+		t.Run(fmt.Sprintf("allNamespaces=%t", all), func(t *testing.T) {
+			pods, err := fetchRunningEnvoyPods(cli, types.NamespacedName{Namespace: ns}, selectors, all)
+			require.NoError(t, err)
+			require.Equal(t, []types.NamespacedName{{Namespace: ns, Name: "proxy-eg"}}, pods)
+		})
+	}
 }
 
 func TestFetchRunningRateLimitPods(t *testing.T) {

@@ -2396,6 +2396,8 @@ spec:
                               description: |-
                                 Shared determines whether this rate limit rule applies across all the policy targets.
                                 If set to true, the rule is treated as a common bucket and is shared across all policy targets (xRoutes).
+                                The bucket is shared only among targets that use the same rate limit service: targets on Gateways
+                                with dedicated rate limit services (EnvoyProxy.spec.rateLimit) each get their own bucket.
                                 Default: false.
                               type: boolean
                             xRateLimitHeaders:
@@ -2820,6 +2822,8 @@ spec:
                               description: |-
                                 Shared determines whether this rate limit rule applies across all the policy targets.
                                 If set to true, the rule is treated as a common bucket and is shared across all policy targets (xRoutes).
+                                The bucket is shared only among targets that use the same rate limit service: targets on Gateways
+                                with dedicated rate limit services (EnvoyProxy.spec.rateLimit) each get their own bucket.
                                 Default: false.
                               type: boolean
                             xRateLimitHeaders:

@@ -1,1 +1,6 @@
 # the watch-namespaces configuration is applied via test/config/envoy-gateway-config/watch-namespaces.yaml during e2e-prepare
+# Lets the controller write the Secrets of dedicated rate limit services, which the e2e
+# config enables (extensionApis.enableDedicatedRateLimit in envoy-gateway-config/base.yaml).
+dedicatedRateLimit:
+  rbac:
+    enabled: true

@@ -79,6 +79,11 @@ type Certificates struct {
 	EnvoyRateLimitCertificate []byte
 	EnvoyRateLimitPrivateKey  []byte
 	OIDCHMACSecret            []byte
+	// RateLimitCACertificate and RateLimitCAPrivateKey are the RLS CA, which signs the
+	// certificates of dedicated rate limit services and of the proxies that call them. Unlike the
+	// control plane CA, its private key is kept, so the controller can issue certificates.
+	RateLimitCACertificate []byte
+	RateLimitCAPrivateKey  []byte
 }
 
 // certificateRequest defines a certificate request.
@@ -165,6 +170,11 @@ func GenerateCerts(cfg *config.Server) (*Certificates, error) {
 			return nil, err
 		}
 
+		rlsCACert, rlsCAKey, err := GenerateCA(RLSCACommonName, expiry.Sub(now), now)
+		if err != nil {
+			return nil, err
+		}
+
 		return &Certificates{
 			CACertificate:             caCertPEM,
 			EnvoyGatewayCertificate:   egCert,
@@ -174,6 +184,8 @@ func GenerateCerts(cfg *config.Server) (*Certificates, error) {
 			EnvoyRateLimitCertificate: envoyRateLimitCert,
 			EnvoyRateLimitPrivateKey:  envoyRateLimitKey,
 			OIDCHMACSecret:            oidcHMACSecret,
+			RateLimitCACertificate:    rlsCACert,
+			RateLimitCAPrivateKey:     rlsCAKey,
 		}, nil
 	default:
 		// Envoy Gateway, e.g. self-signed CA, is the only supported certificate provider.

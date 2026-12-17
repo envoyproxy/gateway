@@ -294,3 +294,29 @@ verbs:
   verbs:
   - create
 {{- end }}
+
+{{/*
+Secret write access for dedicated rate limit services. Rendered only when
+dedicatedRateLimit.rbac.enabled is true. Read verbs (get, list, watch) are
+omitted because every namespace this is granted in already has Secret read
+access from eg.rbac.namespaced.basic or eg.rbac.controllernamespace.secrets.read.
+*/}}
+{{- define "eg.rbac.dedicatedratelimit.secrets.write" -}}
+- apiGroups:
+  - ""
+  resources:
+  - secrets
+  verbs:
+  - create
+  - delete
+  - update
+{{- end }}
+
+{{/*
+Whether the chart grants the RBAC needed by dedicated rate limit services.
+*/}}
+{{- define "eg.dedicatedRateLimit.rbac.enabled" -}}
+{{- $drl := .Values.dedicatedRateLimit | default dict -}}
+{{- $drlRBAC := $drl.rbac | default dict -}}
+{{- if $drlRBAC.enabled }}true{{- end }}
+{{- end }}

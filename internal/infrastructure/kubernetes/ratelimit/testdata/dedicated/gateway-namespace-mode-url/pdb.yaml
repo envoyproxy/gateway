@@ -1,0 +1,32 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  labels:
+    app.kubernetes.io/component: ratelimit
+    app.kubernetes.io/managed-by: envoy-gateway
+    app.kubernetes.io/name: envoy-ratelimit-gw-de5e2a35c2e17c535b6b06c3ff88af
+    gateway.envoyproxy.io/owning-gateway-name: gw
+    gateway.envoyproxy.io/owning-gateway-namespace: team-a
+    gateway.envoyproxy.io/ratelimit-scope: gateway
+  name: envoy-ratelimit-gw-de5e2a35c2e17c535b6b06c3ff88af
+  namespace: team-a
+  ownerReferences:
+  - apiVersion: gateway.networking.k8s.io/v1
+    kind: Gateway
+    name: gw
+    uid: gateway-uid
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: ratelimit
+      app.kubernetes.io/managed-by: envoy-gateway
+      app.kubernetes.io/name: envoy-ratelimit-gw-de5e2a35c2e17c535b6b06c3ff88af
+      gateway.envoyproxy.io/owning-gateway-name: gw
+      gateway.envoyproxy.io/owning-gateway-namespace: team-a
+      gateway.envoyproxy.io/ratelimit-scope: gateway
+status:
+  currentHealthy: 0
+  desiredHealthy: 0
+  disruptionsAllowed: 0
+  expectedPods: 0

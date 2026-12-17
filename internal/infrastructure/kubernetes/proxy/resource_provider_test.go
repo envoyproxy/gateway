@@ -2464,6 +2464,46 @@ func TestSanitizeControllerServiceAccount(t *testing.T) {
 		return cfg
 	}
 
+	for _, tc := range []struct {
+		name, namespace, patchedNamespace string
+		reserved                          bool
+	}{
+		{"controller", "controller-ns", "controller-ns", true},
+		{"patched into controller", "tenant-ns", "controller-ns", true},
+		{"patched out of controller", "controller-ns", "tenant-ns", true},
+		{"tenant", "tenant-ns", "tenant-ns", false},
+	} {
+		t.Run("gateway namespace/"+tc.name, func(t *testing.T) {
+			cfg := newCfgWithSA(controllerSA, true)
+			cfg.ControllerNamespace = "controller-ns"
+			patch := &egv1a1.KubernetesPatchSpec{
+				Value: apiextensionsv1.JSON{Raw: []byte(fmt.Sprintf(`{"metadata":{"namespace":%q}}`, tc.patchedNamespace))},
+			}
+			for _, daemon := range []bool{false, true} {
+				infra := newInfraWithSA(controllerSA)
+				infra.Proxy.Namespace = tc.namespace
+				kube := infra.Proxy.Config.Spec.Provider.Kubernetes
+				if daemon {
+					kube.EnvoyDaemonSet = &egv1a1.KubernetesDaemonSetSpec{Patch: patch}
+				} else {
+					kube.EnvoyDeployment = &egv1a1.KubernetesDeploymentSpec{Patch: patch}
+				}
+				r, err := NewResourceRender(t.Context(), newFakeKubernetesInfraProvider(cfg), infra)
+				require.NoError(t, err)
+				if daemon {
+					_, err = r.DaemonSet()
+				} else {
+					_, err = r.Deployment()
+				}
+				if tc.reserved {
+					require.ErrorContains(t, err, "reserved for the Envoy Gateway controller")
+				} else {
+					require.NoError(t, err)
+				}
+			}
+		})
+	}
+
 	t.Run("deployment/explicit-sa-sanitized", func(t *testing.T) {
 		cfg := newCfgWithSA(controllerSA, false)
 		r, err := NewResourceRender(context.Background(), newFakeKubernetesInfraProvider(cfg), newInfraWithSA(controllerSA))

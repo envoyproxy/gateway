@@ -80,6 +80,18 @@ func PatchDisabledWarning(patchedFields []string) *EnvoyProxyWarning {
 	}
 }
 
+// DedicatedRateLimitIgnoredWarning returns the warning for dedicated rate limit settings of an
+// EnvoyProxy that were ignored, or nil when there is none.
+func DedicatedRateLimitIgnoredWarning(msgs []string) *EnvoyProxyWarning {
+	if len(msgs) == 0 {
+		return nil
+	}
+	return &EnvoyProxyWarning{
+		Reason:  egv1a1.EnvoyProxyReasonDedicatedRateLimitIgnored,
+		Message: strings.Join(msgs, "; "),
+	}
+}
+
 // InvalidFieldsWarning returns the warning for the invalid fields of an EnvoyProxy that were
 // ignored, or nil when there is none.
 func InvalidFieldsWarning(invalidFields []validation.InvalidField) *EnvoyProxyWarning {

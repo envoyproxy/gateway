@@ -274,6 +274,30 @@ func TestPDB(t *testing.T) {
 	}
 }
 
+func TestSharedDeploymentInitContainers(t *testing.T) {
+	cfg, err := config.New(os.Stdout, os.Stderr)
+	require.NoError(t, err)
+	cfg.EnvoyGateway.RateLimit = &egv1a1.RateLimit{
+		Backend: egv1a1.RateLimitDatabaseBackend{
+			Type: egv1a1.RedisBackendType,
+			Redis: &egv1a1.RateLimitRedisSettings{
+				URL: new("redis.redis.svc:6379"),
+			},
+		},
+	}
+	initContainers := []corev1.Container{{
+		Name:    "prepare",
+		Image:   "busybox:1.37",
+		Command: []string{"true"},
+	}}
+	provider := apihelpers.GetEnvoyGatewayKubeProvider(apihelpers.GetEnvoyGatewayProvider(cfg.EnvoyGateway))
+	provider.RateLimitDeployment.InitContainers = initContainers
+
+	d, err := NewResourceRender(cfg.ControllerNamespace, cfg.EnvoyGateway, nil).Deployment()
+	require.NoError(t, err)
+	require.Equal(t, initContainers, d.Spec.Template.Spec.InitContainers)
+}
+
 func TestDeployment(t *testing.T) {
 	cfg, err := config.New(os.Stdout, os.Stderr)
 	require.NoError(t, err)

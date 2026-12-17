@@ -298,12 +298,12 @@ func httpRouteFilterGRPCRouteIndexFunc(rawObj client.Object) []string {
 	return refs
 }
 
-func addEnvoyProxyIndexers(ctx context.Context, mgr manager.Manager) error {
+func addEnvoyProxyIndexers(ctx context.Context, mgr manager.Manager, secretIndexFunc client.IndexerFunc) error {
 	if err := mgr.GetFieldIndexer().IndexField(ctx, &egv1a1.EnvoyProxy{}, backendEnvoyProxyTelemetryIndex, backendEnvoyProxyTelemetryIndexFunc); err != nil {
 		return err
 	}
 
-	if err := mgr.GetFieldIndexer().IndexField(ctx, &egv1a1.EnvoyProxy{}, secretEnvoyProxyIndex, secretEnvoyProxyIndexFunc); err != nil {
+	if err := mgr.GetFieldIndexer().IndexField(ctx, &egv1a1.EnvoyProxy{}, secretEnvoyProxyIndex, secretIndexFunc); err != nil {
 		return err
 	}
 
@@ -323,6 +323,15 @@ func backendEnvoyProxyTelemetryIndexFunc(rawObj client.Object) []string {
 
 func secretEnvoyProxyIndexFunc(rawObj client.Object) []string {
 	ep := rawObj.(*egv1a1.EnvoyProxy)
+	return envoyProxySecretIndex(ep, rateLimitSecretRefs(ep, ep.Namespace))
+}
+
+func (r *gatewayAPIReconciler) secretEnvoyProxyIndex(rawObj client.Object) []string {
+	ep := rawObj.(*egv1a1.EnvoyProxy)
+	return envoyProxySecretIndex(ep, r.rateLimitSecretRefs(ep))
+}
+
+func envoyProxySecretIndex(ep *egv1a1.EnvoyProxy, redisRefs []types.NamespacedName) []string {
 	var secretReferences []string
 	if ep.Spec.BackendTLS != nil {
 		if ep.Spec.BackendTLS.ClientCertificateRef != nil {
@@ -334,6 +343,9 @@ func secretEnvoyProxyIndexFunc(rawObj client.Object) []string {
 					}.String())
 			}
 		}
+	}
+	for _, ref := range redisRefs {
+		secretReferences = append(secretReferences, ref.String())
 	}
 	return secretReferences
 }

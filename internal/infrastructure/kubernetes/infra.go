@@ -8,6 +8,7 @@ package kubernetes
 import (
 	"context"
 	"fmt"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
@@ -27,6 +28,7 @@ import (
 var (
 	_ ResourceRender = &proxy.ResourceRender{}
 	_ ResourceRender = &ratelimit.ResourceRender{}
+	_ ResourceRender = &ratelimit.DedicatedResourceRender{}
 )
 
 // ResourceRender renders Kubernetes infrastructure resources
@@ -79,6 +81,9 @@ type Infra struct {
 
 	// errors is the notifier used to send async errors to the main control loop.
 	errors message.RunnerErrorNotifier
+
+	// now returns the current time, used to issue and check certificates. Defaults to time.Now.
+	now func() time.Time
 }
 
 // NewInfra returns a new Infra.

@@ -60,7 +60,8 @@ func (t *Translator) ProcessGlobalResources(resources *resource.Resources, xdsIR
 			if xdsIR.GlobalResources == nil {
 				xdsIR.GlobalResources = &ir.GlobalResources{}
 			}
-			if containsGlobalRateLimit(xdsIR.HTTP) {
+			// Proxies with a dedicated rate limit service call it instead of the shared one.
+			if containsGlobalRateLimit(xdsIR.HTTP) && xdsIR.DedicatedRateLimit == nil {
 				xdsIR.GlobalResources.RateLimitServiceCluster = t.processRateLimitServiceCluster(resources)
 				xdsIR.GlobalResources.RateLimitServiceClusterTraffic = rateLimitTraffic
 			}

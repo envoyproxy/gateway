@@ -135,6 +135,8 @@ func retrieveConfigDumpFromPods(cli kube.CLIClient, pods []types.NamespacedName,
 // labelSelectors, if provided, take precedence over the pod NamespacedName.
 func fetchRunningEnvoyPods(c kube.CLIClient, nn types.NamespacedName, labelSelectors []string, allNamespaces bool) ([]types.NamespacedName, error) {
 	var pods []corev1.Pod
+	// Dedicated rate limit pods share the proxy's owning-Gateway labels.
+	selectors := append(proxy.EnvoyAppLabelSelector(), labelSelectors...)
 
 	switch {
 	case allNamespaces:
@@ -143,7 +145,7 @@ func fetchRunningEnvoyPods(c kube.CLIClient, nn types.NamespacedName, labelSelec
 			return nil, err
 		}
 		for i := range namespaces.Items {
-			podList, err := c.PodsForSelector(namespaces.Items[i].Name, proxy.EnvoyAppLabelSelector()...)
+			podList, err := c.PodsForSelector(namespaces.Items[i].Name, selectors...)
 			if err != nil {
 				return nil, fmt.Errorf("list pods failed in ns %s: %w", namespaces.Items[i].Name, err)
 			}
@@ -154,18 +156,7 @@ func fetchRunningEnvoyPods(c kube.CLIClient, nn types.NamespacedName, labelSelec
 
 			pods = append(pods, podList.Items...)
 		}
-	case len(labelSelectors) > 0:
-		podList, err := c.PodsForSelector(nn.Namespace, labelSelectors...)
-		if err != nil {
-			return nil, fmt.Errorf("get pod %s fail: %w", nn, err)
-		}
-
-		if len(podList.Items) == 0 {
-			return nil, fmt.Errorf("no Pods found for label selectors %+v", labelSelectors)
-		}
-
-		pods = podList.Items
-	case nn.Name != "":
+	case nn.Name != "" && len(labelSelectors) == 0:
 		pod, err := c.Pod(nn)
 		if err != nil {
 			return nil, fmt.Errorf("get pod %s fail: %w", nn, err)
@@ -173,14 +164,14 @@ func fetchRunningEnvoyPods(c kube.CLIClient, nn types.NamespacedName, labelSelec
 
 		pods = []corev1.Pod{*pod}
 
-	case nn.Name == "":
-		podList, err := c.PodsForSelector(nn.Namespace, proxy.EnvoyAppLabelSelector()...)
+	default:
+		podList, err := c.PodsForSelector(nn.Namespace, selectors...)
 		if err != nil {
 			return nil, fmt.Errorf("get pod %s fail: %w", nn, err)
 		}
 
 		if len(podList.Items) == 0 {
-			return nil, fmt.Errorf("no Pods found for label selectors %+v", proxy.EnvoyAppLabelSelector())
+			return nil, fmt.Errorf("no Pods found for label selectors %+v", selectors)
 		}
 
 		pods = podList.Items

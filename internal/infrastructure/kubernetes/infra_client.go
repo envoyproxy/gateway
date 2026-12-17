@@ -28,7 +28,12 @@ func New(cli client.Client) *InfraClient {
 func (cli *InfraClient) ServerSideApply(ctx context.Context, obj client.Object) error {
 	opts := []client.PatchOption{client.ForceOwnership, client.FieldOwner("envoy-gateway")}
 	if err := cli.Patch(ctx, obj, client.Apply, opts...); err != nil {
-		return fmt.Errorf("failed to create/update resource with server-side apply for obj %v: %w", obj, err)
+		// Resource specs can contain credentials, so only report the object's identity.
+		kind := obj.GetObjectKind().GroupVersionKind().Kind
+		if kind == "" {
+			kind = fmt.Sprintf("%T", obj)
+		}
+		return fmt.Errorf("failed to apply %s %s: %w", kind, client.ObjectKeyFromObject(obj), err)
 	}
 
 	return nil

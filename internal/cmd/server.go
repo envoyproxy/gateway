@@ -287,11 +287,12 @@ func startRunners(ctx context.Context, cfg *config.Server, runnerErrors *message
 		},
 	}
 
-	// Start the global rateLimit if it has been enabled through the config.
+	// Start the global rateLimit if the shared rate limit service is configured or dedicated
+	// rate limit services are enabled.
 	// It subscribes to the xds Resources and translates it to Envoy Ratelimit configuration.
 	// Appended to runners so it's started last, matching prior behavior, while still being
 	// tracked for shutdown below.
-	if cfg.EnvoyGateway.RateLimit != nil {
+	if cfg.RateLimitConfigServerNeeded() {
 		runners = append(runners, struct{ runner Runner }{
 			runner: ratelimitrunner.New(&ratelimitrunner.Config{
 				Server:       *cfg,

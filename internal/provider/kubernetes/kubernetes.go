@@ -19,7 +19,6 @@ import (
 	discoveryv1 "k8s.io/api/discovery/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	"k8s.io/apimachinery/pkg/labels"
-	"k8s.io/apimachinery/pkg/selection"
 	"k8s.io/client-go/rest"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/ptr"
@@ -204,12 +203,11 @@ func newProvider(ctx context.Context, restCfg *rest.Config, svrCfg *ec.Server,
 		Label:                 labels.SelectorFromSet(proxy.EnvoyAppLabel()),
 	}
 
-	namesReq, err := labels.NewRequirement("app.kubernetes.io/name", selection.In,
-		[]string{"envoy", "envoy-ratelimit"})
-	if err != nil {
-		panic(err)
-	}
-	managedSelector := labels.NewSelector().Add(*namesReq)
+	// Keep dedicated infrastructure visible even when its feature is disabled, so
+	// startup recovery can clean up resources left by a previous configuration.
+	// Dedicated resources have generated app names; all EG infrastructure shares
+	// the managed-by label.
+	managedSelector := labels.SelectorFromSet(labels.Set{"app.kubernetes.io/managed-by": "envoy-gateway"})
 
 	// If GatewayNamespaceMode is enabled, we need to watch all namespaces for the envoy proxy infrastructure resources.
 	// If not, we only watch the controller namespace to avoid unnecessary RBAC permissions.
@@ -294,10 +292,7 @@ func newProvider(ctx context.Context, restCfg *rest.Config, svrCfg *ec.Server,
 		}
 		watchedAndControllerNamespaces[svrCfg.ControllerNamespace] = cache.Config{}
 
-		// DefaultNamespaces applies to every namespaced informer without a
-		// ByObject namespace override, including Gateway API informers
-		// registered later. Since Gateway API resources do not get controller
-		// namespace overrides below, they only watch these configured namespaces.
+		// DefaultNamespaces applies to namespaced informers without a ByObject override.
 		mgrOpts.Cache.DefaultNamespaces = watchedNamespaces
 
 		// ConfigMaps and Services must cover both scopes: watched namespaces for
