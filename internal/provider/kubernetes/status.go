@@ -13,8 +13,8 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
-	"k8s.io/apimachinery/pkg/api/meta"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/fields"
@@ -940,7 +940,8 @@ func (r *gatewayAPIReconciler) updateStatusForGateway(ctx context.Context, gtw *
 		return
 	}
 
-	if status.GatewayAccepted(gtw) {
+	gatewayAccepted := status.GatewayAccepted(gtw)
+	if gatewayAccepted {
 		// Get envoyObjects
 		envoyObj, err := r.envoyObjectForGateway(ctx, gtw)
 		if err != nil {
@@ -961,11 +962,6 @@ func (r *gatewayAPIReconciler) updateStatusForGateway(ctx context.Context, gtw *
 		status.UpdateGatewayStatusAccepted(gtw)
 		// update address field and programmed condition
 		status.UpdateGatewayStatusProgrammedCondition(gtw, svc, envoyObj, r.nodeAddressesForGateway(ctx, gtw, svc), apihelpers.IsInfraManagedRemotely(r.envoyGateway.Provider))
-		if r.resources != nil {
-			if nack, ok := r.resources.XdsNACKs.Load(r.irKeyForGateway(gtw)); ok && nack != nil {
-				status.UpdateGatewayStatusXdsNACKCondition(gtw, nack.Message)
-			}
-		}
 	}
 
 	key := utils.NamespacedName(gtw)
@@ -980,15 +976,22 @@ func (r *gatewayAPIReconciler) updateStatusForGateway(ctx context.Context, gtw *
 				panic(fmt.Sprintf("unsupported object type %T", obj))
 			}
 			statusCopy := gtw.Status.DeepCopy()
-			setLastTransitionTimeInConditions(statusCopy.Conditions, metav1.Now())
-			for i := range statusCopy.Listeners {
-				setLastTransitionTimeInConditions(statusCopy.Listeners[i].Conditions, metav1.Now())
-			}
 			gCopy := &gwapiv1.Gateway{
 				TypeMeta:   g.TypeMeta,
 				ObjectMeta: g.ObjectMeta,
 				Spec:       g.Spec,
 				Status:     status.MergeGatewayStatus(&g.Status, statusCopy),
+			}
+			// Apply the NACK overlay serially inside the mutator so concurrent updates from
+			// gatewayStatuses and xdsNACKs cannot overwrite a newer XdsNACKs state.
+			if gatewayAccepted && r.resources != nil {
+				if nack, ok := r.resources.XdsNACKs.Load(r.irKeyForGateway(gCopy)); ok && nack != nil {
+					status.UpdateGatewayStatusXdsNACKCondition(gCopy, nack.Message)
+				}
+			}
+			setLastTransitionTimeInConditions(gCopy.Status.Conditions, metav1.Now())
+			for i := range gCopy.Status.Listeners {
+				setLastTransitionTimeInConditions(gCopy.Status.Listeners[i].Conditions, metav1.Now())
 			}
 			return gCopy
 		}),

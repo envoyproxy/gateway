@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	discoveryv3 "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
 	statusv3 "google.golang.org/genproto/googleapis/rpc/status"
 )
 
@@ -25,6 +26,10 @@ type NACKSummary struct {
 // A nil summary indicates that all active NACKs for irKey have been cleared.
 type OnNACKChangeFunc func(irKey string, summary *NACKSummary)
 
+// maxInFlightDeltaResponses caps per-(stream, typeURL) tracked delta responses so
+// a misbehaving client that never responds cannot cause unbounded memory growth.
+const maxInFlightDeltaResponses = 64
+
 type nodeNACK struct {
 	typeURL       string
 	responseNonce string
@@ -32,8 +37,17 @@ type nodeNACK struct {
 	message       string
 }
 
-// irNACKMap maps irKey -> nodeID -> typeURL -> active NACK.
-type irNACKMap map[string]map[string]map[string]nodeNACK
+type deltaResponseRecord struct {
+	nonce   string
+	updated []string
+	removed []string
+}
+
+// irNACKMap maps irKey -> nodeID -> typeURL -> resourceName ("" for whole-type) -> active NACK.
+type irNACKMap map[string]map[string]map[string]map[string]nodeNACK
+
+// deltaResponseMap maps streamID -> typeURL -> ordered in-flight delta responses.
+type deltaResponseMap map[int64]map[string][]deltaResponseRecord
 
 func (s *snapshotCache) SetOnNACKChange(fn OnNACKChangeFunc) {
 	s.mu.Lock()
@@ -41,42 +55,199 @@ func (s *snapshotCache) SetOnNACKChange(fn OnNACKChangeFunc) {
 	s.onNACKChange = fn
 }
 
-// handleDiscoveryNACKOrACK updates the tracked NACK state for (irKey, nodeID, typeURL)
-// from an incoming SotW or Delta DiscoveryRequest. Must be called with s.mu held.
-func (s *snapshotCache) handleDiscoveryNACKOrACK(irKey, nodeID, typeURL, responseNonce string, errDetail *statusv3.Status) {
+// recordDeltaResponse remembers the resource names included in an outgoing DeltaDiscoveryResponse
+// so a subsequent Delta NACK or ACK can be correlated to the exact resources it covered.
+// Must be called with s.mu held.
+func (s *snapshotCache) recordDeltaResponse(streamID int64, resp *discoveryv3.DeltaDiscoveryResponse) {
+	if resp == nil || resp.GetNonce() == "" || resp.GetTypeUrl() == "" {
+		return
+	}
+	typeURL := resp.GetTypeUrl()
+
+	updated := make([]string, 0, len(resp.GetResources()))
+	for _, res := range resp.GetResources() {
+		if name := res.GetName(); name != "" {
+			updated = append(updated, name)
+		}
+	}
+
+	removed := make([]string, 0, len(resp.GetRemovedResources())+len(resp.GetRemovedResourceNames()))
+	for _, name := range resp.GetRemovedResources() {
+		if name != "" {
+			removed = append(removed, name)
+		}
+	}
+	for _, rn := range resp.GetRemovedResourceNames() {
+		if name := rn.GetName(); name != "" {
+			removed = append(removed, name)
+		}
+	}
+
+	byType := s.deltaResponses[streamID]
+	if byType == nil {
+		byType = make(map[string][]deltaResponseRecord)
+		s.deltaResponses[streamID] = byType
+	}
+	records := byType[typeURL]
+	records = append(records, deltaResponseRecord{
+		nonce:   resp.GetNonce(),
+		updated: updated,
+		removed: removed,
+	})
+	if len(records) > maxInFlightDeltaResponses {
+		records = records[len(records)-maxInFlightDeltaResponses:]
+	}
+	byType[typeURL] = records
+}
+
+// consumeDeltaResponse removes and returns the tracked response record matching (streamID, typeURL, nonce).
+// Must be called with s.mu held.
+func (s *snapshotCache) consumeDeltaResponse(streamID int64, typeURL, nonce string) (deltaResponseRecord, bool) {
+	if nonce == "" {
+		return deltaResponseRecord{}, false
+	}
+	byType := s.deltaResponses[streamID]
+	if byType == nil {
+		return deltaResponseRecord{}, false
+	}
+	records := byType[typeURL]
+	for i, rec := range records {
+		if rec.nonce == nonce {
+			records = slices.Delete(records, i, i+1)
+			if len(records) == 0 {
+				delete(byType, typeURL)
+			} else {
+				byType[typeURL] = records
+			}
+			if len(byType) == 0 {
+				delete(s.deltaResponses, streamID)
+			}
+			return rec, true
+		}
+	}
+	return deltaResponseRecord{}, false
+}
+
+// handleSotWNACKOrACK updates NACK state for a State-of-the-World DiscoveryRequest.
+// Each SotW response carries the full set of resources for typeURL, so an ACK for a
+// newer nonce clears all tracked NACKs for (irKey, nodeID, typeURL).
+// Must be called with s.mu held.
+func (s *snapshotCache) handleSotWNACKOrACK(irKey, nodeID, typeURL, responseNonce string, errDetail *statusv3.Status) {
 	if irKey == "" || nodeID == "" || typeURL == "" {
 		return
 	}
 
 	if errDetail != nil {
-		prevSummary := s.summarizeNACKs(irKey)
-		byNode := s.nacks[irKey]
-		if byNode == nil {
-			byNode = make(map[string]map[string]nodeNACK)
-			s.nacks[irKey] = byNode
-		}
-		byType := byNode[nodeID]
-		if byType == nil {
-			byType = make(map[string]nodeNACK)
-			byNode[nodeID] = byType
-		}
-		byType[typeURL] = nodeNACK{
-			typeURL:       typeURL,
-			responseNonce: responseNonce,
-			code:          errDetail.Code,
-			message:       errDetail.Message,
-		}
-		nextSummary := s.summarizeNACKs(irKey)
-		s.notifyIfNACKChanged(irKey, prevSummary, nextSummary)
+		s.recordNACKs(irKey, nodeID, typeURL, responseNonce, []string{""}, errDetail)
 		return
 	}
 
-	// An empty response_nonce is an initial subscription or resource watch update
-	// rather than an ACK of a previously pushed response.
+	// An empty response_nonce is an initial subscription or watch update, not an ACK.
 	if responseNonce == "" {
 		return
 	}
 
+	s.clearTypeNACKsIfNewerNonce(irKey, nodeID, typeURL, responseNonce)
+}
+
+// handleDeltaNACKOrACK updates NACK state for a DeltaDiscoveryRequest.
+// Delta responses only carry changed/removed resources, so a Delta NACK is scoped to
+// the rejected resource(s) from the correlated response, and a subsequent Delta ACK
+// only clears NACKs for resources actually updated or removed in that ACKed delta.
+// Must be called with s.mu held.
+func (s *snapshotCache) handleDeltaNACKOrACK(streamID int64, irKey, nodeID, typeURL, responseNonce string, errDetail *statusv3.Status) {
+	if irKey == "" || nodeID == "" || typeURL == "" {
+		return
+	}
+
+	rec, hasRecord := s.consumeDeltaResponse(streamID, typeURL, responseNonce)
+
+	if errDetail != nil {
+		resourceKeys := []string{""}
+		if hasRecord {
+			if names := rejectedDeltaResourceNames(rec, errDetail.Message); len(names) > 0 {
+				resourceKeys = names
+			}
+		}
+		s.recordNACKs(irKey, nodeID, typeURL, responseNonce, resourceKeys, errDetail)
+		return
+	}
+
+	// An empty response_nonce is an initial subscription or resource subscribe/unsubscribe, not an ACK.
+	if responseNonce == "" {
+		return
+	}
+
+	if !hasRecord {
+		// No tracked delta response for this nonce (e.g. a direct callback invocation without
+		// OnStreamDeltaResponse); only clear whole-type fallback entries so per-resource
+		// Delta NACKs are never dropped by an uncorrelated ACK.
+		s.clearResourceNACKs(irKey, nodeID, typeURL, responseNonce, []string{""})
+		return
+	}
+
+	ackedResources := make([]string, 0, len(rec.updated)+len(rec.removed)+1)
+	ackedResources = append(ackedResources, "")
+	ackedResources = append(ackedResources, rec.updated...)
+	ackedResources = append(ackedResources, rec.removed...)
+	s.clearResourceNACKs(irKey, nodeID, typeURL, responseNonce, ackedResources)
+}
+
+// rejectedDeltaResourceNames picks which resource names from a rejected delta response
+// should be tracked as NACKed. When a multi-resource delta is rejected and Envoy's error
+// message names specific resource(s) from that delta, only those named resources are
+// tracked so unaffected resources in the same batch do not stay stuck in NACK state.
+func rejectedDeltaResourceNames(rec deltaResponseRecord, errMsg string) []string {
+	all := make([]string, 0, len(rec.updated)+len(rec.removed))
+	all = append(all, rec.updated...)
+	all = append(all, rec.removed...)
+	if len(all) <= 1 || errMsg == "" {
+		return all
+	}
+
+	var matched []string
+	for _, name := range all {
+		if strings.Contains(errMsg, name) {
+			matched = append(matched, name)
+		}
+	}
+	if len(matched) > 0 {
+		return matched
+	}
+	return all
+}
+
+func (s *snapshotCache) recordNACKs(irKey, nodeID, typeURL, responseNonce string, resourceKeys []string, errDetail *statusv3.Status) {
+	prevSummary := s.summarizeNACKs(irKey)
+	byNode := s.nacks[irKey]
+	if byNode == nil {
+		byNode = make(map[string]map[string]map[string]nodeNACK)
+		s.nacks[irKey] = byNode
+	}
+	byType := byNode[nodeID]
+	if byType == nil {
+		byType = make(map[string]map[string]nodeNACK)
+		byNode[nodeID] = byType
+	}
+	byRes := byType[typeURL]
+	if byRes == nil {
+		byRes = make(map[string]nodeNACK)
+		byType[typeURL] = byRes
+	}
+	entry := nodeNACK{
+		typeURL:       typeURL,
+		responseNonce: responseNonce,
+		code:          errDetail.Code,
+		message:       errDetail.Message,
+	}
+	for _, resKey := range resourceKeys {
+		byRes[resKey] = entry
+	}
+	nextSummary := s.summarizeNACKs(irKey)
+	s.notifyIfNACKChanged(irKey, prevSummary, nextSummary)
+}
+
+func (s *snapshotCache) clearTypeNACKsIfNewerNonce(irKey, nodeID, typeURL, responseNonce string) {
 	byNode := s.nacks[irKey]
 	if byNode == nil {
 		return
@@ -85,13 +256,63 @@ func (s *snapshotCache) handleDiscoveryNACKOrACK(irKey, nodeID, typeURL, respons
 	if byType == nil {
 		return
 	}
-	existing, hasNACK := byType[typeURL]
-	if !hasNACK || existing.responseNonce == responseNonce {
+	byRes := byType[typeURL]
+	if len(byRes) == 0 {
 		return
 	}
 
+	var keysToClear []string
+	for resKey, existing := range byRes {
+		if existing.responseNonce != responseNonce {
+			keysToClear = append(keysToClear, resKey)
+		}
+	}
+	if len(keysToClear) == 0 {
+		return
+	}
+
+	s.deleteResourceNACKKeys(irKey, nodeID, typeURL, keysToClear)
+}
+
+func (s *snapshotCache) clearResourceNACKs(irKey, nodeID, typeURL, responseNonce string, resourceKeys []string) {
+	byNode := s.nacks[irKey]
+	if byNode == nil {
+		return
+	}
+	byType := byNode[nodeID]
+	if byType == nil {
+		return
+	}
+	byRes := byType[typeURL]
+	if len(byRes) == 0 {
+		return
+	}
+
+	var keysToClear []string
+	for _, resKey := range resourceKeys {
+		if existing, ok := byRes[resKey]; ok && existing.responseNonce != responseNonce {
+			keysToClear = append(keysToClear, resKey)
+		}
+	}
+	if len(keysToClear) == 0 {
+		return
+	}
+
+	s.deleteResourceNACKKeys(irKey, nodeID, typeURL, keysToClear)
+}
+
+func (s *snapshotCache) deleteResourceNACKKeys(irKey, nodeID, typeURL string, keysToClear []string) {
 	prevSummary := s.summarizeNACKs(irKey)
-	delete(byType, typeURL)
+	byNode := s.nacks[irKey]
+	byType := byNode[nodeID]
+	byRes := byType[typeURL]
+
+	for _, resKey := range keysToClear {
+		delete(byRes, resKey)
+	}
+	if len(byRes) == 0 {
+		delete(byType, typeURL)
+	}
 	if len(byType) == 0 {
 		delete(byNode, nodeID)
 	}
@@ -141,8 +362,8 @@ func (s *snapshotCache) clearIRKeyNACKs(irKey string) {
 	s.notifyIfNACKChanged(irKey, prevSummary, nil)
 }
 
-// summarizeNACKs aggregates active NACKs for irKey deterministically across nodes
-// and resource types, deduplicating identical rejections reported by multiple proxy replicas.
+// summarizeNACKs aggregates active NACKs for irKey deterministically across nodes,
+// resource types, and resources, deduplicating identical rejections reported by multiple proxy replicas.
 // Must be called with s.mu held.
 func (s *snapshotCache) summarizeNACKs(irKey string) *NACKSummary {
 	byNode := s.nacks[irKey]
@@ -159,15 +380,17 @@ func (s *snapshotCache) summarizeNACKs(irKey string) *NACKSummary {
 	var rejections []uniqueRejection
 
 	for _, byType := range byNode {
-		for _, n := range byType {
-			key := uniqueRejection{
-				typeURL: n.typeURL,
-				code:    n.code,
-				message: strings.TrimSpace(n.message),
-			}
-			if _, exists := seen[key]; !exists {
-				seen[key] = struct{}{}
-				rejections = append(rejections, key)
+		for _, byRes := range byType {
+			for _, n := range byRes {
+				key := uniqueRejection{
+					typeURL: n.typeURL,
+					code:    n.code,
+					message: strings.TrimSpace(n.message),
+				}
+				if _, exists := seen[key]; !exists {
+					seen[key] = struct{}{}
+					rejections = append(rejections, key)
+				}
 			}
 		}
 	}
@@ -220,10 +443,10 @@ func nackSummaryEqual(a, b *NACKSummary) bool {
 }
 
 func shortResourceType(typeURL string) string {
-	if idx := strings.LastIndex(typeURL, "."); idx >= 0 && idx+1 < len(typeURL) {
-		return typeURL[idx+1:]
-	}
 	if idx := strings.LastIndex(typeURL, "/"); idx >= 0 && idx+1 < len(typeURL) {
+		typeURL = typeURL[idx+1:]
+	}
+	if idx := strings.LastIndex(typeURL, "."); idx >= 0 && idx+1 < len(typeURL) {
 		return typeURL[idx+1:]
 	}
 	return typeURL

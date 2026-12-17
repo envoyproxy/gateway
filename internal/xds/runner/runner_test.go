@@ -19,15 +19,21 @@ import (
 	"testing"
 	"time"
 
+	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	listenerv3 "github.com/envoyproxy/go-control-plane/envoy/config/listener/v3"
+	discoveryv3 "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
+	cachev3 "github.com/envoyproxy/go-control-plane/pkg/cache/v3"
+	resourcev3 "github.com/envoyproxy/go-control-plane/pkg/resource/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tsaarni/certyaml"
 	"go.opentelemetry.io/otel/trace"
+	statusv3 "google.golang.org/genproto/googleapis/rpc/status"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	ktypes "k8s.io/apimachinery/pkg/types"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/crypto"
@@ -813,4 +819,60 @@ func TestLoadTLSConfig_HostMode(t *testing.T) {
 	require.NotNil(t, tlsConfig.GetConfigForClient)
 	require.Equal(t, tls.RequireAndVerifyClientCert, tlsConfig.ClientAuth)
 	require.Equal(t, uint16(tls.VersionTLS13), tlsConfig.MinVersion)
+}
+
+func TestRunnerNACKCallbackUpdatesProviderResources(t *testing.T) {
+	caFile, certFile, keyFile, cleanup := setupTLSCerts(t)
+	defer cleanup()
+
+	xdsIR := new(message.XdsIR)
+	pResource := new(message.ProviderResources)
+	defer pResource.Close()
+	defer xdsIR.Close()
+
+	cfg, err := config.New(os.Stdout, os.Stderr)
+	require.NoError(t, err)
+	r := New(&Config{
+		Server:            *cfg,
+		ProviderResources: pResource,
+		XdsIR:             xdsIR,
+		TLSCertPath:       certFile,
+		TLSKeyPath:        keyFile,
+		TLSCaPath:         caFile,
+	})
+
+	ctx, cancel := context.WithCancel(newTestTraceContext())
+	require.NoError(t, r.Start(ctx))
+	defer func() {
+		cancel()
+		require.NoError(t, r.Close())
+	}()
+
+	const irKey = "default/gw"
+	snap, err := cachev3.NewSnapshot("1", nil)
+	require.NoError(t, err)
+	require.NoError(t, r.cache.PublishSnapshot(irKey, ktypes.NamespacedName{}, snap, ctx))
+
+	node := &corev3.Node{Id: "pod-1", Cluster: irKey}
+	require.NoError(t, r.cache.OnStreamOpen(ctx, 1, ""))
+	require.NoError(t, r.cache.OnStreamRequest(ctx, 1, &discoveryv3.DiscoveryRequest{
+		Node:          node,
+		TypeUrl:       resourcev3.ListenerType,
+		ResponseNonce: "1",
+		ErrorDetail:   &statusv3.Status{Code: 13, Message: "bad listener"},
+	}))
+
+	nack, ok := pResource.XdsNACKs.Load(irKey)
+	require.True(t, ok)
+	require.NotNil(t, nack)
+	require.Equal(t, int32(13), nack.Code)
+	require.Contains(t, nack.Message, "bad listener")
+
+	require.NoError(t, r.cache.OnStreamRequest(ctx, 1, &discoveryv3.DiscoveryRequest{
+		Node:          node,
+		TypeUrl:       resourcev3.ListenerType,
+		ResponseNonce: "2",
+	}))
+	_, ok = pResource.XdsNACKs.Load(irKey)
+	require.False(t, ok)
 }

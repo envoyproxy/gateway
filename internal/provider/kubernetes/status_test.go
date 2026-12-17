@@ -16,17 +16,21 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/telepresenceio/watchable"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/sets"
 	fakeclient "sigs.k8s.io/controller-runtime/pkg/client/fake"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/envoygateway"
+	"github.com/envoyproxy/gateway/internal/gatewayapi"
 	"github.com/envoyproxy/gateway/internal/logging"
+	"github.com/envoyproxy/gateway/internal/message"
 )
 
 func TestEnvoyEndpointNodeNamesForService(t *testing.T) {
@@ -1414,6 +1418,272 @@ func Test_updateStatusFromSubscriptions_HTTPRoute(t *testing.T) {
 	if len(mutated.Status.Parents) != 0 {
 		t.Errorf("mutated.Status.Parents = %v, want empty (stale gateway1 entry should be dropped)", mutated.Status.Parents)
 	}
+}
+
+func newTestNACKGatewayReconciler(t *testing.T, resources *message.ProviderResources, updater Updater, mergedClasses []string, objs ...interface{}) *gatewayAPIReconciler {
+	t.Helper()
+	builder := fakeclient.NewClientBuilder().
+		WithScheme(envoygateway.GetScheme()).
+		WithIndex(&gwapiv1.Gateway{}, classGatewayIndex, gatewayIndexFunc)
+	for _, o := range objs {
+		switch v := o.(type) {
+		case *gwapiv1.Gateway:
+			builder = builder.WithObjects(v)
+		case *corev1.Service:
+			builder = builder.WithObjects(v)
+		case *appsv1.Deployment:
+			builder = builder.WithObjects(v)
+		}
+	}
+
+	return &gatewayAPIReconciler{
+		client:          builder.Build(),
+		log:             logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
+		classController: egv1a1.GatewayControllerName,
+		namespace:       "envoy-gateway-system",
+		statusUpdater:   updater,
+		resources:       resources,
+		store:           newProviderStore(),
+		envoyGateway: &egv1a1.EnvoyGateway{
+			EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{
+				Provider: &egv1a1.EnvoyGatewayProvider{
+					Type: egv1a1.ProviderTypeKubernetes,
+				},
+			},
+		},
+		mergeGateways: sets.New(mergedClasses...),
+		subscriptions: &subscriptions{},
+	}
+}
+
+func findGatewayProgrammedCondition(conditions []metav1.Condition) *metav1.Condition {
+	for i := range conditions {
+		if conditions[i].Type == string(gwapiv1.GatewayConditionProgrammed) {
+			return &conditions[i]
+		}
+	}
+	return nil
+}
+
+func Test_updateStatusFromSubscriptions_XdsNACK(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	const (
+		gwNS      = "default"
+		gwName    = "eg"
+		ctrlNS    = "envoy-gateway-system"
+		className = "eg"
+	)
+	gwKey := types.NamespacedName{Namespace: gwNS, Name: gwName}
+	gtw := &gwapiv1.Gateway{
+		ObjectMeta: metav1.ObjectMeta{Namespace: gwNS, Name: gwName, Generation: 2},
+		Spec:       gwapiv1.GatewaySpec{GatewayClassName: className},
+	}
+	labels := gatewayapi.OwnerLabels(gtw, false)
+	svc := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ctrlNS, Name: "envoy-default-eg", Labels: labels},
+		Spec:       corev1.ServiceSpec{Type: corev1.ServiceTypeLoadBalancer},
+		Status: corev1.ServiceStatus{
+			LoadBalancer: corev1.LoadBalancerStatus{
+				Ingress: []corev1.LoadBalancerIngress{{IP: "192.0.2.10"}},
+			},
+		},
+	}
+	dep := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ctrlNS, Name: "envoy-default-eg", Labels: labels},
+		Status:     appsv1.DeploymentStatus{Replicas: 1, AvailableReplicas: 1},
+	}
+
+	resources := new(message.ProviderResources)
+	defer resources.Close()
+	resources.GatewayStatuses.Store(gwKey, &gwapiv1.GatewayStatus{
+		Listeners: []gwapiv1.ListenerStatus{
+			{
+				Name: "http",
+				Conditions: []metav1.Condition{
+					{Type: string(gwapiv1.ListenerConditionAccepted), Status: metav1.ConditionTrue, Reason: "Accepted"},
+				},
+			},
+		},
+	})
+
+	updater := &fakeUpdater{updates: make(chan Update, 4)}
+	r := newTestNACKGatewayReconciler(t, resources, updater, nil, gtw, svc, dep)
+	r.subscriptions.xdsNACKs = resources.XdsNACKs.Subscribe(ctx)
+
+	go r.updateStatusFromSubscriptions(ctx, false)
+
+	// Record an xDS NACK for the Gateway's IR key.
+	resources.XdsNACKs.Store("default/eg", &message.XdsNACK{
+		TypeURL: "type.googleapis.com/envoy.config.listener.v3.Listener",
+		Code:    13,
+		Message: "Envoy rejected xDS configuration update (Listener: UPSTREAM_STATUS invalid)",
+	})
+
+	var u Update
+	select {
+	case u = <-updater.updates:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for NACK status update")
+	}
+
+	mutated := u.Mutator.Mutate(gtw.DeepCopy()).(*gwapiv1.Gateway)
+	require.Len(t, mutated.Status.Addresses, 1)
+	require.Equal(t, "192.0.2.10", mutated.Status.Addresses[0].Value)
+	cond := findGatewayProgrammedCondition(mutated.Status.Conditions)
+	require.NotNil(t, cond)
+	require.Equal(t, metav1.ConditionFalse, cond.Status)
+	require.Equal(t, string(gwapiv1.GatewayReasonInvalid), cond.Reason)
+	require.Contains(t, cond.Message, "UPSTREAM_STATUS invalid")
+
+	// Clearing the NACK restores Programmed=True.
+	resources.XdsNACKs.Delete("default/eg")
+	select {
+	case u = <-updater.updates:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for ACK recovery status update")
+	}
+
+	recovered := u.Mutator.Mutate(mutated.DeepCopy()).(*gwapiv1.Gateway)
+	cond = findGatewayProgrammedCondition(recovered.Status.Conditions)
+	require.NotNil(t, cond)
+	require.Equal(t, metav1.ConditionTrue, cond.Status)
+	require.Equal(t, string(gwapiv1.GatewayReasonProgrammed), cond.Reason)
+}
+
+func Test_updateStatusFromSubscriptions_XdsNACK_MergedGateways(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	const (
+		ctrlNS    = "envoy-gateway-system"
+		className = "merged-eg"
+	)
+	gw1 := &gwapiv1.Gateway{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "merged-eg-1", Generation: 1},
+		Spec:       gwapiv1.GatewaySpec{GatewayClassName: className},
+	}
+	gw2 := &gwapiv1.Gateway{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "merged-eg-2", Generation: 1},
+		Spec:       gwapiv1.GatewaySpec{GatewayClassName: className},
+	}
+	labels := gatewayapi.OwnerLabels(gw1, true)
+	svc := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ctrlNS, Name: "envoy-merged-eg", Labels: labels},
+		Spec:       corev1.ServiceSpec{Type: corev1.ServiceTypeLoadBalancer},
+		Status: corev1.ServiceStatus{
+			LoadBalancer: corev1.LoadBalancerStatus{
+				Ingress: []corev1.LoadBalancerIngress{{IP: "192.0.2.20"}},
+			},
+		},
+	}
+	dep := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ctrlNS, Name: "envoy-merged-eg", Labels: labels},
+		Status:     appsv1.DeploymentStatus{Replicas: 1, AvailableReplicas: 1},
+	}
+
+	resources := new(message.ProviderResources)
+	defer resources.Close()
+
+	updater := &fakeUpdater{updates: make(chan Update, 4)}
+	r := newTestNACKGatewayReconciler(t, resources, updater, []string{className}, gw1, gw2, svc, dep)
+	r.subscriptions.xdsNACKs = resources.XdsNACKs.Subscribe(ctx)
+
+	go r.updateStatusFromSubscriptions(ctx, false)
+
+	resources.XdsNACKs.Store(className, &message.XdsNACK{
+		TypeURL: "type.googleapis.com/envoy.config.listener.v3.Listener",
+		Code:    13,
+		Message: "Envoy rejected xDS configuration update (Listener: bad config)",
+	})
+
+	seen := make(map[string]*gwapiv1.Gateway)
+	for len(seen) < 2 {
+		select {
+		case u := <-updater.updates:
+			var base *gwapiv1.Gateway
+			if u.NamespacedName.Name == gw1.Name {
+				base = gw1
+			} else {
+				base = gw2
+			}
+			seen[u.NamespacedName.Name] = u.Mutator.Mutate(base.DeepCopy()).(*gwapiv1.Gateway)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for merged Gateway updates, got %d", len(seen))
+		}
+	}
+
+	for _, name := range []string{"merged-eg-1", "merged-eg-2"} {
+		cond := findGatewayProgrammedCondition(seen[name].Status.Conditions)
+		require.NotNil(t, cond, "missing Programmed condition on %s", name)
+		require.Equal(t, metav1.ConditionFalse, cond.Status)
+		require.Equal(t, string(gwapiv1.GatewayReasonInvalid), cond.Reason)
+		require.Contains(t, cond.Message, "bad config")
+	}
+}
+
+func Test_updateStatusForGateway_NACKOverlayRaceInMutator(t *testing.T) {
+	const (
+		gwNS      = "default"
+		gwName    = "eg"
+		ctrlNS    = "envoy-gateway-system"
+		className = "eg"
+	)
+	gtw := &gwapiv1.Gateway{
+		ObjectMeta: metav1.ObjectMeta{Namespace: gwNS, Name: gwName, Generation: 3},
+		Spec:       gwapiv1.GatewaySpec{GatewayClassName: className},
+		Status: gwapiv1.GatewayStatus{
+			Listeners: []gwapiv1.ListenerStatus{
+				{
+					Name: "http",
+					Conditions: []metav1.Condition{
+						{Type: string(gwapiv1.ListenerConditionAccepted), Status: metav1.ConditionTrue, Reason: "Accepted"},
+					},
+				},
+			},
+		},
+	}
+	labels := gatewayapi.OwnerLabels(gtw, false)
+	svc := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ctrlNS, Name: "envoy-default-eg", Labels: labels},
+		Spec:       corev1.ServiceSpec{Type: corev1.ServiceTypeLoadBalancer},
+		Status: corev1.ServiceStatus{
+			LoadBalancer: corev1.LoadBalancerStatus{
+				Ingress: []corev1.LoadBalancerIngress{{IP: "192.0.2.30"}},
+			},
+		},
+	}
+	dep := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ctrlNS, Name: "envoy-default-eg", Labels: labels},
+		Status:     appsv1.DeploymentStatus{Replicas: 1, AvailableReplicas: 1},
+	}
+
+	resources := new(message.ProviderResources)
+	defer resources.Close()
+	updater := &fakeUpdater{updates: make(chan Update, 1)}
+	r := newTestNACKGatewayReconciler(t, resources, updater, nil, gtw, svc, dep)
+
+	// Enqueue an update while XdsNACKs is empty (simulating gatewayStatuses running before a NACK arrives).
+	r.updateStatusForGateway(context.Background(), gtw.DeepCopy())
+	u := <-updater.updates
+
+	// Before the UpdateHandler runs Mutate, a NACK is recorded in XdsNACKs.
+	resources.XdsNACKs.Store("default/eg", &message.XdsNACK{Message: "late nack"})
+	mutated := u.Mutator.Mutate(gtw.DeepCopy()).(*gwapiv1.Gateway)
+	cond := findGatewayProgrammedCondition(mutated.Status.Conditions)
+	require.NotNil(t, cond)
+	require.Equal(t, metav1.ConditionFalse, cond.Status)
+	require.Equal(t, string(gwapiv1.GatewayReasonInvalid), cond.Reason)
+	require.Equal(t, "late nack", cond.Message)
+
+	// Conversely, if the NACK clears before Mutate runs, Programmed=True is written.
+	resources.XdsNACKs.Delete("default/eg")
+	recovered := u.Mutator.Mutate(gtw.DeepCopy()).(*gwapiv1.Gateway)
+	cond = findGatewayProgrammedCondition(recovered.Status.Conditions)
+	require.NotNil(t, cond)
+	require.Equal(t, metav1.ConditionTrue, cond.Status)
+	require.Equal(t, string(gwapiv1.GatewayReasonProgrammed), cond.Reason)
 }
 
 func Test_mergePolicyAncestorStatus(t *testing.T) {
