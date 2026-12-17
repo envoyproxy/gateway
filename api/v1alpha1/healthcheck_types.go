@@ -26,6 +26,14 @@ type HealthCheck struct {
 	// +kubebuilder:validation:Maximum=100
 	// +optional
 	PanicThreshold *uint32 `json:"panicThreshold,omitempty"`
+
+	// CloseConnectionsOnHostHealthFailure immediately closes existing connections to a backend
+	// endpoint when active health checking marks it unhealthy or passive health checking ejects it.
+	// This applies only to connections established by Envoy's TCP proxy, including TLS passthrough.
+	// Defaults to false.
+	//
+	// +optional
+	CloseConnectionsOnHostHealthFailure *bool `json:"closeConnectionsOnHostHealthFailure,omitempty"`
 }
 
 // PassiveHealthCheck defines the configuration for passive health checks in the context of Envoy's Outlier Detection,
