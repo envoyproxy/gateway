@@ -349,6 +349,7 @@ func (r *Runner) translateFromSubscription(sub <-chan watchable.Snapshot[string,
 					traceLogger.Error(err, "failed to delete the snapshot")
 					errChan <- err
 				}
+				r.deleteEnvoyPatchPolicyStatuses(key)
 			} else {
 				// Translate to xds resources
 				proxyInfraName, proxyInfraNamespace := proxyInfraNameAndNamespace(key, r.ControllerNamespace, apihelpers.GatewayNamespaceMode(r.EnvoyGateway))
@@ -491,10 +492,8 @@ func (r *Runner) publishFullResult(key string, serviceAccount ktypes.NamespacedN
 }
 
 // deleteFullResult deletes the key's snapshot, through the publisher when the
-// endpoint fast path is on, like publishFullResult. It also deletes the
-// EnvoyPatchPolicy statuses of the key, whether or not the snapshot is deleted.
+// endpoint fast path is on, like publishFullResult.
 func (r *Runner) deleteFullResult(key string, ctx context.Context) error {
-	r.deleteEnvoyPatchPolicyStatuses(key)
 	if r.publisher == nil {
 		return r.cache.GenerateNewSnapshot(key, ktypes.NamespacedName{}, nil, ctx)
 	}
