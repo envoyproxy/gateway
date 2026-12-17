@@ -308,7 +308,7 @@ func computeHosts(routeHostnames []string, listenerContext *ListenerContext) []s
 }
 
 // computeHostsWithRouteHostname returns the hosts computed by computeHosts, each mapped
-// to the most specific route hostname that produced it, or "" when the route has no
+// to the most specific route hostname that produced it, or "*" when the route has no
 // hostnames. The route hostname decides precedence between routes that share a host.
 func computeHostsWithRouteHostname(routeHostnames []string, listenerContext *ListenerContext) map[string]string {
 	var listenerHostnameVal string
@@ -320,10 +320,10 @@ func computeHostsWithRouteHostname(routeHostnames []string, listenerContext *Lis
 	// or else match all hostnames.
 	if len(routeHostnames) == 0 {
 		if len(listenerHostnameVal) > 0 {
-			return map[string]string{listenerHostnameVal: ""}
+			return map[string]string{listenerHostnameVal: "*"}
 		}
 
-		return map[string]string{"*": ""}
+		return map[string]string{"*": "*"}
 	}
 
 	hostnamesSet := map[string]string{}

@@ -1246,8 +1246,8 @@ type HTTPRoute struct {
 	StatName *string `json:"statName,omitempty" yaml:"statName,omitempty"`
 	// Hostname that the route matches against
 	Hostname string `json:"hostname" yaml:"hostname,omitempty"`
-	// RouteHostname is the hostname on the Route when the listener narrowed it to a more
-	// specific Hostname. It is used to sort routes that share the same Hostname.
+	// RouteHostname is the hostname on the Route, or "*" if it has none, when the listener
+	// narrowed it to a more specific Hostname. It is used to sort routes that share the same Hostname.
 	RouteHostname string `json:"routeHostname,omitempty" yaml:"routeHostname,omitempty"`
 	// IsHTTP2 is set if the route is configured to serve HTTP2 traffic
 	IsHTTP2 bool `json:"isHTTP2" yaml:"isHTTP2"`

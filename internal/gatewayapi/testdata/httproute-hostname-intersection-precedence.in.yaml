@@ -1,7 +1,8 @@
 # Tests that when a listener narrows several Route hostnames to the same host, routes are
 # sorted by the hostname configured on the Route before their matches:
 # 1. On the abc.example.com listener, the newer abc.example.com route ranks above the older
-#    *.example.com route, despite the older route's longer path.
+#    *.example.com route, despite the older route's longer path, and the route with no
+#    hostnames ranks last, despite having the longest path.
 # 2. On the *.example.com listener, the newer *.example.com route ranks above the older
 #    *.com route, despite the older route's longer path.
 gateways:
@@ -28,6 +29,25 @@ gateways:
             namespaces:
               from: All
 httpRoutes:
+  - apiVersion: gateway.networking.k8s.io/v1
+    kind: HTTPRoute
+    metadata:
+      namespace: default
+      name: no-hostname-older
+      creationTimestamp: "2026-01-01T00:00:00Z"
+    spec:
+      parentRefs:
+        - namespace: envoy-gateway
+          name: gateway-1
+          sectionName: exact
+      rules:
+        - matches:
+            - path:
+                type: PathPrefix
+                value: /path/prefix/longer
+          backendRefs:
+            - name: service-3
+              port: 8080
   - apiVersion: gateway.networking.k8s.io/v1
     kind: HTTPRoute
     metadata:

@@ -23,7 +23,7 @@ gateways:
       protocol: HTTP
   status:
     listeners:
-    - attachedRoutes: 2
+    - attachedRoutes: 3
       conditions:
       - lastTransitionTime: null
         message: Sending translated listener configuration to the data plane
@@ -70,6 +70,43 @@ gateways:
       - group: gateway.networking.k8s.io
         kind: GRPCRoute
 httpRoutes:
+- apiVersion: gateway.networking.k8s.io/v1
+  kind: HTTPRoute
+  metadata:
+    creationTimestamp: "2026-01-01T00:00:00Z"
+    name: no-hostname-older
+    namespace: default
+  spec:
+    parentRefs:
+    - name: gateway-1
+      namespace: envoy-gateway
+      sectionName: exact
+    rules:
+    - backendRefs:
+      - name: service-3
+        port: 8080
+      matches:
+      - path:
+          type: PathPrefix
+          value: /path/prefix/longer
+  status:
+    parents:
+    - conditions:
+      - lastTransitionTime: null
+        message: Route is accepted
+        reason: Accepted
+        status: "True"
+        type: Accepted
+      - lastTransitionTime: null
+        message: Resolved all the Object references for the Route
+        reason: ResolvedRefs
+        status: "True"
+        type: ResolvedRefs
+      controllerName: gateway.envoyproxy.io/gatewayclass-controller
+      parentRef:
+        name: gateway-1
+        namespace: envoy-gateway
+        sectionName: exact
 - apiVersion: gateway.networking.k8s.io/v1
   kind: HTTPRoute
   metadata:
@@ -370,6 +407,37 @@ xdsIR:
           name: ""
           prefix: /path/prefix
         routeHostname: '*.example.com'
+      - destination:
+          metadata:
+            kind: HTTPRoute
+            name: no-hostname-older
+            namespace: default
+          name: httproute/default/no-hostname-older/rule/0
+          settings:
+          - addressType: IP
+            endpoints:
+            - host: 7.7.7.7
+              port: 8080
+            metadata:
+              kind: Service
+              name: service-3
+              namespace: default
+              sectionName: "8080"
+            name: httproute/default/no-hostname-older/rule/0/backend/0
+            protocol: HTTP
+            weight: 1
+        hostname: abc.example.com
+        isHTTP2: false
+        metadata:
+          kind: HTTPRoute
+          name: no-hostname-older
+          namespace: default
+        name: httproute/default/no-hostname-older/rule/0/match/0/abc_example_com
+        pathMatch:
+          distinct: false
+          name: ""
+          prefix: /path/prefix/longer
+        routeHostname: '*'
     - address: 0.0.0.0
       externalPort: 8080
       hostnames:

@@ -2086,9 +2086,9 @@ func TestComputeHostsWithRouteHostname(t *testing.T) {
 			want:             map[string]string{"abc.example.com": "*.example.com"},
 		},
 		{
-			name:             "no route hostnames inherit the listener hostname",
+			name:             "no route hostnames rank as the least specific route hostname",
 			listenerHostname: "abc.example.com",
-			want:             map[string]string{"abc.example.com": ""},
+			want:             map[string]string{"abc.example.com": "*"},
 		},
 		{
 			name:           "no listener hostname keeps each route hostname",

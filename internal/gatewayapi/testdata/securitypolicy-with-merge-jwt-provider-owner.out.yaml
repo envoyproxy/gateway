@@ -713,6 +713,7 @@ xdsIR:
           distinct: false
           name: ""
           prefix: /shared-port
+        routeHostname: '*'
         security:
           jwt:
             name: default/policy-shared-port+envoy-gateway/policy-for-listener-a
@@ -766,6 +767,7 @@ xdsIR:
           distinct: false
           name: ""
           prefix: /shared-port
+        routeHostname: '*'
         security:
           jwt:
             name: default/policy-shared-port+envoy-gateway/policy-for-listener-b
