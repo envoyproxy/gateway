@@ -245,10 +245,10 @@ func (s *snapshotCache) handleDeltaNACKOrACK(streamID int64, irKey, nodeID, type
 }
 
 // filterUnsubscribedFromRejected excludes resources that Envoy explicitly unsubscribed in the same
-// DeltaDiscoveryRequest from fallback batch rejection lists whenever at least one other rejected
-// resource remains, so an unsubscribed resource cannot stay marooned without future updates.
+// DeltaDiscoveryRequest, allowing the resulting list to become empty when every rejected resource
+// in the delta was simultaneously unsubscribed.
 func filterUnsubscribedFromRejected(rejected, unsubscribed []string) []string {
-	if len(unsubscribed) == 0 || len(rejected) <= 1 {
+	if len(unsubscribed) == 0 {
 		return rejected
 	}
 	filtered := make([]string, 0, len(rejected))
@@ -257,10 +257,7 @@ func filterUnsubscribedFromRejected(rejected, unsubscribed []string) []string {
 			filtered = append(filtered, name)
 		}
 	}
-	if len(filtered) > 0 {
-		return filtered
-	}
-	return rejected
+	return filtered
 }
 
 // rejectedDeltaResourceNames splits a rejected delta response's resources into those that failed
@@ -352,19 +349,14 @@ func (s *snapshotCache) recordNACKs(
 ) {
 	prevSummary := s.summarizeNACKs(irKey)
 	byNode := s.nacks[irKey]
-	if byNode == nil {
-		byNode = make(map[string]map[streamKey]map[string]map[string]nodeNACK)
-		s.nacks[irKey] = byNode
-	}
-	byStream := byNode[nodeID]
-	if byStream == nil {
-		byStream = make(map[streamKey]map[string]map[string]nodeNACK)
-		byNode[nodeID] = byStream
+	var byStream map[streamKey]map[string]map[string]nodeNACK
+	if byNode != nil {
+		byStream = byNode[nodeID]
 	}
 
 	// Retire explicitly unsubscribed resources and repaired resources from partially rejected
 	// delta batches across this stream and any older overlapping streams of the same node.
-	if len(unsubscribed) > 0 || len(repairedKeys) > 0 {
+	if byStream != nil && (len(unsubscribed) > 0 || len(repairedKeys) > 0) {
 		for existingSK, existingByType := range byStream {
 			if s.streamOpenSeq[existingSK] > reqSeq {
 				continue
@@ -390,25 +382,43 @@ func (s *snapshotCache) recordNACKs(
 		}
 	}
 
-	byType := byStream[sk]
-	if byType == nil {
-		byType = make(map[string]map[string]nodeNACK)
-		byStream[sk] = byType
+	if len(resourceKeys) > 0 {
+		if byNode == nil {
+			byNode = make(map[string]map[streamKey]map[string]map[string]nodeNACK)
+			s.nacks[irKey] = byNode
+		}
+		if byStream == nil {
+			byStream = make(map[streamKey]map[string]map[string]nodeNACK)
+			byNode[nodeID] = byStream
+		}
+		byType := byStream[sk]
+		if byType == nil {
+			byType = make(map[string]map[string]nodeNACK)
+			byStream[sk] = byType
+		}
+		byRes := byType[typeURL]
+		if byRes == nil {
+			byRes = make(map[string]nodeNACK)
+			byType[typeURL] = byRes
+		}
+		entry := nodeNACK{
+			typeURL:       typeURL,
+			responseNonce: responseNonce,
+			code:          errDetail.Code,
+			message:       errDetail.Message,
+		}
+		for _, resKey := range resourceKeys {
+			byRes[resKey] = entry
+		}
+	} else if byNode != nil {
+		if len(byStream) == 0 {
+			delete(byNode, nodeID)
+		}
+		if len(byNode) == 0 {
+			delete(s.nacks, irKey)
+		}
 	}
-	byRes := byType[typeURL]
-	if byRes == nil {
-		byRes = make(map[string]nodeNACK)
-		byType[typeURL] = byRes
-	}
-	entry := nodeNACK{
-		typeURL:       typeURL,
-		responseNonce: responseNonce,
-		code:          errDetail.Code,
-		message:       errDetail.Message,
-	}
-	for _, resKey := range resourceKeys {
-		byRes[resKey] = entry
-	}
+
 	nextSummary := s.summarizeNACKs(irKey)
 	s.notifyIfNACKChanged(irKey, prevSummary, nextSummary)
 }

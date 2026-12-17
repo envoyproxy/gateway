@@ -361,7 +361,8 @@ func TestNACKSummaryFormattingAndEdgeCases(t *testing.T) {
 	}, "Error removing r2: failed")
 	require.Equal(t, []string{"r2"}, rejected)
 	require.Equal(t, []string{"r1"}, repaired)
-	require.Equal(t, []string{"r1", "r2"}, filterUnsubscribedFromRejected([]string{"r1", "r2"}, []string{"r1", "r2"}))
+	require.Empty(t, filterUnsubscribedFromRejected([]string{"r1", "r2"}, []string{"r1", "r2"}))
+	require.Empty(t, filterUnsubscribedFromRejected([]string{"r1"}, []string{"r1"}))
 
 	sc.mu.Lock()
 	sc.streamOpenSeq = nil
@@ -820,5 +821,63 @@ func TestDeltaNACKClearedOnResourceUnsubscribe(t *testing.T) {
 		}))
 		require.Len(t, *events, 3)
 		require.Nil(t, (*events)[2].summary)
+	})
+
+	t.Run("NACK and unsubscribe for the same single resource leaves no stuck rejection", func(t *testing.T) {
+		sc, events := newNACKTestCache(t)
+		node := &corev3.Node{Id: "pod-1", Cluster: testNACKIRKey}
+		ctx := context.Background()
+		require.NoError(t, sc.OnDeltaStreamOpen(ctx, 1, ""))
+		require.NoError(t, sc.OnStreamDeltaRequest(ctx, 1, &discoveryv3.DeltaDiscoveryRequest{
+			Node:    node,
+			TypeUrl: resourcev3.RouteType,
+		}))
+
+		// Case 1: no prior NACK — simultaneous NACK + unsubscribe of route-A does not record a NACK or leak empty maps.
+		sc.OnStreamDeltaResponse(ctx, 1, nil, &discoveryv3.DeltaDiscoveryResponse{
+			TypeUrl:   resourcev3.RouteType,
+			Nonce:     "1",
+			Resources: []*discoveryv3.Resource{{Name: "route-A"}},
+		})
+		require.NoError(t, sc.OnStreamDeltaRequest(ctx, 1, &discoveryv3.DeltaDiscoveryRequest{
+			Node:                     node,
+			TypeUrl:                  resourcev3.RouteType,
+			ResponseNonce:            "1",
+			ResourceNamesUnsubscribe: []string{"route-A"},
+			ErrorDetail:              &statusv3.Status{Code: 13, Message: "Error adding route-A: bad"},
+		}))
+		require.Empty(t, *events)
+		require.Empty(t, sc.nacks)
+
+		// Case 2: prior NACK on route-A — subsequent NACK + unsubscribe of route-A clears the active NACK cleanly.
+		sc.OnStreamDeltaResponse(ctx, 1, nil, &discoveryv3.DeltaDiscoveryResponse{
+			TypeUrl:   resourcev3.RouteType,
+			Nonce:     "2",
+			Resources: []*discoveryv3.Resource{{Name: "route-A"}},
+		})
+		require.NoError(t, sc.OnStreamDeltaRequest(ctx, 1, &discoveryv3.DeltaDiscoveryRequest{
+			Node:          node,
+			TypeUrl:       resourcev3.RouteType,
+			ResponseNonce: "2",
+			ErrorDetail:   &statusv3.Status{Code: 13, Message: "Error adding route-A: bad"},
+		}))
+		require.Len(t, *events, 1)
+		require.NotNil(t, (*events)[0].summary)
+
+		sc.OnStreamDeltaResponse(ctx, 1, nil, &discoveryv3.DeltaDiscoveryResponse{
+			TypeUrl:   resourcev3.RouteType,
+			Nonce:     "3",
+			Resources: []*discoveryv3.Resource{{Name: "route-A"}},
+		})
+		require.NoError(t, sc.OnStreamDeltaRequest(ctx, 1, &discoveryv3.DeltaDiscoveryRequest{
+			Node:                     node,
+			TypeUrl:                  resourcev3.RouteType,
+			ResponseNonce:            "3",
+			ResourceNamesUnsubscribe: []string{"route-A"},
+			ErrorDetail:              &statusv3.Status{Code: 13, Message: "Error adding route-A: still bad"},
+		}))
+		require.Len(t, *events, 2)
+		require.Nil(t, (*events)[1].summary)
+		require.Empty(t, sc.nacks)
 	})
 }
