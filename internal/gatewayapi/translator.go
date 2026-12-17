@@ -217,6 +217,19 @@ type Translator struct {
 	// oidcDiscoveryCache is the cache for OIDC configurations discovered from issuer's well-known URL.
 	oidcDiscoveryCache *oidcDiscoveryCache
 
+	// routeHostnameByHTTPRoute records, for each IR HTTP route created from a
+	// per-host copy, the route hostname, before being intersected with the
+	// listener hostname, that produced its resolved Hostname. Routes without
+	// hostnames map to an empty hostname. It ranks routes whose hostnames
+	// intersect and keys overlap detection; it is local to a Translate call.
+	routeHostnameByHTTPRoute map[*ir.HTTPRoute]string
+
+	// sniRouteHostnameByTCPRoute records, for each IR TCP route, the route
+	// hostname that produced each of its SNIs. It resolves conflicts between
+	// TLSRoutes whose hostnames intersect into the same SNI; it is local to a
+	// Translate call.
+	sniRouteHostnameByTCPRoute map[*ir.TCPRoute]map[string]string
+
 	// Logger is the logger used by the translator.
 	Logger logging.Logger
 }
@@ -384,6 +397,12 @@ func (t *Translator) Translate(ctx context.Context, resources *resource.Resource
 	translatorContext.ExtensionRefIndex = BuildExtensionRefIndex(resources.ExtensionRefFilters)
 
 	t.TranslatorContext = translatorContext
+
+	// Route hostnames recorded during translation: for each IR route, the route
+	// hostname that produced its resolved hostname/SNIs, used to rank routes
+	// whose hostnames intersect. Local to this Translate call.
+	t.routeHostnameByHTTPRoute = make(map[*ir.HTTPRoute]string)
+	t.sniRouteHostnameByTCPRoute = make(map[*ir.TCPRoute]map[string]string)
 
 	// Get Gateways belonging to our GatewayClass.
 	acceptedGateways, failedGateways := t.GetRelevantGateways(resources)
@@ -558,7 +577,13 @@ func (t *Translator) Translate(ctx context.Context, resources *resource.Resource
 	t.ProcessBackendTLSPolicyStatus(resources.BackendTLSPolicies)
 
 	// Sort xdsIR based on the Gateway API spec
-	sortXdsIRMap(xdsIR)
+	sortXdsIRMap(xdsIR, t.routeHostnameByHTTPRoute)
+
+	// Resolve SNI conflicts between TCP listener routes: when the hostnames of
+	// several routes intersect into the same SNI, only the most specific route
+	// keeps it, since Envoy rejects listeners that define multiple filter
+	// chains with the same matching rules.
+	t.resolveTCPRouteSNIConflicts(xdsIR)
 
 	// Set custom filter order if EnvoyProxy is set
 	// The custom filter order will be applied when generating the HTTP filter chain.
