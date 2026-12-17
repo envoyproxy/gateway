@@ -74,8 +74,20 @@ func TestPathExactRegex(t *testing.T) {
 			testPath: "/admin;sessionid=123",
 			want:     true,
 		},
+		{
+			name:     "with semicolon parameter and query string",
+			path:     "/admin",
+			testPath: "/admin;p=1?x=1",
+			want:     true,
+		},
 
 		// Should NOT match
+		{
+			name:     "semicolon parameter followed by descendant path",
+			path:     "/admin",
+			testPath: "/admin;p=1/child",
+			want:     false,
+		},
 		{
 			name:     "sub-path",
 			path:     "/admin",
@@ -98,6 +110,13 @@ func TestPathExactRegex(t *testing.T) {
 			name:     "prefix only",
 			path:     "/admin",
 			testPath: "/adm",
+			want:     false,
+		},
+		{
+			// Exact is strict about the trailing slash, same as HTTPRoute Exact.
+			name:     "trailing slash",
+			path:     "/admin",
+			testPath: "/admin/",
 			want:     false,
 		},
 	}

@@ -1296,12 +1296,14 @@ func (r *gatewayAPIReconciler) processSecurityPolicyObjectRefs(
 }
 
 func getBackendRefs(backendCluster egv1a1.BackendCluster) []gwapiv1.BackendObjectReference {
-	backendRefs := make([]gwapiv1.BackendObjectReference, 0, 1+len(backendCluster.BackendRefs))
+	// There is a CEL validation rule to ensure that backendRefs and backendRef
+	// cannot both be set at the same time, so at most one of them contributes.
+	// Size the slice from BackendRefs alone (avoiding len+1 arithmetic); append
+	// grows it if BackendRef is set.
+	backendRefs := make([]gwapiv1.BackendObjectReference, 0, len(backendCluster.BackendRefs))
 	if backendCluster.BackendRef != nil {
 		backendRefs = append(backendRefs, *backendCluster.BackendRef)
 	}
-	// There is a CEL validation rule to ensure that backendRefs and backendRef
-	// cannot both be set at the same time.
 	for _, ref := range backendCluster.BackendRefs {
 		backendRefs = append(backendRefs, ref.BackendObjectReference)
 	}
@@ -2822,7 +2824,7 @@ func (r *gatewayAPIReconciler) watchResources(ctx context.Context, mgr manager.M
 				handler.TypedEnqueueRequestsFromMapFunc(func(ctx context.Context, si *mcsapiv1a1.ServiceImport) []reconcile.Request {
 					return r.enqueueClass(ctx, si)
 				}),
-				predicate.TypedGenerationChangedPredicate[*mcsapiv1a1.ServiceImport]{},
+				metadataPredicate[*mcsapiv1a1.ServiceImport](),
 				predicate.NewTypedPredicateFuncs(func(si *mcsapiv1a1.ServiceImport) bool {
 					return r.validateServiceImportForReconcile(si)
 				}))); err != nil {
@@ -2872,7 +2874,7 @@ func (r *gatewayAPIReconciler) watchResources(ctx context.Context, mgr manager.M
 	} else {
 		// Watch Backend CRUDs and process affected *Route objects.
 		backendPredicates := []predicate.TypedPredicate[*egv1a1.Backend]{
-			predicate.TypedGenerationChangedPredicate[*egv1a1.Backend]{},
+			metadataPredicate[*egv1a1.Backend](),
 			predicate.NewTypedPredicateFuncs(func(be *egv1a1.Backend) bool {
 				return r.validateBackendForReconcile(be)
 			}),
