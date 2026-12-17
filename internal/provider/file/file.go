@@ -103,7 +103,7 @@ func (p *Provider) Start(ctx context.Context) error {
 	// block until they've actually exited, rather than returning as soon as
 	// ctx is cancelled while they're still running.
 	var workers sync.WaitGroup
-	defer workers.Wait()
+	defer waitOrRepanic(&workers)
 	workers.Go(func() {
 		p.startReconciling(ctx, wg)
 	})
@@ -201,6 +201,17 @@ func (p *Provider) Start(ctx context.Context) error {
 			}
 		}
 	}
+}
+
+// waitOrRepanic waits for wg on a normal return. If the caller is panicking it
+// re-panics at once instead: the workers only exit when ctx is cancelled, so
+// waiting would hold the panic and hang the process until shutdown.
+// It must be deferred directly so that recover works.
+func waitOrRepanic(wg *sync.WaitGroup) {
+	if r := recover(); r != nil {
+		panic(r)
+	}
+	wg.Wait()
 }
 
 // startReconciling starts reconcile on offline controller when receiving signal from resources store.
