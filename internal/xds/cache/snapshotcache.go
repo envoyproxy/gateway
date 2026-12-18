@@ -101,6 +101,8 @@ type snapshotCache struct {
 	nextEventSeq          uint64
 	sotwResponses         sotwResponseMap
 	deltaResponses        deltaResponseMap
+	deltaSubscriptions    deltaSubscriptionMap
+	snapshotDeletedAt     map[streamKey]uint64
 	onNACKChange          OnNACKChangeFunc
 	log                   *zap.SugaredLogger
 	mu                    sync.Mutex
@@ -123,6 +125,7 @@ func (s *snapshotCache) PublishSnapshot(irKey string, serviceAccount ktypes.Name
 	if deleted {
 		delete(s.lastSnapshot, irKey)
 		delete(s.publications, irKey)
+		s.markSnapshotDeleted(irKey)
 		s.clearIRKeyNACKs(irKey)
 		var err error
 		snapshot, err = PrepareSnapshot(ctx, nil)
@@ -322,6 +325,7 @@ func (s *snapshotCache) OnStreamClosed(_ context.Context, streamID int64, node *
 	delete(s.sotwResponses, streamID)
 	sk := streamKey{id: streamID, isDelta: false}
 	defer delete(s.streamOpenSeq, sk)
+	defer delete(s.snapshotDeletedAt, sk)
 
 	if node.GetId() == "" {
 		return
@@ -337,6 +341,7 @@ func (s *snapshotCache) OnStreamClosed(_ context.Context, streamID int64, node *
 		s.ClearSnapshot(node.Id)
 	} else {
 		s.clearStreamNACKs(node.Id, sk)
+		s.pruneAckHistory(node.GetCluster())
 	}
 }
 
@@ -396,7 +401,7 @@ func (s *snapshotCache) OnStreamRequest(_ context.Context, streamID int64, req *
 		errorMessage = status.Message
 		xdsNACKTotal.With(nodeIDLabel.Value(nodeID), typeURLLabel.Value(req.GetTypeUrl())).Increment()
 	}
-	s.handleSotWNACKOrACK(streamID, cluster, nodeID, req.GetTypeUrl(), req.GetResponseNonce(), req.ErrorDetail)
+	s.handleSotWNACKOrACK(streamID, cluster, nodeID, req)
 
 	s.log.Debugf("handling v3 xDS resource request, version_info %s, response_nonce %s, nodeID %s, node_version %s, resource_names %v, type_url %s, errorCode %d, errorMessage %s",
 		req.VersionInfo, req.ResponseNonce,
@@ -465,8 +470,10 @@ func (s *snapshotCache) OnDeltaStreamClosed(_ context.Context, streamID int64, n
 	delete(s.deltaStreamIDNodeInfo, streamID)
 	delete(s.deltaStreamDuration, streamID)
 	delete(s.deltaResponses, streamID)
+	delete(s.deltaSubscriptions, streamID)
 	sk := streamKey{id: streamID, isDelta: true}
 	defer delete(s.streamOpenSeq, sk)
+	defer delete(s.snapshotDeletedAt, sk)
 
 	if node.GetId() == "" {
 		return
@@ -482,6 +489,7 @@ func (s *snapshotCache) OnDeltaStreamClosed(_ context.Context, streamID int64, n
 		s.ClearSnapshot(node.Id)
 	} else {
 		s.clearStreamNACKs(node.Id, sk)
+		s.pruneAckHistory(node.GetCluster())
 	}
 }
 
@@ -509,6 +517,8 @@ func (s *snapshotCache) OnStreamDeltaRequest(_ context.Context, streamID int64, 
 	}
 	nodeID := s.deltaStreamIDNodeInfo[streamID].Id
 	cluster := s.deltaStreamIDNodeInfo[streamID].Cluster
+
+	s.updateDeltaSubscription(streamID, req)
 
 	// If no snapshot has been written into the snapshotCache yet, we can't do anything, so don't mess with
 	// this request. go-control-plane will respond with an empty response, then send an update when a
@@ -542,7 +552,7 @@ func (s *snapshotCache) OnStreamDeltaRequest(_ context.Context, streamID int64, 
 		errorMessage = status.Message
 		xdsNACKTotal.With(nodeIDLabel.Value(nodeID), typeURLLabel.Value(req.GetTypeUrl())).Increment()
 	}
-	s.handleDeltaNACKOrACK(streamID, cluster, nodeID, req.GetTypeUrl(), req.GetResponseNonce(), req.GetResourceNamesUnsubscribe(), req.ErrorDetail)
+	s.handleDeltaNACKOrACK(streamID, cluster, nodeID, req.GetTypeUrl(), req.GetResponseNonce(), s.deltaUnsubscriptions(streamID, cluster, nodeID, req.GetTypeUrl(), req.GetResponseNonce()), req.ErrorDetail)
 	s.log.Debugf("handling v3 xDS resource request, response_nonce %s, nodeID %s, node_version %s, resource_names_subscribe %v, resource_names_unsubscribe %v, type_url %s, errorCode %d, errorMessage %s",
 		req.ResponseNonce,
 		nodeID, nodeVersion,

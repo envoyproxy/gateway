@@ -19,6 +19,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
@@ -2131,8 +2132,16 @@ func Test_updateStatusForGateway_XdsNACK_PreservesForeignConditionTransitionTime
 
 	u := <-updater.updates
 	afterNACK := u.Mutator.Mutate(gtw.DeepCopy()).(*gwapiv1.Gateway)
+	// Use a known older time to make the test independent of clock resolution.
+	for i := range afterNACK.Status.Listeners[0].Conditions {
+		c := &afterNACK.Status.Listeners[0].Conditions[i]
+		if c.Type == string(gwapiv1.ListenerConditionAccepted) {
+			c.LastTransitionTime = foreignTime
+		}
+	}
 	cond := findGatewayProgrammedCondition(afterNACK.Status.Conditions)
 	require.NotNil(t, cond)
+	cond.LastTransitionTime = foreignTime
 	require.Equal(t, metav1.ConditionFalse, cond.Status)
 	assertForeignTimestampsPreserved(afterNACK)
 
@@ -2147,6 +2156,10 @@ func Test_updateStatusForGateway_XdsNACK_PreservesForeignConditionTransitionTime
 	require.NotNil(t, cond)
 	require.Equal(t, metav1.ConditionTrue, cond.Status)
 	assertForeignTimestampsPreserved(afterACK)
+	require.False(t, cond.LastTransitionTime.Equal(&foreignTime), "Programmed changed status")
+	accepted := meta.FindStatusCondition(afterACK.Status.Listeners[0].Conditions, string(gwapiv1.ListenerConditionAccepted))
+	require.NotNil(t, accepted)
+	require.True(t, accepted.LastTransitionTime.Equal(&foreignTime), "Accepted did not change status")
 }
 
 func Test_mergePolicyAncestorStatus(t *testing.T) {

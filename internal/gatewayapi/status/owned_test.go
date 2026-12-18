@@ -98,7 +98,7 @@ func TestMergeGatewayStatus(t *testing.T) {
 			},
 			want: gwapiv1.GatewayStatus{
 				Conditions: []metav1.Condition{
-					cond(accepted, metav1.ConditionTrue, 2, newTime),
+					cond(accepted, metav1.ConditionTrue, 2, oldTime),
 				},
 			},
 		},

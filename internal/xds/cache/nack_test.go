@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
+	endpointv3 "github.com/envoyproxy/go-control-plane/envoy/config/endpoint/v3"
 	listenerv3 "github.com/envoyproxy/go-control-plane/envoy/config/listener/v3"
 	routev3 "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
 	discoveryv3 "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
@@ -321,7 +322,7 @@ func TestNACKSummaryFormattingAndEdgeCases(t *testing.T) {
 
 	// Empty fields are no-ops.
 	sc.mu.Lock()
-	sc.handleSotWNACKOrACK(1, "", "pod-1", resourcev3.ListenerType, "1", &statusv3.Status{Code: 13})
+	sc.handleSotWNACKOrACK(1, "", "pod-1", sotwReq(nil, "1", &statusv3.Status{Code: 13}))
 	sc.handleDeltaNACKOrACK(1, "", "pod-1", resourcev3.ListenerType, "1", nil, &statusv3.Status{Code: 13})
 	sc.clearNodeNACKs("")
 	sc.clearStreamNACKs("", streamKey{id: 1, isDelta: false})
@@ -373,7 +374,7 @@ func TestNACKSummaryFormattingAndEdgeCases(t *testing.T) {
 
 	sc.mu.Lock()
 	sc.streamOpenSeq = nil
-	sc.handleSotWNACKOrACK(99, testNACKIRKey, "lazy-node", resourcev3.ListenerType, "1", nil)
+	sc.handleSotWNACKOrACK(99, testNACKIRKey, "lazy-node", sotwReq(nil, "1", nil))
 	sc.handleDeltaNACKOrACK(99, testNACKIRKey, "lazy-node", resourcev3.ListenerType, "", nil, nil)
 	sc.handleDeltaNACKOrACK(99, testNACKIRKey, "lazy-node", resourcev3.ListenerType, "1", nil, nil)
 	sc.mu.Unlock()
@@ -409,17 +410,20 @@ func TestShortResourceType(t *testing.T) {
 }
 
 func TestDeltaNACKPrefixResourceNames(t *testing.T) {
-	t.Run("containsResourceName boundaries", func(t *testing.T) {
-		require.True(t, containsResourceName("Error adding listener default/gw/http: invalid", "default/gw/http"))
-		require.True(t, containsResourceName("Rejected default/gw/http.", "default/gw/http"))
-		require.True(t, containsResourceName("default/gw/https: bad, default/gw/http: also bad", "default/gw/http"))
-		require.False(t, containsResourceName("Error adding listener default/gw/https: invalid", "default/gw/http"))
-		require.False(t, containsResourceName("Error adding default/gw/http.example", "default/gw/http"))
-		require.False(t, containsResourceName("Error adding default/gw/http:8080", "default/gw/http"))
-		require.False(t, containsResourceName("Error adding default/gw/http/v2", "default/gw/http"))
-		require.False(t, containsResourceName("Error adding my-default/gw/http", "default/gw/http"))
-		require.False(t, containsResourceName("Error adding foo.default/gw/http", "default/gw/http"))
-		require.False(t, containsResourceName("any error", ""))
+	t.Run("error subject boundaries", func(t *testing.T) {
+		const name = "default/gw/http"
+		require.Contains(t, deltaErrorResourceNames("Error adding listener default/gw/http: invalid"), name)
+		for _, message := range []string{
+			"Error adding listener default/gw/https: invalid",
+			"Error adding default/gw/http.example: invalid",
+			"Error adding default/gw/http:8080: invalid",
+			"Error adding default/gw/http/v2: invalid",
+			"Error adding my-default/gw/http: invalid",
+			"Error adding foo.default/gw/http: invalid",
+			"Error adding another: referenced default/gw/http",
+		} {
+			require.NotContains(t, deltaErrorResourceNames(message), name, message)
+		}
 	})
 
 	sc, events := newNACKTestCache(t)
@@ -678,6 +682,157 @@ func TestSotWPartialResponseRetainsUnrelatedNACK(t *testing.T) {
 	require.Nil(t, (*events)[1].summary)
 }
 
+func TestSotWInitialResponseRetainsUnrelatedNACK(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		typeURL   string
+		resources []cachetypes.Resource
+	}{
+		{
+			name: "RDS", typeURL: resourcev3.RouteType,
+			resources: []cachetypes.Resource{&routev3.RouteConfiguration{Name: "A"}, &routev3.RouteConfiguration{Name: "B"}},
+		},
+		{
+			name: "EDS", typeURL: resourcev3.EndpointType,
+			resources: []cachetypes.Resource{&endpointv3.ClusterLoadAssignment{ClusterName: "A"}, &endpointv3.ClusterLoadAssignment{ClusterName: "B"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sc, events := newNACKTestCache(t)
+			ctx := context.Background()
+			node := &corev3.Node{Id: "pod-1", Cluster: testNACKIRKey}
+			publish := func() *cachev3.Snapshot {
+				snapshot, err := PrepareSnapshot(ctx, types.XdsResources{tc.typeURL: tc.resources})
+				require.NoError(t, err)
+				require.NoError(t, sc.PublishSnapshot(testNACKIRKey, ktypes.NamespacedName{}, snapshot, ctx))
+				return snapshot
+			}
+			snapshot := publish()
+			version := snapshot.GetVersion(tc.typeURL)
+			request := func(streamID int64, nonce, acceptedVersion, name string, detail *statusv3.Status) *discoveryv3.DiscoveryRequest {
+				req := &discoveryv3.DiscoveryRequest{
+					Node: node, TypeUrl: tc.typeURL, ResponseNonce: nonce, VersionInfo: acceptedVersion,
+					ResourceNames: []string{name}, ErrorDetail: detail,
+				}
+				require.NoError(t, sc.OnStreamRequest(ctx, streamID, req))
+				return req
+			}
+			send := func(streamID int64, nonce, name string, req *discoveryv3.DiscoveryRequest) {
+				resource, err := anypb.New(snapshot.GetResources(tc.typeURL)[name])
+				require.NoError(t, err)
+				sc.OnStreamResponse(ctx, streamID, req, &discoveryv3.DiscoveryResponse{
+					TypeUrl: tc.typeURL, Nonce: nonce, VersionInfo: snapshot.GetVersion(tc.typeURL), Resources: []*anypb.Any{resource},
+				})
+			}
+
+			require.NoError(t, sc.OnStreamOpen(ctx, 1, ""))
+			send(1, "1", "A", request(1, "", "", "A", nil))
+			request(1, "1", "", "A", &statusv3.Status{Code: 13, Message: "invalid A"})
+			require.Len(t, *events, 1)
+
+			// Stream 2 initially subscribes to B with no accepted version.
+			require.NoError(t, sc.OnStreamOpen(ctx, 2, ""))
+			send(2, "1", "B", request(2, "", "", "B", nil))
+			request(2, "1", version, "B", nil)
+			require.Len(t, *events, 1)
+			require.NotNil(t, sc.summarizeNACKs(testNACKIRKey))
+
+			// Even a newer publication of B alone cannot repair A.
+			snapshot = publish()
+			send(2, "2", "B", request(2, "1", version, "B", nil))
+			version = snapshot.GetVersion(tc.typeURL)
+			request(2, "2", version, "B", nil)
+			require.Len(t, *events, 1)
+
+			// A subsequent response actually carrying A may clear the rejection.
+			send(2, "3", "A", request(2, "2", version, "A", nil))
+			request(2, "3", version, "A", nil)
+			require.Len(t, *events, 2)
+			require.Nil(t, (*events)[1].summary)
+		})
+	}
+}
+
+func TestSotWUnsubscribeRetiresOnlyOwnNACK(t *testing.T) {
+	sc, events := newNACKTestCache(t)
+	ctx := context.Background()
+	node := &corev3.Node{Id: "pod-1", Cluster: testNACKIRKey}
+	snapshot, err := PrepareSnapshot(ctx, types.XdsResources{
+		resourcev3.RouteType: {&routev3.RouteConfiguration{Name: "A"}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, sc.PublishSnapshot(testNACKIRKey, ktypes.NamespacedName{}, snapshot, ctx))
+	resource, err := anypb.New(snapshot.GetResources(resourcev3.RouteType)["A"])
+	require.NoError(t, err)
+	for _, streamID := range []int64{1, 2} {
+		require.NoError(t, sc.OnStreamOpen(ctx, streamID, ""))
+		req := &discoveryv3.DiscoveryRequest{Node: node, TypeUrl: resourcev3.RouteType, ResourceNames: []string{"A"}}
+		require.NoError(t, sc.OnStreamRequest(ctx, streamID, req))
+		sc.OnStreamResponse(ctx, streamID, req, &discoveryv3.DiscoveryResponse{
+			TypeUrl: resourcev3.RouteType, Nonce: "1", VersionInfo: snapshot.GetVersion(resourcev3.RouteType), Resources: []*anypb.Any{resource},
+		})
+		require.NoError(t, sc.OnStreamRequest(ctx, streamID, &discoveryv3.DiscoveryRequest{
+			Node: node, TypeUrl: resourcev3.RouteType, ResponseNonce: "1", ResourceNames: []string{"A"},
+			ErrorDetail: &statusv3.Status{Code: 13, Message: "invalid A"},
+		}))
+	}
+	require.Len(t, *events, 1)
+
+	// An empty subscription after an explicit subscription means unsubscribe.
+	// Echoing the NACK nonce does not turn it into an ACK of the other stream.
+	require.NoError(t, sc.OnStreamRequest(ctx, 2, &discoveryv3.DiscoveryRequest{
+		Node: node, TypeUrl: resourcev3.RouteType, ResponseNonce: "1",
+		ErrorDetail: &statusv3.Status{Code: 13, Message: "invalid A"},
+	}))
+	require.Len(t, *events, 1)
+	require.NotNil(t, sc.summarizeNACKs(testNACKIRKey))
+
+	require.NoError(t, sc.OnStreamRequest(ctx, 1, &discoveryv3.DiscoveryRequest{
+		Node: node, TypeUrl: resourcev3.RouteType, ResponseNonce: "1",
+	}))
+	require.Len(t, *events, 2)
+	require.Nil(t, (*events)[1].summary)
+}
+
+func TestSotWUncorrelatedNACKRequiresCompleteACK(t *testing.T) {
+	sc, events := newNACKTestCache(t)
+	ctx := context.Background()
+	node := &corev3.Node{Id: "pod-1", Cluster: testNACKIRKey}
+	snapshot, err := PrepareSnapshot(ctx, types.XdsResources{
+		resourcev3.RouteType: {&routev3.RouteConfiguration{Name: "A"}, &routev3.RouteConfiguration{Name: "B"}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, sc.PublishSnapshot(testNACKIRKey, ktypes.NamespacedName{}, snapshot, ctx))
+	require.NoError(t, sc.OnStreamOpen(ctx, 1, ""))
+	req := &discoveryv3.DiscoveryRequest{Node: node, TypeUrl: resourcev3.RouteType}
+	require.NoError(t, sc.OnStreamRequest(ctx, 1, req))
+	require.NoError(t, sc.OnStreamRequest(ctx, 1, &discoveryv3.DiscoveryRequest{
+		Node: node, TypeUrl: resourcev3.RouteType, ResponseNonce: "1",
+		ErrorDetail: &statusv3.Status{Code: 13, Message: "invalid configuration"},
+	}))
+	require.Len(t, *events, 1)
+
+	send := func(nonce string, names ...string) {
+		resources := make([]*anypb.Any, 0, len(names))
+		for _, name := range names {
+			resource, err := anypb.New(snapshot.GetResources(resourcev3.RouteType)[name])
+			require.NoError(t, err)
+			resources = append(resources, resource)
+		}
+		sc.OnStreamResponse(ctx, 1, req, &discoveryv3.DiscoveryResponse{
+			TypeUrl: resourcev3.RouteType, Nonce: nonce, VersionInfo: snapshot.GetVersion(resourcev3.RouteType), Resources: resources,
+		})
+		require.NoError(t, sc.OnStreamRequest(ctx, 1, &discoveryv3.DiscoveryRequest{
+			Node: node, TypeUrl: resourcev3.RouteType, ResponseNonce: nonce,
+		}))
+	}
+	send("2", "B")
+	require.Len(t, *events, 1)
+	send("3", "A", "B")
+	require.Len(t, *events, 2)
+	require.Nil(t, (*events)[1].summary)
+}
+
 func TestNACKAckHistoryIsTransportSpecific(t *testing.T) {
 	sc, events := newNACKTestCache(t)
 	ctx := context.Background()
@@ -923,8 +1078,9 @@ func TestDeltaNACKClearedOnResourceUnsubscribe(t *testing.T) {
 		ctx := context.Background()
 		require.NoError(t, sc.OnDeltaStreamOpen(ctx, 1, ""))
 		require.NoError(t, sc.OnStreamDeltaRequest(ctx, 1, &discoveryv3.DeltaDiscoveryRequest{
-			Node:    node,
-			TypeUrl: resourcev3.RouteType,
+			Node:                   node,
+			TypeUrl:                resourcev3.RouteType,
+			ResourceNamesSubscribe: []string{"default/gw/http"},
 		}))
 
 		sc.OnStreamDeltaResponse(ctx, 1, nil, &discoveryv3.DeltaDiscoveryResponse{
@@ -957,8 +1113,9 @@ func TestDeltaNACKClearedOnResourceUnsubscribe(t *testing.T) {
 		ctx := context.Background()
 		require.NoError(t, sc.OnDeltaStreamOpen(ctx, 1, ""))
 		require.NoError(t, sc.OnStreamDeltaRequest(ctx, 1, &discoveryv3.DeltaDiscoveryRequest{
-			Node:    node,
-			TypeUrl: resourcev3.RouteType,
+			Node:                   node,
+			TypeUrl:                resourcev3.RouteType,
+			ResourceNamesSubscribe: []string{"route-A", "route-B"},
 		}))
 
 		sc.OnStreamDeltaResponse(ctx, 1, nil, &discoveryv3.DeltaDiscoveryResponse{
@@ -999,8 +1156,9 @@ func TestDeltaNACKClearedOnResourceUnsubscribe(t *testing.T) {
 		ctx := context.Background()
 		require.NoError(t, sc.OnDeltaStreamOpen(ctx, 1, ""))
 		require.NoError(t, sc.OnStreamDeltaRequest(ctx, 1, &discoveryv3.DeltaDiscoveryRequest{
-			Node:    node,
-			TypeUrl: resourcev3.RouteType,
+			Node:                   node,
+			TypeUrl:                resourcev3.RouteType,
+			ResourceNamesSubscribe: []string{"route-A", "route-B"},
 		}))
 
 		// Reject route-A on nonce "1".
@@ -1059,8 +1217,9 @@ func TestDeltaNACKClearedOnResourceUnsubscribe(t *testing.T) {
 		ctx := context.Background()
 		require.NoError(t, sc.OnDeltaStreamOpen(ctx, 1, ""))
 		require.NoError(t, sc.OnStreamDeltaRequest(ctx, 1, &discoveryv3.DeltaDiscoveryRequest{
-			Node:    node,
-			TypeUrl: resourcev3.RouteType,
+			Node:                   node,
+			TypeUrl:                resourcev3.RouteType,
+			ResourceNamesSubscribe: []string{"route-A"},
 		}))
 
 		// Case 1: no prior NACK — simultaneous NACK + unsubscribe of route-A does not record a NACK or leak empty maps.
@@ -1078,6 +1237,11 @@ func TestDeltaNACKClearedOnResourceUnsubscribe(t *testing.T) {
 		}))
 		require.Empty(t, *events)
 		require.Empty(t, sc.nacks)
+
+		require.NoError(t, sc.OnStreamDeltaRequest(ctx, 1, &discoveryv3.DeltaDiscoveryRequest{
+			TypeUrl:                resourcev3.RouteType,
+			ResourceNamesSubscribe: []string{"route-A"},
+		}))
 
 		// Case 2: prior NACK on route-A — subsequent NACK + unsubscribe of route-A clears the active NACK cleanly.
 		sc.OnStreamDeltaResponse(ctx, 1, nil, &discoveryv3.DeltaDiscoveryResponse{
@@ -1110,4 +1274,171 @@ func TestDeltaNACKClearedOnResourceUnsubscribe(t *testing.T) {
 		require.Nil(t, (*events)[1].summary)
 		require.Empty(t, sc.nacks)
 	})
+}
+
+func TestDeltaNACKSubscriptionLifecycle(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		resourceName  string
+		subscribe     []string
+		unsubscribe   []string
+		nackAfter     bool
+		wantRejection bool
+	}{
+		{name: "late NACK after unsubscribe", subscribe: []string{"A"}, unsubscribe: []string{"A"}, nackAfter: true},
+		{name: "wildcard retains NACK", subscribe: []string{"*", "A"}, unsubscribe: []string{"A"}, wantRejection: true},
+		{name: "wildcard retains late NACK", subscribe: []string{"*", "A"}, unsubscribe: []string{"A"}, nackAfter: true, wantRejection: true},
+		{name: "unsubscribe wildcard", subscribe: []string{"*"}, unsubscribe: []string{"*"}},
+		{name: "late NACK after wildcard unsubscribe", subscribe: []string{"*"}, unsubscribe: []string{"*"}, nackAfter: true},
+		{name: "explicit subscription survives wildcard unsubscribe", subscribe: []string{"*", "A"}, unsubscribe: []string{"*"}, wantRejection: true},
+		{name: "collection covers explicit resource", resourceName: "collection/A", subscribe: []string{"collection/*", "collection/A"}, unsubscribe: []string{"collection/A"}, wantRejection: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sc, _ := newNACKTestCache(t)
+			ctx := t.Context()
+			node := &corev3.Node{Id: "pod-1", Cluster: testNACKIRKey}
+			name := tc.resourceName
+			if name == "" {
+				name = "A"
+			}
+			require.NoError(t, sc.OnDeltaStreamOpen(ctx, 1, ""))
+			require.NoError(t, sc.OnStreamDeltaRequest(ctx, 1, &discoveryv3.DeltaDiscoveryRequest{
+				Node: node, TypeUrl: resourcev3.ListenerType, ResourceNamesSubscribe: tc.subscribe,
+			}))
+			sendDeltaListenerResp(t, sc, "1", []string{name}, nil)
+			nack := func() {
+				require.NoError(t, sc.OnStreamDeltaRequest(ctx, 1, deltaListenerReq(node, "1", &statusv3.Status{Code: 13, Message: "bad listener"})))
+			}
+			if !tc.nackAfter {
+				nack()
+				require.NotNil(t, sc.summarizeNACKs(testNACKIRKey))
+			}
+			require.NoError(t, sc.OnStreamDeltaRequest(ctx, 1, &discoveryv3.DeltaDiscoveryRequest{
+				TypeUrl: resourcev3.ListenerType, ResourceNamesUnsubscribe: tc.unsubscribe,
+			}))
+			if tc.nackAfter {
+				nack()
+			}
+			require.Equal(t, tc.wantRejection, sc.summarizeNACKs(testNACKIRKey) != nil)
+		})
+	}
+}
+
+func TestNACKSnapshotRecreation(t *testing.T) {
+	for _, delta := range []bool{false, true} {
+		t.Run(fmt.Sprintf("delta=%t", delta), func(t *testing.T) {
+			sc, events := newNACKTestCache(t)
+			ctx := t.Context()
+			node := &corev3.Node{Id: "pod-1", Cluster: testNACKIRKey}
+			publish := func() string {
+				require.NoError(t, sc.GenerateNewSnapshot(testNACKIRKey, ktypes.NamespacedName{}, types.XdsResources{
+					resourcev3.ListenerType: {&listenerv3.Listener{Name: "listener-A"}},
+				}, ctx))
+				return sc.lastSnapshot[testNACKIRKey].GetVersion(resourcev3.ListenerType)
+			}
+			open := sc.OnStreamOpen
+			request := func(nonce string, detail *statusv3.Status) {
+				require.NoError(t, sc.OnStreamRequest(ctx, 1, sotwReq(node, nonce, detail)))
+			}
+			send := func(nonce, version string) {
+				sc.OnStreamResponse(ctx, 1, nil, &discoveryv3.DiscoveryResponse{
+					TypeUrl: resourcev3.ListenerType, Nonce: nonce, VersionInfo: version,
+				})
+			}
+			if delta {
+				open = sc.OnDeltaStreamOpen
+				request = func(nonce string, detail *statusv3.Status) {
+					require.NoError(t, sc.OnStreamDeltaRequest(ctx, 1, deltaListenerReq(node, nonce, detail)))
+				}
+				send = func(nonce, version string) {
+					sc.OnStreamDeltaResponse(ctx, 1, nil, &discoveryv3.DeltaDiscoveryResponse{
+						TypeUrl: resourcev3.ListenerType, Nonce: nonce, SystemVersionInfo: version,
+						Resources: []*discoveryv3.Resource{{Name: "listener-A"}},
+					})
+				}
+			}
+			v1 := publish()
+			require.NoError(t, open(ctx, 1, ""))
+			request("", nil)
+			send("1", v1)
+			require.NoError(t, sc.PublishSnapshot(testNACKIRKey, ktypes.NamespacedName{}, nil, ctx))
+			v2 := publish()
+			detail := &statusv3.Status{Code: 13, Message: "invalid listener-A"}
+			request("1", detail)
+			require.Empty(t, *events)
+			// A response built before deletion but dispatched after recreation.
+			send("2", v1)
+			request("2", detail)
+			require.Empty(t, *events)
+			send("3", v2)
+			request("3", detail)
+			require.Len(t, *events, 1)
+			request("1", nil)
+			require.NotNil(t, sc.summarizeNACKs(testNACKIRKey))
+			send("4", publish())
+			request("4", nil)
+			require.Len(t, *events, 2)
+			require.Nil(t, (*events)[1].summary)
+		})
+	}
+}
+
+func TestDeltaNACKLargeACKHistory(t *testing.T) {
+	sc, events := newNACKTestCache(t)
+	ctx := t.Context()
+	node := &corev3.Node{Id: "pod-1", Cluster: testNACKIRKey}
+	const count = 257
+	resources := make([]cachetypes.Resource, 0, count)
+	responseResources := make([]*discoveryv3.Resource, 0, count)
+	for i := range count {
+		name := fmt.Sprintf("listener-%d", i)
+		resources = append(resources, &listenerv3.Listener{Name: name})
+		responseResources = append(responseResources, &discoveryv3.Resource{Name: name})
+	}
+	publish := func() string {
+		require.NoError(t, sc.GenerateNewSnapshot(testNACKIRKey, ktypes.NamespacedName{}, types.XdsResources{
+			resourcev3.ListenerType: resources,
+		}, ctx))
+		return sc.lastSnapshot[testNACKIRKey].GetVersion(resourcev3.ListenerType)
+	}
+	v1 := publish()
+	for _, id := range []int64{1, 2} {
+		require.NoError(t, sc.OnDeltaStreamOpen(ctx, id, ""))
+		require.NoError(t, sc.OnStreamDeltaRequest(ctx, id, deltaListenerReq(node, "", nil)))
+	}
+	sc.OnStreamDeltaResponse(ctx, 1, nil, &discoveryv3.DeltaDiscoveryResponse{
+		TypeUrl: resourcev3.ListenerType, Nonce: "1", SystemVersionInfo: v1, Resources: responseResources,
+	})
+	v2 := publish()
+	sc.OnStreamDeltaResponse(ctx, 2, nil, &discoveryv3.DeltaDiscoveryResponse{
+		TypeUrl: resourcev3.ListenerType, Nonce: "1", SystemVersionInfo: v2, Resources: responseResources,
+	})
+	require.NoError(t, sc.OnStreamDeltaRequest(ctx, 2, deltaListenerReq(node, "1", nil)))
+	// Even after publication history rolls over, the old response remains
+	// correlated and its resources must retain their newer ACK revisions.
+	for range maxTrackedTypeVersions {
+		require.NoError(t, sc.GenerateNewSnapshot(testNACKIRKey, ktypes.NamespacedName{}, types.XdsResources{}, ctx))
+	}
+	require.NoError(t, sc.OnStreamDeltaRequest(ctx, 1, deltaListenerReq(node, "1", &statusv3.Status{Code: 13, Message: "generic failure"})))
+	require.Empty(t, *events)
+	require.Nil(t, sc.summarizeNACKs(testNACKIRKey))
+	sc.OnDeltaStreamClosed(ctx, 1, node)
+	require.Empty(t, sc.ackedPubSeq[testNACKIRKey][node.Id][ackTypeKey{typeURL: resourcev3.ListenerType, isDelta: true}])
+}
+
+func TestDeltaNACKErrorSubject(t *testing.T) {
+	sc, events := newNACKTestCache(t)
+	ctx := t.Context()
+	node := &corev3.Node{Id: "pod-1", Cluster: testNACKIRKey}
+	require.NoError(t, sc.OnDeltaStreamOpen(ctx, 1, ""))
+	require.NoError(t, sc.OnStreamDeltaRequest(ctx, 1, deltaListenerReq(node, "", nil)))
+	sendDeltaListenerResp(t, sc, "1", []string{"route-A", "route-B"}, nil)
+	require.NoError(t, sc.OnStreamDeltaRequest(ctx, 1, deltaListenerReq(node, "1", &statusv3.Status{
+		Code: 13, Message: "invalid route-A: referenced route-B does not exist",
+	})))
+	require.Len(t, *events, 1)
+	sendDeltaListenerResp(t, sc, "2", []string{"route-A"}, nil)
+	require.NoError(t, sc.OnStreamDeltaRequest(ctx, 1, deltaListenerReq(node, "2", nil)))
+	require.Len(t, *events, 2)
+	require.Nil(t, (*events)[1].summary)
 }

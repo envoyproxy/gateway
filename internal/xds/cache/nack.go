@@ -38,11 +38,6 @@ const (
 	// so responses built just before a newer snapshot is published still resolve to
 	// the exact publication revision of the version they carry.
 	maxTrackedTypeVersions = 64
-
-	// maxTrackedAckedResources caps per-(irKey, nodeID, typeURL) remembered resource
-	// ACK revisions so long-lived proxies churning dynamic route/cluster names keep
-	// bounded memory usage.
-	maxTrackedAckedResources = 256
 )
 
 type streamKey struct {
@@ -61,22 +56,26 @@ type nodeNACK struct {
 }
 
 type sotwResponseRecord struct {
-	nonce    string
-	partial  bool
-	names    []string
-	pubSeq   uint64
-	sentSeq  uint64
-	rejected bool
+	nonce                string
+	resourceScoped       bool
+	explicitSubscription bool
+	complete             bool
+	names                []string
+	pubSeq               uint64
+	sentSeq              uint64
+	rejected             bool
+	unresolved           bool
 }
 
 type deltaResponseRecord struct {
-	nonce    string
-	updated  []string
-	removed  []string
-	complete bool
-	pubSeq   uint64
-	sentSeq  uint64
-	rejected bool
+	nonce      string
+	updated    []string
+	removed    []string
+	complete   bool
+	pubSeq     uint64
+	sentSeq    uint64
+	rejected   bool
+	unresolved bool
 }
 
 type typePublicationHistory struct {
@@ -187,6 +186,7 @@ func (s *snapshotCache) recordSnapshotPublication(irKey string, next *cachev3.Sn
 			th.order = th.order[1:]
 		}
 	}
+	s.pruneAckHistory(irKey)
 }
 
 // resolveResponsePubSeq maps an outgoing DiscoveryResponse / DeltaDiscoveryResponse back to the
@@ -226,11 +226,14 @@ func (s *snapshotCache) recordSotWResponse(streamID int64, irKey string, req *di
 		pubSeq:  s.resolveResponsePubSeq(irKey, typeURL, resp.GetVersionInfo()),
 		sentSeq: s.nextSeq(),
 	}
-	// go-control-plane can send only newly subscribed resources when the
-	// version is unchanged for types such as RDS and EDS. An ACK of such a
-	// response does not acknowledge the entire type.
-	if req != nil && req.GetVersionInfo() == resp.GetVersionInfo() && !cachev3.ResourceRequiresFullStateInSotw(typeURL) {
-		rec.partial = true
+	rec.unresolved = resp.GetVersionInfo() != "" && rec.pubSeq == 0 && s.publications[irKey][typeURL] != nil
+	// RDS, EDS and other non-full-state types can carry only the subscribed
+	// resources, including the first response on a stream. Version equality
+	// does not establish that an ACK covers the entire type.
+	if !cachev3.ResourceRequiresFullStateInSotw(typeURL) {
+		rec.resourceScoped = true
+		rec.explicitSubscription = len(req.GetResourceNames()) > 0 ||
+			(len(records) > 0 && records[len(records)-1].explicitSubscription)
 		for _, resource := range resp.GetResources() {
 			decoded, err := resource.UnmarshalNew()
 			if err != nil {
@@ -240,6 +243,7 @@ func (s *snapshotCache) recordSotWResponse(streamID int64, irKey string, req *di
 				rec.names = append(rec.names, name)
 			}
 		}
+		rec.complete = s.responseCoversType(irKey, typeURL, resp.GetVersionInfo(), rec.names)
 	}
 	replaced := false
 	for i := len(records) - 1; i >= 0; i-- {
@@ -256,6 +260,9 @@ func (s *snapshotCache) recordSotWResponse(streamID int64, irKey string, req *di
 		}
 	}
 	byType[typeURL] = records
+	if len(records) == maxInFlightResponses {
+		s.pruneNodeACKHistory(irKey, s.streamIDNodeInfo[streamID].GetId(), ackTypeKey{typeURL: typeURL})
+	}
 }
 
 // lookupSotWResponse returns the tracked SotW response record matching (streamID, typeURL, nonce).
@@ -339,20 +346,11 @@ func (s *snapshotCache) recordDeltaResponse(streamID int64, irKey string, resp *
 		pubSeq:  s.resolveResponsePubSeq(irKey, typeURL, resp.GetSystemVersionInfo()),
 		sentSeq: s.nextSeq(),
 	}
+	rec.unresolved = resp.GetSystemVersionInfo() != "" && rec.pubSeq == 0 && s.publications[irKey][typeURL] != nil
 	// An incremental ACK normally cannot repair an uncorrelated type-wide
 	// rejection. Remember whether this response includes the entire published
 	// type, which is sufficient evidence to clear such a fallback.
-	if snapshot := s.lastSnapshot[irKey]; snapshot != nil &&
-		resp.GetSystemVersionInfo() != "" && snapshot.GetVersion(typeURL) == resp.GetSystemVersionInfo() {
-		resources := snapshot.GetResourcesAndTTL(typeURL)
-		rec.complete = len(resources) == len(updated)
-		for _, name := range updated {
-			if _, ok := resources[name]; !ok {
-				rec.complete = false
-				break
-			}
-		}
-	}
+	rec.complete = s.responseCoversType(irKey, typeURL, resp.GetSystemVersionInfo(), updated)
 	// Replace in place if the same nonce is resent in a synthetic test; otherwise append.
 	replaced := false
 	for i := len(records) - 1; i >= 0; i-- {
@@ -369,6 +367,28 @@ func (s *snapshotCache) recordDeltaResponse(streamID int64, irKey string, resp *
 		}
 	}
 	byType[typeURL] = records
+	if len(records) == maxInFlightDeltaResponses {
+		s.pruneNodeACKHistory(irKey, s.deltaStreamIDNodeInfo[streamID].GetId(), ackTypeKey{typeURL: typeURL, isDelta: true})
+	}
+}
+
+// responseCoversType reports whether a response carries all resources of the
+// currently published type. It cannot establish coverage of an older version.
+func (s *snapshotCache) responseCoversType(irKey, typeURL, version string, names []string) bool {
+	snapshot := s.lastSnapshot[irKey]
+	if snapshot == nil || version == "" || snapshot.GetVersion(typeURL) != version {
+		return false
+	}
+	resources := snapshot.GetResourcesAndTTL(typeURL)
+	if len(names) != len(resources) {
+		return false
+	}
+	for _, name := range names {
+		if _, ok := resources[name]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // lookupDeltaResponse returns the tracked response record matching (streamID, typeURL, nonce).
@@ -462,24 +482,6 @@ func (s *snapshotCache) recordAckedPubSeq(sk streamKey, irKey, nodeID, typeURL, 
 		}
 		return
 	}
-	if len(byRes) >= maxTrackedAckedResources {
-		var oldestKey string
-		var oldestSeq uint64
-		first := true
-		for k, seq := range byRes {
-			if k == "" {
-				continue
-			}
-			if first || seq < oldestSeq {
-				oldestKey = k
-				oldestSeq = seq
-				first = false
-			}
-		}
-		if !first {
-			delete(byRes, oldestKey)
-		}
-	}
 	byRes[resKey] = pubSeq
 }
 
@@ -563,7 +565,8 @@ func (s *snapshotCache) canRetireNACK(
 // A full SotW response can clear the entire type; a partial response only
 // acknowledges the resources it actually carries.
 // Must be called with s.mu held.
-func (s *snapshotCache) handleSotWNACKOrACK(streamID int64, irKey, nodeID, typeURL, responseNonce string, errDetail *statusv3.Status) {
+func (s *snapshotCache) handleSotWNACKOrACK(streamID int64, irKey, nodeID string, req *discoveryv3.DiscoveryRequest) {
+	typeURL, responseNonce, errDetail := req.GetTypeUrl(), req.GetResponseNonce(), req.GetErrorDetail()
 	if irKey == "" || nodeID == "" || typeURL == "" {
 		return
 	}
@@ -571,6 +574,13 @@ func (s *snapshotCache) handleSotWNACKOrACK(streamID int64, irKey, nodeID, typeU
 	sk := streamKey{id: streamID, isDelta: false}
 	s.ensureStreamSeq(sk)
 	rec, hasRecord := s.lookupSotWResponse(streamID, typeURL, responseNonce)
+	unsubscribed := s.sotwUnsubscriptions(sk, irKey, nodeID, req, &rec, hasRecord)
+	// A response outside the retained history or from a deleted snapshot
+	// cannot establish the state of the current publication.
+	if rec.unresolved || s.staleSnapshotResponse(sk, rec.pubSeq) || (!hasRecord && len(s.sotwResponses[streamID][typeURL]) > 0) {
+		s.clearTypeNACKs(sk, irKey, nodeID, typeURL, responseNonce, &rec, hasRecord, false, unsubscribed)
+		return
+	}
 
 	if errDetail != nil {
 		s.markSotWResponseRejected(streamID, typeURL, responseNonce)
@@ -583,23 +593,24 @@ func (s *snapshotCache) handleSotWNACKOrACK(streamID int64, irKey, nodeID, typeU
 			nackPubSeq = s.currentTypePubSeq(irKey, typeURL)
 		}
 		resourceKeys := []string{""}
-		if rec.partial && len(rec.names) > 0 {
+		if rec.resourceScoped && len(rec.names) > 0 {
 			resourceKeys = rec.names
 		}
-		s.recordNACKs(sk, irKey, nodeID, typeURL, responseNonce, hasRecord, nackPubSeq, nackSentSeq, resourceKeys, nil, nil, errDetail)
+		resourceKeys = filterUnsubscribedFromRejected(resourceKeys, unsubscribed)
+		s.recordNACKs(sk, irKey, nodeID, typeURL, responseNonce, hasRecord, nackPubSeq, nackSentSeq, resourceKeys, nil, unsubscribed, errDetail)
 		return
 	}
 
 	// An empty response_nonce is an initial subscription or watch update, not an ACK.
-	if responseNonce == "" {
-		return
-	}
 	// A watch/subscription update echoing an already-rejected response_nonce on the same stream is not an ACK.
-	if (hasRecord && rec.rejected) || s.streamHasNACKNonce(irKey, nodeID, sk, typeURL, responseNonce) {
+	if responseNonce == "" || (hasRecord && rec.rejected) || s.streamHasNACKNonce(irKey, nodeID, sk, typeURL, responseNonce) {
+		if len(unsubscribed) > 0 {
+			s.clearTypeNACKs(sk, irKey, nodeID, typeURL, responseNonce, &rec, hasRecord, false, unsubscribed)
+		}
 		return
 	}
 	if hasRecord && rec.pubSeq > 0 {
-		if rec.partial {
+		if rec.resourceScoped {
 			for _, name := range rec.names {
 				s.recordAckedPubSeq(sk, irKey, nodeID, typeURL, name, rec.pubSeq)
 			}
@@ -608,7 +619,49 @@ func (s *snapshotCache) handleSotWNACKOrACK(streamID int64, irKey, nodeID, typeU
 		}
 	}
 
-	s.clearTypeNACKs(sk, irKey, nodeID, typeURL, responseNonce, hasRecord, rec.pubSeq, rec.sentSeq, rec.partial, rec.names)
+	s.clearTypeNACKs(sk, irKey, nodeID, typeURL, responseNonce, &rec, hasRecord, true, unsubscribed)
+}
+
+// sotwUnsubscriptions identifies rejected resources removed from this stream's
+// subscription. Only the latest response nonce can change a SotW subscription.
+func (s *snapshotCache) sotwUnsubscriptions(sk streamKey, irKey, nodeID string, req *discoveryv3.DiscoveryRequest, rec *sotwResponseRecord, hasRecord bool) []string {
+	if !hasRecord || !rec.resourceScoped {
+		return nil
+	}
+	typeURL := req.GetTypeUrl()
+	responses := s.sotwResponses[sk.id][typeURL]
+	if responses[len(responses)-1].nonce != rec.nonce {
+		return nil
+	}
+	subscribed := req.GetResourceNames()
+	// Before the first explicit subscription, an empty list is a legacy wildcard.
+	if slices.Contains(subscribed, "*") || (len(subscribed) == 0 && !rec.explicitSubscription) {
+		return nil
+	}
+	// A collection subscription can cover resources without listing each name.
+	isSubscribed := func(name string) bool {
+		for _, subscription := range subscribed {
+			if subscription == name || (strings.HasSuffix(subscription, "/*") && strings.HasPrefix(name, strings.TrimSuffix(subscription, "*"))) {
+				return true
+			}
+		}
+		return false
+	}
+	var unsubscribed []string
+	for name := range s.nacks[irKey][nodeID][sk][typeURL] {
+		if !isSubscribed(name) && (name != "" || len(subscribed) == 0) {
+			unsubscribed = append(unsubscribed, name)
+		}
+	}
+	for _, name := range rec.names {
+		if !isSubscribed(name) {
+			unsubscribed = append(unsubscribed, name)
+		}
+	}
+	if len(subscribed) == 0 {
+		unsubscribed = append(unsubscribed, "")
+	}
+	return unsubscribed
 }
 
 // handleDeltaNACKOrACK updates NACK state for a DeltaDiscoveryRequest.
@@ -626,6 +679,12 @@ func (s *snapshotCache) handleDeltaNACKOrACK(streamID int64, irKey, nodeID, type
 	sk := streamKey{id: streamID, isDelta: true}
 	s.ensureStreamSeq(sk)
 	rec, hasRecord := s.lookupDeltaResponse(streamID, typeURL, responseNonce)
+	// Subscription changes remain valid even if the response is too old
+	// to correlate with the current publication.
+	if rec.unresolved || s.staleSnapshotResponse(sk, rec.pubSeq) || (!hasRecord && len(s.deltaResponses[streamID][typeURL]) > 0) {
+		s.clearDeltaNACKKeys(sk, irKey, nodeID, typeURL, responseNonce, false, 0, 0, false, unsubscribed, nil)
+		return
+	}
 
 	if errDetail != nil {
 		s.markDeltaResponseRejected(streamID, typeURL, responseNonce)
@@ -633,7 +692,7 @@ func (s *snapshotCache) handleDeltaNACKOrACK(streamID int64, irKey, nodeID, type
 		var repairedKeys []string
 		if hasRecord {
 			if rejected, repaired := rejectedDeltaResourceNames(&rec, errDetail.Message); len(rejected) > 0 {
-				resourceKeys = filterUnsubscribedFromRejected(rejected, unsubscribed)
+				resourceKeys = rejected
 				repairedKeys = repaired
 			}
 		}
@@ -650,6 +709,7 @@ func (s *snapshotCache) handleDeltaNACKOrACK(streamID int64, irKey, nodeID, type
 		if nackPubSeq == 0 {
 			nackPubSeq = s.currentTypePubSeq(irKey, typeURL)
 		}
+		resourceKeys = filterUnsubscribedFromRejected(resourceKeys, unsubscribed)
 		s.recordNACKs(sk, irKey, nodeID, typeURL, responseNonce, hasRecord, nackPubSeq, nackSentSeq, resourceKeys, repairedKeys, unsubscribed, errDetail)
 		return
 	}
@@ -683,9 +743,7 @@ func (s *snapshotCache) handleDeltaNACKOrACK(streamID int64, irKey, nodeID, type
 	s.clearDeltaNACKKeys(sk, irKey, nodeID, typeURL, responseNonce, hasRecord, rec.pubSeq, rec.sentSeq, rec.complete, unsubscribed, ackedCandidates)
 }
 
-// filterUnsubscribedFromRejected excludes resources that Envoy explicitly unsubscribed in the same
-// DeltaDiscoveryRequest, allowing the resulting list to become empty when every rejected resource
-// in the delta was simultaneously unsubscribed.
+// filterUnsubscribedFromRejected excludes resources outside the current subscription.
 func filterUnsubscribedFromRejected(rejected, unsubscribed []string) []string {
 	if len(unsubscribed) == 0 {
 		return rejected
@@ -701,8 +759,8 @@ func filterUnsubscribedFromRejected(rejected, unsubscribed []string) []string {
 
 // rejectedDeltaResourceNames splits a rejected delta response's resources into those that failed
 // and those that were accepted in the same batch. When a multi-resource delta is rejected and
-// Envoy's error message names specific resource(s) from that delta, only those named resources
-// are tracked as NACKed, while the remaining resources in the delta can have earlier NACKs retired.
+// a recognized Envoy error subject identifies specific resources, those resources
+// are tracked as NACKed. For unrecognized formats, keep the entire batch.
 func rejectedDeltaResourceNames(rec *deltaResponseRecord, errMsg string) (rejected, repaired []string) {
 	all := make([]string, 0, len(rec.updated)+len(rec.removed))
 	seen := make(map[string]struct{}, len(rec.updated)+len(rec.removed))
@@ -722,61 +780,53 @@ func rejectedDeltaResourceNames(rec *deltaResponseRecord, errMsg string) (reject
 		return all, nil
 	}
 
-	var matched, unmatched []string
+	subjects := deltaErrorResourceNames(errMsg)
+	if len(subjects) == 0 {
+		return all, nil
+	}
+	for name := range subjects {
+		if _, ok := seen[name]; !ok {
+			// A subject outside the response makes the correlation ambiguous.
+			return all, nil
+		}
+	}
 	for _, name := range all {
-		if containsResourceName(errMsg, name) {
-			matched = append(matched, name)
+		if _, ok := subjects[name]; ok {
+			rejected = append(rejected, name)
 		} else {
-			unmatched = append(unmatched, name)
+			repaired = append(repaired, name)
 		}
 	}
-	if len(matched) > 0 {
-		return matched, unmatched
-	}
-	return all, nil
+	return rejected, repaired
 }
 
-// containsResourceName reports whether name appears in errMsg as a complete resource
-// identifier rather than a prefix or substring of a longer identifier (e.g. "http" vs "https").
-// Trailing or leading "." / ":" delimiters (common in Envoy errors like "listener foo: bad"
-// or "foo.") remain valid boundaries when not immediately followed/preceded by another name char.
-func containsResourceName(errMsg, name string) bool {
-	if name == "" || len(name) > len(errMsg) {
-		return false
-	}
-	for offset := 0; offset+len(name) <= len(errMsg); {
-		idx := strings.Index(errMsg[offset:], name)
-		if idx < 0 {
-			return false
+// deltaErrorResourceNames extracts subjects from recognized Envoy error
+// headers. Resource identifiers in the diagnostic following the colon can
+// refer to dependencies, so only the header participates in correlation.
+func deltaErrorResourceNames(message string) map[string]struct{} {
+	subjects := make(map[string]struct{})
+	for _, line := range strings.Split(message, "\n") {
+		line = strings.TrimSpace(line)
+		for _, prefix := range []string{"Error adding/updating ", "Error adding ", "Error removing ", "invalid "} {
+			subject, ok := strings.CutPrefix(line, prefix)
+			if !ok {
+				continue
+			}
+			for _, kind := range []string{"listener(s) ", "listener ", "cluster(s) ", "cluster ", "route(s) ", "route ", "endpoint(s) ", "secret(s) "} {
+				if rest, ok := strings.CutPrefix(subject, kind); ok {
+					subject = rest
+					break
+				}
+			}
+			name, _, _ := strings.Cut(subject, ": ")
+			name = strings.TrimSuffix(name, ":")
+			if name != "" {
+				subjects[name] = struct{}{}
+			}
+			break
 		}
-		start := offset + idx
-		end := start + len(name)
-		leftOK := start == 0 || isResourceBoundary(errMsg, start-1, start-2)
-		rightOK := end == len(errMsg) || isResourceBoundary(errMsg, end, end+1)
-		if leftOK && rightOK {
-			return true
-		}
-		offset = start + 1
 	}
-	return false
-}
-
-func isResourceBoundary(s string, adjIdx, outerIdx int) bool {
-	adj := s[adjIdx]
-	if isResourceNameChar(adj) {
-		return false
-	}
-	if (adj == '.' || adj == ':') && outerIdx >= 0 && outerIdx < len(s) && isResourceNameChar(s[outerIdx]) {
-		return false
-	}
-	return true
-}
-
-func isResourceNameChar(b byte) bool {
-	return (b >= 'a' && b <= 'z') ||
-		(b >= 'A' && b <= 'Z') ||
-		(b >= '0' && b <= '9') ||
-		b == '-' || b == '_' || b == '/'
+	return subjects
 }
 
 func (s *snapshotCache) recordNACKs(
@@ -899,9 +949,9 @@ func (s *snapshotCache) recordNACKs(
 func (s *snapshotCache) clearTypeNACKs(
 	sk streamKey,
 	irKey, nodeID, typeURL, responseNonce string,
-	hasAckResp bool,
-	ackPubSeq, ackSentSeq uint64,
-	partial bool, names []string,
+	rec *sotwResponseRecord,
+	hasAckResp, acknowledged bool,
+	unsubscribed []string,
 ) {
 	byNode := s.nacks[irKey]
 	if byNode == nil {
@@ -923,10 +973,21 @@ func (s *snapshotCache) clearTypeNACKs(
 			continue
 		}
 		for resKey, existing := range byRes {
-			if partial && !slices.Contains(names, resKey) {
+			if existingSK == sk && slices.Contains(unsubscribed, resKey) {
+				delete(byRes, resKey)
+				changed = true
 				continue
 			}
-			if s.canRetireNACK(existingSK, &existing, sk, responseNonce, hasAckResp, ackPubSeq, ackSentSeq) {
+			if !acknowledged {
+				continue
+			}
+			// A complete response can resolve an uncorrelated rejection owned
+			// by this stream. Named ACKs still cannot retire other resources.
+			completeFallback := rec.complete && resKey == "" && existingSK == sk
+			if rec.resourceScoped && !completeFallback && !slices.Contains(rec.names, resKey) {
+				continue
+			}
+			if s.canRetireNACK(existingSK, &existing, sk, responseNonce, hasAckResp, rec.pubSeq, rec.sentSeq) {
 				delete(byRes, resKey)
 				changed = true
 			}
