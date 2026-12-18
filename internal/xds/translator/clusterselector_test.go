@@ -660,6 +660,7 @@ func BenchmarkEnvoyPatchPolicyExactNameEndToEnd(b *testing.B) {
 			names := matchedNames(perRoute, selected, routes)
 			b.Logf("candidates=%d matched=%d", tc.totalRoutes*tc.backendsPerRoute, len(names))
 			b.ReportAllocs()
+			b.StopTimer()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
 				table, _, _ := buildSelectorBenchState(b, tc.totalRoutes, tc.backendsPerRoute)
@@ -682,6 +683,7 @@ func BenchmarkEnvoyPatchPolicySelectorEndToEnd(b *testing.B) {
 			names := matchedNames(perRoute, selected, routes)
 			b.Logf("candidates=%d matched=%d", tc.totalRoutes*tc.backendsPerRoute, len(names))
 			b.ReportAllocs()
+			b.StopTimer()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
 				table, _, _ := buildSelectorBenchState(b, tc.totalRoutes, tc.backendsPerRoute)
