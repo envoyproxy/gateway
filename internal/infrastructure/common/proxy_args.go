@@ -46,14 +46,18 @@ func BuildProxyArgs(
 		serviceCluster = fmt.Sprintf("%s/%s", infra.Namespace, infra.Name)
 	}
 
-	if bootstrapConfigOptions != nil {
-		// Configure local Envoy ServiceCluster
-		bootstrapConfigOptions.ServiceClusterName = new(serviceCluster)
+	if bootstrapConfigOptions == nil {
+		// GetRenderedBootstrapConfig treats nil as "use defaults", so keep that
+		// behaviour instead of dereferencing a nil pointer below.
+		bootstrapConfigOptions = &bootstrap.RenderBootstrapConfigOptions{}
+	}
 
-		// If IPFamily is not set, try to determine it from the infrastructure.
-		if bootstrapConfigOptions.IPFamily == nil {
-			bootstrapConfigOptions.IPFamily = getIPFamily(infra)
-		}
+	// Configure local Envoy ServiceCluster
+	bootstrapConfigOptions.ServiceClusterName = new(serviceCluster)
+
+	// If IPFamily is not set, try to determine it from the infrastructure.
+	if bootstrapConfigOptions.IPFamily == nil {
+		bootstrapConfigOptions.IPFamily = getIPFamily(infra)
 	}
 
 	bootstrapConfigOptions.GatewayNamespaceMode = gatewayNamespaceMode
@@ -71,7 +75,11 @@ func BuildProxyArgs(
 		}
 	}
 
-	logging := infra.Config.Spec.Logging
+	// EnvoyProxy is optional: without it the proxy keeps the default logging.
+	var logging egv1a1.ProxyLogging
+	if infra.Config != nil {
+		logging = infra.Config.Spec.Logging
+	}
 
 	// The func-e library used by the infrastructure provider parses the arguments and does not support the '=' syntax.
 	// It is important to make sure each element of the array is a single string to make sure arguments are properly
