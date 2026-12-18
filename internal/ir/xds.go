@@ -434,6 +434,8 @@ type HTTPListener struct {
 	ProxyProtocol *ProxyProtocolSettings `json:"proxyProtocol,omitempty" yaml:"proxyProtocol,omitempty"`
 	// ClientIPDetection controls how the original client IP address is determined for requests.
 	ClientIPDetection *ClientIPDetectionSettings `json:"clientIPDetection,omitempty" yaml:"clientIPDetection,omitempty"`
+	// IPTagging configures Envoy's IP Tagging HTTP filter on the listener.
+	IPTagging *IPTagging `json:"ipTagging,omitempty" yaml:"ipTagging,omitempty"`
 	// GeoIPProvider holds the shared GeoIP provider configuration used by request-time GeoIP filters.
 	GeoIPProvider *GeoIPProvider `json:"geoIPProvider,omitempty" yaml:"geoIPProvider,omitempty"`
 	// Path contains settings for path URI manipulations
@@ -499,6 +501,11 @@ func (h *HTTPListener) Validate() error {
 			if h.ClientIPDetection.XForwardedFor.NumTrustedHops != nil && h.ClientIPDetection.XForwardedFor.TrustedCIDRs != nil {
 				errs = errors.Join(errs, ErrBothNumTrustedHopsAndTrustedCIDRsInvalid)
 			}
+		}
+	}
+	if h.IPTagging != nil {
+		if err := h.IPTagging.Validate(); err != nil {
+			errs = errors.Join(errs, err)
 		}
 	}
 	return errs
@@ -939,6 +946,53 @@ type XForwardedClientCert struct {
 // ClientIPDetectionSettings provides configuration for determining the original client IP address for requests.
 // +k8s:deepcopy-gen=true
 type ClientIPDetectionSettings egv1a1.ClientIPDetectionSettings
+
+// IPTagging configures Envoy's IP Tagging HTTP filter on the listener.
+// +k8s:deepcopy-gen=true
+type IPTagging struct {
+	RequestType egv1a1.IPTaggingRequestType `json:"requestType,omitempty" yaml:"requestType,omitempty"`
+	Header      *IPTaggingHeader            `json:"header,omitempty" yaml:"header,omitempty"`
+	IPTags      []IPTag                     `json:"ipTags,omitempty" yaml:"ipTags,omitempty"`
+}
+
+// IPTaggingHeader configures the header used by the IP Tagging filter.
+// +k8s:deepcopy-gen=true
+type IPTaggingHeader struct {
+	Name   *string                      `json:"name,omitempty" yaml:"name,omitempty"`
+	Action egv1a1.IPTaggingHeaderAction `json:"action,omitempty" yaml:"action,omitempty"`
+}
+
+// IPTag associates a tag name with a list of parsed CIDR ranges.
+// +k8s:deepcopy-gen=true
+type IPTag struct {
+	Name  string       `json:"name" yaml:"name"`
+	CIDRs []*CIDRMatch `json:"cidrs,omitempty" yaml:"cidrs,omitempty"`
+}
+
+// Validate validates the IPTagging IR configuration.
+func (t *IPTagging) Validate() error {
+	if t == nil {
+		return nil
+	}
+	var errs error
+	if len(t.IPTags) == 0 {
+		errs = errors.Join(errs, errors.New("ipTagging.ipTags must not be empty"))
+	}
+	for i, tag := range t.IPTags {
+		if tag.Name == "" {
+			errs = errors.Join(errs, fmt.Errorf("ipTagging.ipTags[%d].name must not be empty", i))
+		}
+		if len(tag.CIDRs) == 0 {
+			errs = errors.Join(errs, fmt.Errorf("ipTagging.ipTags[%d].cidrs must not be empty", i))
+		}
+		for j, cidr := range tag.CIDRs {
+			if cidr == nil {
+				errs = errors.Join(errs, fmt.Errorf("ipTagging.ipTags[%d].cidrs[%d] must not be nil", i, j))
+			}
+		}
+	}
+	return errs
+}
 
 // BackendWeights stores the weights of valid, invalid and no endpoints backends for the route so that 500/503 error responses can be returned in the same proportions
 type BackendWeights struct {
