@@ -159,7 +159,8 @@ func withLocalTelemetryNamespaces(ep *egv1a1.EnvoyProxy) *egv1a1.EnvoyProxy {
 		return ep
 	}
 
-	out := ep.DeepCopy()
+	out := *ep
+	out.Spec.Telemetry = ep.Spec.Telemetry.DeepCopy()
 	ns := gwapiv1.Namespace(out.Namespace)
 	setNamespace := func(refs []egv1a1.BackendRef) {
 		for i := range refs {
@@ -193,5 +194,5 @@ func withLocalTelemetryNamespaces(ep *egv1a1.EnvoyProxy) *egv1a1.EnvoyProxy {
 	if telemetry.Tracing != nil {
 		setNamespace(telemetry.Tracing.Provider.BackendRefs)
 	}
-	return out
+	return &out
 }
