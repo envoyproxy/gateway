@@ -28136,6 +28136,25 @@ spec:
                       If the value is set to true, the DNS refresh rate will be set to the resource record’s TTL.
                       Defaults to true.
                     type: boolean
+                  type:
+                    description: |-
+                      Type determines how Envoy uses the addresses it resolves for a backend that is
+                      specified as a fully qualified domain name (FQDN).
+
+                      Strict treats every resolved address as a separate endpoint, with its own
+                      connection pool, and load balances across them.
+
+                      Logical uses only the first resolved address and keeps existing connections when
+                      the DNS answer changes. This suits large web services and SaaS endpoints that
+                      return a rotating set of addresses and balance load behind them. It only applies
+                      to a backend cluster with a single FQDN endpoint; a cluster with more endpoints
+                      keeps using Strict.
+
+                      Defaults to Strict.
+                    enum:
+                    - Strict
+                    - Logical
+                    type: string
                 type: object
               faultInjection:
                 description: |-
@@ -34872,6 +34891,25 @@ spec:
                                 If the value is set to true, the DNS refresh rate will be set to the resource record’s TTL.
                                 Defaults to true.
                               type: boolean
+                            type:
+                              description: |-
+                                Type determines how Envoy uses the addresses it resolves for a backend that is
+                                specified as a fully qualified domain name (FQDN).
+
+                                Strict treats every resolved address as a separate endpoint, with its own
+                                connection pool, and load balances across them.
+
+                                Logical uses only the first resolved address and keeps existing connections when
+                                the DNS answer changes. This suits large web services and SaaS endpoints that
+                                return a rotating set of addresses and balance load behind them. It only applies
+                                to a backend cluster with a single FQDN endpoint; a cluster with more endpoints
+                                keeps using Strict.
+
+                                Defaults to Strict.
+                              enum:
+                              - Strict
+                              - Logical
+                              type: string
                           type: object
                         healthCheck:
                           description: HealthCheck allows gateway to perform active
@@ -36592,6 +36630,25 @@ spec:
                                 If the value is set to true, the DNS refresh rate will be set to the resource record’s TTL.
                                 Defaults to true.
                               type: boolean
+                            type:
+                              description: |-
+                                Type determines how Envoy uses the addresses it resolves for a backend that is
+                                specified as a fully qualified domain name (FQDN).
+
+                                Strict treats every resolved address as a separate endpoint, with its own
+                                connection pool, and load balances across them.
+
+                                Logical uses only the first resolved address and keeps existing connections when
+                                the DNS answer changes. This suits large web services and SaaS endpoints that
+                                return a rotating set of addresses and balance load behind them. It only applies
+                                to a backend cluster with a single FQDN endpoint; a cluster with more endpoints
+                                keeps using Strict.
+
+                                Defaults to Strict.
+                              enum:
+                              - Strict
+                              - Logical
+                              type: string
                           type: object
                         healthCheck:
                           description: HealthCheck allows gateway to perform active
@@ -51899,6 +51956,25 @@ spec:
                                                   If the value is set to true, the DNS refresh rate will be set to the resource record’s TTL.
                                                   Defaults to true.
                                                 type: boolean
+                                              type:
+                                                description: |-
+                                                  Type determines how Envoy uses the addresses it resolves for a backend that is
+                                                  specified as a fully qualified domain name (FQDN).
+
+                                                  Strict treats every resolved address as a separate endpoint, with its own
+                                                  connection pool, and load balances across them.
+
+                                                  Logical uses only the first resolved address and keeps existing connections when
+                                                  the DNS answer changes. This suits large web services and SaaS endpoints that
+                                                  return a rotating set of addresses and balance load behind them. It only applies
+                                                  to a backend cluster with a single FQDN endpoint; a cluster with more endpoints
+                                                  keeps using Strict.
+
+                                                  Defaults to Strict.
+                                                enum:
+                                                - Strict
+                                                - Logical
+                                                type: string
                                             type: object
                                           healthCheck:
                                             description: HealthCheck allows gateway
@@ -53832,6 +53908,25 @@ spec:
                                                   If the value is set to true, the DNS refresh rate will be set to the resource record’s TTL.
                                                   Defaults to true.
                                                 type: boolean
+                                              type:
+                                                description: |-
+                                                  Type determines how Envoy uses the addresses it resolves for a backend that is
+                                                  specified as a fully qualified domain name (FQDN).
+
+                                                  Strict treats every resolved address as a separate endpoint, with its own
+                                                  connection pool, and load balances across them.
+
+                                                  Logical uses only the first resolved address and keeps existing connections when
+                                                  the DNS answer changes. This suits large web services and SaaS endpoints that
+                                                  return a rotating set of addresses and balance load behind them. It only applies
+                                                  to a backend cluster with a single FQDN endpoint; a cluster with more endpoints
+                                                  keeps using Strict.
+
+                                                  Defaults to Strict.
+                                                enum:
+                                                - Strict
+                                                - Logical
+                                                type: string
                                             type: object
                                           healthCheck:
                                             description: HealthCheck allows gateway
@@ -56189,6 +56284,25 @@ spec:
                                             If the value is set to true, the DNS refresh rate will be set to the resource record’s TTL.
                                             Defaults to true.
                                           type: boolean
+                                        type:
+                                          description: |-
+                                            Type determines how Envoy uses the addresses it resolves for a backend that is
+                                            specified as a fully qualified domain name (FQDN).
+
+                                            Strict treats every resolved address as a separate endpoint, with its own
+                                            connection pool, and load balances across them.
+
+                                            Logical uses only the first resolved address and keeps existing connections when
+                                            the DNS answer changes. This suits large web services and SaaS endpoints that
+                                            return a rotating set of addresses and balance load behind them. It only applies
+                                            to a backend cluster with a single FQDN endpoint; a cluster with more endpoints
+                                            keeps using Strict.
+
+                                            Defaults to Strict.
+                                          enum:
+                                          - Strict
+                                          - Logical
+                                          type: string
                                       type: object
                                     healthCheck:
                                       description: HealthCheck allows gateway to perform
@@ -58233,6 +58347,25 @@ spec:
                                       If the value is set to true, the DNS refresh rate will be set to the resource record’s TTL.
                                       Defaults to true.
                                     type: boolean
+                                  type:
+                                    description: |-
+                                      Type determines how Envoy uses the addresses it resolves for a backend that is
+                                      specified as a fully qualified domain name (FQDN).
+
+                                      Strict treats every resolved address as a separate endpoint, with its own
+                                      connection pool, and load balances across them.
+
+                                      Logical uses only the first resolved address and keeps existing connections when
+                                      the DNS answer changes. This suits large web services and SaaS endpoints that
+                                      return a rotating set of addresses and balance load behind them. It only applies
+                                      to a backend cluster with a single FQDN endpoint; a cluster with more endpoints
+                                      keeps using Strict.
+
+                                      Defaults to Strict.
+                                    enum:
+                                    - Strict
+                                    - Logical
+                                    type: string
                                 type: object
                               healthCheck:
                                 description: HealthCheck allows gateway to perform
@@ -62216,6 +62349,25 @@ spec:
                                   If the value is set to true, the DNS refresh rate will be set to the resource record’s TTL.
                                   Defaults to true.
                                 type: boolean
+                              type:
+                                description: |-
+                                  Type determines how Envoy uses the addresses it resolves for a backend that is
+                                  specified as a fully qualified domain name (FQDN).
+
+                                  Strict treats every resolved address as a separate endpoint, with its own
+                                  connection pool, and load balances across them.
+
+                                  Logical uses only the first resolved address and keeps existing connections when
+                                  the DNS answer changes. This suits large web services and SaaS endpoints that
+                                  return a rotating set of addresses and balance load behind them. It only applies
+                                  to a backend cluster with a single FQDN endpoint; a cluster with more endpoints
+                                  keeps using Strict.
+
+                                  Defaults to Strict.
+                                enum:
+                                - Strict
+                                - Logical
+                                type: string
                             type: object
                           healthCheck:
                             description: HealthCheck allows gateway to perform active
@@ -63988,6 +64140,25 @@ spec:
                                   If the value is set to true, the DNS refresh rate will be set to the resource record’s TTL.
                                   Defaults to true.
                                 type: boolean
+                              type:
+                                description: |-
+                                  Type determines how Envoy uses the addresses it resolves for a backend that is
+                                  specified as a fully qualified domain name (FQDN).
+
+                                  Strict treats every resolved address as a separate endpoint, with its own
+                                  connection pool, and load balances across them.
+
+                                  Logical uses only the first resolved address and keeps existing connections when
+                                  the DNS answer changes. This suits large web services and SaaS endpoints that
+                                  return a rotating set of addresses and balance load behind them. It only applies
+                                  to a backend cluster with a single FQDN endpoint; a cluster with more endpoints
+                                  keeps using Strict.
+
+                                  Defaults to Strict.
+                                enum:
+                                - Strict
+                                - Logical
+                                type: string
                             type: object
                           healthCheck:
                             description: HealthCheck allows gateway to perform active
@@ -66077,6 +66248,25 @@ spec:
                                         If the value is set to true, the DNS refresh rate will be set to the resource record’s TTL.
                                         Defaults to true.
                                       type: boolean
+                                    type:
+                                      description: |-
+                                        Type determines how Envoy uses the addresses it resolves for a backend that is
+                                        specified as a fully qualified domain name (FQDN).
+
+                                        Strict treats every resolved address as a separate endpoint, with its own
+                                        connection pool, and load balances across them.
+
+                                        Logical uses only the first resolved address and keeps existing connections when
+                                        the DNS answer changes. This suits large web services and SaaS endpoints that
+                                        return a rotating set of addresses and balance load behind them. It only applies
+                                        to a backend cluster with a single FQDN endpoint; a cluster with more endpoints
+                                        keeps using Strict.
+
+                                        Defaults to Strict.
+                                      enum:
+                                      - Strict
+                                      - Logical
+                                      type: string
                                   type: object
                                 healthCheck:
                                   description: HealthCheck allows gateway to perform
@@ -68341,6 +68531,25 @@ spec:
                                   If the value is set to true, the DNS refresh rate will be set to the resource record’s TTL.
                                   Defaults to true.
                                 type: boolean
+                              type:
+                                description: |-
+                                  Type determines how Envoy uses the addresses it resolves for a backend that is
+                                  specified as a fully qualified domain name (FQDN).
+
+                                  Strict treats every resolved address as a separate endpoint, with its own
+                                  connection pool, and load balances across them.
+
+                                  Logical uses only the first resolved address and keeps existing connections when
+                                  the DNS answer changes. This suits large web services and SaaS endpoints that
+                                  return a rotating set of addresses and balance load behind them. It only applies
+                                  to a backend cluster with a single FQDN endpoint; a cluster with more endpoints
+                                  keeps using Strict.
+
+                                  Defaults to Strict.
+                                enum:
+                                - Strict
+                                - Logical
+                                type: string
                             type: object
                           healthCheck:
                             description: HealthCheck allows gateway to perform active
