@@ -240,19 +240,6 @@ func BuildBTPIndexes(
 	}
 }
 
-// deprecatedFieldsUsedInBackendTrafficPolicy returns a map of deprecated field paths to their alternatives.
-func deprecatedFieldsUsedInBackendTrafficPolicy(policy *egv1a1.BackendTrafficPolicy) map[string]status.DeprecatedField {
-	deprecatedFields := make(map[string]status.DeprecatedField)
-	if policy.Spec.TargetRef != nil {
-		deprecatedFields["spec.targetRef"] = deprecatedFieldScheduledForRemoval("spec.targetRefs")
-	}
-	if len(policy.Spec.Compression) > 0 {
-		deprecatedFields["spec.compression"] = deprecatedFieldScheduledForRemoval("spec.compressor")
-	}
-	deprecation.AddDeprecatedLoadBalancerFields(deprecatedFields, "spec.loadBalancer", policy.Spec.LoadBalancer)
-	return deprecatedFields
-}
-
 func (t *Translator) ProcessBackendTrafficPolicies(
 	resources *resource.Resources,
 	gateways []*GatewayContext,
@@ -701,8 +688,14 @@ func (t *Translator) processBackendTrafficPolicyForBackend(
 		}
 	}
 
-	if deprecatedFields := deprecatedFieldsUsedInBackendTrafficPolicy(policy); len(deprecatedFields) > 0 {
+	if deprecatedFields := deprecation.BackendTrafficPolicy(policy); len(deprecatedFields) > 0 {
 		status.SetDeprecatedFieldsWarningForPolicyAncestors(&policy.Status, ancestorRefs, t.GatewayControllerName, policy.Generation, deprecatedFields)
+	}
+	if err := validateHealthCheckPayloads(policy.Spec.HealthCheck); err != nil {
+		for _, ancestorRef := range ancestorRefs {
+			status.SetWarningForPolicyAncestor(&policy.Status, ancestorRef, t.GatewayControllerName,
+				status.PolicyReasonUnsupportedField, healthCheckIgnoredPrefix+err.Error(), policy.Generation)
+		}
 	}
 	return matchedGWs, notMerged
 }
@@ -1075,7 +1068,7 @@ func (t *Translator) processBackendTrafficPolicyForRoute(
 			resolveErr,
 		)
 		// The policy is still admitted, so report its deprecated fields too.
-		if deprecatedFields := deprecatedFieldsUsedInBackendTrafficPolicy(policy); len(deprecatedFields) > 0 {
+		if deprecatedFields := deprecation.BackendTrafficPolicy(policy); len(deprecatedFields) > 0 {
 			status.SetDeprecatedFieldsWarningForPolicyAncestors(&policy.Status, ancestorRefs, t.GatewayControllerName, policy.Generation, deprecatedFields)
 		}
 		return
@@ -1224,8 +1217,14 @@ func (t *Translator) processBackendTrafficPolicyForRoute(
 	status.SetAcceptedForPolicyAncestors(&policy.Status, ancestorRefs, t.GatewayControllerName, policy.Generation)
 
 	// Check for deprecated fields and set warning if any are found
-	if deprecatedFields := deprecatedFieldsUsedInBackendTrafficPolicy(policy); len(deprecatedFields) > 0 {
+	if deprecatedFields := deprecation.BackendTrafficPolicy(policy); len(deprecatedFields) > 0 {
 		status.SetDeprecatedFieldsWarningForPolicyAncestors(&policy.Status, ancestorRefs, t.GatewayControllerName, policy.Generation, deprecatedFields)
+	}
+	if err := validateHealthCheckPayloads(policy.Spec.HealthCheck); err != nil {
+		for _, ancestorRef := range ancestorRefs {
+			status.SetWarningForPolicyAncestor(&policy.Status, ancestorRef, t.GatewayControllerName,
+				status.PolicyReasonUnsupportedField, healthCheckIgnoredPrefix+err.Error(), policy.Generation)
+		}
 	}
 
 	// Check if this policy is overridden by other policies targeting at route rule levels
@@ -1297,7 +1296,7 @@ func (t *Translator) processBackendTrafficPolicyForListenerSet(
 			resolveErr,
 		)
 		// The policy is still admitted, so report its deprecated fields too.
-		if deprecatedFields := deprecatedFieldsUsedInBackendTrafficPolicy(policy); len(deprecatedFields) > 0 {
+		if deprecatedFields := deprecation.BackendTrafficPolicy(policy); len(deprecatedFields) > 0 {
 			status.SetDeprecatedFieldsWarningForPolicyAncestor(&policy.Status, &ancestorRef, t.GatewayControllerName, policy.Generation, deprecatedFields)
 		}
 		return
@@ -1366,8 +1365,12 @@ func (t *Translator) processBackendTrafficPolicyForListenerSet(
 	}
 
 	// Check for deprecated fields and set warning if any are found
-	if deprecatedFields := deprecatedFieldsUsedInBackendTrafficPolicy(policy); len(deprecatedFields) > 0 {
+	if deprecatedFields := deprecation.BackendTrafficPolicy(policy); len(deprecatedFields) > 0 {
 		status.SetDeprecatedFieldsWarningForPolicyAncestor(&policy.Status, &ancestorRef, t.GatewayControllerName, policy.Generation, deprecatedFields)
+	}
+	if err := validateHealthCheckPayloads(policy.Spec.HealthCheck); err != nil {
+		status.SetWarningForPolicyAncestor(&policy.Status, &ancestorRef, t.GatewayControllerName,
+			status.PolicyReasonUnsupportedField, healthCheckIgnoredPrefix+err.Error(), policy.Generation)
 	}
 }
 
@@ -1403,7 +1406,7 @@ func (t *Translator) processBackendTrafficPolicyForGateway(
 			resolveErr,
 		)
 		// The policy is still admitted, so report its deprecated fields too.
-		if deprecatedFields := deprecatedFieldsUsedInBackendTrafficPolicy(policy); len(deprecatedFields) > 0 {
+		if deprecatedFields := deprecation.BackendTrafficPolicy(policy); len(deprecatedFields) > 0 {
 			status.SetDeprecatedFieldsWarningForPolicyAncestor(&policy.Status, &ancestorRef, t.GatewayControllerName, policy.Generation, deprecatedFields)
 		}
 		return
@@ -1432,8 +1435,12 @@ func (t *Translator) processBackendTrafficPolicyForGateway(
 	status.SetAcceptedForPolicyAncestor(&policy.Status, &ancestorRef, t.GatewayControllerName, policy.Generation)
 
 	// Check for deprecated fields and set warning if any are found
-	if deprecatedFields := deprecatedFieldsUsedInBackendTrafficPolicy(policy); len(deprecatedFields) > 0 {
+	if deprecatedFields := deprecation.BackendTrafficPolicy(policy); len(deprecatedFields) > 0 {
 		status.SetDeprecatedFieldsWarningForPolicyAncestor(&policy.Status, &ancestorRef, t.GatewayControllerName, policy.Generation, deprecatedFields)
+	}
+	if err := validateHealthCheckPayloads(policy.Spec.HealthCheck); err != nil {
+		status.SetWarningForPolicyAncestor(&policy.Status, &ancestorRef, t.GatewayControllerName,
+			status.PolicyReasonUnsupportedField, healthCheckIgnoredPrefix+err.Error(), policy.Generation)
 	}
 
 	// Determine this policy's own scope so we can look up merged and overriding
@@ -1912,6 +1919,9 @@ func (t *Translator) applyTrafficFeatureToRoute(route RouteContext,
 				}
 
 				r.Traffic = tf.DeepCopy()
+				if r.Traffic != nil {
+					r.Traffic.HealthCheck = nonUDPHealthCheck(r.Traffic.HealthCheck)
+				}
 
 				if r.Traffic != nil && r.Traffic.LoadBalancer != nil &&
 					r.Traffic.LoadBalancer.BackendUtilization != nil &&
@@ -1989,7 +1999,8 @@ func buildClusterTrafficFeatures(policy *egv1a1.BackendTrafficPolicy) (*ir.Clust
 		errs = errors.Join(errs, err)
 	}
 	pp = buildProxyProtocol(&policy.Spec.BackendSettings)
-	hc = buildHealthCheck(&policy.Spec.BackendSettings)
+	// An invalid payload only drops the active check here; the callers report it as a warning.
+	hc, _ = buildHealthCheck(&policy.Spec.BackendSettings)
 	if cb, err = buildCircuitBreaker(&policy.Spec.BackendSettings); err != nil {
 		err = perr.WithMessage(err, "CircuitBreaker")
 		errs = errors.Join(errs, err)
@@ -2268,6 +2279,7 @@ func (t *Translator) translateBackendTrafficPolicyForListeners(
 			}
 
 			r.Traffic = tf.DeepCopy()
+			r.Traffic.HealthCheck = nonUDPHealthCheck(r.Traffic.HealthCheck)
 			if localTo, err := buildBackendSettingsTimeout(&policy.Spec.BackendSettings); err == nil {
 				r.Traffic.Timeout = localTo
 			}
@@ -2465,6 +2477,7 @@ func setUDPRouteClusterFeatures(r *ir.UDPRoute, cf *ir.ClusterTrafficFeatures) {
 		return
 	}
 	setIfNil(&r.LoadBalancer, cf.LoadBalancer)
+	setIfNil(&r.HealthCheck, cf.HealthCheck)
 	setIfNil(&r.CircuitBreaker, cf.CircuitBreaker)
 	setIfNil(&r.DNS, cf.DNS)
 }
@@ -2737,9 +2750,12 @@ func buildRateLimitRule(rule *egv1a1.RateLimitRule) (*ir.RateLimitRule, error) {
 					}
 				}
 			case gwapiv1.PathMatchExact:
+				// The rate limit HeaderMatcher runs on :path, which includes the query string,
+				// so a plain exact match would miss "/path?x=y". Use a regex that ignores it,
+				// like the route-level Exact match does.
 				irRule.PathMatch = &ir.StringMatch{
-					Exact:  new(match.Path.Value),
-					Invert: match.Path.Invert,
+					SafeRegex: new(regex.PathExactRegex(match.Path.Value)),
+					Invert:    match.Path.Invert,
 				}
 			case gwapiv1.PathMatchRegularExpression:
 				if err := regex.Validate(match.Path.Value); err != nil {
@@ -3411,21 +3427,56 @@ func buildRouteStatName(routeStatName string, metadata *ir.ResourceMetadata) *st
 	return &statName
 }
 
+// udpHealthCheck returns the part of hc that a UDP cluster can use. Only the UDP active checker
+// is kept, so existing policies with other checkers, which never reached UDPRoute before, don't
+// start probing UDP backends. Passive checks are dropped since udp_proxy only reports outlier
+// results for tunneled sessions. The panic threshold applies, as udp_proxy uses the cluster's LB.
+func udpHealthCheck(hc *ir.HealthCheck) *ir.HealthCheck {
+	return hc.UDPOnly()
+}
+
+// nonUDPHealthCheck returns the part of hc that an HTTP, gRPC, TCP or TLS cluster can use: the
+// UDP active checker only applies to UDPRoute, so it's dropped here.
+func nonUDPHealthCheck(hc *ir.HealthCheck) *ir.HealthCheck {
+	return hc.NonUDP()
+}
+
 // validateBackendTrafficPolicyForRoute returns an error when the policy carries
-// http1 settings that are silently ignored for the given route kind:
+// settings that are silently ignored for the given route kind:
 //
 //   - GRPCRoute: http1 is meaningless (gRPC always uses HTTP/2).
 //   - TCPRoute, TLSRoute, UDPRoute: go through the TCP/UDP path; http1 has no effect.
+//   - UDPRoute: only the UDP active health checker applies, and passive checks have no effect.
+//   - Other routes: the UDP active health checker has no effect.
 func validateBackendTrafficPolicyForRoute(p *egv1a1.BackendTrafficPolicy, routeKind string) error {
+	var msgs []string
 	switch routeKind {
 	case resource.KindGRPCRoute:
 		if p.Spec.HTTP1 != nil {
-			return fmt.Errorf("HTTP/1 settings have no effect when targeting a GRPCRoute (gRPC always uses HTTP/2)")
+			msgs = append(msgs, "HTTP/1 settings have no effect when targeting a GRPCRoute (gRPC always uses HTTP/2)")
 		}
 	case resource.KindTCPRoute, resource.KindTLSRoute, resource.KindUDPRoute:
 		if p.Spec.HTTP1 != nil {
-			return fmt.Errorf("HTTP/1 settings have no effect when targeting a %s", routeKind)
+			msgs = append(msgs, fmt.Sprintf("HTTP/1 settings have no effect when targeting a %s", routeKind))
 		}
 	}
-	return nil
+
+	if hc := p.Spec.HealthCheck; hc != nil {
+		isUDP := routeKind == resource.KindUDPRoute
+		if isUDP && hc.Active != nil && hc.Active.Type != egv1a1.ActiveHealthCheckerTypeUDP {
+			msgs = append(msgs, fmt.Sprintf("only the UDP active health checker works with a UDPRoute, so the %s health checker is ignored", hc.Active.Type))
+		}
+		if !isUDP && hc.Active != nil && hc.Active.Type == egv1a1.ActiveHealthCheckerTypeUDP {
+			msgs = append(msgs, fmt.Sprintf("the UDP active health checker only works with a UDPRoute, so it is ignored for a %s", routeKind))
+		}
+		// udp_proxy only reports outlier detection results for tunneled sessions, which EG doesn't configure.
+		if isUDP && hc.Passive != nil {
+			msgs = append(msgs, "passive health checks have no effect when targeting a UDPRoute")
+		}
+	}
+
+	if len(msgs) == 0 {
+		return nil
+	}
+	return errors.New(strings.Join(msgs, "; "))
 }

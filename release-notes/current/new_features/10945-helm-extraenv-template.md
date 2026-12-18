@@ -1,0 +1,1 @@
+The gateway-helm chart now renders `deployment.envoyGateway.extraEnv` values as templates, so a parent chart can set an environment variable on the `envoy-gateway` container from one of its global values.

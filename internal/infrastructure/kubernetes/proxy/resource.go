@@ -431,29 +431,32 @@ func (r *ResourceRender) expectedVolumes(pod *egv1a1.KubernetesPodSpec) []corev1
 }
 
 func sdsConfigMapItems(gatewayNamespaceMode bool) []corev1.KeyToPath {
+	items := make([]corev1.KeyToPath, 0, 2)
 	if gatewayNamespaceMode {
-		return []corev1.KeyToPath{
-			{
+		items = append(items,
+			corev1.KeyToPath{
 				Key:  common.SdsCAFilename,
 				Path: common.SdsCAFilename,
 			},
-			{
+			corev1.KeyToPath{
 				Key:  common.SdsServiceAccountTokenFilename,
 				Path: common.SdsServiceAccountTokenFilename,
 			},
-		}
+		)
+	} else {
+		items = append(items,
+			corev1.KeyToPath{
+				Key:  common.SdsCAFilename,
+				Path: common.SdsCAFilename,
+			},
+			corev1.KeyToPath{
+				Key:  common.SdsCertFilename,
+				Path: common.SdsCertFilename,
+			},
+		)
 	}
 
-	return []corev1.KeyToPath{
-		{
-			Key:  common.SdsCAFilename,
-			Path: common.SdsCAFilename,
-		},
-		{
-			Key:  common.SdsCertFilename,
-			Path: common.SdsCertFilename,
-		},
-	}
+	return items
 }
 
 // expectedContainerEnv returns expected proxy container envs.

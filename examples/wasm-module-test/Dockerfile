@@ -1,7 +1,7 @@
 # Custom Envoy image with a Wasm module baked into the filesystem for e2e.
 ARG ENVOY_VERSION=dev
 
-FROM python:3.12-alpine@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89 AS modules
+FROM python:3.15-alpine@sha256:0f9552bb28711333da16915ec146f5e6bb44a7fdac9ced15dc17c2e0206346dd AS modules
 COPY envoy_filter_http_wasm_example.wasm /module.wasm
 # A same-length header replacement preserves the Wasm binary layout.
 RUN python3 -c 'from pathlib import Path; p = Path("/module.wasm"); Path("/different.wasm").write_bytes(p.read_bytes().replace(b"FOO", b"BAR"))'
