@@ -1,0 +1,1 @@
+Envoy Gateway now skips an extension manager's `backendResources` kind with a warning when its service account lacks `list` or `watch` permission in the configured watch scope. When permissions are corrected, restart Envoy Gateway to enable the kind.

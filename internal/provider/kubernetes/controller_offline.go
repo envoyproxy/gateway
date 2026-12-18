@@ -94,11 +94,6 @@ func NewOfflineGatewayAPIController(
 		}
 	}
 
-	// In offline mode, assume all extension backend CRDs are available.
-	extBackendCRDExists := make(map[schema.GroupVersionKind]bool)
-	for _, gvk := range extBackendPoliciesGVKs {
-		extBackendCRDExists[gvk] = true
-	}
 	extSecretCRDExists := make(map[schema.GroupVersionKind]bool)
 	for _, gvk := range extSecretGVKs {
 		extSecretCRDExists[gvk] = true
@@ -119,7 +114,7 @@ func NewOfflineGatewayAPIController(
 		extServerPolicies: extServerPoliciesGVKs,
 		extBackendGVKs:    extBackendPoliciesGVKs,
 		// We assume all CRDs are available in offline mode.
-		extBackendCRDExists:    extBackendCRDExists,
+		extBackendAvailable:    sets.New(extBackendPoliciesGVKs...),
 		extSecretGVKs:          extSecretGVKs,
 		extSecretCRDExists:     extSecretCRDExists,
 		btlsCRDExists:          true,

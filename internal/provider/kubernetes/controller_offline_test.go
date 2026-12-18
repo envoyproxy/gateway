@@ -165,7 +165,7 @@ func TestNewOfflineGatewayAPIController(t *testing.T) {
 		require.Equal(t, []schema.GroupVersionKind{schema.GroupVersionKind(extServerPolicyGVK)}, reconciler.extServerPolicies)
 		require.Equal(t, []schema.GroupVersionKind{schema.GroupVersionKind(extBackendGVK)}, reconciler.extBackendGVKs)
 		require.Equal(t, []schema.GroupVersionKind{schema.GroupVersionKind(extSecretGVK)}, reconciler.extSecretGVKs)
-		require.True(t, reconciler.extBackendCRDExists[schema.GroupVersionKind(extBackendGVK)])
+		require.True(t, reconciler.extBackendAvailable.Has(schema.GroupVersionKind(extBackendGVK)))
 		require.True(t, reconciler.extSecretCRDExists[schema.GroupVersionKind(extSecretGVK)])
 		for _, gvk := range []egv1a1.GroupVersionKind{extGVK, extServerPolicyGVK, extBackendGVK, extSecretGVK} {
 			assert.True(t, reconciler.client.Scheme().Recognizes(schema.GroupVersionKind(gvk)), "%s is not registered", gvk.Kind)
