@@ -270,14 +270,18 @@ func ValidateRedisURL(redisURL string) error {
 	if redisURL == "" {
 		return fmt.Errorf("ratelimit redis url is empty")
 	}
-	for _, host := range strings.Split(redisURL, ",") {
+	for i, host := range strings.Split(redisURL, ",") {
 		// url.Parse rejects an IP:port such as 10.0.0.1:6379, since a URL scheme
 		// can't start with a digit, so check for an IP and a valid port first.
 		if ap, err := netip.ParseAddrPort(host); err == nil && ap.Port() != 0 {
 			continue
 		}
+		// url.Parse returns a *url.Error that quotes the whole URL, and the error it
+		// wraps can quote a fragment of it. The URL holds the Redis password when it
+		// comes from urlRef.secretKeyRef, and the infra runner logs whatever this
+		// returns, so report which host is malformed and nothing from its value.
 		if _, err := url.Parse(host); err != nil {
-			return fmt.Errorf("unknown ratelimit redis url format: %w", err)
+			return fmt.Errorf("unknown ratelimit redis url format: host %d is neither a URL nor an IP:port", i+1)
 		}
 	}
 	return nil
