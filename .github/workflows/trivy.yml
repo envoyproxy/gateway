@@ -4,8 +4,10 @@ on:
   push:
     branches:
     - "main"
+    - "release/v*"
   schedule:
   - cron: '55 17 * * 5'
+  workflow_dispatch:
 
 permissions:
   contents: read
