@@ -214,6 +214,50 @@ Verify the EnvoyExtensionPolicy status:
 kubectl get envoyextensionpolicy/wasm-test -o yaml
 ```
 
+### Wasm configuration from a ConfigMap
+
+Instead of setting `config` inline, the configuration of a Wasm extension can be read from a ConfigMap in the same
+namespace as the EnvoyExtensionPolicy with `configRef`. This lets the configuration be managed separately from the
+policy: changes to the ConfigMap are applied to Envoy without updating the EnvoyExtensionPolicy.
+
+The value of the `config` key is used. If the ConfigMap has no `config` key but holds a single key, the value of that
+key is used. The value must be valid JSON, and its content depends on the Wasm extension. `config` and `configRef`
+can't be set together.
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: wasm-config
+data:
+  config: |
+    {"key": "value"}
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyExtensionPolicy
+metadata:
+  name: wasm-test
+spec:
+  targetRefs:
+  - group: gateway.networking.k8s.io
+    kind: HTTPRoute
+    name: backend
+  wasm:
+  - name: wasm-filter
+    rootID: my_root_id
+    code:
+      type: Image
+      image:
+        url: zhaohuabing/testwasm:v0.0.1
+    configRef:
+      group: v1
+      kind: ConfigMap
+      name: wasm-config
+```
+
+If the ConfigMap or its value can't be resolved, the Wasm extension is treated as invalid: the routes targeted by the
+policy return HTTP 500, unless `failOpen` is set to `true`, in which case the Wasm extension is skipped.
+
 ### Testing
 
 Ensure the `GATEWAY_HOST` environment variable from the [Quickstart](../../quickstart) is set. If not, follow the

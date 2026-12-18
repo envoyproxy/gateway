@@ -1287,6 +1287,15 @@ func configMapEepIndexFunc(rawObj client.Object) []string {
 	}
 
 	for _, wasm := range eep.Spec.Wasm {
+		if wasm.ConfigRef != nil && string(wasm.ConfigRef.Kind) == resource.KindConfigMap {
+			configMapReferences = append(configMapReferences,
+				types.NamespacedName{
+					Namespace: eep.Namespace,
+					Name:      string(wasm.ConfigRef.Name),
+				}.String(),
+			)
+		}
+
 		if wasm.Code == nil {
 			continue
 		}
