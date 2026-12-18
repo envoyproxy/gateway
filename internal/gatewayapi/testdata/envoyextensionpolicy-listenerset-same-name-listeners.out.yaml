@@ -481,7 +481,7 @@ xdsIR:
       - '*'
       metadata:
         kind: Gateway
-        listenerSet:
+        child:
           kind: ListenerSet
           name: ext-listeners
           namespace: envoy-gateway
@@ -539,7 +539,7 @@ xdsIR:
       - '*'
       metadata:
         kind: Gateway
-        listenerSet:
+        child:
           kind: ListenerSet
           name: other-listeners
           namespace: envoy-gateway

@@ -341,7 +341,7 @@ xdsIR:
       - '*'
       metadata:
         kind: Gateway
-        listenerSet:
+        child:
           kind: ListenerSet
           name: cross-namespace-allowed
           namespace: cross-allowed
@@ -387,7 +387,7 @@ xdsIR:
       - '*'
       metadata:
         kind: Gateway
-        listenerSet:
+        child:
           kind: ListenerSet
           name: cross-namespace-same
           namespace: cross-allowed

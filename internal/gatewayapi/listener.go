@@ -743,7 +743,7 @@ func buildListenerMetadata(listener *ListenerContext, gateway *GatewayContext) *
 		SectionName: string(listener.Name),
 	}
 	if listener.isFromListenerSet() {
-		metadata.ListenerSet = &ir.ResourceMetadata{
+		metadata.Child = &ir.CoreMetadata{
 			Kind:        resource.KindListenerSet,
 			Name:        listener.listenerSet.GetName(),
 			Namespace:   listener.listenerSet.GetNamespace(),

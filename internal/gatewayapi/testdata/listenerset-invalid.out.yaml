@@ -413,7 +413,7 @@ xdsIR:
       - '*'
       metadata:
         kind: Gateway
-        listenerSet:
+        child:
           kind: ListenerSet
           name: same-namespace-mixed
           namespace: gateway-xls

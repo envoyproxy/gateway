@@ -304,7 +304,7 @@ xdsIR:
       externalPort: 8443
       metadata:
         kind: Gateway
-        listenerSet:
+        child:
           kind: ListenerSet
           name: tls-xls
           namespace: gateway-xls
@@ -347,7 +347,7 @@ xdsIR:
       externalPort: 9443
       metadata:
         kind: Gateway
-        listenerSet:
+        child:
           kind: ListenerSet
           name: tls-xls
           namespace: gateway-xls

@@ -408,7 +408,7 @@ xdsIR:
       - '*'
       metadata:
         kind: Gateway
-        listenerSet:
+        child:
           kind: ListenerSet
           name: ext-listeners
           namespace: envoy-gateway
@@ -434,7 +434,7 @@ xdsIR:
       externalPort: 9000
       metadata:
         kind: Gateway
-        listenerSet:
+        child:
           kind: ListenerSet
           name: ext-listeners
           namespace: envoy-gateway

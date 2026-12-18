@@ -371,7 +371,7 @@ xdsIR:
       - '*'
       metadata:
         kind: Gateway
-        listenerSet:
+        child:
           kind: ListenerSet
           name: listenerset-1
           namespace: envoy-gateway

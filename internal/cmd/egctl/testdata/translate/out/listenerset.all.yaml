@@ -210,7 +210,7 @@ xdsIR:
       - app.example.com
       metadata:
         kind: Gateway
-        listenerSet:
+        child:
           kind: ListenerSet
           name: apps
           namespace: apps

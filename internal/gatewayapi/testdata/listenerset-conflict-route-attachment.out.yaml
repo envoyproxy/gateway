@@ -380,7 +380,7 @@ xdsIR:
       - listenerset-winner.example.com
       metadata:
         kind: Gateway
-        listenerSet:
+        child:
           kind: ListenerSet
           name: listenerset-winner
           namespace: envoy-gateway

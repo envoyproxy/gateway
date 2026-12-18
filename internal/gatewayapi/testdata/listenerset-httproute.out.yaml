@@ -389,7 +389,7 @@ xdsIR:
       - '*'
       metadata:
         kind: Gateway
-        listenerSet:
+        child:
           annotations:
           - key: foo
             value: bar
@@ -468,7 +468,7 @@ xdsIR:
       - '*'
       metadata:
         kind: Gateway
-        listenerSet:
+        child:
           annotations:
           - key: foo
             value: bar

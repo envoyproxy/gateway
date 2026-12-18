@@ -234,7 +234,7 @@ xdsIR:
       - foo.example.com
       metadata:
         kind: Gateway
-        listenerSet:
+        child:
           kind: ListenerSet
           name: ext-listeners
           namespace: envoy-gateway
@@ -255,7 +255,7 @@ xdsIR:
       - bar.example.com
       metadata:
         kind: Gateway
-        listenerSet:
+        child:
           kind: ListenerSet
           name: ext-listeners
           namespace: envoy-gateway

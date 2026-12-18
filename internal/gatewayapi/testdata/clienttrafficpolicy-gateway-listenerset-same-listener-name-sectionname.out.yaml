@@ -230,7 +230,7 @@ xdsIR:
       - '*'
       metadata:
         kind: Gateway
-        listenerSet:
+        child:
           kind: ListenerSet
           name: ls-a
           namespace: envoy-gateway

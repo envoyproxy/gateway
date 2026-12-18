@@ -30,7 +30,7 @@ http:
     name: composite-gateway
     namespace: envoy-gateway
     sectionName: shared
-    listenerSet:
+    child:
       kind: ListenerSet
       name: ext-listeners
       namespace: envoy-gateway

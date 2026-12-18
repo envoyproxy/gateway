@@ -29,11 +29,11 @@ func buildXdsMetadata(metadata *ir.ResourceMetadata) *corev3.Metadata {
 	}
 
 	resourcesList := &structpb.ListValue{}
-	resourcesList.Values = append(resourcesList.Values, buildResourceMetadata(metadata))
-	// A listener from a ListenerSet gets a second entry for the ListenerSet; the first one stays the
-	// parent Gateway, so consumers that only look for the Gateway are unaffected.
-	if metadata.ListenerSet != nil {
-		resourcesList.Values = append(resourcesList.Values, buildResourceMetadata(metadata.ListenerSet))
+	resourcesList.Values = append(resourcesList.Values, buildResourceMetadata(&metadata.CoreMetadata))
+	// A child resource, e.g. the ListenerSet of a listener, gets a second entry; the first one stays the
+	// parent, e.g. the Gateway, so consumers that only look for the parent are unaffected.
+	if metadata.Child != nil {
+		resourcesList.Values = append(resourcesList.Values, buildResourceMetadata(metadata.Child))
 	}
 
 	md := &corev3.Metadata{
@@ -95,7 +95,7 @@ func buildpolicyMetadata(md *ir.PolicyMetadata) *structpb.Value {
 	}
 }
 
-func buildResourceMetadata(metadata *ir.ResourceMetadata) *structpb.Value {
+func buildResourceMetadata(metadata *ir.CoreMetadata) *structpb.Value {
 	routeResourceFields := map[string]*structpb.Value{
 		envoyGatewayXdsMetadataKeyKind: {
 			Kind: &structpb.Value_StringValue{
