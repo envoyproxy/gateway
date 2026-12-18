@@ -9,7 +9,7 @@
 //	oncall who [YYYY-MM-DD]   who is on-call on that day (default today, UTC)
 //	oncall schedule [WEEKS]   the coming weeks (default 10), with overrides
 //	oncall notify             the Slack message for this week's post, as JSON
-//	oncall check              the rotation is exactly the maintainers in OWNERS
+//	oncall check              every maintainer in OWNERS is in the rotation or exempt
 package main
 
 import (

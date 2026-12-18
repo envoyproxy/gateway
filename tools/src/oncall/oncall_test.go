@@ -88,10 +88,11 @@ func TestWeekStart(t *testing.T) {
 
 func TestParse(t *testing.T) {
 	for name, r := range map[string]Rotation{
-		"not a Sunday": {StartDate: "2026-12-21", Rotation: []string{"a"}},
-		"bad date":     {StartDate: "2026-13-01", Rotation: []string{"a"}},
-		"empty":        {StartDate: "2026-12-20"},
-		"twice":        {StartDate: "2026-12-20", Rotation: []string{"a", "A"}},
+		"not a Sunday":  {StartDate: "2026-12-21", Rotation: []string{"a"}},
+		"bad date":      {StartDate: "2026-13-01", Rotation: []string{"a"}},
+		"empty":         {StartDate: "2026-12-20"},
+		"twice":         {StartDate: "2026-12-20", Rotation: []string{"a", "A"}},
+		"on and exempt": {StartDate: "2026-12-20", Rotation: []string{"a"}, Exempt: []string{"A"}},
 		"no days": {
 			StartDate: "2026-12-20", Rotation: []string{"a"},
 			Overrides: []Override{{StartDate: "2026-12-21", OnCall: "b"}},
@@ -115,11 +116,18 @@ func TestCheck(t *testing.T) {
 		t.Errorf("Check of a matching rotation = %v", p)
 	}
 
+	r = testRotation(t)
+	r.Rotation, r.Exempt = []string{"a", "b"}, []string{"C"}
+	if p := r.Check(owners); len(p) != 0 {
+		t.Errorf("Check with an exempt maintainer = %v", p)
+	}
+
 	r = testRotation(t, Override{StartDate: "2026-12-21", DurationDays: 1, OnCall: "stranger"})
-	r.Rotation = []string{"a", "b", "d"}
+	r.Rotation, r.Exempt = []string{"a", "b", "d"}, []string{"e"}
 	want := []string{
 		"d is in the rotation but is not a maintainer in OWNERS",
-		"maintainer c is in OWNERS but not in the rotation",
+		"e is exempt but is not a maintainer in OWNERS",
+		"maintainer c is in OWNERS but neither in the rotation nor exempt",
 		"override on 2026-12-21: stranger is not a maintainer or reviewer in OWNERS",
 	}
 	if got := r.Check(owners); strings.Join(got, "\n") != strings.Join(want, "\n") {
