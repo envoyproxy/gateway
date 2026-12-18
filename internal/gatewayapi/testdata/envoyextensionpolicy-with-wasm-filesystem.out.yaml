@@ -329,7 +329,7 @@ xdsIR:
         envoyExtensions:
           wasms:
           - config: null
-            failOpen: true
+            failurePolicy: FailOpen
             name: envoyextensionpolicy/default/policy-for-http-route/wasm/0
             path: /opt/wasm/metrics.wasm
             rootID: my-root-id
@@ -368,7 +368,7 @@ xdsIR:
           wasms:
           - config:
               mode: enforce
-            failOpen: false
+            failurePolicy: FailClosed
             name: envoyextensionpolicy/envoy-gateway/policy-for-gateway/wasm/0
             path: /var/lib/envoy/security-filter.wasm
             wasmName: security-filter

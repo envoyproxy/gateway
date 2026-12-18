@@ -315,7 +315,7 @@ xdsIR:
             Name: envoyextensionpolicy/default/policy-for-route/lua/0
           wasms:
           - config: null
-            failOpen: false
+            failurePolicy: FailClosed
             hostKeys:
             - SOME_KEY
             - ANOTHER_KEY

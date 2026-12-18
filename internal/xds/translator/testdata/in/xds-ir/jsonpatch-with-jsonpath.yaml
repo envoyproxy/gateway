@@ -212,7 +212,7 @@ http:
           parameter2:
             key2:
               key3: value3
-        failOpen: true
+        failurePolicy: FailOpen
         httpWasmCode:
           servingURL: https://envoy-gateway:18002/fe571e7b1ef5dc626ceb2c2c86782a134a92989a2643485238951696ae4334c3.wasm
           originalDownloadingURL: https://www.test.com/wasm-filter-4.wasm

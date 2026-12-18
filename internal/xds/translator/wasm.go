@@ -186,15 +186,37 @@ func wasmConfig(wasm *ir.Wasm) (*wasmfilterv3.Wasm, error) {
 		}
 	}
 
-	filterConfig = &wasmfilterv3.Wasm{
-		Config: &wasmv3.PluginConfig{
-			Name: wasm.WasmName,
-			Vm: &wasmv3.PluginConfig_VmConfig{
-				VmConfig: vmConfig,
-			},
-			Configuration: configAny,
-			FailOpen:      wasm.FailOpen,
+	var failurePolicy wasmv3.FailurePolicy
+	switch wasm.FailurePolicy {
+	case ir.WasmFailurePolicyFailOpen:
+		failurePolicy = wasmv3.FailurePolicy_FAIL_OPEN
+	case ir.WasmFailurePolicyFailReload:
+		failurePolicy = wasmv3.FailurePolicy_FAIL_RELOAD
+	default:
+		failurePolicy = wasmv3.FailurePolicy_FAIL_CLOSED
+	}
+
+	pluginCfg := &wasmv3.PluginConfig{
+		Name: wasm.WasmName,
+		Vm: &wasmv3.PluginConfig_VmConfig{
+			VmConfig: vmConfig,
 		},
+		Configuration: configAny,
+		FailurePolicy: failurePolicy,
+	}
+
+	if wasm.FailurePolicy == ir.WasmFailurePolicyFailReload && wasm.ReloadBaseInterval != nil {
+		backoff := &corev3.BackoffStrategy{
+			BaseInterval: durationpb.New(wasm.ReloadBaseInterval.Duration),
+		}
+		if wasm.ReloadMaxInterval != nil {
+			backoff.MaxInterval = durationpb.New(wasm.ReloadMaxInterval.Duration)
+		}
+		pluginCfg.ReloadConfig = &wasmv3.ReloadConfig{Backoff: backoff}
+	}
+
+	filterConfig = &wasmfilterv3.Wasm{
+		Config: pluginCfg,
 	}
 
 	if wasm.RootID != nil {

@@ -251,6 +251,51 @@ func TestValidateDynamicModuleRemoteURL(t *testing.T) {
 	}
 }
 
+func Test_wasmFailOpen(t *testing.T) {
+	tests := []struct {
+		name string
+		wasm egv1a1.Wasm
+		want bool
+	}{
+		{
+			name: "nothing set defaults to fail closed",
+			wasm: egv1a1.Wasm{},
+			want: false,
+		},
+		{
+			name: "legacy failOpen true",
+			wasm: egv1a1.Wasm{FailOpen: new(true)},
+			want: true,
+		},
+		{
+			name: "legacy failOpen false",
+			wasm: egv1a1.Wasm{FailOpen: new(false)},
+			want: false,
+		},
+		{
+			name: "failurePolicy FailOpen",
+			wasm: egv1a1.Wasm{FailurePolicy: new(egv1a1.WasmFailurePolicyFailOpen)},
+			want: true,
+		},
+		{
+			name: "failurePolicy FailClosed",
+			wasm: egv1a1.Wasm{FailurePolicy: new(egv1a1.WasmFailurePolicyFailClosed)},
+			want: false,
+		},
+		{
+			name: "failurePolicy FailReload is not fail open",
+			wasm: egv1a1.Wasm{FailurePolicy: new(egv1a1.WasmFailurePolicyFailReload)},
+			want: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, wasmFailOpen(&tt.wasm))
+		})
+	}
+}
+
 func Test_envoyExtensionPolicyOwnerChoose(t *testing.T) {
 	t.Run("route policy overrides parent for the same owner fields", func(t *testing.T) {
 		parentPolicy := &egv1a1.EnvoyExtensionPolicy{
