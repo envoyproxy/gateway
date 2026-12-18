@@ -2138,6 +2138,13 @@ func validateJWTProvider(providers []egv1a1.JWTProvider) error {
 			}
 		}
 
+		// Mirrors the CEL rule for inputs that skip API server validation:
+		// Envoy never strips a token taken from a cookie, so sanitize would silently do nothing.
+		if ptr.Deref(provider.Sanitize, false) && provider.ExtractFrom != nil && len(provider.ExtractFrom.Cookies) > 0 {
+			errs = append(errs, fmt.Errorf(
+				"sanitize cannot be enabled when the JWT is extracted from cookies for jwt provider: %s", provider.Name))
+		}
+
 		if provider.LocalJWKS != nil {
 			localJWKS := provider.LocalJWKS
 			if localJWKS.Type == nil || *localJWKS.Type == egv1a1.LocalJWKSTypeInline {
