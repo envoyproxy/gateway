@@ -37,35 +37,98 @@ type routeClusterSelector struct {
 	Patch *ir.JSONPatchConfig
 }
 
+// patchKey identifies a patch for deduplication across selectors and
+// against identical exact-name patches already present on a policy.
+type patchKey struct {
+	typ      string
+	name     string
+	op       ir.JSONPatchOp
+	path     string
+	jsonPath string
+	from     string
+	value    string
+}
+
+func patchKeyFor(p *ir.JSONPatchConfig) patchKey {
+	key := patchKey{typ: p.Type, name: p.Name, op: p.Operation.Op}
+	if p.Operation.Path != nil {
+		key.path = *p.Operation.Path
+	}
+	if p.Operation.JSONPath != nil {
+		key.jsonPath = *p.Operation.JSONPath
+	}
+	if p.Operation.From != nil {
+		key.from = *p.Operation.From
+	}
+	if p.Operation.Value != nil {
+		key.value = string(p.Operation.Value.Raw)
+	}
+	return key
+}
+
 // processJSONPatchesWithClusterSelectors expands each selector into
 // exact-name cluster patches and then runs the existing patch application
 // step. It is a proof of concept for design discussion: Translate does not
 // call it yet, because there is no agreed API surface to populate selectors
 // from. Expansion errors are joined with patch application errors, and a
 // failing selector does not prevent the remaining selectors or exact-name
-// patches from being applied.
+// patches from being applied. Identical expanded patches (same target,
+// operation and value) are applied only once, whether the duplicate comes
+// from another selector or from an existing exact-name patch; this matters
+// for non-idempotent operations such as add and remove.
 func processJSONPatchesWithClusterSelectors(ctx context.Context, tCtx *xdstypes.ResourceVersionTable, policies []*ir.EnvoyPatchPolicy, selectors []*routeClusterSelector) error {
 	var errs error
 	expandedPolicies := make([]*ir.EnvoyPatchPolicy, 0, len(policies))
-	for _, policy := range policies {
+	for i, policy := range policies {
+		if policy == nil {
+			errs = errors.Join(errs, fmt.Errorf("policy %d is nil", i))
+			continue
+		}
+		// Shallow copy: the Status pointer stays shared with the
+		// original policy, matching how processJSONPatches writes
+		// status through it.
 		expanded := *policy
 		expanded.JSONPatches = append([]*ir.JSONPatchConfig{}, policy.JSONPatches...)
 		expandedPolicies = append(expandedPolicies, &expanded)
 	}
-	for _, sel := range selectors {
-		patches, err := expandRouteClusterSelector(tCtx, sel)
+	// Build the route-to-cluster index once for all selectors, instead of
+	// once per selector.
+	clusterRoutes := collectRouteClusterRefs(tCtx)
+	existing := existingClusterNames(tCtx)
+
+	seen := make(map[patchKey]struct{})
+	for _, policy := range expandedPolicies {
+		for _, p := range policy.JSONPatches {
+			if p != nil {
+				seen[patchKeyFor(p)] = struct{}{}
+			}
+		}
+	}
+	for i, sel := range selectors {
+		patches, err := expandRouteClusterSelectorWithIndex(sel, clusterRoutes, existing)
 		if err != nil {
-			errs = errors.Join(errs, err)
+			errs = errors.Join(errs, fmt.Errorf("selector %d: %w", i, err))
+			continue
+		}
+		if len(patches) == 0 {
 			continue
 		}
 		if len(expandedPolicies) == 0 {
+			errs = errors.Join(errs, fmt.Errorf("selector %d matched %d clusters but there is no policy to attach the patches to", i, len(patches)))
 			continue
 		}
 		// Selectors conceptually belong to a single policy, but the PoC
 		// carries no policy binding yet, so expanded patches are attached
 		// to the first policy. Status attribution for selector errors is
 		// one of the open design questions.
-		expandedPolicies[0].JSONPatches = append(expandedPolicies[0].JSONPatches, patches...)
+		for _, p := range patches {
+			key := patchKeyFor(p)
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			expandedPolicies[0].JSONPatches = append(expandedPolicies[0].JSONPatches, p)
+		}
 	}
 	if err := processJSONPatches(ctx, tCtx, expandedPolicies); err != nil {
 		errs = errors.Join(errs, err)
@@ -73,15 +136,41 @@ func processJSONPatchesWithClusterSelectors(ctx context.Context, tCtx *xdstypes.
 	return errs
 }
 
+// existingClusterNames returns the set of cluster names present in the
+// resource table.
+func existingClusterNames(tCtx *xdstypes.ResourceVersionTable) map[string]struct{} {
+	existing := make(map[string]struct{})
+	if tCtx == nil {
+		return existing
+	}
+	for _, resource := range tCtx.XdsResources[resourcev3.ClusterType] {
+		if cluster, ok := resource.(*clusterv3.Cluster); ok && cluster != nil {
+			existing[cluster.Name] = struct{}{}
+		}
+	}
+	return existing
+}
+
 // expandRouteClusterSelector resolves a selector to one exact-name cluster
-// patch per matched generated backend cluster. A cluster matches only when
-// every HTTPRoute referencing it is selected, so clusters shared with an
-// unselected route are skipped, as are clusters no selected route references
-// (infrastructure clusters and clusters of routes outside the selection).
-// Zero matches is a no-op in this prototype. The returned patches are
-// deduplicated and sorted by cluster name for deterministic output.
+// patch per matched generated backend cluster, building the route index
+// for this single selector.
 func expandRouteClusterSelector(tCtx *xdstypes.ResourceVersionTable, sel *routeClusterSelector) ([]*ir.JSONPatchConfig, error) {
-	if sel == nil || sel.Patch == nil {
+	return expandRouteClusterSelectorWithIndex(sel, collectRouteClusterRefs(tCtx), existingClusterNames(tCtx))
+}
+
+// expandRouteClusterSelectorWithIndex is expandRouteClusterSelector over a
+// pre-built index. A cluster matches only when every consumer referencing
+// it is a selected HTTPRoute, so clusters shared with an unselected or
+// unidentifiable route are skipped, as are clusters no selected route
+// references (infrastructure clusters and clusters of routes outside the
+// selection). Zero matches is a no-op in this prototype. The returned
+// patches are sorted by cluster name for deterministic output; each
+// cluster appears at most once because the index is keyed by cluster name.
+func expandRouteClusterSelectorWithIndex(sel *routeClusterSelector, clusterRoutes map[string]map[routeRefKey]struct{}, existing map[string]struct{}) ([]*ir.JSONPatchConfig, error) {
+	if sel == nil {
+		return nil, fmt.Errorf("cluster selector is required")
+	}
+	if sel.Patch == nil {
 		return nil, fmt.Errorf("cluster selector patch is required")
 	}
 	if sel.Patch.Type != resourcev3.ClusterType {
@@ -90,23 +179,18 @@ func expandRouteClusterSelector(tCtx *xdstypes.ResourceVersionTable, sel *routeC
 	if sel.Patch.Operation.Op == ir.JSONPatchOpAdd && sel.Patch.Operation.IsPathNilOrEmpty() && sel.Patch.Operation.IsJSONPathNilOrEmpty() {
 		return nil, fmt.Errorf("cluster selector patch cannot add a complete resource")
 	}
-	if len(sel.Routes) == 0 || tCtx == nil {
+	if len(sel.Routes) == 0 {
 		return nil, nil
 	}
 
 	selected := make(map[routeRefKey]struct{}, len(sel.Routes))
 	for _, route := range sel.Routes {
+		if route == (types.NamespacedName{}) {
+			continue
+		}
 		selected[httpRouteKey(route)] = struct{}{}
 	}
 
-	existing := make(map[string]struct{})
-	for _, resource := range tCtx.XdsResources[resourcev3.ClusterType] {
-		if cluster, ok := resource.(*clusterv3.Cluster); ok {
-			existing[cluster.Name] = struct{}{}
-		}
-	}
-
-	clusterRoutes := collectRouteClusterRefs(tCtx)
 	names := make([]string, 0)
 	for clusterName, routes := range clusterRoutes {
 		if _, ok := existing[clusterName]; !ok {
@@ -182,8 +266,8 @@ func collectRouteClusterRefs(tCtx *xdstypes.ResourceVersionTable) map[string]map
 		if !ok {
 			continue
 		}
-		for _, vh := range routeConfig.VirtualHosts {
-			for _, r := range vh.Routes {
+		for _, vh := range routeConfig.GetVirtualHosts() {
+			for _, r := range vh.GetRoutes() {
 				consumer := routeConsumerIdentity(r)
 				for _, clusterName := range routeClusterNames(r) {
 					addRef(clusterName, consumer)
@@ -208,8 +292,8 @@ func routeClusterNames(r *routev3.Route) []string {
 		names = append(names, spec.Cluster)
 	case *routev3.RouteAction_WeightedClusters:
 		if spec.WeightedClusters != nil {
-			for _, weighted := range spec.WeightedClusters.Clusters {
-				names = append(names, weighted.Name)
+			for _, weighted := range spec.WeightedClusters.GetClusters() {
+				names = append(names, weighted.GetName())
 			}
 		}
 	}

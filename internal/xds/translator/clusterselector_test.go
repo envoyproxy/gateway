@@ -182,6 +182,18 @@ func TestExpandRouteClusterSelector(t *testing.T) {
 		require.Len(t, expandedNames(t, patches), 2)
 	})
 
+	t.Run("duplicate cluster references are deduplicated", func(t *testing.T) {
+		cluster := selectorTestCluster(selectorClusterName("default", "route-a", 0), true)
+		dupTable := selectorTestTable(t, []*clusterv3.Cluster{cluster},
+			selectorTestRoute("httproute/default/route-a/rule/0/match/0/example.com", "", "", cluster.Name, cluster.Name))
+		patches, err := expandRouteClusterSelector(dupTable, &routeClusterSelector{
+			Routes: []types.NamespacedName{routeA},
+			Patch:  connectTimeoutTemplate(),
+		})
+		require.NoError(t, err)
+		require.Equal(t, []string{cluster.Name}, expandedNames(t, patches))
+	})
+
 	t.Run("non-cluster patch type is rejected", func(t *testing.T) {
 		bad := connectTimeoutTemplate()
 		bad.Type = resourcev3.RouteType
@@ -339,6 +351,66 @@ func TestProcessJSONPatchesWithClusterSelectors(t *testing.T) {
 		require.Error(t, err)
 		require.Equal(t, 30*time.Second, timeoutOf(t, table, good.Name))
 		require.Zero(t, timeoutOf(t, table, bad.Name))
+	})
+
+	t.Run("infrastructure cluster is untouched by a selector alone", func(t *testing.T) {
+		selected := selectorTestCluster(selectorClusterName("default", "route-a", 0), true)
+		infra := selectorTestCluster("infra-cluster", true)
+		table := selectorTestTable(t,
+			[]*clusterv3.Cluster{selected, infra},
+			selectorTestRoute("httproute/default/route-a/rule/0/match/0/example.com", "", "", selected.Name),
+		)
+		err := processJSONPatchesWithClusterSelectors(t.Context(), table, newPolicy(), []*routeClusterSelector{{
+			Routes: []types.NamespacedName{routeA},
+			Patch:  connectTimeoutTemplate(),
+		}})
+		require.NoError(t, err)
+		require.Equal(t, 30*time.Second, timeoutOf(t, table, selected.Name))
+		require.Equal(t, 5*time.Second, timeoutOf(t, table, infra.Name))
+	})
+
+	t.Run("identical selectors are deduplicated", func(t *testing.T) {
+		cluster := selectorTestCluster(selectorClusterName("default", "route-a", 0), true)
+		table := selectorTestTable(t, []*clusterv3.Cluster{cluster},
+			selectorTestRoute("httproute/default/route-a/rule/0/match/0/example.com", "", "", cluster.Name))
+		// A remove only succeeds once; applying the same expanded patch
+		// twice would fail the second time.
+		removeTemplate := &ir.JSONPatchConfig{
+			Type: resourcev3.ClusterType,
+			Operation: ir.JSONPatchOperation{
+				Op:   ir.JSONPatchOpRemove,
+				Path: new("/connect_timeout"),
+			},
+		}
+		sel := &routeClusterSelector{Routes: []types.NamespacedName{routeA}, Patch: removeTemplate}
+		err := processJSONPatchesWithClusterSelectors(t.Context(), table, newPolicy(), []*routeClusterSelector{sel, sel})
+		require.NoError(t, err)
+		require.Zero(t, timeoutOf(t, table, cluster.Name))
+	})
+
+	t.Run("nil policy does not prevent a valid selector", func(t *testing.T) {
+		cluster := selectorTestCluster(selectorClusterName("default", "route-a", 0), true)
+		table := selectorTestTable(t, []*clusterv3.Cluster{cluster},
+			selectorTestRoute("httproute/default/route-a/rule/0/match/0/example.com", "", "", cluster.Name))
+		policies := append([]*ir.EnvoyPatchPolicy{nil}, newPolicy()...)
+		err := processJSONPatchesWithClusterSelectors(t.Context(), table, policies, []*routeClusterSelector{{
+			Routes: []types.NamespacedName{routeA},
+			Patch:  connectTimeoutTemplate(),
+		}})
+		require.Error(t, err)
+		require.Equal(t, 30*time.Second, timeoutOf(t, table, cluster.Name))
+	})
+
+	t.Run("selector without any policy is reported", func(t *testing.T) {
+		cluster := selectorTestCluster(selectorClusterName("default", "route-a", 0), true)
+		table := selectorTestTable(t, []*clusterv3.Cluster{cluster},
+			selectorTestRoute("httproute/default/route-a/rule/0/match/0/example.com", "", "", cluster.Name))
+		err := processJSONPatchesWithClusterSelectors(t.Context(), table, nil, []*routeClusterSelector{{
+			Routes: []types.NamespacedName{routeA},
+			Patch:  connectTimeoutTemplate(),
+		}})
+		require.Error(t, err)
+		require.Equal(t, 5*time.Second, timeoutOf(t, table, cluster.Name))
 	})
 
 	t.Run("invalid selector does not prevent a valid selector", func(t *testing.T) {
