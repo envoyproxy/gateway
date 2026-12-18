@@ -22,12 +22,10 @@ const (
 )
 
 // Rotation is tools/oncall/rotation.yaml. It uses the same fields as Envoy's
-// tools/oncall/rotation.yaml so the two read alike, plus Exempt: maintainers
-// who are deliberately left out of the rotation.
+// tools/oncall/rotation.yaml so the two read alike.
 type Rotation struct {
 	StartDate string     `json:"start_date"`
 	Rotation  []string   `json:"rotation"`
-	Exempt    []string   `json:"exempt,omitempty"`
 	Overrides []Override `json:"overrides,omitempty"`
 
 	start time.Time
@@ -102,12 +100,6 @@ func (r *Rotation) parse() error {
 		}
 		seen[strings.ToLower(m)] = true
 	}
-	for _, m := range r.Exempt {
-		if seen[strings.ToLower(m)] {
-			return fmt.Errorf("%s is both in the rotation and exempt, or exempt twice", m)
-		}
-		seen[strings.ToLower(m)] = true
-	}
 	for i := range r.Overrides {
 		o := &r.Overrides[i]
 		if o.start, err = parseDate(o.StartDate); err != nil {
@@ -151,9 +143,8 @@ func (r *Rotation) Who(t time.Time) (string, error) {
 	return r.scheduled(t)
 }
 
-// Check fails unless every maintainer in OWNERS is either in the rotation or
-// exempt, and both lists hold only maintainers. It also fails if an override
-// names someone who is not a maintainer or reviewer.
+// Check fails if the rotation is not exactly the maintainers in OWNERS, or an
+// override names someone who is not a maintainer or reviewer.
 func (r *Rotation) Check(owners *Owners) []string {
 	var problems []string
 	lower := func(list []string) map[string]string {
@@ -164,23 +155,15 @@ func (r *Rotation) Check(owners *Owners) []string {
 		return m
 	}
 	inRotation := lower(r.Rotation)
-	exempt := lower(r.Exempt)
 	maintainers := lower(owners.Maintainers)
 	for k, name := range maintainers {
-		_, on := inRotation[k]
-		_, off := exempt[k]
-		if !on && !off {
-			problems = append(problems, fmt.Sprintf("maintainer %s is in OWNERS but neither in the rotation nor exempt", name))
+		if _, ok := inRotation[k]; !ok {
+			problems = append(problems, fmt.Sprintf("maintainer %s is in OWNERS but not in the rotation", name))
 		}
 	}
 	for k, name := range inRotation {
 		if _, ok := maintainers[k]; !ok {
 			problems = append(problems, fmt.Sprintf("%s is in the rotation but is not a maintainer in OWNERS", name))
-		}
-	}
-	for k, name := range exempt {
-		if _, ok := maintainers[k]; !ok {
-			problems = append(problems, fmt.Sprintf("%s is exempt but is not a maintainer in OWNERS", name))
 		}
 	}
 	reviewers := lower(owners.Reviewers)

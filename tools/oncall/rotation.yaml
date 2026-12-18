@@ -1,8 +1,7 @@
 # Who is on-call: the maintainers in `rotation`, for a week each from `start_date`, in turn.
 # Weeks start on Sunday at 00:00 UTC, so `start_date` must be a Sunday.
 #
-# Every maintainer in OWNERS must be in `rotation` or in `exempt`, which is for maintainers
-# who are left out of the rotation; `make lint` checks it.
+# `rotation` must list exactly the maintainers in OWNERS; `make lint` checks it.
 #
 # To swap days, add an override. `oncall` may be any maintainer or reviewer in OWNERS:
 #
@@ -18,13 +17,12 @@ start_date: 2027-01-03
 rotation:
 - arkodg
 - guydc
+- Xunzhuo
 - zirain
+- shawnh2
 - cnvergence
 - zhaohuabing
 - rudrakhp
 - kkk777-7
 - jukie
-exempt:
-- Xunzhuo
-- shawnh2
 overrides: []

@@ -114,8 +114,8 @@ During their week, the on-call maintainer:
   flaky tests.
 * Moves the month's patch-release issues forward.
 
-The rotation is kept in [`tools/oncall/rotation.yaml`][rotation]. Every maintainer in `OWNERS` must
-be either in the rotation or listed as exempt from it; `make lint` checks it. Each Sunday the on-call maintainer and the next one
+The rotation is kept in [`tools/oncall/rotation.yaml`][rotation] and must list exactly the
+maintainers in `OWNERS`; `make lint` checks it. Each Sunday the on-call maintainer and the next one
 are announced in Slack.
 
 * To swap days, open a PR that adds an override to `rotation.yaml`. Anyone listed as a maintainer
