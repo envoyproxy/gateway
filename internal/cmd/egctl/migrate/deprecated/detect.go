@@ -14,36 +14,24 @@ import (
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/cmd/egctl/migrate"
+	"github.com/envoyproxy/gateway/internal/deprecation"
 )
 
 // The detection below works on the YAML document, not on the egv1a1 types, so that it keeps
 // finding the deprecated fields after they are removed from the API.
 
-// removalRelease is the release that removes the deprecated fields tracked in
-// https://github.com/envoyproxy/gateway/issues/10211.
-const removalRelease = "v1.11"
-
-// field describes a deprecated field in use.
-type field struct {
-	// replacement is the path of the field to use instead.
-	replacement string
-	// scheduled reports whether the field is removed in removalRelease.
-	scheduled bool
-}
-
-// message returns the warning message for the deprecated field at path.
-func (f field) message(path string) string {
-	if f.scheduled {
-		return fmt.Sprintf("%s is deprecated and will be removed in %s, use %s instead", path, removalRelease, f.replacement)
-	}
-	return fmt.Sprintf("%s is deprecated, use %s instead", path, f.replacement)
-}
+// removalRelease10211 is the release that removes the deprecated fields tracked in
+// https://github.com/envoyproxy/gateway/issues/10211. A field deprecated later passes its own
+// removal release to fields.add.
+const removalRelease10211 = "v1.11"
 
 // fields maps the path of each deprecated field in use to its description.
-type fields map[string]field
+type fields map[string]deprecation.DeprecatedField
 
-func (fs fields) scheduled(path, replacement string) {
-	fs[path] = field{replacement: replacement, scheduled: true}
+// add records the deprecated field at path, replaced by replacement and removed in removedIn, or
+// not scheduled for removal if removedIn is empty.
+func (fs fields) add(path, replacement, removedIn string) {
+	fs[path] = deprecation.DeprecatedField{Replacement: replacement, RemovedIn: removedIn}
 }
 
 // each calls fn with every item of the sequence at key in the mapping node m, and its path.
@@ -70,7 +58,7 @@ func detect(kind string, root *yaml.Node) fields {
 	case egv1a1.KindBackendTrafficPolicy:
 		detectTargetRef(fs, spec)
 		if migrate.Has(spec, "compression") {
-			fs.scheduled("spec.compression", "spec.compressor")
+			fs.add("spec.compression", "spec.compressor", removalRelease10211)
 		}
 		detectLoadBalancer(fs, spec, "spec")
 	case egv1a1.KindSecurityPolicy:
@@ -91,23 +79,23 @@ func detect(kind string, root *yaml.Node) fields {
 
 func detectTargetRef(fs fields, spec *yaml.Node) {
 	if migrate.Has(spec, "targetRef") {
-		fs.scheduled("spec.targetRef", "spec.targetRefs")
+		fs.add("spec.targetRef", "spec.targetRefs", removalRelease10211)
 	}
 }
 
 func detectClientTrafficPolicy(fs fields, spec *yaml.Node) {
 	detectTargetRef(fs, spec)
 	if migrate.Has(spec, "enableProxyProtocol") {
-		fs.scheduled("spec.enableProxyProtocol", "spec.proxyProtocol")
+		fs.add("spec.enableProxyProtocol", "spec.proxyProtocol", removalRelease10211)
 	}
 	if migrate.Has(migrate.GetMapping(spec, "headers"), "preserveXRequestID") {
-		fs.scheduled("spec.headers.preserveXRequestID", "spec.headers.requestID")
+		fs.add("spec.headers.preserveXRequestID", "spec.headers.requestID", removalRelease10211)
 	}
 	// optional is reported even when false, which is the default: it is removed from the API, so a
 	// manifest that still sets it fails strict field validation. The status condition only reports
 	// true, since false isn't serialized and has no effect.
 	if migrate.Has(migrate.Lookup(spec, "tls.clientValidation"), "optional") {
-		fs["spec.tls.clientValidation.optional"] = field{replacement: "spec.tls.clientValidation.mode"}
+		fs.add("spec.tls.clientValidation.optional", "spec.tls.clientValidation.mode", "")
 	}
 }
 
@@ -120,7 +108,7 @@ func detectSecurityPolicy(fs fields, spec *yaml.Node) {
 			// External auth is the only BackendCluster that ever supported the singular
 			// backendRef, the CRD rejects it everywhere else.
 			if migrate.Has(cluster, "backendRef") {
-				fs.scheduled(path+".backendRef", path+".backendRefs")
+				fs.add(path+".backendRef", path+".backendRefs", removalRelease10211)
 			}
 		}
 	}
@@ -147,10 +135,10 @@ func detectBackendCluster(fs fields, cluster *yaml.Node, path string, isSink boo
 	if isSink {
 		switch {
 		case migrate.Has(cluster, "host"):
-			fs.scheduled(path+".host", path+".backendRefs")
+			fs.add(path+".host", path+".backendRefs", removalRelease10211)
 		case migrate.Has(cluster, "port"):
 			// The host warning covers the port when both are set.
-			fs.scheduled(path+".port", path+".backendRefs")
+			fs.add(path+".port", path+".backendRefs", removalRelease10211)
 		}
 	}
 	detectLoadBalancer(fs, migrate.GetMapping(cluster, "backendSettings"), path+".backendSettings")
@@ -165,10 +153,10 @@ func detectLoadBalancer(fs fields, settings *yaml.Node, path string) {
 	}
 	path += ".loadBalancer.consistentHash"
 	if migrate.Scalar(migrate.Get(ch, "type")) == consistentHashTypeHeader {
-		fs.scheduled(path+".type: Header", path+".type: Headers")
+		fs.add(path+".type: Header", path+".type: Headers", removalRelease10211)
 	}
 	if migrate.Has(ch, "header") {
-		fs.scheduled(path+".header", path+".headers")
+		fs.add(path+".header", path+".headers", removalRelease10211)
 	}
 }
 
@@ -176,7 +164,7 @@ func detectLoadBalancer(fs fields, settings *yaml.Node, path string) {
 // "spec" for an EnvoyProxy resource and "envoyProxy" for the EnvoyGateway default.
 func detectEnvoyProxySpec(fs fields, spec *yaml.Node, path string) {
 	if migrate.Has(spec, "luaValidation") {
-		fs[path+".luaValidation"] = field{replacement: path + ".lua.validationType"}
+		fs.add(path+".luaValidation", path+".lua.validationType", "")
 	}
 	telemetry := migrate.GetMapping(spec, "telemetry")
 	if telemetry == nil {
@@ -221,7 +209,7 @@ func detectEnvoyGateway(eg *yaml.Node) []warning {
 		detectEnvoyProxySpec(fs, ep, "envoyProxy")
 	}
 	for _, path := range slices.Sorted(maps.Keys(fs)) {
-		warnings = append(warnings, warning{path, fs[path].message(path)})
+		warnings = append(warnings, warning{path, fs[path].Message(path)})
 	}
 	return warnings
 }
@@ -235,11 +223,11 @@ func detectExtensionService(svc *yaml.Node, path string) []warning {
 	}
 	if migrate.Has(svc, "host") {
 		return []warning{{path + ".host", fmt.Sprintf("%[1]s.host and %[1]s.port are deprecated and will be removed in %[2]s, "+
-			"use %[1]s.fqdn, %[1]s.ip or %[1]s.unix instead", path, removalRelease)}}
+			"use %[1]s.fqdn, %[1]s.ip or %[1]s.unix instead", path, removalRelease10211)}}
 	}
 	if migrate.Has(svc, "port") {
 		return []warning{{path + ".port", fmt.Sprintf("%[1]s.port is deprecated and will be removed in %[2]s, "+
-			"use the port of %[1]s.fqdn or %[1]s.ip instead", path, removalRelease)}}
+			"use the port of %[1]s.fqdn or %[1]s.ip instead", path, removalRelease10211)}}
 	}
 	return nil
 }

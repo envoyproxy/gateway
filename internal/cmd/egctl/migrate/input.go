@@ -362,12 +362,12 @@ func yamlFiles(p string) ([]string, error) {
 	return files, err
 }
 
-// loadCluster reads the objects of path from the cluster, as a single input of YAML documents.
-func loadCluster(ctx context.Context, path Path, cli client.Client, namespace string) ([]*input, error) {
+// loadCluster reads the objects of migrator from the cluster, as a single input of YAML documents.
+func loadCluster(ctx context.Context, migrator Migrator, cli client.Client, namespace string) ([]*input, error) {
 	if cli == nil {
 		return nil, fmt.Errorf("no Kubernetes client")
 	}
-	objs, err := path.Fetch(ctx, cli, namespace)
+	objs, err := migrator.Fetch(ctx, cli, namespace)
 	if err != nil {
 		return nil, err
 	}

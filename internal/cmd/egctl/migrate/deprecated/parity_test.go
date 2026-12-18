@@ -9,10 +9,8 @@ import (
 	"bytes"
 	"errors"
 	"io"
-	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -25,7 +23,8 @@ import (
 )
 
 // TestDetectParity checks that the YAML detection finds the deprecated fields that
-// internal/deprecation, which sets the DeprecatedField status condition, finds on every golden input.
+// internal/deprecation, which sets the DeprecatedField status condition, finds on every golden input,
+// with the same removal release.
 // The YAML detection also reports fields set to a value the status ignores, see presenceOnly.
 // Remove it together with the deprecated fields.
 func TestDetectParity(t *testing.T) {
@@ -51,11 +50,12 @@ func TestDetectParity(t *testing.T) {
 				continue
 			}
 			got := detect(kind, root)
-			for _, path := range typed {
+			for path, want := range typed {
 				require.Contains(t, got, path, "%s: document %d (%s)", in, i+1, kind)
+				require.Equal(t, want.RemovedIn, got[path].RemovedIn, "%s: document %d (%s): removal release of %s", in, i+1, kind, path)
 			}
 			for path := range got {
-				if !slices.Contains(typed, path) {
+				if _, ok := typed[path]; !ok {
 					require.True(t, presenceOnly(path), "%s: document %d (%s): unexpected %s", in, i+1, kind, path)
 				}
 			}
@@ -79,9 +79,9 @@ func migrateKind(root *yaml.Node) string {
 	return ""
 }
 
-// typedDetect returns the sorted paths internal/deprecation reports for root, or nil if kind isn't
-// one of the migrated kinds.
-func typedDetect(t *testing.T, kind string, root *yaml.Node) []string {
+// typedDetect returns the deprecated fields internal/deprecation reports for root, or nil if kind
+// isn't one of the migrated kinds.
+func typedDetect(t *testing.T, kind string, root *yaml.Node) map[string]deprecation.DeprecatedField {
 	t.Helper()
 	data, err := yaml.Marshal(root)
 	require.NoError(t, err)
@@ -101,7 +101,7 @@ func typedDetect(t *testing.T, kind string, root *yaml.Node) []string {
 	default:
 		return nil
 	}
-	return slices.Sorted(maps.Keys(fields))
+	return fields
 }
 
 func decode[T any](t *testing.T, data []byte) *T {
