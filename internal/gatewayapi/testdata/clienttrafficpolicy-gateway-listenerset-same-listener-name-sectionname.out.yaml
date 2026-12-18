@@ -229,6 +229,11 @@ xdsIR:
       hostnames:
       - '*'
       metadata:
+        child:
+          kind: ListenerSet
+          name: ls-a
+          namespace: envoy-gateway
+          sectionName: shared
         kind: Gateway
         name: composite-gateway
         namespace: envoy-gateway

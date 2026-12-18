@@ -379,6 +379,11 @@ xdsIR:
       hostnames:
       - listenerset-winner.example.com
       metadata:
+        child:
+          kind: ListenerSet
+          name: listenerset-winner
+          namespace: envoy-gateway
+          sectionName: listenerset-winner
         kind: Gateway
         name: gateway-with-conflicting-listenersets
         namespace: envoy-gateway

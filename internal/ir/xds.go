@@ -4791,6 +4791,30 @@ type DestinationFilters struct {
 // ResourceMetadata is metadata from the provider resource that is translated to an envoy resource
 // +k8s:deepcopy-gen=true
 type ResourceMetadata struct {
+	CoreMetadata `json:",inline" yaml:",inline"`
+	// Child identifies the child resource the translated resource comes from, if any,
+	// e.g. the ListenerSet of a listener attached to a Gateway through a ListenerSet.
+	// Kind, Name and Namespace keep identifying the parent resource, so a Gateway listener and a
+	// ListenerSet listener with the same section name can be told apart.
+	// The child is added to the xDS metadata after the parent.
+	//
+	// This is a single child, not a list: every Gateway API listener is translated into its own IR
+	// listener, and a listener belongs to at most one ListenerSet. Listeners from several ListenerSets
+	// on the same port share an Envoy listener, but each still gets its own VirtualHost with its own
+	// metadata, so no resource has more than one child today. If a translated resource ever comes from
+	// more than one child, e.g. one VirtualHost merged from several listeners, this needs to become a list.
+	Child *CoreMetadata `json:"child,omitempty" yaml:"child,omitempty"`
+
+	// Policies is the information of the xPolicy resource associated with this resource
+	// If merged with parent policy, users need to check the status to find more details.
+	Policies []*PolicyMetadata `json:"policies,omitempty" yaml:"policies,omitempty"`
+}
+
+// CoreMetadata identifies a single provider resource, e.g. a Gateway, ListenerSet or HTTPRoute,
+// and optionally a section of it. It becomes one entry of the `resources` list in the
+// envoy-gateway xDS filter metadata.
+// +k8s:deepcopy-gen=true
+type CoreMetadata struct {
 	// Kind is the kind of the resource
 	Kind string `json:"kind,omitempty" yaml:"kind,omitempty"`
 	// Name is the name of the resource
@@ -4801,12 +4825,12 @@ type ResourceMetadata struct {
 	Annotations []MapEntry `json:"annotations,omitempty" yaml:"annotations,omitempty"`
 	// SectionName is the name of a section of a resource
 	SectionName string `json:"sectionName,omitempty" yaml:"sectionName,omitempty"`
-
-	// Policies is the information of the xPolicy resource associated with this resource
-	// If merged with parent policy, users need to check the status to find more details.
-	Policies []*PolicyMetadata `json:"policies,omitempty" yaml:"policies,omitempty"`
 }
 
+// PolicyMetadata identifies a policy resource, e.g. a BackendTrafficPolicy, that applies to the
+// translated resource. It becomes one entry of the `policies` list in the envoy-gateway xDS
+// filter metadata.
+// +k8s:deepcopy-gen=true
 type PolicyMetadata struct {
 	// Kind is the kind of the policy
 	Kind string `json:"kind,omitempty" yaml:"kind,omitempty"`

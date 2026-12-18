@@ -1,0 +1,1 @@
+Fixed the `envoy-gateway` filter metadata of VirtualHosts generated from a ListenerSet listener not identifying the ListenerSet, which made them indistinguishable from a Gateway listener with the same section name. A `ListenerSet` entry is now added to `resources` after the existing parent Gateway entry.

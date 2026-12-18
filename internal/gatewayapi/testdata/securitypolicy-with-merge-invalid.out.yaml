@@ -370,6 +370,11 @@ xdsIR:
       hostnames:
       - '*'
       metadata:
+        child:
+          kind: ListenerSet
+          name: listenerset-1
+          namespace: envoy-gateway
+          sectionName: ls-http
         kind: Gateway
         name: gateway-1
         namespace: envoy-gateway
