@@ -216,12 +216,12 @@ xdsIR:
     - address: 0.0.0.0
       externalPort: 8089
       metadata:
-        kind: Gateway
         child:
           kind: ListenerSet
           name: tcproute-xls
           namespace: gateway-xls
           sectionName: extra-tcp
+        kind: Gateway
         name: composite-gateway
         namespace: gateway-xls
         sectionName: extra-tcp

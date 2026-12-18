@@ -289,12 +289,12 @@ xdsIR:
       hostnames:
       - '*'
       metadata:
-        kind: Gateway
         child:
           kind: ListenerSet
           name: ls-a
           namespace: envoy-gateway
           sectionName: shared
+        kind: Gateway
         name: composite-gateway
         namespace: envoy-gateway
         sectionName: shared
@@ -310,12 +310,12 @@ xdsIR:
       hostnames:
       - '*'
       metadata:
-        kind: Gateway
         child:
           kind: ListenerSet
           name: ls-b
           namespace: envoy-gateway
           sectionName: shared
+        kind: Gateway
         name: composite-gateway
         namespace: envoy-gateway
         sectionName: shared

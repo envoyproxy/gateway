@@ -534,12 +534,12 @@ xdsIR:
       hostnames:
       - listener-set-1-listener.com
       metadata:
-        kind: Gateway
         child:
           kind: ListenerSet
           name: listenerset-with-hostname-conflict-with-gateway-1
           namespace: envoy-gateway
           sectionName: listener-set-1-listener
+        kind: Gateway
         name: gateway-with-listenerset-hostname-conflict
         namespace: envoy-gateway
         sectionName: listener-set-1-listener
@@ -553,12 +553,12 @@ xdsIR:
       hostnames:
       - hostname-conflict-with-listener-set-listener.com
       metadata:
-        kind: Gateway
         child:
           kind: ListenerSet
           name: listenerset-with-hostname-conflict-with-gateway-1
           namespace: envoy-gateway
           sectionName: hostname-conflict-with-listener-set-listener
+        kind: Gateway
         name: gateway-with-listenerset-hostname-conflict
         namespace: envoy-gateway
         sectionName: hostname-conflict-with-listener-set-listener
@@ -572,12 +572,12 @@ xdsIR:
       hostnames:
       - listener-set-2-listener.com
       metadata:
-        kind: Gateway
         child:
           kind: ListenerSet
           name: listenerset-with-hostname-conflict-with-listener-set-1
           namespace: envoy-gateway
           sectionName: listener-set-2-listener
+        kind: Gateway
         name: gateway-with-listenerset-hostname-conflict
         namespace: envoy-gateway
         sectionName: listener-set-2-listener

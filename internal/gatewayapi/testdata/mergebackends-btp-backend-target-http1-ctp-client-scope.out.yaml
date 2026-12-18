@@ -348,12 +348,12 @@ xdsIR:
       http1:
         preserveHeaderCase: true
       metadata:
-        kind: Gateway
         child:
           kind: ListenerSet
           name: ls-1
           namespace: default
           sectionName: ls-http
+        kind: Gateway
         name: gateway-1
         namespace: default
         sectionName: ls-http

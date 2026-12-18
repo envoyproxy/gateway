@@ -237,12 +237,12 @@ xdsIR:
       hostnames:
       - shared.com
       metadata:
-        kind: Gateway
         child:
           kind: ListenerSet
           name: listenerset-tls-winner
           namespace: gateway-conformance-infra
           sectionName: tls-winner
+        kind: Gateway
         name: gateway-with-tls-and-http-conflict
         namespace: gateway-conformance-infra
         sectionName: tls-winner

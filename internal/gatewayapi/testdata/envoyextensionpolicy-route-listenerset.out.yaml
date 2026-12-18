@@ -588,12 +588,12 @@ xdsIR:
       hostnames:
       - '*'
       metadata:
-        kind: Gateway
         child:
           kind: ListenerSet
           name: ext-listeners
           namespace: envoy-gateway
           sectionName: ext-http-1
+        kind: Gateway
         name: composite-gateway
         namespace: envoy-gateway
         sectionName: ext-http-1
@@ -646,12 +646,12 @@ xdsIR:
       hostnames:
       - '*'
       metadata:
-        kind: Gateway
         child:
           kind: ListenerSet
           name: ext-listeners
           namespace: envoy-gateway
           sectionName: ext-http-2
+        kind: Gateway
         name: composite-gateway
         namespace: envoy-gateway
         sectionName: ext-http-2

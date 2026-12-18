@@ -412,12 +412,12 @@ xdsIR:
       hostnames:
       - '*'
       metadata:
-        kind: Gateway
         child:
           kind: ListenerSet
           name: same-namespace-mixed
           namespace: gateway-xls
           sectionName: mixed-valid
+        kind: Gateway
         name: composite-gateway
         namespace: gateway-xls
         sectionName: mixed-valid

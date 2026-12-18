@@ -318,12 +318,12 @@ xdsIR:
       hostnames:
       - '*'
       metadata:
-        kind: Gateway
         child:
           kind: ListenerSet
           name: listener-from-same-xls
           namespace: gateway-xls
           sectionName: listener-1
+        kind: Gateway
         name: composite-gateway
         namespace: gateway-xls
         sectionName: listener-1

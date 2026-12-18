@@ -371,12 +371,12 @@ xdsIR:
       hostnames:
       - '*'
       metadata:
-        kind: Gateway
         child:
           kind: ListenerSet
           name: listenerset-grpc-one
           namespace: gateway-xls
           sectionName: grpc-listener
+        kind: Gateway
         name: composite-gateway
         namespace: gateway-xls
         sectionName: grpc-listener
@@ -420,12 +420,12 @@ xdsIR:
       hostnames:
       - '*'
       metadata:
-        kind: Gateway
         child:
           kind: ListenerSet
           name: listenerset-grpc-two
           namespace: gateway-xls
           sectionName: grpc-listener
+        kind: Gateway
         name: composite-gateway
         namespace: gateway-xls
         sectionName: grpc-listener

@@ -244,12 +244,12 @@ xdsIR:
       hostnames:
       - '*'
       metadata:
-        kind: Gateway
         child:
           kind: ListenerSet
           name: https-xls
           namespace: xls
           sectionName: extra-https-same-ns
+        kind: Gateway
         name: composite-gateway
         namespace: gateway
         sectionName: extra-https-same-ns

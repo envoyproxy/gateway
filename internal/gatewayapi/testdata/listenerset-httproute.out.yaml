@@ -388,7 +388,6 @@ xdsIR:
       hostnames:
       - '*'
       metadata:
-        kind: Gateway
         child:
           annotations:
           - key: foo
@@ -397,6 +396,7 @@ xdsIR:
           name: same-namespace-valid
           namespace: gateway-xls
           sectionName: extra-http-one
+        kind: Gateway
         name: composite-gateway
         namespace: gateway-xls
         sectionName: extra-http-one
@@ -467,7 +467,6 @@ xdsIR:
       hostnames:
       - '*'
       metadata:
-        kind: Gateway
         child:
           annotations:
           - key: foo
@@ -476,6 +475,7 @@ xdsIR:
           name: same-namespace-valid
           namespace: gateway-xls
           sectionName: extra-http-two
+        kind: Gateway
         name: composite-gateway
         namespace: gateway-xls
         sectionName: extra-http-two
