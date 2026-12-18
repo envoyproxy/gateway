@@ -4,7 +4,7 @@
 // the root of the repo.
 
 // Package migrate implements the shared driver of the `egctl x migrate` subcommands: it loads
-// objects from files or a cluster, runs the rewrite rules of a migration Path on them, writes the
+// objects from files or a cluster, runs the rewrite rules of a Migrator on them, writes the
 // result according to the Mode, and reports what it did.
 package migrate
 
@@ -64,12 +64,12 @@ type Object struct {
 	Source string
 }
 
-// Path is a migration path, e.g. from the deprecated API fields to their replacements.
-type Path interface {
+// Migrator runs a kind of migration, e.g. from the deprecated API fields to their replacements.
+type Migrator interface {
 	// Migrate rewrites obj.Root in place and returns a finding per field it migrated or couldn't
 	// migrate. A returned error means the object couldn't be processed at all.
 	Migrate(obj *Object) ([]Finding, error)
-	// Fetch lists the objects the path migrates from the cluster.
+	// Fetch lists the objects the migrator migrates from the cluster.
 	Fetch(ctx context.Context, cli client.Client, namespace string) ([]client.Object, error)
 }
 
@@ -123,9 +123,9 @@ func (o *Options) Validate() error {
 	return nil
 }
 
-// Run migrates the objects selected by opts with path. Migrated YAML is written to out, the report
+// Run migrates the objects selected by opts with migrator. Migrated YAML is written to out, the report
 // to report. cli is only used with opts.FromCluster.
-func Run(ctx context.Context, path Path, opts Options, cli client.Client, out, report io.Writer) error {
+func Run(ctx context.Context, migrator Migrator, opts Options, cli client.Client, out, report io.Writer) error {
 	if err := opts.Validate(); err != nil {
 		return err
 	}
@@ -136,7 +136,7 @@ func Run(ctx context.Context, path Path, opts Options, cli client.Client, out, r
 		err    error
 	)
 	if opts.FromCluster {
-		inputs, err = loadCluster(ctx, path, cli, opts.Namespace)
+		inputs, err = loadCluster(ctx, migrator, cli, opts.Namespace)
 	} else {
 		inputs, err = loadFiles(opts.Files)
 	}
@@ -149,7 +149,7 @@ func Run(ctx context.Context, path Path, opts Options, cli client.Client, out, r
 			if doc.obj == nil {
 				continue
 			}
-			migrateDoc(path, doc, rep)
+			migrateDoc(migrator, doc, rep)
 		}
 	}
 
@@ -185,12 +185,12 @@ func Run(ctx context.Context, path Path, opts Options, cli client.Client, out, r
 	return nil
 }
 
-// migrateDoc runs the path on one document and records its findings. Managed objects are reverted
+// migrateDoc runs the migrator on one document and records its findings. Managed objects are reverted
 // and every finding on them is reported as an error.
-func migrateDoc(path Path, doc *document, rep *reporter) {
+func migrateDoc(migrator Migrator, doc *document, rep *reporter) {
 	obj := doc.obj
 	original := Clone(obj.Root)
-	findings, err := path.Migrate(obj)
+	findings, err := migrator.Migrate(obj)
 	if err != nil {
 		obj.Root = original
 		rep.add(obj, Finding{Field: "-", Result: ResultError, Note: err.Error()})

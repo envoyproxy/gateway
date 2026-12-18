@@ -35,9 +35,9 @@ const (
 	helmValuesHint = "update config.envoyGateway in the Helm values"
 )
 
-// Path migrates the deprecated API fields tracked in
+// Migrator migrates the deprecated API fields tracked in
 // https://github.com/envoyproxy/gateway/issues/10211.
-type Path struct {
+type Migrator struct {
 	// EnvoyGatewayNamespace is the namespace of the envoy-gateway-config ConfigMap, used with
 	// --from-cluster.
 	EnvoyGatewayNamespace string
@@ -52,13 +52,13 @@ type Path struct {
 // serviceGetter returns the Service namespace/name.
 type serviceGetter func(namespace, name string) (*corev1.Service, error)
 
-var _ migrate.Path = (*Path)(nil)
+var _ migrate.Migrator = (*Migrator)(nil)
 
 // Fetch lists the policies and EnvoyProxy resources in namespace (all namespaces if empty), and
 // the envoy-gateway-config ConfigMap.
-func (p *Path) Fetch(ctx context.Context, cli client.Client, namespace string) ([]client.Object, error) {
+func (m *Migrator) Fetch(ctx context.Context, cli client.Client, namespace string) ([]client.Object, error) {
 	// A telemetry host is only converted to a Service reference after checking the Service.
-	p.getService = func(ns, name string) (*corev1.Service, error) {
+	m.getService = func(ns, name string) (*corev1.Service, error) {
 		svc := &corev1.Service{}
 		return svc, cli.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, svc)
 	}
@@ -76,14 +76,14 @@ func (p *Path) Fetch(ctx context.Context, cli client.Client, namespace string) (
 		}
 	}
 
-	if namespace == "" || namespace == p.EnvoyGatewayNamespace {
+	if namespace == "" || namespace == m.EnvoyGatewayNamespace {
 		cm := &corev1.ConfigMap{}
-		err := cli.Get(ctx, client.ObjectKey{Namespace: p.EnvoyGatewayNamespace, Name: envoyGatewayConfigMap}, cm)
+		err := cli.Get(ctx, client.ObjectKey{Namespace: m.EnvoyGatewayNamespace, Name: envoyGatewayConfigMap}, cm)
 		switch {
 		case err == nil:
 			objs = append(objs, cm)
 		case !kerrors.IsNotFound(err):
-			return nil, fmt.Errorf("getting ConfigMap %s/%s: %w", p.EnvoyGatewayNamespace, envoyGatewayConfigMap, err)
+			return nil, fmt.Errorf("getting ConfigMap %s/%s: %w", m.EnvoyGatewayNamespace, envoyGatewayConfigMap, err)
 		}
 	}
 	return objs, nil
@@ -99,10 +99,10 @@ var migratedKinds = []string{
 }
 
 // Migrate rewrites the deprecated fields of obj.
-func (p *Path) Migrate(obj *migrate.Object) ([]migrate.Finding, error) {
+func (m *Migrator) Migrate(obj *migrate.Object) ([]migrate.Finding, error) {
 	switch {
 	case obj.APIVersion == egAPIVersion:
-		return p.migrateEnvoyGatewayResource(obj)
+		return m.migrateEnvoyGatewayResource(obj)
 	case obj.APIVersion == "v1" && obj.Kind == "ConfigMap":
 		return reportConfigMap(obj)
 	case obj.APIVersion == "" && obj.Kind == "":
@@ -114,7 +114,7 @@ func (p *Path) Migrate(obj *migrate.Object) ([]migrate.Finding, error) {
 	return nil, nil
 }
 
-func (p *Path) migrateEnvoyGatewayResource(obj *migrate.Object) ([]migrate.Finding, error) {
+func (m *Migrator) migrateEnvoyGatewayResource(obj *migrate.Object) ([]migrate.Finding, error) {
 	if obj.Kind == egv1a1.KindEnvoyGateway {
 		return reportEnvoyGateway("", obj.Root, helmValuesHint), nil
 	}
@@ -154,7 +154,7 @@ func (p *Path) migrateEnvoyGatewayResource(obj *migrate.Object) ([]migrate.Findi
 		}
 	}
 	fields := detect(obj.Kind, obj.Root)
-	rewritten, unmigrated := p.rewrite(obj.Root, slices.Collect(maps.Keys(fields)))
+	rewritten, unmigrated := m.rewrite(obj.Root, slices.Collect(maps.Keys(fields)))
 
 	findings = append(findings, rewritten...)
 	slices.SortStableFunc(findings, func(a, b migrate.Finding) int { return cmp.Compare(a.Field, b.Field) })
@@ -271,7 +271,7 @@ func classify(path string) (rule, string) {
 
 // rewrite applies the rules for the deprecated field paths to root. It returns the findings, and
 // the paths that were left unchanged because they couldn't be migrated.
-func (p *Path) rewrite(root *yaml.Node, paths []string) ([]migrate.Finding, map[string]bool) {
+func (m *Migrator) rewrite(root *yaml.Node, paths []string) ([]migrate.Finding, map[string]bool) {
 	groups := map[string]*group{}
 	for _, path := range paths {
 		r, base := classify(path)
@@ -288,7 +288,7 @@ func (p *Path) rewrite(root *yaml.Node, paths []string) ([]migrate.Finding, map[
 	findings := make([]migrate.Finding, 0, len(ordered))
 	unmigrated := map[string]bool{}
 	for _, g := range ordered {
-		f := p.apply(root, g)
+		f := m.apply(root, g)
 		if f.Result == migrate.ResultError {
 			for _, k := range g.keys {
 				unmigrated[k] = true
@@ -300,7 +300,7 @@ func (p *Path) rewrite(root *yaml.Node, paths []string) ([]migrate.Finding, map[
 	return findings, unmigrated
 }
 
-func (p *Path) apply(root *yaml.Node, g *group) migrate.Finding {
+func (m *Migrator) apply(root *yaml.Node, g *group) migrate.Finding {
 	n := migrate.Lookup(root, g.base)
 	if g.rule == ruleUnknown {
 		return errorf(g.base, "deprecated, but there is no automatic migration for it")
@@ -326,7 +326,7 @@ func (p *Path) apply(root *yaml.Node, g *group) migrate.Finding {
 	case ruleConsistentHash:
 		return migrateConsistentHash(n, g.base)
 	case ruleTelemetryHost:
-		return migrateTelemetryHost(n, g.base, p.ClusterDomain, p.getService)
+		return migrateTelemetryHost(n, g.base, m.ClusterDomain, m.getService)
 	case ruleTelemetryPort:
 		return migrateTelemetryPort(n, g.base)
 	}

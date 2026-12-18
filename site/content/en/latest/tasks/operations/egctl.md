@@ -328,7 +328,7 @@ egctl x uninstall --with-crds
 ## egctl experimental migrate
 
 This subcommand rewrites Envoy Gateway resources from files or the cluster. `egctl x migrate deprecated`
-migrates the deprecated API fields that are removed in v1.11 to their replacements:
+migrates deprecated API fields to their replacements:
 
 ```shell
 egctl x migrate deprecated -f manifests/ --mode check-only

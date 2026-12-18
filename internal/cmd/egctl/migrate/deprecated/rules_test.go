@@ -263,7 +263,7 @@ func TestExternalAuthBackendRefStillMigrates(t *testing.T) {
 	for _, protocol := range []string{"http", "grpc"} {
 		t.Run(protocol, func(t *testing.T) {
 			root := parse(t, "kind: SecurityPolicy\nspec:\n  extAuth:\n    "+protocol+":\n      backendRef: {name: auth, port: 9002}\n")
-			findings, err := (&Path{ClusterDomain: "cluster.local"}).migrateEnvoyGatewayResource(&migrate.Object{Kind: "SecurityPolicy", Root: root})
+			findings, err := (&Migrator{ClusterDomain: "cluster.local"}).migrateEnvoyGatewayResource(&migrate.Object{Kind: "SecurityPolicy", Root: root})
 			require.NoError(t, err)
 			require.Len(t, findings, 1)
 			cluster := migrate.Lookup(root, "spec.extAuth."+protocol)
@@ -277,7 +277,7 @@ func TestMergeTypeNotMigrated(t *testing.T) {
 	doc := "kind: SecurityPolicy\nspec:\n  mergeType: JSONMerge\n  extAuth:\n    grpc:\n      backendRef:\n        name: auth\n        port: 9002\n"
 	root := parse(t, doc)
 	before := parse(t, doc)
-	findings, err := (&Path{ClusterDomain: "cluster.local"}).migrateEnvoyGatewayResource(&migrate.Object{Kind: "SecurityPolicy", Root: root})
+	findings, err := (&Migrator{ClusterDomain: "cluster.local"}).migrateEnvoyGatewayResource(&migrate.Object{Kind: "SecurityPolicy", Root: root})
 	require.NoError(t, err)
 	require.Len(t, findings, 1)
 	require.Equal(t, "spec.extAuth.grpc.backendRef", findings[0].Field)

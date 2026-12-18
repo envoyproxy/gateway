@@ -17,7 +17,7 @@ import (
 	"github.com/envoyproxy/gateway/internal/cmd/egctl/migrate/deprecated"
 )
 
-// migrateFlags holds the flags shared by every migration path.
+// migrateFlags holds the flags shared by every migrator.
 type migrateFlags struct {
 	files         []string
 	fromCluster   bool
@@ -77,12 +77,13 @@ Exit codes:
 }
 
 func newMigrateDeprecatedCommand(flags *migrateFlags) *cobra.Command {
-	path := &deprecated.Path{}
+	migrator := &deprecated.Migrator{}
 
 	cmd := &cobra.Command{
 		Use:   "deprecated",
 		Short: "Migrate deprecated API fields to their replacements",
-		Long: `Migrate the deprecated Envoy Gateway API fields, which are removed in v1.11, to their replacements.
+		Long: `Migrate deprecated Envoy Gateway API fields to their replacements. The report names the release
+that removes each field, if it is scheduled for removal.
 
 ClientTrafficPolicy, BackendTrafficPolicy, SecurityPolicy, EnvoyExtensionPolicy and EnvoyProxy
 resources are rewritten. Comments and field order are kept.
@@ -114,9 +115,9 @@ These are reported as errors and never rewritten:
 			if err := opts.Validate(); err != nil {
 				return err
 			}
-			path.ClusterDomain = strings.TrimSuffix(strings.ToLower(path.ClusterDomain), ".")
-			if errs := validation.IsDNS1123Subdomain(path.ClusterDomain); len(errs) > 0 {
-				return fmt.Errorf("invalid --cluster-domain %q: %s", path.ClusterDomain, strings.Join(errs, "; "))
+			migrator.ClusterDomain = strings.TrimSuffix(strings.ToLower(migrator.ClusterDomain), ".")
+			if errs := validation.IsDNS1123Subdomain(migrator.ClusterDomain); len(errs) > 0 {
+				return fmt.Errorf("invalid --cluster-domain %q: %s", migrator.ClusterDomain, strings.Join(errs, "; "))
 			}
 			var cli client.Client
 			if opts.FromCluster {
@@ -125,16 +126,16 @@ These are reported as errors and never rewritten:
 					return err
 				}
 			}
-			err := migrate.Run(cmd.Context(), path, opts, cli, cmd.OutOrStdout(), cmd.ErrOrStderr())
+			err := migrate.Run(cmd.Context(), migrator, opts, cli, cmd.OutOrStdout(), cmd.ErrOrStderr())
 			if err != nil {
 				return fmt.Errorf("migrate deprecated: %w", err)
 			}
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&path.EnvoyGatewayNamespace, "eg-namespace", "envoy-gateway-system",
+	cmd.Flags().StringVar(&migrator.EnvoyGatewayNamespace, "eg-namespace", "envoy-gateway-system",
 		"Namespace of the envoy-gateway-config ConfigMap, used with --from-cluster.")
-	cmd.Flags().StringVar(&path.ClusterDomain, "cluster-domain", "cluster.local",
+	cmd.Flags().StringVar(&migrator.ClusterDomain, "cluster-domain", "cluster.local",
 		"DNS domain of the cluster. A telemetry host is converted to a Service reference only if it's "+
 			"<name>.<namespace>.svc, optionally followed by this domain.")
 	return cmd
