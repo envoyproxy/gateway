@@ -1202,8 +1202,12 @@ func (t *Translator) processRequestMirrorFilter(
 	err = t.validateBackendRef(mirrorBackendRef, filterContext.Route,
 		resources, serviceNamespace, routeType)
 	if err != nil {
+		// An invalid mirror backendRef must be reported via ResolvedRefs and the mirror
+		// dropped, but it must not fail the rule: the primary backends keep forwarding.
 		return status.NewRouteStatusError(
-			fmt.Errorf("failed to validate the RequestMirror filter: %w", err), err.Reason()).WithType(gwapiv1.RouteConditionResolvedRefs)
+			fmt.Errorf("failed to validate the RequestMirror filter: %w", err), err.Reason()).
+			WithType(gwapiv1.RouteConditionResolvedRefs).
+			WithNonFatal()
 	}
 
 	destName := fmt.Sprintf("%s-mirror-%d", irRouteDestinationName(filterContext.Route, filterContext.RuleIdx), filterIdx)
