@@ -121,7 +121,7 @@ func NewResourceRender(ctx context.Context, kubeInfra KubernetesInfraProvider, i
 		infra:                    infra.GetProxyInfra(),
 		ShutdownManager:          apihelpers.GetEnvoyGatewayKubeProvider(apihelpers.GetEnvoyGatewayProvider(kubeInfra.GetEnvoyGateway())).ShutdownManager,
 		TopologyInjectorDisabled: apihelpers.TopologyInjectorDisabled(kubeInfra.GetEnvoyGateway()),
-		EnvoyProxyPatchDisabled:  !apihelpers.IsRuntimeFlagEnabled(kubeInfra.GetEnvoyGateway().RuntimeFlags, egv1a1.EnvoyProxyPatch),
+		EnvoyProxyPatchDisabled:  !apihelpers.EnvoyProxyPatchEnabled(kubeInfra.GetEnvoyGateway()),
 		GatewayNamespaceMode:     apihelpers.GatewayNamespaceMode(kubeInfra.GetEnvoyGateway()),
 		ownerReferenceUID:        ownerReference,
 	}, nil

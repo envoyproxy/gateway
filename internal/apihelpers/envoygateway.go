@@ -168,6 +168,19 @@ func LuaDisabled(e *egv1a1.ExtensionAPISettings) bool {
 	return true
 }
 
+// EnvoyProxyPatchEnabled reports whether the Kubernetes resource `patch` fields of EnvoyProxy are
+// applied. They are, unless extensionApis.envoyProxy.patch.enabled is false or the deprecated
+// EnvoyProxyPatch runtime flag is disabled.
+func EnvoyProxyPatchEnabled(e *egv1a1.EnvoyGateway) bool {
+	if e == nil {
+		return true
+	}
+	if a := e.ExtensionAPIs; a != nil && a.EnvoyProxy != nil && a.EnvoyProxy.Patch != nil && !ptr.Deref(a.EnvoyProxy.Patch.Enabled, true) {
+		return false
+	}
+	return IsRuntimeFlagEnabled(e.RuntimeFlags, egv1a1.EnvoyProxyPatch)
+}
+
 // GetEnvoyProxyDefaultSpec returns the default EnvoyProxySpec if specified,
 // otherwise returns nil.
 func GetEnvoyProxyDefaultSpec(e *egv1a1.EnvoyGateway) *egv1a1.EnvoyProxySpec {

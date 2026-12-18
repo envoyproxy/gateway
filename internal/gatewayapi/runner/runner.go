@@ -350,7 +350,7 @@ func (r *Runner) subscribeAndTranslate(sub <-chan watchable.Snapshot[string, *re
 					GlobalRateLimitEnabled:            r.EnvoyGateway.RateLimit != nil,
 					RateLimitClusterSettings:          apihelpers.GetRateLimitServiceSettings(r.EnvoyGateway.RateLimit),
 					EnvoyPatchPolicyEnabled:           r.EnvoyGateway.ExtensionAPIs != nil && r.EnvoyGateway.ExtensionAPIs.EnableEnvoyPatchPolicy,
-					EnvoyProxyPatchDisabled:           !apihelpers.IsRuntimeFlagEnabled(r.EnvoyGateway.RuntimeFlags, egv1a1.EnvoyProxyPatch),
+					EnvoyProxyPatchDisabled:           !apihelpers.EnvoyProxyPatchEnabled(r.EnvoyGateway),
 					CTPHTTP1ClientScopeOnly:           apihelpers.IsRuntimeFlagEnabled(r.EnvoyGateway.RuntimeFlags, egv1a1.ApplyClientTrafficPolicyHTTP1SettingsToClientsOnly),
 					OIDCTokenCookieChunkingDisabled:   !apihelpers.IsRuntimeFlagEnabled(r.EnvoyGateway.RuntimeFlags, egv1a1.OIDCTokenCookieChunking),
 					BackendEnabled:                    r.EnvoyGateway.ExtensionAPIs != nil && r.EnvoyGateway.ExtensionAPIs.EnableBackend,
@@ -449,7 +449,7 @@ func (r *Runner) subscribeAndTranslate(sub <-chan watchable.Snapshot[string, *re
 						}
 						if apihelpers.GatewayNamespaceMode(r.EnvoyGateway) {
 							m.ServiceAccount = xdsServiceAccount(key, result.InfraIR,
-								!apihelpers.IsRuntimeFlagEnabled(r.EnvoyGateway.RuntimeFlags, egv1a1.EnvoyProxyPatch))
+								!apihelpers.EnvoyProxyPatchEnabled(r.EnvoyGateway))
 						}
 						r.XdsIR.Store(key, &m)
 						bookkeepingMu.Lock()

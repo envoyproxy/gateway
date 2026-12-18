@@ -43,6 +43,15 @@ func EnvoyGatewayFields(eg *egv1a1.EnvoyGateway) []FieldWarning {
 	if eg.ExtensionAPIs != nil && eg.ExtensionAPIs.DisableLua != nil {
 		warnings = append(warnings, FieldWarning{Path: "extensionApis.disableLua", Message: "disableLua is deprecated, use enableLua instead"})
 	}
+	if f := eg.RuntimeFlags; f != nil {
+		const msg = "the EnvoyProxyPatch runtime flag is deprecated, use extensionApis.envoyProxy.patch.enabled instead"
+		switch {
+		case slices.Contains(f.Enabled, egv1a1.EnvoyProxyPatch):
+			warnings = append(warnings, FieldWarning{Path: "runtimeFlags.enabled", Message: msg})
+		case slices.Contains(f.Disabled, egv1a1.EnvoyProxyPatch):
+			warnings = append(warnings, FieldWarning{Path: "runtimeFlags.disabled", Message: msg})
+		}
+	}
 	if eg.ExtensionManager != nil {
 		warnings = append(warnings, warnDeprecatedExtensionServiceFields("extensionManager.service", eg.ExtensionManager.Service)...)
 	}
