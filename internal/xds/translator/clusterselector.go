@@ -38,30 +38,42 @@ type routeClusterSelector struct {
 }
 
 // patchKey identifies a patch for deduplication across selectors and
-// against identical exact-name patches already present on a policy.
+// against identical exact-name patches already present on a policy. Pointer
+// presence is part of the key: an unset field and a field pointing at an
+// empty string are different operations (for example, remove with
+// from: "" is invalid while remove without from is fine), so they must
+// never deduplicate against each other.
 type patchKey struct {
-	typ      string
-	name     string
-	op       ir.JSONPatchOp
-	path     string
-	jsonPath string
-	from     string
-	value    string
+	typ         string
+	name        string
+	op          ir.JSONPatchOp
+	path        string
+	hasPath     bool
+	jsonPath    string
+	hasJSONPath bool
+	from        string
+	hasFrom     bool
+	value       string
+	hasValue    bool
 }
 
 func patchKeyFor(p *ir.JSONPatchConfig) patchKey {
 	key := patchKey{typ: p.Type, name: p.Name, op: p.Operation.Op}
 	if p.Operation.Path != nil {
 		key.path = *p.Operation.Path
+		key.hasPath = true
 	}
 	if p.Operation.JSONPath != nil {
 		key.jsonPath = *p.Operation.JSONPath
+		key.hasJSONPath = true
 	}
 	if p.Operation.From != nil {
 		key.from = *p.Operation.From
+		key.hasFrom = true
 	}
 	if p.Operation.Value != nil {
 		key.value = string(p.Operation.Value.Raw)
+		key.hasValue = true
 	}
 	return key
 }

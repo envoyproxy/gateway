@@ -428,6 +428,42 @@ func TestProcessJSONPatchesWithClusterSelectors(t *testing.T) {
 	})
 }
 
+func TestProcessJSONPatchesWithClusterSelectorsMalformedDoesNotSuppressValid(t *testing.T) {
+	routeA := types.NamespacedName{Namespace: "default", Name: "route-a"}
+	cluster := selectorTestCluster(selectorClusterName("default", "route-a", 0), true)
+	table := selectorTestTable(t, []*clusterv3.Cluster{cluster},
+		selectorTestRoute("httproute/default/route-a/rule/0/match/0/example.com", "", "", cluster.Name))
+
+	empty := ""
+	malformed := &ir.JSONPatchConfig{
+		Type: resourcev3.ClusterType,
+		Operation: ir.JSONPatchOperation{
+			Op:   ir.JSONPatchOpRemove,
+			Path: new("/connect_timeout"),
+			From: &empty,
+		},
+	}
+	valid := &ir.JSONPatchConfig{
+		Type: resourcev3.ClusterType,
+		Operation: ir.JSONPatchOperation{
+			Op:   ir.JSONPatchOpRemove,
+			Path: new("/connect_timeout"),
+		},
+	}
+
+	policies := []*ir.EnvoyPatchPolicy{{
+		EnvoyPatchPolicyStatus: ir.EnvoyPatchPolicyStatus{Name: "policy", Namespace: "default", Status: &gwapiv1.PolicyStatus{}},
+	}}
+	err := processJSONPatchesWithClusterSelectors(t.Context(), table, policies, []*routeClusterSelector{
+		{Routes: []types.NamespacedName{routeA}, Patch: malformed},
+		{Routes: []types.NamespacedName{routeA}, Patch: valid},
+	})
+	// The malformed remove is rejected during patch validation, but it must
+	// not deduplicate against the valid remove that follows it.
+	require.Error(t, err)
+	require.Nil(t, cluster.ConnectTimeout, "valid selector patch should have removed connect_timeout")
+}
+
 // buildSelectorBenchState builds a table with totalRoutes routes and
 // backendsPerRoute generated backend clusters per route. It returns the
 // table, the generated cluster names per route, and logs the candidate and
