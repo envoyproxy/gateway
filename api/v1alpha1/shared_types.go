@@ -639,7 +639,6 @@ type BackendRef struct {
 //
 // +kubebuilder:validation:XValidation:rule="!has(self.backendSettings) || !has(self.backendSettings.http3)",message="http3 is only supported for route backends"
 type BackendCluster struct {
-
 	// BackendRefs references a Kubernetes object that represents the
 	// backend server to which the authorization request will be sent.
 	//

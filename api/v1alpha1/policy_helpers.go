@@ -26,7 +26,6 @@ const (
 )
 
 type PolicyTargetReferences struct {
-
 	// TargetRefs are the names of the Gateway resources this policy
 	// is being attached to.
 	TargetRefs []gwapiv1.LocalPolicyTargetReferenceWithSectionName `json:"targetRefs,omitempty"`
