@@ -158,3 +158,46 @@ func TestSnapshotVersionsUniqueWithinTrace(t *testing.T) {
 	require.NotEqual(t, first, second)
 	require.Contains(t, first, trace.TraceID{0x1}.String())
 }
+
+// TestSotWAndDeltaStreamIDsDoNotCollide checks that a SotW stream and a delta
+// stream sharing a stream ID are tracked independently. go-control-plane numbers
+// SotW and delta streams with separate counters, so the same ID is routinely
+// handed out to one stream of each kind; closing the SotW stream must not make
+// the cache forget the node of the delta stream, or that node stops receiving
+// snapshots until it reconnects.
+func TestSotWAndDeltaStreamIDsDoNotCollide(t *testing.T) {
+	const streamID = 1
+	ctx := context.Background()
+	deltaNode := &corev3.Node{Id: "gateway-a/proxy-a", Cluster: "tenant-a/gateway-a"}
+	sotwNode := &corev3.Node{Id: "gateway-b/proxy-b", Cluster: "tenant-b/gateway-b"}
+
+	sc := newTestSnapshotCache(t)
+
+	require.NoError(t, sc.OnDeltaStreamOpen(ctx, streamID, ""))
+	require.NoError(t, sc.OnStreamDeltaRequest(ctx, streamID, &discoveryv3.DeltaDiscoveryRequest{
+		Node:    deltaNode,
+		TypeUrl: resourcev3.ListenerType,
+	}))
+
+	require.NoError(t, sc.OnStreamOpen(ctx, streamID, ""))
+	require.NoError(t, sc.OnStreamRequest(ctx, streamID, &discoveryv3.DiscoveryRequest{
+		Node:    sotwNode,
+		TypeUrl: resourcev3.ListenerType,
+	}))
+	require.ElementsMatch(t, []string{deltaNode.Id}, sc.getNodeIDs(deltaNode.Cluster))
+	require.ElementsMatch(t, []string{sotwNode.Id}, sc.getNodeIDs(sotwNode.Cluster))
+
+	sc.OnStreamClosed(ctx, streamID, sotwNode)
+	require.ElementsMatch(t, []string{deltaNode.Id}, sc.getNodeIDs(deltaNode.Cluster))
+	require.Empty(t, sc.getNodeIDs(sotwNode.Cluster))
+
+	// The delta node must still receive new snapshots for its Gateway.
+	require.NoError(t, sc.GenerateNewSnapshot(deltaNode.Cluster, ktypes.NamespacedName{Namespace: "tenant-a", Name: "envoy"},
+		types.XdsResources{resourcev3.SecretType: {}}, ctx))
+	snapshot, err := sc.GetSnapshot(deltaNode.Id)
+	require.NoError(t, err)
+	require.Equal(t, sc.lastSnapshot[deltaNode.Cluster].GetVersion(resourcev3.SecretType), snapshot.GetVersion(resourcev3.SecretType))
+
+	sc.OnDeltaStreamClosed(ctx, streamID, deltaNode)
+	require.Empty(t, sc.getNodeIDs(deltaNode.Cluster))
+}
