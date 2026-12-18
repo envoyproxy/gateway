@@ -7,9 +7,11 @@ package validation
 
 import (
 	"fmt"
+	"net"
 	"net/netip"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -276,9 +278,57 @@ func ValidateRedisURL(redisURL string) error {
 		if ap, err := netip.ParseAddrPort(host); err == nil && ap.Port() != 0 {
 			continue
 		}
-		if _, err := url.Parse(host); err != nil {
+		if err := validateRedisEndpoint(host); err != nil {
 			return fmt.Errorf("unknown ratelimit redis url format: %w", err)
 		}
+	}
+	return nil
+}
+
+// validateRedisEndpoint validates one comma-separated entry of a ratelimit
+// Redis URL that is not an IP:port pair: a scheme URL such as
+// redis://host:6379, a host:port pair, or a bare hostname (a Sentinel master
+// name, which carries no port). A url.Parse fallback is not enough here: it
+// reads a bare hostname as a scheme and an empty string as a relative URL, so
+// entries such as "redis.internal:bad-port" and a trailing empty entry from a
+// trailing comma would pass.
+func validateRedisEndpoint(host string) error {
+	if host == "" {
+		return fmt.Errorf("empty entry in the url list")
+	}
+	if strings.Contains(host, "://") {
+		u, err := url.Parse(host)
+		if err != nil {
+			return err
+		}
+		if u.Hostname() == "" {
+			return fmt.Errorf("missing host in %q", host)
+		}
+		if p := u.Port(); p != "" {
+			return validateRedisPort(p)
+		}
+		return nil
+	}
+	if strings.Contains(host, ":") {
+		h, p, err := net.SplitHostPort(host)
+		if err != nil {
+			return err
+		}
+		if h == "" {
+			return fmt.Errorf("missing host in %q", host)
+		}
+		return validateRedisPort(p)
+	}
+	return nil
+}
+
+func validateRedisPort(port string) error {
+	n, err := strconv.Atoi(port)
+	if err != nil {
+		return fmt.Errorf("invalid port %q", port)
+	}
+	if n < 1 || n > 65535 {
+		return fmt.Errorf("port %d out of range", n)
 	}
 	return nil
 }
