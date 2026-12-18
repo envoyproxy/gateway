@@ -47,6 +47,7 @@ type ResourceRender struct {
 	rateLimitDeployment *egv1a1.KubernetesDeploymentSpec
 	rateLimitHpa        *egv1a1.KubernetesHorizontalPodAutoscalerSpec
 	rateLimitPdb        *egv1a1.KubernetesPodDisruptionBudgetSpec
+	rateLimitSA         *egv1a1.KubernetesServiceAccountSpec
 
 	// ownerReferenceUID store the uid of its owner reference.
 	ownerReferenceUID map[string]types.UID
@@ -62,6 +63,7 @@ func NewResourceRender(ns string, gateway *egv1a1.EnvoyGateway, ownerReferenceUI
 		rateLimitDeployment: prov.RateLimitDeployment,
 		rateLimitHpa:        prov.RateLimitHpa,
 		rateLimitPdb:        prov.RateLimitPDB,
+		rateLimitSA:         prov.RateLimitServiceAccount,
 		ownerReferenceUID:   ownerReferenceUID,
 	}
 
@@ -69,6 +71,14 @@ func NewResourceRender(ns string, gateway *egv1a1.EnvoyGateway, ownerReferenceUI
 }
 
 func (r *ResourceRender) Name() string {
+	return InfraName
+}
+
+// serviceAccountName returns the name of the service account the ratelimit deployment runs under.
+func serviceAccountName(sa *egv1a1.KubernetesServiceAccountSpec) string {
+	if sa != nil && sa.Name != nil {
+		return *sa.Name
+	}
 	return InfraName
 }
 
@@ -186,9 +196,12 @@ func (r *ResourceRender) ServiceAccount() (*corev1.ServiceAccount, error) {
 		AutomountServiceAccountToken: new(false),
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace: r.Namespace(),
-			Name:      InfraName,
+			Name:      serviceAccountName(r.rateLimitSA),
 			Labels:    rateLimitLabels(),
 		},
+	}
+	if r.rateLimitSA != nil && len(r.rateLimitSA.Annotations) > 0 {
+		sa.Annotations = maps.Clone(r.rateLimitSA.Annotations)
 	}
 
 	if r.ownerReferenceUID != nil {
@@ -265,7 +278,7 @@ func (r *ResourceRender) Deployment() (*appsv1.Deployment, error) {
 				},
 				Spec: corev1.PodSpec{
 					Containers:                    containers,
-					ServiceAccountName:            InfraName,
+					ServiceAccountName:            serviceAccountName(r.rateLimitSA),
 					AutomountServiceAccountToken:  new(false),
 					TerminationGracePeriodSeconds: new(int64(300)),
 					DNSPolicy:                     corev1.DNSClusterFirst,

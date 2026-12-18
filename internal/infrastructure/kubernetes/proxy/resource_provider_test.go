@@ -172,6 +172,18 @@ func newTestInfraWithAnnotations(annotations map[string]string) *ir.Infra {
 	return newTestInfraWithAnnotationsAndLabels(annotations, nil)
 }
 
+func newTestInfraWithServiceAccountAnnotations(infraAnnotations, saAnnotations map[string]string) *ir.Infra {
+	i := newTestInfraWithAnnotations(infraAnnotations)
+	i.Proxy.Config = new(egv1a1.EnvoyProxy)
+	i.Proxy.Config.Spec.Provider = apihelpers.DefaultEnvoyProxyProvider()
+	i.Proxy.Config.Spec.Provider.Kubernetes = &egv1a1.EnvoyProxyKubernetesProvider{
+		EnvoyServiceAccount: &egv1a1.KubernetesServiceAccountSpec{
+			Annotations: saAnnotations,
+		},
+	}
+	return i
+}
+
 func newTestInfraWithAddresses(addresses []string) *ir.Infra {
 	infra := newTestInfraWithAnnotationsAndLabels(nil, nil)
 	infra.Proxy.Addresses = addresses
@@ -1618,6 +1630,20 @@ func TestServiceAccount(t *testing.T) {
 			name:                 "custom-sa",
 			infra:                newTestInfraWithCustomServiceAccount(types.NamespacedName{Namespace: "ns1", Name: "gateway-1"}),
 			gatewayNamespaceMode: false,
+		},
+		{
+			name: "with-sa-annotations",
+			infra: newTestInfraWithServiceAccountAnnotations(nil, map[string]string{
+				"eks.amazonaws.com/role-arn": "arn:aws:iam::111122223333:role/envoy",
+			}),
+		},
+		{
+			// envoyServiceAccount annotations win over the Gateway infrastructure ones.
+			name: "with-sa-annotations-merged",
+			infra: newTestInfraWithServiceAccountAnnotations(
+				map[string]string{"anno1": "value1", "anno2": "value2"},
+				map[string]string{"anno2": "from-sa", "eks.amazonaws.com/role-arn": "arn:aws:iam::111122223333:role/envoy"},
+			),
 		},
 	}
 
