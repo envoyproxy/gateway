@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strings"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -436,6 +437,10 @@ func (t *Translator) Translate(ctx context.Context, resources *resource.Resource
 	)
 	t.ProcessListeners(acceptedGateways, xdsIR, infraIR, resources)
 	phases.End()
+
+	// Report the extra Service ports that a listener of the Gateway takes precedence over.
+	// This is done after ProcessListeners, because the ports of the Service come from the listeners.
+	t.processExtraPortConflicts(acceptedGateways, infraIR, resources)
 
 	// Compute ListenerSet status based on listener processing results
 	// This should be done after ProcessListeners because ListenerSet status depends on listener processing results
@@ -1006,4 +1011,94 @@ func (t *Translator) IRKey(gatewayNN types.NamespacedName) string {
 		return string(t.GatewayClassName)
 	}
 	return irStringKey(gatewayNN.Namespace, gatewayNN.Name)
+}
+
+// processExtraPortConflicts reports each port of envoyService.extraPorts that is not added to the Service of a
+// Gateway, because a listener of the Gateway has the same name, or the same port number and protocol: the port
+// of the listener takes precedence, see appendExtraServicePorts in the Kubernetes infrastructure provider.
+// The Gateway gets a Warning condition, which is removed again when there is no conflict. The EnvoyProxy that
+// the Gateway references, or else the one that the GatewayClass references, gets the same warning. Extra
+// ports that come only from the default EnvoyProxy spec of the EnvoyGateway configuration have no
+// EnvoyProxy to warn on, so only the Gateway and the log report them.
+func (t *Translator) processExtraPortConflicts(gateways []*GatewayContext, infraIR resource.InfraIRMap, resources *resource.Resources) {
+	for _, gCtx := range gateways {
+		var conflicts []string
+		if gCtx.envoyProxy != nil {
+			// Read the field without GetEnvoyProxyProvider, which sets a default provider on the EnvoyProxy,
+			// and the translated EnvoyProxy is kept in the IR.
+			provider := gCtx.envoyProxy.Spec.Provider
+			gwInfra := infraIR[t.getIRKey(gCtx.Gateway)]
+			if provider != nil && provider.Kubernetes != nil && provider.Kubernetes.EnvoyService != nil &&
+				len(provider.Kubernetes.EnvoyService.ExtraPorts) > 0 && gwInfra != nil && gwInfra.Proxy != nil {
+				conflicts = extraPortConflicts(gwInfra.Proxy.Listeners, provider.Kubernetes.EnvoyService.ExtraPorts)
+			}
+		}
+
+		gwName := utils.NamespacedName(gCtx.Gateway).String()
+		warning := status.ExtraPortConflictWarning(gwName, conflicts)
+		// The Gateway always gets its own condition, or loses the one an earlier translation set.
+		status.SetGatewayExtraPortConflictWarning(gCtx.Gateway, warning)
+		if warning == nil {
+			continue
+		}
+		t.Logger.Info("Ignoring envoyService.extraPorts that conflict with a listener port",
+			"gateway", gwName, "ports", strings.Join(conflicts, ", "))
+
+		switch {
+		case gCtx.envoyProxyFromGateway && gCtx.gatewayEnvoyProxy != nil:
+			status.AddEnvoyProxyWarning(gCtx.gatewayEnvoyProxy, &gwapiv1.ParentReference{
+				Group:     GroupPtr(gwapiv1.GroupName),
+				Kind:      KindPtr(resource.KindGateway),
+				Name:      gwapiv1.ObjectName(gCtx.Gateway.Name),
+				Namespace: NamespacePtr(gCtx.Gateway.Namespace),
+			}, warning)
+		case resources.EnvoyProxyForGatewayClass != nil && resources.GatewayClass != nil:
+			status.AddEnvoyProxyWarning(resources.EnvoyProxyForGatewayClass, &gwapiv1.ParentReference{
+				Group: GroupPtr(gwapiv1.GroupName),
+				Kind:  KindPtr(resource.KindGatewayClass),
+				Name:  gwapiv1.ObjectName(resources.GatewayClass.Name),
+			}, warning)
+		}
+	}
+}
+
+// extraPortConflicts returns a description of each extra port that has the same name as a port generated
+// from the listeners, or the same port number and protocol.
+func extraPortConflicts(listeners []*ir.ProxyListener, extra []egv1a1.ExtraServicePort) []string {
+	type key struct {
+		port  int32
+		proto ir.ProtocolType
+	}
+	names := map[string]struct{}{}
+	numbers := map[key]struct{}{}
+	add := func(name string, port int32, udp bool) {
+		names[name] = struct{}{}
+		proto := ir.TCPProtocolType
+		if udp {
+			proto = ir.UDPProtocolType
+		}
+		numbers[key{port, proto}] = struct{}{}
+	}
+	for _, l := range listeners {
+		for _, p := range l.Ports {
+			add(p.Name, p.ServicePort, p.Protocol == ir.UDPProtocolType)
+			if p.Protocol == ir.HTTPSProtocolType && l.HTTP3 != nil {
+				add(p.Name+"-h3", p.ServicePort, true)
+			}
+		}
+	}
+	var conflicts []string
+	for _, e := range extra {
+		udp := e.Protocol != nil && *e.Protocol == egv1a1.ExtraServicePortProtocolUDP
+		proto := ir.TCPProtocolType
+		if udp {
+			proto = ir.UDPProtocolType
+		}
+		_, byName := names[e.Name]
+		_, byNumber := numbers[key{e.Port, proto}]
+		if byName || byNumber {
+			conflicts = append(conflicts, fmt.Sprintf("%q (%d/%s)", e.Name, e.Port, strings.ToUpper(string(proto))))
+		}
+	}
+	return conflicts
 }
