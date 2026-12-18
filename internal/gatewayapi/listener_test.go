@@ -6,13 +6,16 @@
 package gatewayapi
 
 import (
+	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
+	kresource "k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -1336,6 +1339,252 @@ func TestProcessAccessLog(t *testing.T) {
 			actual, err := translator.processAccessLog(&GatewayContext{}, tc.envoyProxy, resources)
 			require.NoError(t, err)
 			require.Equal(t, tc.expected, actual)
+		})
+	}
+}
+
+func TestTranslateAccessLogBuffer(t *testing.T) {
+	tests := []struct {
+		name           string
+		buffer         *egv1a1.AccessLogBufferSettings
+		wantFlush      *metav1.Duration
+		wantSizeBytes  *uint32
+		wantErrMessage string
+	}{
+		{
+			name: "unset",
+		},
+		{
+			name: "only size",
+			buffer: &egv1a1.AccessLogBufferSettings{
+				Size: new(kresource.MustParse("64Ki")),
+			},
+			wantSizeBytes: new(uint32(64 * 1024)),
+		},
+		{
+			name: "only flush interval",
+			buffer: &egv1a1.AccessLogBufferSettings{
+				FlushInterval: new(gwapiv1.Duration("5s")),
+			},
+			wantFlush: &metav1.Duration{Duration: 5 * time.Second},
+		},
+		{
+			name: "both set",
+			buffer: &egv1a1.AccessLogBufferSettings{
+				FlushInterval: new(gwapiv1.Duration("250ms")),
+				Size:          new(kresource.MustParse("1Mi")),
+			},
+			wantFlush:     &metav1.Duration{Duration: 250 * time.Millisecond},
+			wantSizeBytes: new(uint32(1 << 20)),
+		},
+		{
+			name: "minimum size",
+			buffer: &egv1a1.AccessLogBufferSettings{
+				Size: new(kresource.MustParse("1")),
+			},
+			wantSizeBytes: new(uint32(1)),
+		},
+		{
+			name: "maximum size",
+			buffer: &egv1a1.AccessLogBufferSettings{
+				Size: new(kresource.MustParse("4294967295")),
+			},
+			wantSizeBytes: new(uint32(math.MaxUint32)),
+		},
+		{
+			name: "zero size",
+			buffer: &egv1a1.AccessLogBufferSettings{
+				Size: new(kresource.MustParse("0")),
+			},
+			wantErrMessage: "access log buffer size value 0 is out of range",
+		},
+		{
+			name: "negative size",
+			buffer: &egv1a1.AccessLogBufferSettings{
+				Size: new(kresource.MustParse("-1")),
+			},
+			wantErrMessage: "access log buffer size value -1 is out of range",
+		},
+		{
+			name: "size above uint32 max",
+			buffer: &egv1a1.AccessLogBufferSettings{
+				Size: new(kresource.MustParse("4Gi")),
+			},
+			wantErrMessage: "access log buffer size value 4Gi is out of range",
+		},
+		{
+			name: "zero flush interval",
+			buffer: &egv1a1.AccessLogBufferSettings{
+				FlushInterval: new(gwapiv1.Duration("0s")),
+			},
+			wantErrMessage: "access log buffer flushInterval value 0s must be greater than 0",
+		},
+		{
+			name: "negative flush interval",
+			buffer: &egv1a1.AccessLogBufferSettings{
+				FlushInterval: new(gwapiv1.Duration("-1s")),
+			},
+			wantErrMessage: "access log buffer flushInterval value -1s must be greater than 0",
+		},
+		{
+			name: "unparseable flush interval",
+			buffer: &egv1a1.AccessLogBufferSettings{
+				FlushInterval: new(gwapiv1.Duration("soon")),
+			},
+			wantErrMessage: "invalid access log buffer flushInterval value \"soon\"",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			flush, size, err := translateAccessLogBuffer(tc.buffer)
+			if tc.wantErrMessage != "" {
+				require.ErrorContains(t, err, tc.wantErrMessage)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.wantFlush, flush)
+			require.Equal(t, tc.wantSizeBytes, size)
+		})
+	}
+}
+
+func TestProcessAccessLogGRPCBuffer(t *testing.T) {
+	tests := []struct {
+		name           string
+		envoyProxy     *egv1a1.EnvoyProxy
+		assertResult   func(t *testing.T, accessLog *ir.AccessLog)
+		wantErrMessage string
+	}{
+		{
+			name: "ALS and OpenTelemetry buffer settings",
+			envoyProxy: &egv1a1.EnvoyProxy{
+				Spec: egv1a1.EnvoyProxySpec{
+					Telemetry: &egv1a1.ProxyTelemetry{
+						AccessLog: &egv1a1.ProxyAccessLog{
+							Settings: []egv1a1.ProxyAccessLogSetting{
+								{
+									Sinks: []egv1a1.ProxyAccessLogSink{
+										{
+											Type: egv1a1.ProxyAccessLogSinkTypeALS,
+											ALS: &egv1a1.ALSEnvoyProxyAccessLog{
+												Type: egv1a1.ALSEnvoyProxyAccessLogTypeHTTP,
+												Buffer: &egv1a1.AccessLogBufferSettings{
+													FlushInterval: new(gwapiv1.Duration("5s")),
+													Size:          new(kresource.MustParse("64Ki")),
+												},
+											},
+										},
+										{
+											Type: egv1a1.ProxyAccessLogSinkTypeOpenTelemetry,
+											OpenTelemetry: &egv1a1.OpenTelemetryEnvoyProxyAccessLog{
+												Host: new("otel.example.com"),
+												Port: 4317,
+												Buffer: &egv1a1.AccessLogBufferSettings{
+													Size: new(kresource.MustParse("128Ki")),
+												},
+											},
+										},
+									},
+								},
+								{
+									Sinks: []egv1a1.ProxyAccessLogSink{
+										{
+											Type: egv1a1.ProxyAccessLogSinkTypeOpenTelemetry,
+											OpenTelemetry: &egv1a1.OpenTelemetryEnvoyProxyAccessLog{
+												Host: new("otel.example.com"),
+												Port: 4317,
+												Buffer: &egv1a1.AccessLogBufferSettings{
+													FlushInterval: new(gwapiv1.Duration("10s")),
+												},
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			assertResult: func(t *testing.T, accessLog *ir.AccessLog) {
+				require.Len(t, accessLog.ALS, 1)
+				require.Equal(t, &metav1.Duration{Duration: 5 * time.Second}, accessLog.ALS[0].BufferFlushInterval)
+				require.Equal(t, new(uint32(64*1024)), accessLog.ALS[0].BufferSizeBytes)
+
+				require.Len(t, accessLog.OpenTelemetry, 2)
+				require.Nil(t, accessLog.OpenTelemetry[0].BufferFlushInterval)
+				require.Equal(t, new(uint32(128*1024)), accessLog.OpenTelemetry[0].BufferSizeBytes)
+				require.Equal(t, &metav1.Duration{Duration: 10 * time.Second}, accessLog.OpenTelemetry[1].BufferFlushInterval)
+				require.Nil(t, accessLog.OpenTelemetry[1].BufferSizeBytes)
+			},
+		},
+		{
+			name: "invalid ALS buffer size",
+			envoyProxy: &egv1a1.EnvoyProxy{
+				Spec: egv1a1.EnvoyProxySpec{
+					Telemetry: &egv1a1.ProxyTelemetry{
+						AccessLog: &egv1a1.ProxyAccessLog{
+							Settings: []egv1a1.ProxyAccessLogSetting{
+								{
+									Sinks: []egv1a1.ProxyAccessLogSink{
+										{
+											Type: egv1a1.ProxyAccessLogSinkTypeALS,
+											ALS: &egv1a1.ALSEnvoyProxyAccessLog{
+												Type: egv1a1.ALSEnvoyProxyAccessLogTypeHTTP,
+												Buffer: &egv1a1.AccessLogBufferSettings{
+													Size: new(kresource.MustParse("4Gi")),
+												},
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			wantErrMessage: "access log buffer size value 4Gi is out of range",
+		},
+		{
+			name: "invalid OpenTelemetry buffer flush interval",
+			envoyProxy: &egv1a1.EnvoyProxy{
+				Spec: egv1a1.EnvoyProxySpec{
+					Telemetry: &egv1a1.ProxyTelemetry{
+						AccessLog: &egv1a1.ProxyAccessLog{
+							Settings: []egv1a1.ProxyAccessLogSetting{
+								{
+									Sinks: []egv1a1.ProxyAccessLogSink{
+										{
+											Type: egv1a1.ProxyAccessLogSinkTypeOpenTelemetry,
+											OpenTelemetry: &egv1a1.OpenTelemetryEnvoyProxyAccessLog{
+												Host: new("otel.example.com"),
+												Port: 4317,
+												Buffer: &egv1a1.AccessLogBufferSettings{
+													FlushInterval: new(gwapiv1.Duration("0s")),
+												},
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			wantErrMessage: "access log buffer flushInterval value 0s must be greater than 0",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			translator := &Translator{}
+			actual, err := translator.processAccessLog(&GatewayContext{}, tc.envoyProxy, &resource.Resources{})
+			if tc.wantErrMessage != "" {
+				require.ErrorContains(t, err, tc.wantErrMessage)
+				return
+			}
+			require.NoError(t, err)
+			tc.assertResult(t, actual)
 		})
 	}
 }
