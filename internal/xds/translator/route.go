@@ -577,7 +577,7 @@ func prefix2RegexRewrite(prefix string) *matcherv3.RegexMatchAndSubstitute {
 		Pattern: &matcherv3.RegexMatcher{
 			// Escape prefix for regex metacharacters
 			// https://github.com/envoyproxy/gateway/issues/6857
-			Regex: "^" + regexp.QuoteMeta(prefix) + `\/*`,
+			Regex: "^" + regexp.QuoteMeta(strings.TrimSuffix(prefix, "/")) + `\/*`,
 		},
 		Substitution: "/",
 	}
