@@ -87,13 +87,16 @@ func expandRouteClusterSelector(tCtx *xdstypes.ResourceVersionTable, sel *routeC
 	if sel.Patch.Type != resourcev3.ClusterType {
 		return nil, fmt.Errorf("cluster selector patch type %q is not supported, only %q is", sel.Patch.Type, resourcev3.ClusterType)
 	}
+	if sel.Patch.Operation.Op == ir.JSONPatchOpAdd && sel.Patch.Operation.IsPathNilOrEmpty() && sel.Patch.Operation.IsJSONPathNilOrEmpty() {
+		return nil, fmt.Errorf("cluster selector patch cannot add a complete resource")
+	}
 	if len(sel.Routes) == 0 || tCtx == nil {
 		return nil, nil
 	}
 
-	selected := make(map[types.NamespacedName]struct{}, len(sel.Routes))
+	selected := make(map[routeRefKey]struct{}, len(sel.Routes))
 	for _, route := range sel.Routes {
-		selected[route] = struct{}{}
+		selected[httpRouteKey(route)] = struct{}{}
 	}
 
 	existing := make(map[string]struct{})
@@ -135,23 +138,40 @@ func expandRouteClusterSelector(tCtx *xdstypes.ResourceVersionTable, sel *routeC
 	return patches, nil
 }
 
+// routeRefKey identifies a consumer of a generated cluster: an HTTPRoute
+// for selectable routes, or another route kind (or an unknown consumer) for
+// consumers that can only block selection of a shared cluster. The zero key
+// is the unknown consumer bucket and is never selected.
+type routeRefKey struct {
+	kind      string
+	namespace string
+	name      string
+}
+
+func httpRouteKey(route types.NamespacedName) routeRefKey {
+	return routeRefKey{kind: "HTTPRoute", namespace: route.Namespace, name: route.Name}
+}
+
 // collectRouteClusterRefs inverts the generated route configurations into a
-// map from cluster name to the set of HTTPRoutes referencing that cluster.
+// map from cluster name to the set of consumers referencing that cluster.
 // Both single-cluster and weighted-cluster route actions are considered, as
-// are mirror destinations. Identity of a route comes from its xDS metadata
-// when present and falls back to the generated route name prefix.
-func collectRouteClusterRefs(tCtx *xdstypes.ResourceVersionTable) map[string]map[types.NamespacedName]struct{} {
-	refs := make(map[string]map[types.NamespacedName]struct{})
+// are mirror destinations. Identity of a consumer comes from its xDS
+// metadata when present and falls back to the generated route name prefix.
+// Consumers that are not selectable HTTPRoutes, including GRPCRoutes and
+// routes whose identity cannot be recovered, are retained on purpose: they
+// are never selected, so any cluster they reference is treated as shared.
+func collectRouteClusterRefs(tCtx *xdstypes.ResourceVersionTable) map[string]map[routeRefKey]struct{} {
+	refs := make(map[string]map[routeRefKey]struct{})
 	if tCtx == nil {
 		return refs
 	}
-	addRef := func(clusterName string, route types.NamespacedName) {
+	addRef := func(clusterName string, route routeRefKey) {
 		if clusterName == "" {
 			return
 		}
 		routes, ok := refs[clusterName]
 		if !ok {
-			routes = make(map[types.NamespacedName]struct{})
+			routes = make(map[routeRefKey]struct{})
 			refs[clusterName] = routes
 		}
 		routes[route] = struct{}{}
@@ -164,12 +184,9 @@ func collectRouteClusterRefs(tCtx *xdstypes.ResourceVersionTable) map[string]map
 		}
 		for _, vh := range routeConfig.VirtualHosts {
 			for _, r := range vh.Routes {
-				route, ok := routeIdentity(r)
-				if !ok {
-					continue
-				}
+				consumer := routeConsumerIdentity(r)
 				for _, clusterName := range routeClusterNames(r) {
-					addRef(clusterName, route)
+					addRef(clusterName, consumer)
 				}
 			}
 		}
@@ -202,11 +219,14 @@ func routeClusterNames(r *routev3.Route) []string {
 	return names
 }
 
-// routeIdentity extracts the HTTPRoute namespace and name for a generated
-// route. The structured filter metadata written by buildXdsMetadata is
-// preferred because generated route names are an internal encoding detail.
-// The name prefix fallback covers routes without metadata.
-func routeIdentity(r *routev3.Route) (types.NamespacedName, bool) {
+// routeConsumerIdentity extracts the kind, namespace, and name of the route
+// consuming a generated route. The structured filter metadata written by
+// buildXdsMetadata is preferred because generated route names are an
+// internal encoding detail. The name prefix fallback covers routes without
+// metadata. Routes whose identity cannot be recovered return the zero key,
+// which callers must retain as an unselectable consumer: dropping it could
+// hide sharing with a route the selector did not intend to patch.
+func routeConsumerIdentity(r *routev3.Route) routeRefKey {
 	if md := r.GetMetadata(); md != nil {
 		if fm := md.GetFilterMetadata()[envoyGatewayXdsMetadataNamespace]; fm != nil {
 			if resources := fm.GetFields()[envoyGatewayMetadataKeyResources]; resources != nil {
@@ -215,19 +235,34 @@ func routeIdentity(r *routev3.Route) (types.NamespacedName, bool) {
 					kind := fields[envoyGatewayXdsMetadataKeyKind].GetStringValue()
 					name := fields[envoyGatewayXdsMetadataKeyName].GetStringValue()
 					namespace := fields[envoyGatewayXdsMetadataKeyNamespace].GetStringValue()
-					if name != "" && namespace != "" && (kind == "" || kind == "HTTPRoute") {
-						return types.NamespacedName{Namespace: namespace, Name: name}, true
+					if name != "" && namespace != "" {
+						if kind == "" {
+							kind = "HTTPRoute"
+						}
+						return routeRefKey{kind: kind, namespace: namespace, name: name}
 					}
 				}
 			}
 		}
 	}
 
-	// Generated HTTPRoute route names look like
-	// httproute/<namespace>/<name>/rule/<index>/match/<index>/<host>.
+	// Generated route names look like
+	// httproute/<namespace>/<name>/rule/<index>/match/<index>/<host>, with
+	// the kind prefix lowercased from the route kind.
 	parts := strings.Split(r.GetName(), "/")
-	if len(parts) >= 3 && parts[0] == "httproute" && parts[1] != "" && parts[2] != "" {
-		return types.NamespacedName{Namespace: parts[1], Name: parts[2]}, true
+	if len(parts) >= 3 && parts[1] != "" && parts[2] != "" {
+		switch parts[0] {
+		case "httproute":
+			return routeRefKey{kind: "HTTPRoute", namespace: parts[1], name: parts[2]}
+		case "grpcroute":
+			return routeRefKey{kind: "GRPCRoute", namespace: parts[1], name: parts[2]}
+		case "tlsroute":
+			return routeRefKey{kind: "TLSRoute", namespace: parts[1], name: parts[2]}
+		case "tcproute":
+			return routeRefKey{kind: "TCPRoute", namespace: parts[1], name: parts[2]}
+		case "udproute":
+			return routeRefKey{kind: "UDPRoute", namespace: parts[1], name: parts[2]}
+		}
 	}
-	return types.NamespacedName{}, false
+	return routeRefKey{}
 }

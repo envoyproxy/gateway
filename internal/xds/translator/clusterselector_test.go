@@ -62,6 +62,26 @@ func selectorTestRoute(name, metadataNamespace, metadataRoute string, clusters .
 	return r
 }
 
+// selectorTestRouteSingle builds a generated route with a single-cluster
+// action plus optional request mirror destinations.
+func selectorTestRouteSingle(name, metadataNamespace, metadataRoute, cluster string, mirrors ...string) *routev3.Route {
+	action := &routev3.RouteAction{
+		ClusterSpecifier: &routev3.RouteAction_Cluster{Cluster: cluster},
+	}
+	for _, mirror := range mirrors {
+		action.RequestMirrorPolicies = append(action.RequestMirrorPolicies, &routev3.RouteAction_RequestMirrorPolicy{Cluster: mirror})
+	}
+	r := &routev3.Route{
+		Name:   name,
+		Match:  &routev3.RouteMatch{PathSpecifier: &routev3.RouteMatch_Prefix{Prefix: "/"}},
+		Action: &routev3.Route_Route{Route: action},
+	}
+	if metadataRoute != "" {
+		r.Metadata = buildXdsMetadata(&ir.ResourceMetadata{Kind: "HTTPRoute", Namespace: metadataNamespace, Name: metadataRoute})
+	}
+	return r
+}
+
 func selectorTestTable(t *testing.T, clusters []*clusterv3.Cluster, routes ...*routev3.Route) *xdstypes.ResourceVersionTable {
 	t.Helper()
 	table := new(xdstypes.ResourceVersionTable)
@@ -173,6 +193,68 @@ func TestExpandRouteClusterSelector(t *testing.T) {
 		_, err := expandRouteClusterSelector(table, &routeClusterSelector{Routes: []types.NamespacedName{routeA}})
 		require.Error(t, err)
 	})
+
+	t.Run("whole-resource add patch is rejected", func(t *testing.T) {
+		wholeResource := connectTimeoutTemplate()
+		wholeResource.Operation = ir.JSONPatchOperation{
+			Op:    ir.JSONPatchOpAdd,
+			Value: &apiextensionsv1.JSON{Raw: []byte(`{"name":"whatever"}`)},
+		}
+		_, err := expandRouteClusterSelector(table, &routeClusterSelector{Routes: []types.NamespacedName{routeA}, Patch: wholeResource})
+		require.ErrorContains(t, err, "cannot add a complete resource")
+	})
+}
+
+func TestExpandRouteClusterSelectorSingleClusterAndMirror(t *testing.T) {
+	routeA := types.NamespacedName{Namespace: "default", Name: "route-a"}
+	primary := selectorClusterName("default", "route-a", 0)
+	mirrorOnly := "httproute/default/route-a/rule/0/mirror/0"
+	sharedMirror := "service/default/shared-mirror/8080"
+
+	table := selectorTestTable(t, []*clusterv3.Cluster{
+		selectorTestCluster(primary, true),
+		selectorTestCluster(mirrorOnly, true),
+		selectorTestCluster(sharedMirror, true),
+		selectorTestCluster(selectorClusterName("default", "route-b", 0), true),
+	},
+		selectorTestRouteSingle("httproute/default/route-a/rule/0/match/0/example.com", "default", "route-a", primary, mirrorOnly, sharedMirror),
+		selectorTestRouteSingle("httproute/default/route-b/rule/0/match/0/example.com", "", "", selectorClusterName("default", "route-b", 0), sharedMirror),
+	)
+
+	patches, err := expandRouteClusterSelector(table, &routeClusterSelector{
+		Routes: []types.NamespacedName{routeA},
+		Patch:  connectTimeoutTemplate(),
+	})
+	require.NoError(t, err)
+	// The mirror cluster referenced by the unselected route-b is shared, so
+	// it is skipped along with route-b's own primary cluster.
+	require.Equal(t, []string{primary, mirrorOnly}, expandedNames(t, patches))
+}
+
+func TestExpandRouteClusterSelectorMixedHTTPAndGRPCRoutes(t *testing.T) {
+	routeA := types.NamespacedName{Namespace: "default", Name: "route-a"}
+	httpOnly := selectorClusterName("default", "route-a", 0)
+	shared := "service/default/shared-svc/8080/grpc"
+	grpcOnly := "service/default/grpc-only/8080/grpc"
+
+	httpRoute := selectorTestRoute("httproute/default/route-a/rule/0/match/0/example.com", "default", "route-a", httpOnly, shared)
+	grpcRoute := selectorTestRoute("grpcroute/default/route-b/rule/0/match/0/example.com", "", "", shared, grpcOnly)
+	grpcRoute.Metadata = buildXdsMetadata(&ir.ResourceMetadata{Kind: "GRPCRoute", Namespace: "default", Name: "route-b"})
+
+	table := selectorTestTable(t, []*clusterv3.Cluster{
+		selectorTestCluster(httpOnly, true),
+		selectorTestCluster(shared, true),
+		selectorTestCluster(grpcOnly, true),
+	}, httpRoute, grpcRoute)
+
+	patches, err := expandRouteClusterSelector(table, &routeClusterSelector{
+		Routes: []types.NamespacedName{routeA},
+		Patch:  connectTimeoutTemplate(),
+	})
+	require.NoError(t, err)
+	// The GRPCRoute is not selectable, so the merged cluster it shares with
+	// the selected HTTPRoute must be skipped, and its own cluster never matches.
+	require.Equal(t, []string{httpOnly}, expandedNames(t, patches))
 }
 
 func TestProcessJSONPatchesWithClusterSelectors(t *testing.T) {
@@ -244,8 +326,10 @@ func TestProcessJSONPatchesWithClusterSelectors(t *testing.T) {
 	})
 
 	t.Run("partial patch failure still applies the remaining clusters", func(t *testing.T) {
-		good := selectorTestCluster(selectorClusterName("default", "route-a", 0), true)
-		bad := selectorTestCluster(selectorClusterName("default", "route-a", 1), false)
+		// The failing cluster sorts first, so the good cluster being patched
+		// proves processing continued after the failure.
+		good := selectorTestCluster(selectorClusterName("default", "route-a", 1), true)
+		bad := selectorTestCluster(selectorClusterName("default", "route-a", 0), false)
 		table := selectorTestTable(t, []*clusterv3.Cluster{good, bad},
 			selectorTestRoute("httproute/default/route-a/rule/0/match/0/example.com", "", "", good.Name, bad.Name))
 		err := processJSONPatchesWithClusterSelectors(t.Context(), table, newPolicy(), []*routeClusterSelector{{
@@ -325,9 +409,9 @@ func matchedNames(perRoute [][]string, selected []types.NamespacedName, routes [
 // same results as expandRouteClusterSelector for the default generated
 // cluster naming used in these benchmarks.
 func expandFullScanBaseline(tCtx *xdstypes.ResourceVersionTable, sel *routeClusterSelector) []*ir.JSONPatchConfig {
-	selected := make(map[types.NamespacedName]struct{}, len(sel.Routes))
+	selected := make(map[routeRefKey]struct{}, len(sel.Routes))
 	for _, r := range sel.Routes {
-		selected[r] = struct{}{}
+		selected[httpRouteKey(r)] = struct{}{}
 	}
 	var names []string
 	for _, resource := range tCtx.XdsResources[resourcev3.ClusterType] {
@@ -339,7 +423,7 @@ func expandFullScanBaseline(tCtx *xdstypes.ResourceVersionTable, sel *routeClust
 		if len(parts) < 3 || parts[0] != "httproute" {
 			continue
 		}
-		key := types.NamespacedName{Namespace: parts[1], Name: parts[2]}
+		key := httpRouteKey(types.NamespacedName{Namespace: parts[1], Name: parts[2]})
 		if _, ok := selected[key]; !ok {
 			continue
 		}
@@ -351,10 +435,7 @@ func expandFullScanBaseline(tCtx *xdstypes.ResourceVersionTable, sel *routeClust
 			}
 			for _, vh := range rc.VirtualHosts {
 				for _, route := range vh.Routes {
-					other, ok := routeIdentity(route)
-					if !ok {
-						continue
-					}
+					other := routeConsumerIdentity(route)
 					if _, isSelected := selected[other]; isSelected {
 						continue
 					}
