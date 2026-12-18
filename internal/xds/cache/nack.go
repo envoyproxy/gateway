@@ -761,6 +761,12 @@ func filterUnsubscribedFromRejected(rejected, unsubscribed []string) []string {
 // and those that were accepted in the same batch. When a multi-resource delta is rejected and
 // a recognized Envoy error subject identifies specific resources, those resources
 // are tracked as NACKed. For unrecognized formats, keep the entire batch.
+//
+// Envoy aggregates the rejections of one response under a single report header: every
+// rejected resource is listed either as a continuation line or as a same-line entry.
+// Missing an entry would classify a rejected resource as repaired and retire its NACK
+// while Envoy still serves the previous configuration, so an entry that cannot be
+// correlated safely rejects the entire batch instead.
 func rejectedDeltaResourceNames(rec *deltaResponseRecord, errMsg string) (rejected, repaired []string) {
 	all := make([]string, 0, len(rec.updated)+len(rec.removed))
 	seen := make(map[string]struct{}, len(rec.updated)+len(rec.removed))
@@ -801,32 +807,153 @@ func rejectedDeltaResourceNames(rec *deltaResponseRecord, errMsg string) (reject
 }
 
 // deltaErrorResourceNames extracts subjects from recognized Envoy error
-// headers. Resource identifiers in the diagnostic following the colon can
-// refer to dependencies, so only the header participates in correlation.
+// headers and from the entries of their aggregate reports. The diagnostic of
+// a non-aggregate rejection can name dependencies of the rejected resource,
+// so it does not participate in correlation; the entries of an aggregate
+// report do.
+//
+// Envoy reports the rejections of one response under a single aggregate
+// header ("Error adding/updating listener(s) ...") whose further entries are
+// bare "name: diagnostic" records: on the following lines (LDS accumulates
+// them separated by "\n") or after ", " separators on the same line (CDS and
+// the WatchMap aggregation join reports with ", "). Those entries are part of
+// the report itself and are correlated too; any other diagnostic text,
+// including lines that follow a non-aggregate header, is not. A line shaped
+// like "name: text" inside a report is conservatively treated as an entry:
+// an uncorrelated subject rejects the whole batch downstream, which keeps
+// active NACKs rather than losing one. Entry names are taken as-is, spaces
+// included, because resource names may contain them
+// (envoyproxy/gateway#8847): dropping such an entry would misclassify a
+// rejected resource as repaired, while an uncorrelated over-capture only
+// keeps NACKs. An open report stays open to the end of the message: an entry
+// diagnostic can span several lines, and neither a non-entry line nor a
+// header-shaped diagnostic between entries must cut the remaining entries
+// off. Anything captured past the report's end is an uncorrelated subject,
+// which only rejects the whole batch downstream.
+//
+// Accepted limitation, like the truncation cut: a ", " join that follows a
+// singular-kind report on the same line, putting an aggregate header inside
+// that diagnostic, is not parsed — neither the mid-line header nor the
+// entries of its report are extracted. No current Envoy producer emits that
+// order: the WatchMap sorts the joined reports, and an aggregate "Error ..."
+// text sorts before lowercase singular texts, so the aggregate is handled
+// where it appears (at a line start or as a nested segment).
 func deltaErrorResourceNames(message string) map[string]struct{} {
 	subjects := make(map[string]struct{})
+	// aggregate records whether an aggregate report is open, whose entries
+	// name rejected resources directly. Once open it stays open: closing on
+	// a header-shaped diagnostic line or on a non-entry line would drop the
+	// entries that follow and misclassify their rejections as repaired.
+	aggregate := false
 	for _, line := range strings.Split(message, "\n") {
 		line = strings.TrimSpace(line)
-		for _, prefix := range []string{"Error adding/updating ", "Error adding ", "Error removing ", "invalid "} {
-			subject, ok := strings.CutPrefix(line, prefix)
-			if !ok {
+		// The ", " that joins the reports of failed watches can start a
+		// continuation line after a multi-line report.
+		line = strings.TrimPrefix(line, ", ")
+		if header, ok := matchErrorHeader(line); ok {
+			// A header name is taken as-is, spaces included: the report of
+			// envoyproxy/gateway#8847 names "envoy-gateway-system/internal http".
+			if header.name != "" {
+				subjects[header.name] = struct{}{}
+			}
+			if !header.aggregate {
 				continue
 			}
-			for _, kind := range []string{"listener(s) ", "listener ", "cluster(s) ", "cluster ", "route(s) ", "route ", "endpoint(s) ", "secret(s) "} {
-				if rest, ok := strings.CutPrefix(subject, kind); ok {
-					subject = rest
-					break
-				}
-			}
-			name, _, _ := strings.Cut(subject, ": ")
-			name = strings.TrimSuffix(name, ":")
-			if name != "" {
-				subjects[name] = struct{}{}
-			}
-			break
+			aggregate = true
+			collectAggregateEntries(header.diagnostic, subjects)
+			continue
+		}
+		if !aggregate {
+			continue
+		}
+		if name, ok := errorEntrySubject(line); ok {
+			subjects[name] = struct{}{}
 		}
 	}
 	return subjects
+}
+
+// collectAggregateEntries adds the subjects of the "name: diagnostic" entries
+// that an aggregate diagnostic joins with ", " (CDS, and the failed-watch
+// aggregation). A joined segment can itself be a whole report — the WatchMap
+// concatenates whatever its watches produced — so a segment that matches an
+// aggregate header contributes its own name and entries; treating such a
+// segment as an entry would cut its name at the first ": " and invent a
+// subject out of the header text. Any other match of the loose header
+// prefixes ("invalid ...", singular kinds) is diagnostic text, not a report,
+// and is parsed as an entry instead: a phantom subject only rejects the whole
+// batch downstream, while dropping an entry could lose a rejection.
+func collectAggregateEntries(diagnostic string, subjects map[string]struct{}) {
+	for _, seg := range strings.Split(diagnostic, ", ") {
+		if header, ok := matchErrorHeader(seg); ok && header.aggregate {
+			if header.name != "" {
+				subjects[header.name] = struct{}{}
+			}
+			collectAggregateEntries(header.diagnostic, subjects)
+			continue
+		}
+		// A segment shaped like an entry contributes its subject; its name
+		// is taken as-is, spaces included (envoyproxy/gateway#8847).
+		if name, ok := errorEntrySubject(seg); ok {
+			subjects[name] = struct{}{}
+		}
+	}
+}
+
+// errorHeader describes a recognized Envoy error header line. aggregate reports
+// whether the header opens an aggregate report with continuation entries.
+type errorHeader struct {
+	name       string
+	diagnostic string
+	aggregate  bool
+}
+
+// matchErrorHeader recognizes an Envoy error header line and extracts its first
+// named subject. Only aggregate headers carry continuation entries.
+func matchErrorHeader(line string) (errorHeader, bool) {
+	for _, prefix := range []string{"Error adding/updating ", "Error adding ", "Error removing ", "invalid "} {
+		subject, ok := strings.CutPrefix(line, prefix)
+		if !ok {
+			continue
+		}
+		aggregate := false
+		for _, kind := range []string{"listener(s) ", "listener ", "cluster(s) ", "cluster ", "route(s) ", "route ", "endpoint(s) ", "endpoint ", "secret(s) ", "secret "} {
+			if rest, ok := strings.CutPrefix(subject, kind); ok {
+				subject = rest
+				// Only the "(s) " kind suffix marks an aggregate report:
+				// Envoy joins the entries of a singular-kind rejection into
+				// the diagnostic itself, leaving no continuation lines.
+				aggregate = strings.HasSuffix(kind, "(s) ")
+				break
+			}
+		}
+		name, diagnostic, _ := strings.Cut(subject, ": ")
+		// Surrounding whitespace is trimmed with the trailing separator, but
+		// spaces inside the name are kept: resource names may contain them
+		// (envoyproxy/gateway#8847), and an over-captured uncorrelated name
+		// only rejects the whole batch downstream.
+		name = strings.TrimSpace(strings.TrimSuffix(name, ":"))
+		return errorHeader{name: name, diagnostic: diagnostic, aggregate: aggregate}, true
+	}
+	return errorHeader{}, false
+}
+
+// errorEntrySubject extracts the resource name from an aggregate report entry,
+// which always names its subject before the ": " separator (or a trailing ":").
+// The name is taken as-is, spaces included: resource names may contain them
+// (envoyproxy/gateway#8847), and dropping an entry would misclassify a
+// rejected resource as repaired, while an uncorrelated over-capture only
+// rejects the whole batch downstream and keeps active NACKs.
+func errorEntrySubject(entry string) (string, bool) {
+	if entry == "" || (!strings.Contains(entry, ": ") && !strings.HasSuffix(entry, ":")) {
+		return "", false
+	}
+	name, _, _ := strings.Cut(entry, ": ")
+	name = strings.TrimSpace(strings.TrimSuffix(name, ":"))
+	if name == "" {
+		return "", false
+	}
+	return name, true
 }
 
 func (s *snapshotCache) recordNACKs(

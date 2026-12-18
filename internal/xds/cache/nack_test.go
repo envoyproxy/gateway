@@ -1442,3 +1442,229 @@ func TestDeltaNACKErrorSubject(t *testing.T) {
 	require.Len(t, *events, 2)
 	require.Nil(t, (*events)[1].summary)
 }
+
+// Envoy rejects multiple resources of one delta batch under a single aggregate
+// header whose entries are bare "name: diagnostic" records: on the following
+// lines (LDS, lds_api.cc) or separated by ", " on the same line (CDS and the
+// WatchMap aggregation). Every entry must be correlated, otherwise a rejected
+// resource would be misclassified as repaired and lose its NACK while Envoy
+// still serves the last known good configuration.
+func TestDeltaNACKAggregateRejectionEntries(t *testing.T) {
+	ldsMulti := "Error adding/updating listener(s) listener-A: bad format\nlistener-B: invalid filter\n"
+	cdsSameLine := "Error adding/updating cluster(s) cluster-A: An exception, cluster-B: Another exception"
+
+	t.Run("parser extracts aggregate entries", func(t *testing.T) {
+		require.Contains(t, deltaErrorResourceNames(ldsMulti), "listener-A")
+		require.Contains(t, deltaErrorResourceNames(ldsMulti), "listener-B")
+		require.Len(t, deltaErrorResourceNames(ldsMulti), 2)
+		// Trailing newline and CRLF line endings leave no empty or torn names.
+		require.Len(t, deltaErrorResourceNames(ldsMulti+"listener-C: late\n"), 3)
+		require.Len(t, deltaErrorResourceNames("Error adding/updating listener(s) listener-A: bad\r\nlistener-B: invalid\r\n"), 2)
+
+		require.Contains(t, deltaErrorResourceNames(cdsSameLine), "cluster-A")
+		require.Contains(t, deltaErrorResourceNames(cdsSameLine), "cluster-B")
+		require.Len(t, deltaErrorResourceNames(cdsSameLine), 2)
+		// The WatchMap joins failed-watch reports with ", ", which can open a
+		// continuation line after a multi-line report.
+		watchMapJoined := ldsMulti + ", Error adding/updating cluster(s) cluster-C: broken"
+		require.Len(t, deltaErrorResourceNames(watchMapJoined), 3)
+
+		// A line without a "name: ..." shape ends the aggregate report; the
+		// following diagnostic text does not name rejected resources.
+		require.Len(t, deltaErrorResourceNames(ldsMulti+"stack trace line"), 2)
+		// A "name: text" shaped diagnostic line is conservatively treated as
+		// an entry: an unknown subject rejects the whole batch downstream.
+		require.Contains(t, deltaErrorResourceNames(ldsMulti+"summary: something"), "summary")
+		require.Empty(t, deltaErrorResourceNames("Error: terminal filter named x must be the last filter"))
+		// A truncated report keeps its parsed entries; truncation can also
+		// cut an entry without the "...(truncated)" suffix. A cut before the
+		// ": " separator — mid-name or not — removes the entry shape, so the
+		// entry stays uncorrelated and can be classified as repaired until
+		// the next response for the still-rejected resource carries a full
+		// report and records its NACK then; a cut inside a name never
+		// under-captures the entries parsed before it.
+		require.Len(t, deltaErrorResourceNames(ldsMulti+"listener-C: partial ...(truncated)"), 3)
+		require.Len(t, deltaErrorResourceNames("Error adding/updating listener(s) listener-A: ok\nlistener-B"), 1)
+		require.Len(t, deltaErrorResourceNames("Error adding/updating listener(s) listener-A: ok\nlistener-"), 1)
+		require.Contains(t, deltaErrorResourceNames("Error adding/updating listener(s) listener-A: ok\nlistener-B: bad ...(truncated)"), "listener-B")
+
+		// A hypothetical aggregate removal report (no current Envoy producer)
+		// still opens the report: its entries are correlated, an
+		// unrecognized diagnostic only over-captures, which is fail-closed.
+		require.Len(t, deltaErrorResourceNames("Error removing listener(s) listener-A: gone\nlistener-B: gone\n"), 2)
+		headerShaped := "Error adding/updating listener(s) listener-A: bad\ninvalid field 'x' not allowed\nlistener-B: worse\n"
+		require.Contains(t, deltaErrorResourceNames(headerShaped), "listener-A")
+		require.Contains(t, deltaErrorResourceNames(headerShaped), "listener-B")
+		require.Contains(t, deltaErrorResourceNames(headerShaped), "field 'x' not allowed")
+		// A non-entry diagnostic line inside the report also leaves the
+		// following entries correlated.
+		require.Contains(t, deltaErrorResourceNames(ldsMulti+"stack trace line\nlistener-C: late\n"), "listener-C")
+
+		// A non-aggregate header does not open continuation entries: a
+		// multi-line diagnostic of one rejection must not name its
+		// dependencies as rejected resources.
+		require.Len(t, deltaErrorResourceNames("invalid route-A: referenced\nroute-B: does not exist"), 1)
+		require.Len(t, deltaErrorResourceNames("Error adding listener-A: referenced\nlistener-B: dependency"), 1)
+		// The singular endpoint and secret kinds are parsed the same way as
+		// the singular listener and route kinds: no continuation entries.
+		require.Len(t, deltaErrorResourceNames("Error adding endpoint-A: referenced\nendpoint-B: dependency"), 1)
+		require.Len(t, deltaErrorResourceNames("Error adding secret-A: referenced\nsecret-B: dependency"), 1)
+		// An aggregate entry's name stops at the first ": "; the diagnostic
+		// following it never contributes subjects. But a diagnostic itself
+		// shaped like "x: y" is indistinguishable from an entry whose name
+		// contains spaces (envoyproxy/gateway#8847): it is conservatively
+		// captured as an uncorrelated subject, which only rejects the whole
+		// batch downstream — the safe direction — and the next ACK retires
+		// the NACKs.
+		require.Contains(t, deltaErrorResourceNames("Error adding/updating listener(s) listener-A: invalid value: must be positive"), "invalid value")
+		// Entries without a diagnostic and entries with an empty name parse
+		// without inventing names.
+		require.Len(t, deltaErrorResourceNames("Error adding/updating listener(s) listener-A:\nlistener-B:\n"), 2)
+		require.Len(t, deltaErrorResourceNames("Error adding/updating listener(s) : empty subject name"), 0)
+		// Same-line diagnostic text without an entry shape contributes
+		// nothing.
+		require.Len(t, deltaErrorResourceNames("Error adding/updating listener(s) listener-A: retry later, retry again"), 1)
+		// A continuation entry may name a spacey resource: it must be
+		// correlated too, otherwise its rejection would be misclassified as
+		// repaired while Envoy still rejects it.
+		require.Contains(t, deltaErrorResourceNames("Error adding/updating listener(s) listener-A: bad format\ninternal http: worse\n"), "internal http")
+		require.Len(t, deltaErrorResourceNames("Error adding/updating listener(s) listener-A: bad format\ninternal http: worse\n"), 2)
+		// The WatchMap concatenates whole reports, so a joined segment can be
+		// a full aggregate header itself; its name must not be cut from the
+		// header text.
+		nestedHeaders := "Error adding/updating cluster(s) cluster-A: e1, Error adding/updating cluster(s) cluster-B: e2"
+		require.Contains(t, deltaErrorResourceNames(nestedHeaders), "cluster-A")
+		require.Contains(t, deltaErrorResourceNames(nestedHeaders), "cluster-B")
+		require.Len(t, deltaErrorResourceNames(nestedHeaders), 2)
+		// The report behind envoyproxy/gateway#8847: a listener name may
+		// contain spaces, and the formatter diagnostic itself carries ": ".
+		require.Contains(t, deltaErrorResourceNames("Error adding/updating listener(s) envoy-gateway-system/internal http: Not supported field in StreamInfo: UPSTREAM_STATUS"), "envoy-gateway-system/internal http")
+	})
+
+	t.Run("entries name only rejected resources", func(t *testing.T) {
+		rejected, repaired := rejectedDeltaResourceNames(&deltaResponseRecord{
+			updated: []string{"listener-A", "listener-B"},
+		}, ldsMulti)
+		require.ElementsMatch(t, []string{"listener-A", "listener-B"}, rejected)
+		require.Empty(t, repaired)
+
+		rejected, repaired = rejectedDeltaResourceNames(&deltaResponseRecord{
+			updated: []string{"cluster-A", "cluster-B", "cluster-C"},
+		}, cdsSameLine)
+		require.ElementsMatch(t, []string{"cluster-A", "cluster-B"}, rejected)
+		require.Equal(t, []string{"cluster-C"}, repaired)
+	})
+
+	sc, events := newNACKTestCache(t)
+	node := &corev3.Node{Id: "pod-1", Cluster: testNACKIRKey}
+	ctx := t.Context()
+	require.NoError(t, sc.OnDeltaStreamOpen(ctx, 1, ""))
+	require.NoError(t, sc.OnStreamDeltaRequest(ctx, 1, deltaListenerReq(node, "", nil)))
+
+	// Batch contains listener-A and listener-B; Envoy rejects both under one
+	// aggregated LDS report.
+	sendDeltaListenerResp(t, sc, "1", []string{"listener-A", "listener-B"}, nil)
+	require.NoError(t, sc.OnStreamDeltaRequest(ctx, 1, deltaListenerReq(node, "1", &statusv3.Status{
+		Code:    13,
+		Message: ldsMulti,
+	})))
+	require.Len(t, *events, 1)
+	require.NotNil(t, (*events)[0].summary)
+
+	byRes := func() map[string]nodeNACK {
+		return sc.nacks[testNACKIRKey][node.Id][streamKey{id: 1, isDelta: true}][resourcev3.ListenerType]
+	}
+	require.Contains(t, byRes(), "listener-A")
+	require.Contains(t, byRes(), "listener-B")
+
+	// An ACK that repairs only listener-A must not clear listener-B: it stays
+	// rejected until Envoy accepts a resource naming it again. (Both NACKs
+	// carry the same aggregated message, so the summary is unchanged and the
+	// partial ACK does not notify.)
+	sendDeltaListenerResp(t, sc, "2", []string{"listener-A"}, nil)
+	require.NoError(t, sc.OnStreamDeltaRequest(ctx, 1, deltaListenerReq(node, "2", nil)))
+	require.NotContains(t, byRes(), "listener-A")
+	require.Contains(t, byRes(), "listener-B")
+
+	// Repairing listener-B clears everything.
+	sendDeltaListenerResp(t, sc, "3", []string{"listener-B"}, nil)
+	require.NoError(t, sc.OnStreamDeltaRequest(ctx, 1, deltaListenerReq(node, "3", nil)))
+	require.Len(t, *events, 2)
+	require.Nil(t, (*events)[1].summary)
+	require.Empty(t, byRes())
+}
+
+// A continuation entry whose resource name contains spaces is a real entry
+// (envoyproxy/gateway#8847), not diagnostic text: it must be correlated, or
+// its rejection would be misclassified as repaired and lose its NACK.
+func TestDeltaNACKSpaceyContinuationEntryStaysRejected(t *testing.T) {
+	sc, events := newNACKTestCache(t)
+	node := &corev3.Node{Id: "pod-1", Cluster: testNACKIRKey}
+	ctx := t.Context()
+	require.NoError(t, sc.OnDeltaStreamOpen(ctx, 1, ""))
+	require.NoError(t, sc.OnStreamDeltaRequest(ctx, 1, deltaListenerReq(node, "", nil)))
+
+	// Envoy rejects listener-A and the spacey-named listener in one batch.
+	message := "Error adding/updating listener(s) listener-A: bad format\ninternal http: worse\n"
+	sendDeltaListenerResp(t, sc, "1", []string{"listener-A", "internal http"}, nil)
+	require.NoError(t, sc.OnStreamDeltaRequest(ctx, 1, deltaListenerReq(node, "1", &statusv3.Status{
+		Code:    13,
+		Message: message,
+	})))
+	require.Len(t, *events, 1)
+	require.NotNil(t, (*events)[0].summary)
+
+	byRes := sc.nacks[testNACKIRKey][node.Id][streamKey{id: 1, isDelta: true}][resourcev3.ListenerType]
+	require.Contains(t, byRes, "listener-A")
+	require.Contains(t, byRes, "internal http")
+
+	// An ACK that repairs only listener-A must not clear the spacey-named
+	// resource: it stays rejected until Envoy accepts it again. (Both NACKs
+	// carry the same aggregated message, so the summary is unchanged and the
+	// partial ACK does not notify.)
+	sendDeltaListenerResp(t, sc, "2", []string{"listener-A"}, nil)
+	require.NoError(t, sc.OnStreamDeltaRequest(ctx, 1, deltaListenerReq(node, "2", nil)))
+	require.NotContains(t, byRes, "listener-A")
+	require.Contains(t, byRes, "internal http")
+
+	// Repairing "internal http" clears everything.
+	sendDeltaListenerResp(t, sc, "3", []string{"internal http"}, nil)
+	require.NoError(t, sc.OnStreamDeltaRequest(ctx, 1, deltaListenerReq(node, "3", nil)))
+	require.Len(t, *events, 2)
+	require.Nil(t, (*events)[1].summary)
+	require.Empty(t, byRes)
+}
+
+// A resource whose rejection cannot be correlated to a batch entry keeps the
+// whole batch rejected, so no existing rejection can be lost by a partial ACK.
+func TestDeltaNACKAmbiguousAggregateEntryRejectsBatch(t *testing.T) {
+	sc, events := newNACKTestCache(t)
+	node := &corev3.Node{Id: "pod-1", Cluster: testNACKIRKey}
+	ctx := t.Context()
+	require.NoError(t, sc.OnDeltaStreamOpen(ctx, 1, ""))
+	require.NoError(t, sc.OnStreamDeltaRequest(ctx, 1, deltaListenerReq(node, "", nil)))
+
+	// Envoy names a resource outside the response: correlation is ambiguous.
+	sendDeltaListenerResp(t, sc, "1", []string{"listener-A", "listener-B"}, nil)
+	require.NoError(t, sc.OnStreamDeltaRequest(ctx, 1, deltaListenerReq(node, "1", &statusv3.Status{
+		Code:    13,
+		Message: "Error adding/updating listener(s) listener-A: bad\nlistener-C: invalid\n",
+	})))
+	require.Len(t, *events, 1)
+	require.NotNil(t, (*events)[0].summary)
+	// The ambiguous entry rejects the whole batch: both response resources
+	// carry the NACK even though the summary text names only some entries.
+	byRes := sc.nacks[testNACKIRKey][node.Id][streamKey{id: 1, isDelta: true}][resourcev3.ListenerType]
+	require.Contains(t, byRes, "listener-A")
+	require.Contains(t, byRes, "listener-B")
+
+	// A partial ACK does not prove the ambiguous batch was repaired: the
+	// response itself is rejected (nonce "1"), so the ACK covers only its own
+	// listener-A while the whole batch, including listener-B, stays rejected.
+	sendDeltaListenerResp(t, sc, "2", []string{"listener-A"}, nil)
+	require.NoError(t, sc.OnStreamDeltaRequest(ctx, 1, deltaListenerReq(node, "2", nil)))
+	require.Len(t, *events, 1)
+	byRes = sc.nacks[testNACKIRKey][node.Id][streamKey{id: 1, isDelta: true}][resourcev3.ListenerType]
+	require.NotContains(t, byRes, "listener-A")
+	require.Contains(t, byRes, "listener-B")
+}
