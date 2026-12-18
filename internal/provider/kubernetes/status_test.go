@@ -1677,6 +1677,7 @@ func Test_updateStatusForGateway_NACKOverlayRaceInMutator(t *testing.T) {
 	defer resources.Close()
 	updater := &fakeUpdater{updates: make(chan Update, 1)}
 	r := newTestNACKGatewayReconciler(t, resources, updater, nil, gtw, svc, dep)
+	resources.GatewayStatuses.Store(utils.NamespacedName(gtw), gtw.Status.DeepCopy())
 
 	// Enqueue an update while XdsNACKs is empty (simulating gatewayStatuses running before a NACK arrives).
 	r.updateStatusForGateway(context.Background(), gtw.DeepCopy())
@@ -1698,6 +1699,15 @@ func Test_updateStatusForGateway_NACKOverlayRaceInMutator(t *testing.T) {
 	require.NotNil(t, cond)
 	require.Equal(t, metav1.ConditionTrue, cond.Status)
 	require.Equal(t, string(gwapiv1.GatewayReasonProgrammed), cond.Reason)
+
+	// Avoid applying a queued status from a deleted Gateway to its replacement.
+	replacement := gtw.DeepCopy()
+	replacement.UID = "replacement"
+	require.Equal(t, replacement.Status, u.Mutator.Mutate(replacement).(*gwapiv1.Gateway).Status)
+
+	// A queued normal refresh must also skip a Gateway removed from translation.
+	resources.GatewayStatuses.Delete(utils.NamespacedName(gtw))
+	require.Equal(t, mutated.Status, u.Mutator.Mutate(mutated.DeepCopy()).(*gwapiv1.Gateway).Status)
 }
 
 func Test_updateStatusFromSubscriptions_XdsNACK_SkipsUntranslatedGateway(t *testing.T) {
@@ -1767,6 +1777,7 @@ func Test_updateStatusForGateway_XdsNACK_RespectsNotAcceptedAndGeneration(t *tes
 		}
 		resources := new(message.ProviderResources)
 		defer resources.Close()
+		resources.GatewayStatuses.Store(utils.NamespacedName(gtw), gtw.Status.DeepCopy())
 		resources.XdsNACKs.Store("default/eg", &message.XdsNACK{Message: "stale nack"})
 
 		updater := &fakeUpdater{updates: make(chan Update, 1)}
@@ -1799,6 +1810,7 @@ func Test_updateStatusForGateway_XdsNACK_RespectsNotAcceptedAndGeneration(t *tes
 		}
 		resources := new(message.ProviderResources)
 		defer resources.Close()
+		resources.GatewayStatuses.Store(utils.NamespacedName(gtw), gtw.Status.DeepCopy())
 		resources.XdsNACKs.Store("default/eg", &message.XdsNACK{Message: "nack msg"})
 
 		updater := &fakeUpdater{updates: make(chan Update, 1)}

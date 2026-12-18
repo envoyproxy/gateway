@@ -102,6 +102,8 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 				if r.resources != nil {
 					if latest, ok := r.resources.GatewayStatuses.Load(update.Key); ok && latest != nil {
 						translatedStatus = latest
+					} else {
+						return
 					}
 				}
 				// Set the updated Status and call the status update
@@ -943,10 +945,6 @@ func isReferencedBySpec(ns string, ref gwapiv1.ParentReference, specParentRefs [
 }
 
 func (r *gatewayAPIReconciler) updateStatusForGateway(ctx context.Context, gtw *gwapiv1.Gateway) {
-	r.enqueueGatewayStatusUpdate(ctx, gtw, false)
-}
-
-func (r *gatewayAPIReconciler) enqueueGatewayStatusUpdate(ctx context.Context, gtw *gwapiv1.Gateway, requireTranslatedStatus bool) {
 	// nil check for unit tests.
 	if r.statusUpdater == nil {
 		return
@@ -974,6 +972,7 @@ func (r *gatewayAPIReconciler) enqueueGatewayStatusUpdate(ctx context.Context, g
 	isInfraRemote := r.envoyGateway != nil && apihelpers.IsInfraManagedRemotely(r.envoyGateway.Provider)
 
 	key := utils.NamespacedName(gtw)
+	gatewayUID := gtw.UID
 	fallbackStatus := gtw.Status.DeepCopy()
 	fallbackGeneration := gtw.Generation
 
@@ -986,13 +985,16 @@ func (r *gatewayAPIReconciler) enqueueGatewayStatusUpdate(ctx context.Context, g
 			if !ok {
 				panic(fmt.Sprintf("unsupported object type %T", obj))
 			}
+			if g.UID != gatewayUID {
+				return g.DeepCopy()
+			}
 
 			baseStatus := fallbackStatus.DeepCopy()
 			if r.resources != nil {
 				if latest, ok := r.resources.GatewayStatuses.Load(key); ok && latest != nil {
 					baseStatus = latest.DeepCopy()
-				} else if requireTranslatedStatus {
-					// Gateway was removed from GatewayStatuses before this NACK refresh ran;
+				} else {
+					// Gateway was removed from GatewayStatuses before this refresh ran;
 					// return the live object unchanged so a stale status is never written.
 					return g.DeepCopy()
 				}
@@ -1094,7 +1096,7 @@ func (r *gatewayAPIReconciler) handleXdsNACKUpdate(ctx context.Context, irKey st
 		if existing != nil {
 			gtw.Status = *existing.DeepCopy()
 		}
-		r.enqueueGatewayStatusUpdate(ctx, gtw, true)
+		r.updateStatusForGateway(ctx, gtw)
 	}
 
 	if namespace, name, ok := strings.Cut(irKey, "/"); ok {

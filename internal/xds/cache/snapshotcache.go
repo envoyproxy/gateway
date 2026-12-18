@@ -95,8 +95,11 @@ type snapshotCache struct {
 	deltaStreamDuration   streamDurationMap
 	lastSnapshot          snapshotMap
 	nacks                 irNACKMap
+	ackedPubSeq           ackedPubSeqMap
+	publications          publicationHistoryMap
 	streamOpenSeq         streamSeqMap
-	nextStreamSeq         uint64
+	nextEventSeq          uint64
+	sotwResponses         sotwResponseMap
 	deltaResponses        deltaResponseMap
 	onNACKChange          OnNACKChangeFunc
 	log                   *zap.SugaredLogger
@@ -119,6 +122,7 @@ func (s *snapshotCache) PublishSnapshot(irKey string, serviceAccount ktypes.Name
 	deleted := snapshot == nil
 	if deleted {
 		delete(s.lastSnapshot, irKey)
+		delete(s.publications, irKey)
 		s.clearIRKeyNACKs(irKey)
 		var err error
 		snapshot, err = PrepareSnapshot(ctx, nil)
@@ -126,6 +130,7 @@ func (s *snapshotCache) PublishSnapshot(irKey string, serviceAccount ktypes.Name
 			return err
 		}
 	} else {
+		s.recordSnapshotPublication(irKey, snapshot)
 		s.lastSnapshot[irKey] = snapshot
 	}
 	// Bind before handing the snapshot to any node, so no response for it
@@ -187,6 +192,12 @@ func PrepareSnapshot(ctx context.Context, resources types.XdsResources) (*cachev
 	}
 	snapshot, err := cachev3.NewSnapshot(version, resources)
 	if err == nil {
+		// NewSnapshot leaves absent resource types with an empty version. Give
+		// them a version too so a response removing the last resource of a type
+		// can be correlated with the publication that produced it.
+		for i := range snapshot.Resources {
+			snapshot.Resources[i].Version = version
+		}
 		err = snapshot.ConstructVersionMap()
 	}
 	if err != nil {
@@ -246,7 +257,10 @@ func NewSnapshotCache(ads bool, logger logging.Logger) SnapshotCacheWithCallback
 		log:                   wrappedLogger,
 		lastSnapshot:          make(snapshotMap),
 		nacks:                 make(irNACKMap),
+		ackedPubSeq:           make(ackedPubSeqMap),
+		publications:          make(publicationHistoryMap),
 		streamOpenSeq:         make(streamSeqMap),
+		sotwResponses:         make(sotwResponseMap),
 		deltaResponses:        make(deltaResponseMap),
 		bindings:              make(map[string]*irKeyBinding),
 		streamIDNodeInfo:      make(nodeInfoMap),
@@ -305,6 +319,7 @@ func (s *snapshotCache) OnStreamClosed(_ context.Context, streamID int64, node *
 
 	delete(s.streamIDNodeInfo, streamID)
 	delete(s.streamDuration, streamID)
+	delete(s.sotwResponses, streamID)
 	sk := streamKey{id: streamID, isDelta: false}
 	defer delete(s.streamOpenSeq, sk)
 
@@ -396,9 +411,16 @@ func (s *snapshotCache) OnStreamRequest(_ context.Context, streamID int64, req *
 	return nil
 }
 
-func (s *snapshotCache) OnStreamResponse(_ context.Context, streamID int64, _ *discoveryv3.DiscoveryRequest, _ *discoveryv3.DiscoveryResponse) {
+func (s *snapshotCache) OnStreamResponse(_ context.Context, streamID int64, req *discoveryv3.DiscoveryRequest, resp *discoveryv3.DiscoveryResponse) {
 	s.mu.Lock()
 	node := s.streamIDNodeInfo[streamID]
+	irKey := ""
+	if node != nil {
+		irKey = node.Cluster
+	} else if req != nil && req.GetNode() != nil {
+		irKey = req.GetNode().Cluster
+	}
+	s.recordSotWResponse(streamID, irKey, req, resp)
 	s.mu.Unlock()
 	if node == nil {
 		s.log.Errorf("Tried to send a response to a node we haven't seen yet on stream %d", streamID)
@@ -536,10 +558,16 @@ func (s *snapshotCache) OnStreamDeltaRequest(_ context.Context, streamID int64, 
 	return nil
 }
 
-func (s *snapshotCache) OnStreamDeltaResponse(_ context.Context, streamID int64, _ *discoveryv3.DeltaDiscoveryRequest, resp *discoveryv3.DeltaDiscoveryResponse) {
+func (s *snapshotCache) OnStreamDeltaResponse(_ context.Context, streamID int64, req *discoveryv3.DeltaDiscoveryRequest, resp *discoveryv3.DeltaDiscoveryResponse) {
 	s.mu.Lock()
 	node := s.deltaStreamIDNodeInfo[streamID]
-	s.recordDeltaResponse(streamID, resp)
+	irKey := ""
+	if node != nil {
+		irKey = node.Cluster
+	} else if req != nil && req.GetNode() != nil {
+		irKey = req.GetNode().Cluster
+	}
+	s.recordDeltaResponse(streamID, irKey, resp)
 	s.mu.Unlock()
 	if node == nil {
 		s.log.Errorf("Tried to send a response to a node we haven't seen yet on stream %d", streamID)

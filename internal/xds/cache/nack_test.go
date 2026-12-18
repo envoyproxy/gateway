@@ -11,12 +11,19 @@ import (
 	"testing"
 
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
+	listenerv3 "github.com/envoyproxy/go-control-plane/envoy/config/listener/v3"
+	routev3 "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
 	discoveryv3 "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
+	cachetypes "github.com/envoyproxy/go-control-plane/pkg/cache/types"
 	cachev3 "github.com/envoyproxy/go-control-plane/pkg/cache/v3"
 	resourcev3 "github.com/envoyproxy/go-control-plane/pkg/resource/v3"
 	"github.com/stretchr/testify/require"
 	statusv3 "google.golang.org/genproto/googleapis/rpc/status"
+	"google.golang.org/protobuf/types/known/anypb"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 	ktypes "k8s.io/apimachinery/pkg/types"
+
+	"github.com/envoyproxy/gateway/internal/xds/types"
 )
 
 const testNACKIRKey = "default/gw"
@@ -318,7 +325,7 @@ func TestNACKSummaryFormattingAndEdgeCases(t *testing.T) {
 	sc.handleDeltaNACKOrACK(1, "", "pod-1", resourcev3.ListenerType, "1", nil, &statusv3.Status{Code: 13})
 	sc.clearNodeNACKs("")
 	sc.clearStreamNACKs("", streamKey{id: 1, isDelta: false})
-	sc.recordDeltaResponse(1, nil)
+	sc.recordDeltaResponse(1, testNACKIRKey, nil)
 	sc.mu.Unlock()
 	require.Empty(t, *events)
 
@@ -355,7 +362,7 @@ func TestNACKSummaryFormattingAndEdgeCases(t *testing.T) {
 	// Lazy stream sequence assignment (when OnStreamOpen was not called), summary equality,
 	// removed-resource deduplication, and filterUnsubscribedFromRejected fallback.
 	require.True(t, nackSummaryEqual(nil, nil))
-	rejected, repaired := rejectedDeltaResourceNames(deltaResponseRecord{
+	rejected, repaired := rejectedDeltaResourceNames(&deltaResponseRecord{
 		updated: []string{"r1"},
 		removed: []string{"r1", "r2"},
 	}, "Error removing r2: failed")
@@ -374,14 +381,14 @@ func TestNACKSummaryFormattingAndEdgeCases(t *testing.T) {
 	// In-flight delta responses are capped to maxInFlightDeltaResponses.
 	sc.mu.Lock()
 	for i := 0; i < maxInFlightDeltaResponses+5; i++ {
-		sc.recordDeltaResponse(2, &discoveryv3.DeltaDiscoveryResponse{
+		sc.recordDeltaResponse(2, testNACKIRKey, &discoveryv3.DeltaDiscoveryResponse{
 			TypeUrl:   resourcev3.ListenerType,
 			Nonce:     fmt.Sprintf("n-%d", i),
 			Resources: []*discoveryv3.Resource{{Name: "l1"}},
 		})
 	}
 	// Duplicate nonce replaces in place without growing past maxInFlightDeltaResponses.
-	sc.recordDeltaResponse(2, &discoveryv3.DeltaDiscoveryResponse{
+	sc.recordDeltaResponse(2, testNACKIRKey, &discoveryv3.DeltaDiscoveryResponse{
 		TypeUrl:   resourcev3.ListenerType,
 		Nonce:     fmt.Sprintf("n-%d", maxInFlightDeltaResponses+4),
 		Resources: []*discoveryv3.Resource{{Name: "l1-updated"}},
@@ -518,6 +525,229 @@ func TestNACKOverlappingStreamReconnectSameNonce(t *testing.T) {
 		require.Len(t, *events, 2)
 		require.Nil(t, (*events)[1].summary)
 	})
+}
+
+func TestNACKOverlappingStreamsPublicationOrder(t *testing.T) {
+	for _, delta := range []bool{false, true} {
+		for _, tc := range []struct {
+			name            string
+			delayedResponse bool
+			empty           bool
+		}{
+			{name: "delayed ACK"},
+			{name: "delayed response", delayedResponse: true},
+			{name: "delayed empty response", delayedResponse: true, empty: true},
+		} {
+			t.Run(fmt.Sprintf("delta=%t/%s", delta, tc.name), func(t *testing.T) {
+				sc, events := newNACKTestCache(t)
+				ctx := context.Background()
+				node := &corev3.Node{Id: "pod-1", Cluster: testNACKIRKey}
+				open := sc.OnStreamOpen
+				closeStream := sc.OnStreamClosed
+				request := func(streamID int64, nonce string, detail *statusv3.Status) {
+					require.NoError(t, sc.OnStreamRequest(ctx, streamID, sotwReq(node, nonce, detail)))
+				}
+				if delta {
+					open = sc.OnDeltaStreamOpen
+					closeStream = sc.OnDeltaStreamClosed
+					request = func(streamID int64, nonce string, detail *statusv3.Status) {
+						require.NoError(t, sc.OnStreamDeltaRequest(ctx, streamID, deltaListenerReq(node, nonce, detail)))
+					}
+				}
+				publish := func(bufferLimit uint32) *cachev3.Snapshot {
+					resources := types.XdsResources{}
+					if bufferLimit != 0 {
+						resources[resourcev3.ListenerType] = []cachetypes.Resource{&listenerv3.Listener{
+							Name:                          "listener-A",
+							PerConnectionBufferLimitBytes: wrapperspb.UInt32(bufferLimit),
+						}}
+					}
+					snapshot, err := PrepareSnapshot(ctx, resources)
+					require.NoError(t, err)
+					require.NoError(t, sc.PublishSnapshot(testNACKIRKey, ktypes.NamespacedName{}, snapshot, ctx))
+					return snapshot
+				}
+				send := func(streamID int64, nonce string, snapshot *cachev3.Snapshot) {
+					version := snapshot.GetVersion(resourcev3.ListenerType)
+					var resources []*anypb.Any
+					var deltaResources []*discoveryv3.Resource
+					var removed []string
+					if listener := snapshot.GetResources(resourcev3.ListenerType)["listener-A"]; listener != nil {
+						resource, err := anypb.New(listener)
+						require.NoError(t, err)
+						resources = []*anypb.Any{resource}
+						deltaResources = []*discoveryv3.Resource{{
+							Name:     "listener-A",
+							Version:  snapshot.VersionMap[resourcev3.ListenerType]["listener-A"],
+							Resource: resource,
+						}}
+					} else {
+						removed = []string{"listener-A"}
+					}
+					if delta {
+						sc.OnStreamDeltaResponse(ctx, streamID, nil, &discoveryv3.DeltaDiscoveryResponse{
+							TypeUrl:           resourcev3.ListenerType,
+							Nonce:             nonce,
+							SystemVersionInfo: version,
+							Resources:         deltaResources,
+							RemovedResources:  removed,
+						})
+						return
+					}
+					sc.OnStreamResponse(ctx, streamID, nil, &discoveryv3.DiscoveryResponse{
+						TypeUrl:     resourcev3.ListenerType,
+						Nonce:       nonce,
+						VersionInfo: version,
+						Resources:   resources,
+					})
+				}
+
+				initialLimit, repairedLimit := uint32(1), uint32(3)
+				if tc.empty {
+					initialLimit, repairedLimit = 0, 0
+				}
+				v1 := publish(initialLimit)
+				for _, streamID := range []int64{1, 2} {
+					require.NoError(t, open(ctx, streamID, ""))
+					request(streamID, "", nil)
+				}
+				if !tc.delayedResponse {
+					send(2, "1", v1)
+				}
+				v2 := publish(2)
+				send(1, "1", v2)
+				request(1, "1", &statusv3.Status{Code: 13, Message: "bad listener-A"})
+				require.Len(t, *events, 1)
+				v3 := publish(repairedLimit)
+				require.NotEqual(t, v1.GetVersion(resourcev3.ListenerType), v3.GetVersion(resourcev3.ListenerType))
+
+				// Even a V1 response built before V2 but sent after the NACK is stale.
+				if tc.delayedResponse {
+					send(2, "1", v1)
+				}
+				request(2, "1", nil)
+				require.Len(t, *events, 1)
+				require.NotNil(t, sc.summarizeNACKs(testNACKIRKey))
+				closeStream(ctx, 2, node)
+				require.Len(t, *events, 1)
+
+				// A replacement stream acknowledging a newer publication can recover the Gateway.
+				require.NoError(t, open(ctx, 3, ""))
+				request(3, "", nil)
+				send(3, "1", v3)
+				request(3, "1", nil)
+				require.Len(t, *events, 2)
+				require.Nil(t, (*events)[1].summary)
+			})
+		}
+	}
+}
+
+func TestSotWPartialResponseRetainsUnrelatedNACK(t *testing.T) {
+	sc, events := newNACKTestCache(t)
+	ctx := context.Background()
+	node := &corev3.Node{Id: "pod-1", Cluster: testNACKIRKey}
+	snapshot, err := PrepareSnapshot(ctx, types.XdsResources{
+		resourcev3.RouteType: {&routev3.RouteConfiguration{Name: "route-A"}, &routev3.RouteConfiguration{Name: "route-B"}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, sc.PublishSnapshot(testNACKIRKey, ktypes.NamespacedName{}, snapshot, ctx))
+	version := snapshot.GetVersion(resourcev3.RouteType)
+	require.NoError(t, sc.OnStreamOpen(ctx, 1, ""))
+	req := &discoveryv3.DiscoveryRequest{Node: node, TypeUrl: resourcev3.RouteType, VersionInfo: version}
+	require.NoError(t, sc.OnStreamRequest(ctx, 1, req))
+
+	send := func(nonce, name string, detail *statusv3.Status) {
+		resource, err := anypb.New(snapshot.GetResources(resourcev3.RouteType)[name])
+		require.NoError(t, err)
+		sc.OnStreamResponse(ctx, 1, req, &discoveryv3.DiscoveryResponse{
+			TypeUrl: resourcev3.RouteType, Nonce: nonce, VersionInfo: version, Resources: []*anypb.Any{resource},
+		})
+		require.NoError(t, sc.OnStreamRequest(ctx, 1, &discoveryv3.DiscoveryRequest{
+			Node: node, TypeUrl: resourcev3.RouteType, VersionInfo: version, ResponseNonce: nonce, ErrorDetail: detail,
+		}))
+	}
+
+	send("1", "route-A", &statusv3.Status{Code: 13, Message: "invalid route-A"})
+	require.Len(t, *events, 1)
+	send("2", "route-B", nil)
+	require.Len(t, *events, 1)
+	require.NotNil(t, sc.summarizeNACKs(testNACKIRKey))
+	send("3", "route-A", nil)
+	require.Len(t, *events, 2)
+	require.Nil(t, (*events)[1].summary)
+}
+
+func TestNACKAckHistoryIsTransportSpecific(t *testing.T) {
+	sc, events := newNACKTestCache(t)
+	ctx := context.Background()
+	node := &corev3.Node{Id: "pod-1", Cluster: testNACKIRKey}
+	publish := func() string {
+		require.NoError(t, sc.GenerateNewSnapshot(testNACKIRKey, ktypes.NamespacedName{}, types.XdsResources{
+			resourcev3.ListenerType: {&listenerv3.Listener{Name: "listener-A"}},
+		}, ctx))
+		return sc.lastSnapshot[testNACKIRKey].GetVersion(resourcev3.ListenerType)
+	}
+	v1 := publish()
+	require.NoError(t, sc.OnDeltaStreamOpen(ctx, 1, ""))
+	require.NoError(t, sc.OnStreamDeltaRequest(ctx, 1, deltaListenerReq(node, "", nil)))
+	sc.OnStreamDeltaResponse(ctx, 1, nil, &discoveryv3.DeltaDiscoveryResponse{
+		TypeUrl: resourcev3.ListenerType, Nonce: "1", SystemVersionInfo: v1,
+		Resources: []*discoveryv3.Resource{{Name: "listener-A"}},
+	})
+
+	v2 := publish()
+	require.NoError(t, sc.OnStreamOpen(ctx, 2, ""))
+	require.NoError(t, sc.OnStreamRequest(ctx, 2, sotwReq(node, "", nil)))
+	sc.OnStreamResponse(ctx, 2, nil, &discoveryv3.DiscoveryResponse{
+		TypeUrl: resourcev3.ListenerType, Nonce: "1", VersionInfo: v2,
+	})
+	require.NoError(t, sc.OnStreamRequest(ctx, 2, sotwReq(node, "1", nil)))
+
+	// SotW acknowledgements must not suppress a rejection on the Delta stream.
+	require.NoError(t, sc.OnStreamDeltaRequest(ctx, 1, deltaListenerReq(node, "1", &statusv3.Status{
+		Code: 13, Message: "invalid listener-A",
+	})))
+	require.Len(t, *events, 1)
+	require.NotNil(t, (*events)[0].summary)
+}
+
+func TestDeltaUncorrelatedNACKRequiresCompleteACK(t *testing.T) {
+	sc, events := newNACKTestCache(t)
+	ctx := context.Background()
+	node := &corev3.Node{Id: "pod-1", Cluster: testNACKIRKey}
+	snapshot, err := PrepareSnapshot(ctx, types.XdsResources{
+		resourcev3.ListenerType: {&listenerv3.Listener{Name: "listener-A"}, &listenerv3.Listener{Name: "listener-B"}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, sc.PublishSnapshot(testNACKIRKey, ktypes.NamespacedName{}, snapshot, ctx))
+	require.NoError(t, sc.OnDeltaStreamOpen(ctx, 1, ""))
+	require.NoError(t, sc.OnStreamDeltaRequest(ctx, 1, deltaListenerReq(node, "", nil)))
+
+	// The rejected response has been evicted from the response history.
+	require.NoError(t, sc.OnStreamDeltaRequest(ctx, 1, deltaListenerReq(node, "1", &statusv3.Status{
+		Code: 13, Message: "invalid configuration",
+	})))
+	require.Len(t, *events, 1)
+	require.NoError(t, sc.OnStreamDeltaRequest(ctx, 1, deltaListenerReq(node, "2", nil)))
+	require.Len(t, *events, 1)
+
+	send := func(nonce string, names ...string) {
+		resources := make([]*discoveryv3.Resource, 0, len(names))
+		for _, name := range names {
+			resources = append(resources, &discoveryv3.Resource{Name: name})
+		}
+		sc.OnStreamDeltaResponse(ctx, 1, nil, &discoveryv3.DeltaDiscoveryResponse{
+			TypeUrl: resourcev3.ListenerType, Nonce: nonce, SystemVersionInfo: snapshot.GetVersion(resourcev3.ListenerType),
+			Resources: resources,
+		})
+		require.NoError(t, sc.OnStreamDeltaRequest(ctx, 1, deltaListenerReq(node, nonce, nil)))
+	}
+	send("3", "listener-B")
+	require.Len(t, *events, 1)
+	send("4", "listener-A", "listener-B")
+	require.Len(t, *events, 2)
+	require.Nil(t, (*events)[1].summary)
 }
 
 func TestNACKOverlappingStreamCloseCleansOrphanedStreamNACKs(t *testing.T) {
