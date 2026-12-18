@@ -225,6 +225,32 @@ func TestWasmHTTPFetch(t *testing.T) {
 	}
 }
 
+func TestWasmHTTPFetchUsesInitialBackoff(t *testing.T) {
+	numRequest := 0
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		numRequest++
+		if numRequest <= 2 {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		fmt.Fprintln(w, "wasm")
+	}))
+	defer ts.Close()
+	fetcher := NewHTTPFetcher(DefaultHTTPRequestTimeout, DefaultHTTPRequestMaxRetries, logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo))
+	fetcher.initialBackoff = time.Millisecond
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	start := time.Now()
+	b, err := fetcher.Fetch(ctx, ts.URL, false, nil)
+	elapsed := time.Since(start)
+
+	require.NoError(t, err)
+	assert.Equal(t, "wasm\n", string(b))
+	// With the 500ms default interval, the two backoffs alone would take at least 250ms + 375ms.
+	assert.Less(t, elapsed, 200*time.Millisecond, "Fetch must wait initialBackoff, not the default interval")
+}
+
 func TestWasmHTTPInsecureServer(t *testing.T) {
 	var ts *httptest.Server
 
