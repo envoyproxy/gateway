@@ -121,6 +121,10 @@ are announced in Slack.
 * To swap days, open a PR that adds an override to `rotation.yaml`. Anyone listed as a maintainer
   or reviewer in `OWNERS` can cover.
 * To see the coming weeks, run `cd tools && go run ./src/oncall schedule`.
+* When a maintainer is added to or removed from `OWNERS`, update the rotation in the same PR with
+  `go run ./src/oncall add <login>` or `go run ./src/oncall remove <login>` (from `tools/`). These
+  keep everyone's coming weeks where they can, and print the weeks that changed so those people
+  can be told.
 * To be mentioned in the Slack announcement, add a Slack member ID to
   [`tools/oncall/slack.yaml`][slack].
 

@@ -177,3 +177,110 @@ func TestRunNotifyBeforeStart(t *testing.T) {
 		t.Errorf("notify in the first week = %q, %v", out.String(), err)
 	}
 }
+
+// weeks lists who is on-call for n weeks from the given Sunday.
+func weeks(t *testing.T, r *Rotation, from string, n int) []string {
+	t.Helper()
+	got := make([]string, 0, n)
+	for i := range n {
+		who, err := r.Who(date(t, from).Add(time.Duration(i) * week))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, who)
+	}
+	return got
+}
+
+func TestAddKeepsComingWeeks(t *testing.T) {
+	r := testRotation(t) // a, b, c from 2026-12-20
+	// On Wednesday of c's week (the third), d joins.
+	if err := r.Add("d", date(t, "2027-01-06")); err != nil {
+		t.Fatal(err)
+	}
+	if r.StartDate != "2027-01-03" || strings.Join(r.Rotation, ",") != "c,a,b,d" {
+		t.Errorf("after add: start %s, rotation %v", r.StartDate, r.Rotation)
+	}
+	// c this week, then a and b as before, then d, then around again.
+	if got := strings.Join(weeks(t, r, "2027-01-03", 5), ","); got != "c,a,b,d,c" {
+		t.Errorf("weeks after add = %s", got)
+	}
+	if err := r.Add("A", date(t, "2027-01-06")); err == nil {
+		t.Error("adding someone already in the rotation did not fail")
+	}
+}
+
+func TestRemoveMovesOnlyThoseAfter(t *testing.T) {
+	r := testRotation(t)
+	r.Rotation = []string{"a", "b", "c", "d"}
+	// In a's week (the first), c leaves: a and b keep their weeks, d moves up.
+	if err := r.Remove("c", date(t, "2026-12-21")); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(weeks(t, r, "2026-12-20", 4), ","); got != "a,b,d,a" {
+		t.Errorf("weeks after remove = %s", got)
+	}
+	if err := r.Remove("x", date(t, "2026-12-21")); err == nil {
+		t.Error("removing someone not in the rotation did not fail")
+	}
+	r.Rotation = []string{"a"}
+	if err := r.Remove("a", date(t, "2026-12-21")); err == nil {
+		t.Error("removing the last one did not fail")
+	}
+}
+
+func TestReplace(t *testing.T) {
+	r := testRotation(t)
+	if err := r.Replace("b", "x"); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(weeks(t, r, "2026-12-20", 3), ","); got != "a,x,c" {
+		t.Errorf("weeks after replace = %s", got)
+	}
+	if err := r.Replace("a", "c"); err == nil {
+		t.Error("replacing with someone already in the rotation did not fail")
+	}
+}
+
+func TestChangeBeforeStartKeepsStartDate(t *testing.T) {
+	r := testRotation(t)
+	if err := r.Add("d", date(t, "2026-12-01")); err != nil {
+		t.Fatal(err)
+	}
+	if r.StartDate != "2026-12-20" || strings.Join(r.Rotation, ",") != "a,b,c,d" {
+		t.Errorf("add before the start: start %s, rotation %v", r.StartDate, r.Rotation)
+	}
+}
+
+func TestRunRemoveWritesFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "rotation.yaml")
+	in := "# Header comment.\n\nstart_date: 2026-12-20\nrotation:\n- a\n- b\n- c\n" +
+		"overrides:\n- start_date: 2027-01-05\n  duration_days: 2\n  oncall: x\n  reason: \"swap: a trip\"\n"
+	if err := os.WriteFile(path, []byte(in), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	args := []string{"-rotation", path, "-owners", filepath.Join(dir, "OWNERS"), "-slack", filepath.Join(dir, "slack.yaml"), "remove", "b"}
+	if err := run(args, &out, date(t, "2026-12-22")); err != nil {
+		t.Fatal(err)
+	}
+	// b's week goes to c, and the cycle is a week shorter after that.
+	if !strings.Contains(out.String(), "2026-12-27  b -> c") {
+		t.Errorf("changes = %q", out.String())
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(got), "# Header comment.\n\nstart_date: 2026-12-20\nrotation:\n- a\n- c\n") {
+		t.Errorf("written file:\n%s", got)
+	}
+	r, err := loadRotation(path)
+	if err != nil {
+		t.Fatalf("written file does not load: %v\n%s", err, got)
+	}
+	if len(r.Overrides) != 1 || r.Overrides[0].Reason != "swap: a trip" {
+		t.Errorf("overrides after write = %+v", r.Overrides)
+	}
+}

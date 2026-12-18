@@ -10,6 +10,11 @@
 //	oncall schedule [WEEKS]   the coming weeks (default 10), with overrides
 //	oncall notify             the Slack message for this week's post, as JSON
 //	oncall check              the rotation is exactly the maintainers in OWNERS
+//	oncall add LOGIN          add a maintainer, last, without moving anyone's next week
+//	oncall remove LOGIN       remove a maintainer; those after them move up a week
+//	oncall replace OLD NEW    give OLD's weeks to NEW
+//
+// add, remove and replace rewrite the rotation file and print the weeks that changed.
 package main
 
 import (
@@ -39,7 +44,7 @@ func run(args []string, out io.Writer, now time.Time) error {
 		return err
 	}
 	if fs.NArg() == 0 {
-		return errors.New("usage: oncall [-rotation FILE] [-owners FILE] [-slack FILE] who|schedule|notify|check [ARG]")
+		return errors.New("usage: oncall [-rotation FILE] [-owners FILE] [-slack FILE] who|schedule|notify|check|add|remove|replace [ARG...]")
 	}
 	if *rotationPath == "" || *ownersPath == "" || *slackPath == "" {
 		root, err := repoRoot()
@@ -118,6 +123,27 @@ func run(args []string, out io.Writer, now time.Time) error {
 			}
 			return fmt.Errorf("the on-call rotation does not match %s", *ownersPath)
 		}
+	case "add", "remove", "replace":
+		before := r.clone()
+		switch {
+		case arg == "":
+			return fmt.Errorf("%s needs a GitHub login", cmd)
+		case cmd == "add":
+			err = r.Add(arg, today)
+		case cmd == "remove":
+			err = r.Remove(arg, today)
+		case fs.Arg(2) == "":
+			return errors.New("replace needs the login to replace and the one replacing them")
+		default:
+			err = r.Replace(arg, fs.Arg(2))
+		}
+		if err != nil {
+			return err
+		}
+		if err := r.write(*rotationPath); err != nil {
+			return err
+		}
+		return printChanges(before, r, out, today)
 	default:
 		return fmt.Errorf("unknown command %q", cmd)
 	}
@@ -165,4 +191,33 @@ func repoRoot() (string, error) {
 		}
 		dir = parent
 	}
+}
+
+// printChanges says whose week changed over the next cycle, so whoever
+// edits the rotation knows who to tell.
+func printChanges(before, after *Rotation, out io.Writer, today time.Time) error {
+	from := after.start
+	if today.After(from) {
+		from = after.weekStart(today)
+	}
+	changed := false
+	for i := range max(len(before.Rotation), len(after.Rotation)) {
+		w := from.Add(time.Duration(i) * week)
+		was, err := before.Who(w)
+		if err != nil {
+			return err
+		}
+		now, err := after.Who(w)
+		if err != nil {
+			return err
+		}
+		if was != now {
+			fmt.Fprintf(out, "%s  %s -> %s\n", w.Format(dateLayout), was, now)
+			changed = true
+		}
+	}
+	if !changed {
+		fmt.Fprintln(out, "No week changed.")
+	}
+	return nil
 }

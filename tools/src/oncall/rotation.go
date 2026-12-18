@@ -6,6 +6,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"sort"
@@ -179,4 +180,105 @@ func (r *Rotation) Check(owners *Owners) []string {
 	}
 	sort.Strings(problems)
 	return problems
+}
+
+// reanchor rotates the list so that the week holding today begins it, and
+// moves start_date to that week. Every coming week stays as it was, so the
+// list can then be changed at its end without moving anyone's next week.
+func (r *Rotation) reanchor(today time.Time) {
+	if !today.After(r.start) {
+		return
+	}
+	w := r.weekStart(today)
+	i := int(w.Sub(r.start)/week) % len(r.Rotation)
+	r.Rotation = append(append([]string{}, r.Rotation[i:]...), r.Rotation[:i]...)
+	r.start = w
+	r.StartDate = w.Format(dateLayout)
+}
+
+func (r *Rotation) index(login string) int {
+	for i, m := range r.Rotation {
+		if strings.EqualFold(m, login) {
+			return i
+		}
+	}
+	return -1
+}
+
+// Add puts login last: their first week is after everyone else's next one.
+func (r *Rotation) Add(login string, today time.Time) error {
+	if r.index(login) >= 0 {
+		return fmt.Errorf("%s is already in the rotation", login)
+	}
+	r.reanchor(today)
+	r.Rotation = append(r.Rotation, login)
+	return nil
+}
+
+// Remove takes login out. Weeks before their next one stay as they were, and
+// everyone after them moves up a week.
+func (r *Rotation) Remove(login string, today time.Time) error {
+	if r.index(login) < 0 {
+		return fmt.Errorf("%s is not in the rotation", login)
+	}
+	if len(r.Rotation) == 1 {
+		return fmt.Errorf("%s is the only one in the rotation", login)
+	}
+	r.reanchor(today)
+	i := r.index(login)
+	r.Rotation = append(r.Rotation[:i], r.Rotation[i+1:]...)
+	return nil
+}
+
+// Replace gives old's weeks to replacement, so nobody else's week moves.
+func (r *Rotation) Replace(old, replacement string) error {
+	i := r.index(old)
+	if i < 0 {
+		return fmt.Errorf("%s is not in the rotation", old)
+	}
+	if r.index(replacement) >= 0 {
+		return fmt.Errorf("%s is already in the rotation", replacement)
+	}
+	r.Rotation[i] = replacement
+	return nil
+}
+
+func (r *Rotation) clone() *Rotation {
+	c := *r
+	c.Rotation = append([]string{}, r.Rotation...)
+	c.Overrides = append([]Override{}, r.Overrides...)
+	return &c
+}
+
+// write saves the rotation to path, keeping the comments at the top of the file.
+func (r *Rotation) write(path string) error {
+	old, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var b strings.Builder
+	for _, line := range strings.SplitAfter(string(old), "\n") {
+		if t := strings.TrimSpace(line); t != "" && !strings.HasPrefix(t, "#") {
+			break
+		}
+		b.WriteString(line)
+	}
+	fmt.Fprintf(&b, "start_date: %s\nrotation:\n", r.StartDate)
+	for _, m := range r.Rotation {
+		fmt.Fprintf(&b, "- %s\n", m)
+	}
+	if len(r.Overrides) == 0 {
+		b.WriteString("overrides: []\n")
+	} else {
+		b.WriteString("overrides:\n")
+		for _, o := range r.Overrides {
+			fmt.Fprintf(&b, "- start_date: %s\n  duration_days: %d\n  oncall: %s\n", o.StartDate, o.DurationDays, o.OnCall)
+			if o.Reason != "" {
+				// A JSON string is a valid YAML string, whatever the reason holds.
+				reason, _ := json.Marshal(o.Reason)
+				fmt.Fprintf(&b, "  reason: %s\n", reason)
+			}
+		}
+	}
+	return os.WriteFile(path, []byte(b.String()), 0o600)
 }

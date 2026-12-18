@@ -1,7 +1,9 @@
 # Who is on-call: the maintainers in `rotation`, for a week each from `start_date`, in turn.
 # Weeks start on Sunday at 00:00 UTC, so `start_date` must be a Sunday.
 #
-# `rotation` must list exactly the maintainers in OWNERS; `make lint` checks it.
+# `rotation` must list exactly the maintainers in OWNERS; `make lint` checks it. When a maintainer
+# joins or leaves, change it with `oncall add`, `oncall remove` or `oncall replace` rather than by
+# hand: they keep everyone's coming weeks where they can, and print the weeks that changed.
 #
 # To swap days, add an override. `oncall` may be any maintainer or reviewer in OWNERS:
 #
