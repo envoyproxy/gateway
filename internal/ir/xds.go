@@ -78,6 +78,7 @@ var (
 	ErrLoadBalancerInvalid                      = errors.New("loadBalancer setting is invalid, only one setting can be set")
 	ErrHealthCheckTimeoutInvalid                = errors.New("field HealthCheck.Timeout must be specified")
 	ErrHealthCheckIntervalInvalid               = errors.New("field HealthCheck.Interval must be specified")
+	ErrHealthCheckNoTrafficIntervalInvalid      = errors.New("field HealthCheck.NoTrafficInterval must be greater than 0")
 	ErrHealthCheckInitialJitterInvalid          = errors.New("field HealthCheck.InitialJitter should be greater than or equal to 0")
 	ErrHealthCheckUnhealthyThresholdInvalid     = errors.New("field HealthCheck.UnhealthyThreshold should be greater than 0")
 	ErrHealthCheckHealthyThresholdInvalid       = errors.New("field HealthCheck.HealthyThreshold should be greater than 0")
@@ -4036,6 +4037,8 @@ type ActiveHealthCheck struct {
 	Timeout *metav1.Duration `json:"timeout"`
 	// Interval defines the time between active health checks.
 	Interval *metav1.Duration `json:"interval"`
+	// NoTrafficInterval defines the time between active health checks before the cluster receives routed traffic.
+	NoTrafficInterval *metav1.Duration `json:"noTrafficInterval,omitempty"`
 	// InitialJitter defines the initial jitter to apply to the health check interval.
 	InitialJitter *gwapiv1.Duration `json:"initialJitter,omitempty"`
 	// UnhealthyThreshold defines the number of unhealthy health checks required before a backend host is marked unhealthy.
@@ -4087,6 +4090,9 @@ func (h *HealthCheck) Validate() error {
 		}
 		if h.Active.Interval != nil && h.Active.Interval.Duration == 0 {
 			errs = errors.Join(errs, ErrHealthCheckIntervalInvalid)
+		}
+		if h.Active.NoTrafficInterval != nil && h.Active.NoTrafficInterval.Duration <= 0 {
+			errs = errors.Join(errs, ErrHealthCheckNoTrafficIntervalInvalid)
 		}
 		if h.Active.InitialJitter != nil {
 			if d, err := time.ParseDuration(string(*h.Active.InitialJitter)); err != nil || d < 0 {

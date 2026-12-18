@@ -1771,6 +1771,15 @@ spec:
                         x-kubernetes-validations:
                         - message: interval must be greater than 0
                           rule: duration(self) > duration('0s')
+                      noTrafficInterval:
+                        description: |-
+                          NoTrafficInterval defines the time between active health checks before the cluster has received any routed traffic.
+                          If omitted, Envoy uses its default of 60 seconds.
+                        pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                        type: string
+                        x-kubernetes-validations:
+                        - message: noTrafficInterval must be greater than 0
+                          rule: duration(self) > duration('0s')
                       overrides:
                         description: |-
                           Overrides defines the configuration of the overriding health check settings for all endpoints
@@ -8462,6 +8471,16 @@ spec:
                                   x-kubernetes-validations:
                                   - message: interval must be greater than 0
                                     rule: duration(self) > duration('0s')
+                                noTrafficInterval:
+                                  description: |-
+                                    NoTrafficInterval defines the time between active health checks before the cluster has received any routed traffic.
+                                    If omitted, Envoy uses its default of 60 seconds.
+                                  pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                                  type: string
+                                  x-kubernetes-validations:
+                                  - message: noTrafficInterval must be greater than
+                                      0
+                                    rule: duration(self) > duration('0s')
                                 overrides:
                                   description: |-
                                     Overrides defines the configuration of the overriding health check settings for all endpoints
@@ -10181,6 +10200,16 @@ spec:
                                   type: string
                                   x-kubernetes-validations:
                                   - message: interval must be greater than 0
+                                    rule: duration(self) > duration('0s')
+                                noTrafficInterval:
+                                  description: |-
+                                    NoTrafficInterval defines the time between active health checks before the cluster has received any routed traffic.
+                                    If omitted, Envoy uses its default of 60 seconds.
+                                  pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                                  type: string
+                                  x-kubernetes-validations:
+                                  - message: noTrafficInterval must be greater than
+                                      0
                                     rule: duration(self) > duration('0s')
                                 overrides:
                                   description: |-
@@ -25515,6 +25544,16 @@ spec:
                                                     - message: interval must be greater
                                                         than 0
                                                       rule: duration(self) > duration('0s')
+                                                  noTrafficInterval:
+                                                    description: |-
+                                                      NoTrafficInterval defines the time between active health checks before the cluster has received any routed traffic.
+                                                      If omitted, Envoy uses its default of 60 seconds.
+                                                    pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                                                    type: string
+                                                    x-kubernetes-validations:
+                                                    - message: noTrafficInterval must
+                                                        be greater than 0
+                                                      rule: duration(self) > duration('0s')
                                                   overrides:
                                                     description: |-
                                                       Overrides defines the configuration of the overriding health check settings for all endpoints
@@ -27447,6 +27486,16 @@ spec:
                                                     x-kubernetes-validations:
                                                     - message: interval must be greater
                                                         than 0
+                                                      rule: duration(self) > duration('0s')
+                                                  noTrafficInterval:
+                                                    description: |-
+                                                      NoTrafficInterval defines the time between active health checks before the cluster has received any routed traffic.
+                                                      If omitted, Envoy uses its default of 60 seconds.
+                                                    pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                                                    type: string
+                                                    x-kubernetes-validations:
+                                                    - message: noTrafficInterval must
+                                                        be greater than 0
                                                       rule: duration(self) > duration('0s')
                                                   overrides:
                                                     description: |-
@@ -29794,6 +29843,16 @@ spec:
                                               - message: interval must be greater
                                                   than 0
                                                 rule: duration(self) > duration('0s')
+                                            noTrafficInterval:
+                                              description: |-
+                                                NoTrafficInterval defines the time between active health checks before the cluster has received any routed traffic.
+                                                If omitted, Envoy uses its default of 60 seconds.
+                                              pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                                              type: string
+                                              x-kubernetes-validations:
+                                              - message: noTrafficInterval must be
+                                                  greater than 0
+                                                rule: duration(self) > duration('0s')
                                             overrides:
                                               description: |-
                                                 Overrides defines the configuration of the overriding health check settings for all endpoints
@@ -31831,6 +31890,16 @@ spec:
                                         type: string
                                         x-kubernetes-validations:
                                         - message: interval must be greater than 0
+                                          rule: duration(self) > duration('0s')
+                                      noTrafficInterval:
+                                        description: |-
+                                          NoTrafficInterval defines the time between active health checks before the cluster has received any routed traffic.
+                                          If omitted, Envoy uses its default of 60 seconds.
+                                        pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                                        type: string
+                                        x-kubernetes-validations:
+                                        - message: noTrafficInterval must be greater
+                                            than 0
                                           rule: duration(self) > duration('0s')
                                       overrides:
                                         description: |-
@@ -35807,6 +35876,16 @@ spec:
                                     x-kubernetes-validations:
                                     - message: interval must be greater than 0
                                       rule: duration(self) > duration('0s')
+                                  noTrafficInterval:
+                                    description: |-
+                                      NoTrafficInterval defines the time between active health checks before the cluster has received any routed traffic.
+                                      If omitted, Envoy uses its default of 60 seconds.
+                                    pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                                    type: string
+                                    x-kubernetes-validations:
+                                    - message: noTrafficInterval must be greater than
+                                        0
+                                      rule: duration(self) > duration('0s')
                                   overrides:
                                     description: |-
                                       Overrides defines the configuration of the overriding health check settings for all endpoints
@@ -37578,6 +37657,16 @@ spec:
                                     type: string
                                     x-kubernetes-validations:
                                     - message: interval must be greater than 0
+                                      rule: duration(self) > duration('0s')
+                                  noTrafficInterval:
+                                    description: |-
+                                      NoTrafficInterval defines the time between active health checks before the cluster has received any routed traffic.
+                                      If omitted, Envoy uses its default of 60 seconds.
+                                    pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                                    type: string
+                                    x-kubernetes-validations:
+                                    - message: noTrafficInterval must be greater than
+                                        0
                                       rule: duration(self) > duration('0s')
                                   overrides:
                                     description: |-
@@ -39677,6 +39766,16 @@ spec:
                                           x-kubernetes-validations:
                                           - message: interval must be greater than
                                               0
+                                            rule: duration(self) > duration('0s')
+                                        noTrafficInterval:
+                                          description: |-
+                                            NoTrafficInterval defines the time between active health checks before the cluster has received any routed traffic.
+                                            If omitted, Envoy uses its default of 60 seconds.
+                                          pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                                          type: string
+                                          x-kubernetes-validations:
+                                          - message: noTrafficInterval must be greater
+                                              than 0
                                             rule: duration(self) > duration('0s')
                                         overrides:
                                           description: |-
@@ -41931,6 +42030,16 @@ spec:
                                     type: string
                                     x-kubernetes-validations:
                                     - message: interval must be greater than 0
+                                      rule: duration(self) > duration('0s')
+                                  noTrafficInterval:
+                                    description: |-
+                                      NoTrafficInterval defines the time between active health checks before the cluster has received any routed traffic.
+                                      If omitted, Envoy uses its default of 60 seconds.
+                                    pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                                    type: string
+                                    x-kubernetes-validations:
+                                    - message: noTrafficInterval must be greater than
+                                        0
                                       rule: duration(self) > duration('0s')
                                   overrides:
                                     description: |-
