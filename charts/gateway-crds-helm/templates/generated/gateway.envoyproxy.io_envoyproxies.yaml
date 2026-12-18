@@ -13372,6 +13372,93 @@ spec:
                                                   configuration related to the distribution
                                                   of requests between locality zones.
                                                 properties:
+                                                  loadAware:
+                                                    description: |-
+                                                      LoadAware configures load-aware routing across locality zones. Traffic stays in the
+                                                      local zone while its utilization is within SpilloverThreshold of the remote
+                                                      zones' average. Beyond that, traffic spills over to the remote zones based on their
+                                                      available headroom.
+
+                                                      Zone utilization is computed from Open Request Cost Aggregation (ORCA) load reports, so
+                                                      the backends must report ORCA load metrics, either in response headers/trailers or
+                                                      out-of-band. See BackendUtilization for the supported formats.
+
+                                                      When the load balancer type is BackendUtilization, its settings (metric names, weight
+                                                      update and expiration periods, and out-of-band reporting) are also used to compute zone
+                                                      utilization. For other load balancer types, Envoy's defaults are used, and endpoints
+                                                      within a zone are picked with the configured type.
+                                                    properties:
+                                                      remoteProbeFraction:
+                                                        description: |-
+                                                          RemoteProbeFraction is the minimum share of traffic sent to the remote zones while all
+                                                          traffic would otherwise stay local, so that their load reports stay fresh. It is split
+                                                          across the remote zones in proportion to their number of endpoints.
+                                                          Must be less than 100%. Set it to 0 to keep all such traffic local, which is only safe
+                                                          when load is reported out-of-band, or when cross-zone traffic must be avoided.
+                                                          Defaults to 3%.
+                                                        properties:
+                                                          denominator:
+                                                            default: 100
+                                                            format: int32
+                                                            minimum: 1
+                                                            type: integer
+                                                          numerator:
+                                                            format: int32
+                                                            minimum: 0
+                                                            type: integer
+                                                        required:
+                                                        - numerator
+                                                        type: object
+                                                        x-kubernetes-validations:
+                                                        - message: remoteProbeFraction
+                                                            must be less than 100%
+                                                          rule: self.numerator < self.denominator
+                                                        - message: numerator must
+                                                            be less than or equal
+                                                            to denominator
+                                                          rule: self.numerator <=
+                                                            self.denominator
+                                                      smoothingTimeConstant:
+                                                        description: |-
+                                                          SmoothingTimeConstant controls how quickly zone utilization follows changes in the
+                                                          reported load. Larger values give steadier traffic splits; smaller values react faster
+                                                          to load shifts.
+                                                          Must be greater than 0. Defaults to 5s, which settles within about 15s.
+                                                        pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                                                        type: string
+                                                        x-kubernetes-validations:
+                                                        - message: smoothingTimeConstant
+                                                            must be greater than 0
+                                                          rule: duration(self) > duration('0s')
+                                                      spilloverThreshold:
+                                                        description: |-
+                                                          SpilloverThreshold is how much busier the local zone may be than the average
+                                                          of the remote zones while still receiving all traffic. It is measured in utilization
+                                                          points: with a threshold of 10%, a local zone at 60% utilization keeps all traffic as
+                                                          long as the remote zones average at least 50%. This avoids cross-zone traffic when load
+                                                          is roughly balanced. When the local zone is less utilized than the remote zones, all
+                                                          traffic always stays local.
+                                                          Defaults to 10%.
+                                                        properties:
+                                                          denominator:
+                                                            default: 100
+                                                            format: int32
+                                                            minimum: 1
+                                                            type: integer
+                                                          numerator:
+                                                            format: int32
+                                                            minimum: 0
+                                                            type: integer
+                                                        required:
+                                                        - numerator
+                                                        type: object
+                                                        x-kubernetes-validations:
+                                                        - message: numerator must
+                                                            be less than or equal
+                                                            to denominator
+                                                          rule: self.numerator <=
+                                                            self.denominator
+                                                    type: object
                                                   preferLocal:
                                                     description: PreferLocalZone configures
                                                       zone-aware routing to prefer
@@ -13497,6 +13584,20 @@ spec:
                                                 cannot be specified together.
                                               rule: 'has(self.zoneAware) ? !(has(self.zoneAware.preferLocal)
                                                 && has(self.zoneAware.weightedZones))
+                                                : true'
+                                            - message: ZoneAware LoadAware cannot
+                                                be specified together with PreferLocal
+                                                or WeightedZones.
+                                              rule: 'has(self.zoneAware) && has(self.zoneAware.loadAware)
+                                                ? !has(self.zoneAware.preferLocal)
+                                                && !has(self.zoneAware.weightedZones)
+                                                : true'
+                                            - message: LoadAware zone-aware routing
+                                                is not supported for ConsistentHash
+                                                load balancers. Use weightedZones
+                                                instead.
+                                              rule: 'self.type == ''ConsistentHash''
+                                                && has(self.zoneAware) ? !has(self.zoneAware.loadAware)
                                                 : true'
                                             - message: EndpointOverride is not supported
                                                 for DynamicModule load balancers.
@@ -15305,6 +15406,93 @@ spec:
                                                   configuration related to the distribution
                                                   of requests between locality zones.
                                                 properties:
+                                                  loadAware:
+                                                    description: |-
+                                                      LoadAware configures load-aware routing across locality zones. Traffic stays in the
+                                                      local zone while its utilization is within SpilloverThreshold of the remote
+                                                      zones' average. Beyond that, traffic spills over to the remote zones based on their
+                                                      available headroom.
+
+                                                      Zone utilization is computed from Open Request Cost Aggregation (ORCA) load reports, so
+                                                      the backends must report ORCA load metrics, either in response headers/trailers or
+                                                      out-of-band. See BackendUtilization for the supported formats.
+
+                                                      When the load balancer type is BackendUtilization, its settings (metric names, weight
+                                                      update and expiration periods, and out-of-band reporting) are also used to compute zone
+                                                      utilization. For other load balancer types, Envoy's defaults are used, and endpoints
+                                                      within a zone are picked with the configured type.
+                                                    properties:
+                                                      remoteProbeFraction:
+                                                        description: |-
+                                                          RemoteProbeFraction is the minimum share of traffic sent to the remote zones while all
+                                                          traffic would otherwise stay local, so that their load reports stay fresh. It is split
+                                                          across the remote zones in proportion to their number of endpoints.
+                                                          Must be less than 100%. Set it to 0 to keep all such traffic local, which is only safe
+                                                          when load is reported out-of-band, or when cross-zone traffic must be avoided.
+                                                          Defaults to 3%.
+                                                        properties:
+                                                          denominator:
+                                                            default: 100
+                                                            format: int32
+                                                            minimum: 1
+                                                            type: integer
+                                                          numerator:
+                                                            format: int32
+                                                            minimum: 0
+                                                            type: integer
+                                                        required:
+                                                        - numerator
+                                                        type: object
+                                                        x-kubernetes-validations:
+                                                        - message: remoteProbeFraction
+                                                            must be less than 100%
+                                                          rule: self.numerator < self.denominator
+                                                        - message: numerator must
+                                                            be less than or equal
+                                                            to denominator
+                                                          rule: self.numerator <=
+                                                            self.denominator
+                                                      smoothingTimeConstant:
+                                                        description: |-
+                                                          SmoothingTimeConstant controls how quickly zone utilization follows changes in the
+                                                          reported load. Larger values give steadier traffic splits; smaller values react faster
+                                                          to load shifts.
+                                                          Must be greater than 0. Defaults to 5s, which settles within about 15s.
+                                                        pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                                                        type: string
+                                                        x-kubernetes-validations:
+                                                        - message: smoothingTimeConstant
+                                                            must be greater than 0
+                                                          rule: duration(self) > duration('0s')
+                                                      spilloverThreshold:
+                                                        description: |-
+                                                          SpilloverThreshold is how much busier the local zone may be than the average
+                                                          of the remote zones while still receiving all traffic. It is measured in utilization
+                                                          points: with a threshold of 10%, a local zone at 60% utilization keeps all traffic as
+                                                          long as the remote zones average at least 50%. This avoids cross-zone traffic when load
+                                                          is roughly balanced. When the local zone is less utilized than the remote zones, all
+                                                          traffic always stays local.
+                                                          Defaults to 10%.
+                                                        properties:
+                                                          denominator:
+                                                            default: 100
+                                                            format: int32
+                                                            minimum: 1
+                                                            type: integer
+                                                          numerator:
+                                                            format: int32
+                                                            minimum: 0
+                                                            type: integer
+                                                        required:
+                                                        - numerator
+                                                        type: object
+                                                        x-kubernetes-validations:
+                                                        - message: numerator must
+                                                            be less than or equal
+                                                            to denominator
+                                                          rule: self.numerator <=
+                                                            self.denominator
+                                                    type: object
                                                   preferLocal:
                                                     description: PreferLocalZone configures
                                                       zone-aware routing to prefer
@@ -15430,6 +15618,20 @@ spec:
                                                 cannot be specified together.
                                               rule: 'has(self.zoneAware) ? !(has(self.zoneAware.preferLocal)
                                                 && has(self.zoneAware.weightedZones))
+                                                : true'
+                                            - message: ZoneAware LoadAware cannot
+                                                be specified together with PreferLocal
+                                                or WeightedZones.
+                                              rule: 'has(self.zoneAware) && has(self.zoneAware.loadAware)
+                                                ? !has(self.zoneAware.preferLocal)
+                                                && !has(self.zoneAware.weightedZones)
+                                                : true'
+                                            - message: LoadAware zone-aware routing
+                                                is not supported for ConsistentHash
+                                                load balancers. Use weightedZones
+                                                instead.
+                                              rule: 'self.type == ''ConsistentHash''
+                                                && has(self.zoneAware) ? !has(self.zoneAware.loadAware)
                                                 : true'
                                             - message: EndpointOverride is not supported
                                                 for DynamicModule load balancers.
@@ -17617,6 +17819,89 @@ spec:
                                             related to the distribution of requests
                                             between locality zones.
                                           properties:
+                                            loadAware:
+                                              description: |-
+                                                LoadAware configures load-aware routing across locality zones. Traffic stays in the
+                                                local zone while its utilization is within SpilloverThreshold of the remote
+                                                zones' average. Beyond that, traffic spills over to the remote zones based on their
+                                                available headroom.
+
+                                                Zone utilization is computed from Open Request Cost Aggregation (ORCA) load reports, so
+                                                the backends must report ORCA load metrics, either in response headers/trailers or
+                                                out-of-band. See BackendUtilization for the supported formats.
+
+                                                When the load balancer type is BackendUtilization, its settings (metric names, weight
+                                                update and expiration periods, and out-of-band reporting) are also used to compute zone
+                                                utilization. For other load balancer types, Envoy's defaults are used, and endpoints
+                                                within a zone are picked with the configured type.
+                                              properties:
+                                                remoteProbeFraction:
+                                                  description: |-
+                                                    RemoteProbeFraction is the minimum share of traffic sent to the remote zones while all
+                                                    traffic would otherwise stay local, so that their load reports stay fresh. It is split
+                                                    across the remote zones in proportion to their number of endpoints.
+                                                    Must be less than 100%. Set it to 0 to keep all such traffic local, which is only safe
+                                                    when load is reported out-of-band, or when cross-zone traffic must be avoided.
+                                                    Defaults to 3%.
+                                                  properties:
+                                                    denominator:
+                                                      default: 100
+                                                      format: int32
+                                                      minimum: 1
+                                                      type: integer
+                                                    numerator:
+                                                      format: int32
+                                                      minimum: 0
+                                                      type: integer
+                                                  required:
+                                                  - numerator
+                                                  type: object
+                                                  x-kubernetes-validations:
+                                                  - message: remoteProbeFraction must
+                                                      be less than 100%
+                                                    rule: self.numerator < self.denominator
+                                                  - message: numerator must be less
+                                                      than or equal to denominator
+                                                    rule: self.numerator <= self.denominator
+                                                smoothingTimeConstant:
+                                                  description: |-
+                                                    SmoothingTimeConstant controls how quickly zone utilization follows changes in the
+                                                    reported load. Larger values give steadier traffic splits; smaller values react faster
+                                                    to load shifts.
+                                                    Must be greater than 0. Defaults to 5s, which settles within about 15s.
+                                                  pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                                                  type: string
+                                                  x-kubernetes-validations:
+                                                  - message: smoothingTimeConstant
+                                                      must be greater than 0
+                                                    rule: duration(self) > duration('0s')
+                                                spilloverThreshold:
+                                                  description: |-
+                                                    SpilloverThreshold is how much busier the local zone may be than the average
+                                                    of the remote zones while still receiving all traffic. It is measured in utilization
+                                                    points: with a threshold of 10%, a local zone at 60% utilization keeps all traffic as
+                                                    long as the remote zones average at least 50%. This avoids cross-zone traffic when load
+                                                    is roughly balanced. When the local zone is less utilized than the remote zones, all
+                                                    traffic always stays local.
+                                                    Defaults to 10%.
+                                                  properties:
+                                                    denominator:
+                                                      default: 100
+                                                      format: int32
+                                                      minimum: 1
+                                                      type: integer
+                                                    numerator:
+                                                      format: int32
+                                                      minimum: 0
+                                                      type: integer
+                                                  required:
+                                                  - numerator
+                                                  type: object
+                                                  x-kubernetes-validations:
+                                                  - message: numerator must be less
+                                                      than or equal to denominator
+                                                    rule: self.numerator <= self.denominator
+                                              type: object
                                             preferLocal:
                                               description: PreferLocalZone configures
                                                 zone-aware routing to prefer sending
@@ -17740,6 +18025,17 @@ spec:
                                         rule: 'has(self.zoneAware) ? !(has(self.zoneAware.preferLocal)
                                           && has(self.zoneAware.weightedZones)) :
                                           true'
+                                      - message: ZoneAware LoadAware cannot be specified
+                                          together with PreferLocal or WeightedZones.
+                                        rule: 'has(self.zoneAware) && has(self.zoneAware.loadAware)
+                                          ? !has(self.zoneAware.preferLocal) && !has(self.zoneAware.weightedZones)
+                                          : true'
+                                      - message: LoadAware zone-aware routing is not
+                                          supported for ConsistentHash load balancers.
+                                          Use weightedZones instead.
+                                        rule: 'self.type == ''ConsistentHash'' &&
+                                          has(self.zoneAware) ? !has(self.zoneAware.loadAware)
+                                          : true'
                                       - message: EndpointOverride is not supported
                                           for DynamicModule load balancers.
                                         rule: 'self.type == ''DynamicModule'' ? !has(self.endpointOverride)
@@ -19644,6 +19940,89 @@ spec:
                                       related to the distribution of requests between
                                       locality zones.
                                     properties:
+                                      loadAware:
+                                        description: |-
+                                          LoadAware configures load-aware routing across locality zones. Traffic stays in the
+                                          local zone while its utilization is within SpilloverThreshold of the remote
+                                          zones' average. Beyond that, traffic spills over to the remote zones based on their
+                                          available headroom.
+
+                                          Zone utilization is computed from Open Request Cost Aggregation (ORCA) load reports, so
+                                          the backends must report ORCA load metrics, either in response headers/trailers or
+                                          out-of-band. See BackendUtilization for the supported formats.
+
+                                          When the load balancer type is BackendUtilization, its settings (metric names, weight
+                                          update and expiration periods, and out-of-band reporting) are also used to compute zone
+                                          utilization. For other load balancer types, Envoy's defaults are used, and endpoints
+                                          within a zone are picked with the configured type.
+                                        properties:
+                                          remoteProbeFraction:
+                                            description: |-
+                                              RemoteProbeFraction is the minimum share of traffic sent to the remote zones while all
+                                              traffic would otherwise stay local, so that their load reports stay fresh. It is split
+                                              across the remote zones in proportion to their number of endpoints.
+                                              Must be less than 100%. Set it to 0 to keep all such traffic local, which is only safe
+                                              when load is reported out-of-band, or when cross-zone traffic must be avoided.
+                                              Defaults to 3%.
+                                            properties:
+                                              denominator:
+                                                default: 100
+                                                format: int32
+                                                minimum: 1
+                                                type: integer
+                                              numerator:
+                                                format: int32
+                                                minimum: 0
+                                                type: integer
+                                            required:
+                                            - numerator
+                                            type: object
+                                            x-kubernetes-validations:
+                                            - message: remoteProbeFraction must be
+                                                less than 100%
+                                              rule: self.numerator < self.denominator
+                                            - message: numerator must be less than
+                                                or equal to denominator
+                                              rule: self.numerator <= self.denominator
+                                          smoothingTimeConstant:
+                                            description: |-
+                                              SmoothingTimeConstant controls how quickly zone utilization follows changes in the
+                                              reported load. Larger values give steadier traffic splits; smaller values react faster
+                                              to load shifts.
+                                              Must be greater than 0. Defaults to 5s, which settles within about 15s.
+                                            pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                                            type: string
+                                            x-kubernetes-validations:
+                                            - message: smoothingTimeConstant must
+                                                be greater than 0
+                                              rule: duration(self) > duration('0s')
+                                          spilloverThreshold:
+                                            description: |-
+                                              SpilloverThreshold is how much busier the local zone may be than the average
+                                              of the remote zones while still receiving all traffic. It is measured in utilization
+                                              points: with a threshold of 10%, a local zone at 60% utilization keeps all traffic as
+                                              long as the remote zones average at least 50%. This avoids cross-zone traffic when load
+                                              is roughly balanced. When the local zone is less utilized than the remote zones, all
+                                              traffic always stays local.
+                                              Defaults to 10%.
+                                            properties:
+                                              denominator:
+                                                default: 100
+                                                format: int32
+                                                minimum: 1
+                                                type: integer
+                                              numerator:
+                                                format: int32
+                                                minimum: 0
+                                                type: integer
+                                            required:
+                                            - numerator
+                                            type: object
+                                            x-kubernetes-validations:
+                                            - message: numerator must be less than
+                                                or equal to denominator
+                                              rule: self.numerator <= self.denominator
+                                        type: object
                                       preferLocal:
                                         description: PreferLocalZone configures zone-aware
                                           routing to prefer sending traffic to the
@@ -19759,6 +20138,16 @@ spec:
                                     cannot be specified together.
                                   rule: 'has(self.zoneAware) ? !(has(self.zoneAware.preferLocal)
                                     && has(self.zoneAware.weightedZones)) : true'
+                                - message: ZoneAware LoadAware cannot be specified
+                                    together with PreferLocal or WeightedZones.
+                                  rule: 'has(self.zoneAware) && has(self.zoneAware.loadAware)
+                                    ? !has(self.zoneAware.preferLocal) && !has(self.zoneAware.weightedZones)
+                                    : true'
+                                - message: LoadAware zone-aware routing is not supported
+                                    for ConsistentHash load balancers. Use weightedZones
+                                    instead.
+                                  rule: 'self.type == ''ConsistentHash'' && has(self.zoneAware)
+                                    ? !has(self.zoneAware.loadAware) : true'
                                 - message: EndpointOverride is not supported for DynamicModule
                                     load balancers.
                                   rule: 'self.type == ''DynamicModule'' ? !has(self.endpointOverride)

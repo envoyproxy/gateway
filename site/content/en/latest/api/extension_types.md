@@ -4593,6 +4593,22 @@ _Appears in:_
 | `value` | _string_ |  true  |  | Value defines the hard-coded value to add to each span. |
 
 
+#### LoadAwareZone
+
+
+
+LoadAwareZone configures load-aware routing across locality zones, based on the
+utilization the backends report through ORCA.
+
+See Envoy proto: envoy.extensions.load_balancing_policies.load_aware_locality.v3.LoadAwareLocality
+
+_Appears in:_
+- [ZoneAware](#zoneaware)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+
+
 #### LoadBalancer
 
 
