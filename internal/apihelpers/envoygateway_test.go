@@ -453,7 +453,7 @@ func TestDebounceDefaultsToDisabled(t *testing.T) {
 
 func TestEnvoyProxyPatchEnabled(t *testing.T) {
 	gate := func(enabled *bool) *egv1a1.ExtensionAPISettings {
-		return &egv1a1.ExtensionAPISettings{EnvoyProxyPatch: &egv1a1.EnvoyProxyPatchSettings{Enabled: enabled}}
+		return &egv1a1.ExtensionAPISettings{EnvoyProxy: &egv1a1.EnvoyProxyExtensionAPISettings{Patch: &egv1a1.EnvoyProxyFieldSettings{Enabled: enabled}}}
 	}
 	disabledFlag := &egv1a1.RuntimeFlags{Disabled: []egv1a1.RuntimeFlag{egv1a1.EnvoyProxyPatch}}
 	tests := []struct {

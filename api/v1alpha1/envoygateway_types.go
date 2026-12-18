@@ -204,7 +204,7 @@ const (
 	// EnvoyProxy's Kubernetes provider settings. It is enabled by default to preserve
 	// pre-existing behavior. Disabling it still blocks the patches.
 	//
-	// Deprecated: Use extensionApis.envoyProxyPatch.enabled instead. This flag will be removed
+	// Deprecated: Use extensionApis.envoyProxy.patch.enabled instead. This flag will be removed
 	// in a future release.
 	EnvoyProxyPatch RuntimeFlag = "EnvoyProxyPatch"
 
@@ -486,25 +486,38 @@ type ExtensionAPISettings struct {
 	EnableLua bool `json:"enableLua,omitempty"`
 	// EnableSDSSecretRef enables read SDS(Secret Discovery Service) settings from a secret(with type gateway.envoyproxy.io/sds).
 	EnableSDSSecretRef bool `json:"enableSDSSecretRef"`
-	// EnvoyProxyPatch configures the Kubernetes resource `patch` fields of EnvoyProxy's
-	// Kubernetes provider settings.
+	// EnvoyProxy configures which EnvoyProxy fields Envoy Gateway honors. Because EnvoyProxy is
+	// commonly namespace-scoped and tenant-authored, some of its fields are security sensitive in
+	// multi-tenant clusters.
 	//
 	// +optional
-	EnvoyProxyPatch *EnvoyProxyPatchSettings `json:"envoyProxyPatch,omitempty"`
+	EnvoyProxy *EnvoyProxyExtensionAPISettings `json:"envoyProxy,omitempty"`
 }
 
-// EnvoyProxyPatchSettings configures the Kubernetes resource `patch` fields of EnvoyProxy's
-// Kubernetes provider settings, such as envoyDeployment.patch and envoyService.patch.
-type EnvoyProxyPatchSettings struct {
-	// Enabled enables applying the patches. Defaults to true to preserve pre-existing behavior.
+// EnvoyProxyExtensionAPISettings configures which EnvoyProxy fields Envoy Gateway honors.
+type EnvoyProxyExtensionAPISettings struct {
+	// Patch configures the Kubernetes resource `patch` fields of EnvoyProxy's Kubernetes provider
+	// settings, such as envoyDeployment.patch and envoyService.patch. They are enabled by default
+	// to preserve pre-existing behavior.
 	//
-	// Because EnvoyProxy is commonly namespace-scoped and tenant-authored, a patch may grant
-	// arbitrary access to resources applied by Envoy Gateway's more privileged ServiceAccount.
-	// Set it to false in multi-tenant clusters where tenants can author their own EnvoyProxy
-	// resources. Patches are then dropped and reported on the EnvoyProxy status.
+	// A patch may grant arbitrary access to resources applied by Envoy Gateway's more privileged
+	// ServiceAccount. Disable it in multi-tenant clusters where tenants can author their own
+	// EnvoyProxy resources. Patches are then dropped and reported on the EnvoyProxy status.
+	//
+	// +optional
+	Patch *EnvoyProxyFieldSettings `json:"patch,omitempty"`
+}
+
+// EnvoyProxyFieldSettings configures whether Envoy Gateway honors an EnvoyProxy field.
+type EnvoyProxyFieldSettings struct {
+	// Enabled enables the field. The default depends on the field.
 	//
 	// +optional
 	Enabled *bool `json:"enabled,omitempty"`
+
+	// TODO: add an AllowFrom field to honor the field only on EnvoyProxy resources from trusted
+	// sources, e.g. those referenced by a GatewayClass or the EnvoyGateway default, and not
+	// those referenced by a Gateway, which tenants may author.
 }
 
 // EnvoyGatewayProvider defines the desired configuration of a provider.

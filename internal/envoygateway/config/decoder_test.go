@@ -398,7 +398,7 @@ func TestDecode(t *testing.T) {
 				},
 				EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{
 					ExtensionAPIs: &egv1a1.ExtensionAPISettings{
-						EnvoyProxyPatch: &egv1a1.EnvoyProxyPatchSettings{Enabled: new(false)},
+						EnvoyProxy: &egv1a1.EnvoyProxyExtensionAPISettings{Patch: &egv1a1.EnvoyProxyFieldSettings{Enabled: new(false)}},
 					},
 				},
 			},

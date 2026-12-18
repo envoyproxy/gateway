@@ -2435,6 +2435,34 @@ _Appears in:_
 
 
 
+#### EnvoyProxyExtensionAPISettings
+
+
+
+EnvoyProxyExtensionAPISettings configures which EnvoyProxy fields Envoy Gateway honors.
+
+_Appears in:_
+- [ExtensionAPISettings](#extensionapisettings)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `patch` | _[EnvoyProxyFieldSettings](#envoyproxyfieldsettings)_ |  false  |  | Patch configures the Kubernetes resource `patch` fields of EnvoyProxy's Kubernetes provider<br />settings, such as envoyDeployment.patch and envoyService.patch. They are enabled by default<br />to preserve pre-existing behavior.<br />A patch may grant arbitrary access to resources applied by Envoy Gateway's more privileged<br />ServiceAccount. Disable it in multi-tenant clusters where tenants can author their own<br />EnvoyProxy resources. Patches are then dropped and reported on the EnvoyProxy status. |
+
+
+#### EnvoyProxyFieldSettings
+
+
+
+EnvoyProxyFieldSettings configures whether Envoy Gateway honors an EnvoyProxy field.
+
+_Appears in:_
+- [EnvoyProxyExtensionAPISettings](#envoyproxyextensionapisettings)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `enabled` | _boolean_ |  false  |  | Enabled enables the field. The default depends on the field. |
+
+
 #### EnvoyProxyGeoIP
 
 
@@ -2482,21 +2510,6 @@ _Appears in:_
 | `useListenerPortAsContainerPort` | _boolean_ |  false  |  | UseListenerPortAsContainerPort disables the port shifting feature in the Envoy Proxy.<br />When set to false (default value), if the service port is a privileged port (1-1023), add a constant to the value converting it into an ephemeral port.<br />This allows the container to bind to the port without needing a CAP_NET_BIND_SERVICE capability. |
 | `envoyPDB` | _[KubernetesPodDisruptionBudgetSpec](#kubernetespoddisruptionbudgetspec)_ |  false  |  | EnvoyPDB allows to control the pod disruption budget of an Envoy Proxy. |
 | `envoyServiceAccount` | _[KubernetesServiceAccountSpec](#kubernetesserviceaccountspec)_ |  true  |  | EnvoyServiceAccount defines the desired state of the Envoy service account resource. |
-
-
-#### EnvoyProxyPatchSettings
-
-
-
-EnvoyProxyPatchSettings configures the Kubernetes resource `patch` fields of EnvoyProxy's
-Kubernetes provider settings, such as envoyDeployment.patch and envoyService.patch.
-
-_Appears in:_
-- [ExtensionAPISettings](#extensionapisettings)
-
-| Field | Type | Required | Default | Description |
-| ---   | ---  | ---      | ---     | ---         |
-| `enabled` | _boolean_ |  false  |  | Enabled enables applying the patches. Defaults to true to preserve pre-existing behavior.<br />Because EnvoyProxy is commonly namespace-scoped and tenant-authored, a patch may grant<br />arbitrary access to resources applied by Envoy Gateway's more privileged ServiceAccount.<br />Set it to false in multi-tenant clusters where tenants can author their own EnvoyProxy<br />resources. Patches are then dropped and reported on the EnvoyProxy status. |
 
 
 #### EnvoyProxyProvider
@@ -2710,7 +2723,7 @@ _Appears in:_
 | `disableLua` | _boolean_ |  false  |  | DisableLua determines if Lua EnvoyExtensionPolicies should be disabled.<br />If set to true, the Lua EnvoyExtensionPolicy feature will be disabled.<br />This field is mutually exclusive with EnableLua.<br />Deprecated: Use EnableLua instead. This field will be removed in a future release. |
 | `enableLua` | _boolean_ |  false  |  | EnableLua enables the Lua EnvoyExtensionPolicy feature.<br />If set to true, the Lua EnvoyExtensionPolicy feature will be enabled.<br />By default, Lua policies are disabled.<br />This field is mutually exclusive with DisableLua. |
 | `enableSDSSecretRef` | _boolean_ |  true  |  | EnableSDSSecretRef enables read SDS(Secret Discovery Service) settings from a secret(with type gateway.envoyproxy.io/sds). |
-| `envoyProxyPatch` | _[EnvoyProxyPatchSettings](#envoyproxypatchsettings)_ |  false  |  | EnvoyProxyPatch configures the Kubernetes resource `patch` fields of EnvoyProxy's<br />Kubernetes provider settings. |
+| `envoyProxy` | _[EnvoyProxyExtensionAPISettings](#envoyproxyextensionapisettings)_ |  false  |  | EnvoyProxy configures which EnvoyProxy fields Envoy Gateway honors. Because EnvoyProxy is<br />commonly namespace-scoped and tenant-authored, some of its fields are security sensitive in<br />multi-tenant clusters. |
 
 
 #### ExtensionBackend
@@ -4384,7 +4397,7 @@ this patch can therefore set arbitrary fields — including hostPath volumes, ho
 privileged containers, or an arbitrary image/command — on a resource that Envoy Gateway's own,
 more privileged, ServiceAccount applies. Because EnvoyProxy is commonly namespace-scoped and
 tenant-authored, treat this field as untrusted input in multi-tenant clusters: restrict who may
-set it via RBAC, or set EnvoyGateway's `extensionApis.envoyProxyPatch.enabled` to false.
+set it via RBAC, or set EnvoyGateway's `extensionApis.envoyProxy.patch.enabled` to false.
 
 _Appears in:_
 - [KubernetesDaemonSetSpec](#kubernetesdaemonsetspec)
@@ -6652,7 +6665,7 @@ _Appears in:_
 | `EndpointSliceIndex` | EndpointSliceIndex indicates that field indexes are used to look up EndpointSlices by backend.<br />It is enabled by default to reduce CPU usage for EndpointSlice lookups in large clusters.<br />If the additional controller memory usage for the indexes becomes a concern,<br />consider disabling this flag.<br /> | 
 | `EndpointFastPath` | EndpointFastPath enables publishing eligible Kubernetes endpoint changes without<br />waiting for full translation. Full reconciliation remains enabled. Disabled by default;<br />it is planned to be enabled by default in the next release.<br />It has no effect while an extension server registers the Endpoints hook, and it skips<br />any cluster whose endpoints an EnvoyPatchPolicy patches, since fast updates would<br />rebuild endpoints without calling the hook or applying the patch.<br /> | 
 | `PerResourceSystemCASecret` | PerResourceSystemCASecret restores the pre-1.x behavior of emitting one SDS secret per<br />BackendTLSPolicy or Backend resource that uses WellKnownCACertificates: System, instead<br />of sharing a single system_ca_certificates secret across all of them.<br />Disabled by default (i.e. the shared secret is used). Enable this flag to opt out during<br />upgrades — Envoy must warm the new system_ca_certificates secret before clusters can use<br />it, which may cause a brief disruption to new connections on first enable.<br /> | 
-| `EnvoyProxyPatch` | EnvoyProxyPatch enables applying the Kubernetes resource `patch` fields configured on<br />EnvoyProxy's Kubernetes provider settings. It is enabled by default to preserve<br />pre-existing behavior. Disabling it still blocks the patches.<br />Deprecated: Use extensionApis.envoyProxyPatch.enabled instead. This flag will be removed<br />in a future release.<br /> | 
+| `EnvoyProxyPatch` | EnvoyProxyPatch enables applying the Kubernetes resource `patch` fields configured on<br />EnvoyProxy's Kubernetes provider settings. It is enabled by default to preserve<br />pre-existing behavior. Disabling it still blocks the patches.<br />Deprecated: Use extensionApis.envoyProxy.patch.enabled instead. This flag will be removed<br />in a future release.<br /> | 
 | `ApplyClientTrafficPolicyHTTP1SettingsToClientsOnly` | ApplyClientTrafficPolicyHTTP1SettingsToClientsOnly restricts the ClientTrafficPolicy http1 fields<br />(enableTrailers, preserveHeaderCase, http10) to client connections only.<br />When enabled, these fields no longer affect backend HTTP/1 protocol settings.<br />Use BackendTrafficPolicy.http1 to configure backend HTTP/1 protocol settings.<br />Disabled by default to preserve existing behavior. Users are encouraged to migrate<br />to BackendTrafficPolicy.http1 for backend settings and enable this flag to opt in<br />to the new behavior. This flag will be enabled by default in a future release.<br /> | 
 | `OIDCTokenCookieChunking` | OIDCTokenCookieChunking splits an OIDC access, ID or refresh token too large for one<br />browser cookie across several cookies, instead of the browser dropping it and the login<br />looping back to the OIDC provider. It is enabled by default. Envoy Proxy older than v1.40<br />can't read the split cookies, so a client that holds such a token in one cookie today, such<br />as a non-browser client, is sent back to the OIDC provider when it reaches an older proxy.<br />Disable this flag while proxies of an earlier Envoy Gateway release serve the same<br />hostnames, for example during an upgrade.<br /> | 
 | `DynamicResolverProtection` | DynamicResolverProtection blocks DynamicResolver backends from resolving to<br />loopback (127.0.0.0/8, ::1/128), unspecified (0.0.0.0/32, ::/128), link-local<br />(169.254.0.0/16, fe80::/10), Alibaba Cloud IMDS (100.100.100.200/32), and cloud<br />IPv6 instance metadata (fd00:ec2::254/128, fd20:ce::254/128, fd00:baba::254/128)<br />addresses, preventing server-side request forgery (SSRF) attacks.<br />Enabled by default. Disable only if you have a legitimate need to proxy to these ranges.<br /> | 

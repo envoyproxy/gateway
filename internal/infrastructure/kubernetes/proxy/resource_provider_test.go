@@ -2230,7 +2230,7 @@ func TestEnvoyProxyPatchDisabled(t *testing.T) {
 		require.NoError(t, err)
 		if disablePatch {
 			cfg.EnvoyGateway.ExtensionAPIs = &egv1a1.ExtensionAPISettings{
-				EnvoyProxyPatch: &egv1a1.EnvoyProxyPatchSettings{Enabled: new(false)},
+				EnvoyProxy: &egv1a1.EnvoyProxyExtensionAPISettings{Patch: &egv1a1.EnvoyProxyFieldSettings{Enabled: new(false)}},
 			}
 		}
 

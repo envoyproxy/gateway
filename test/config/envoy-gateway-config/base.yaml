@@ -14,8 +14,9 @@ config:
       enableLua: true
       enableExtensionBackends: true
       enableSDSSecretRef: true
-      envoyProxyPatch:
-        enabled: true
+      envoyProxy:
+        patch:
+          enabled: true
     rateLimit:
       backend:
         type: Redis
