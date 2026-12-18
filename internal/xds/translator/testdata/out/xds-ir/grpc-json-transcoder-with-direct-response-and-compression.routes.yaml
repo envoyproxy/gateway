@@ -13,8 +13,6 @@
     - match:
         pathSeparatedPrefix: /compressed
       name: compressed-route
-      requestHeadersToRemove:
-      - accept-encoding
       route:
         cluster: compressed-route-dest
         upgradeConfigs:
