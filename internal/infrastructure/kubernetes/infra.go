@@ -68,11 +68,9 @@ type Infra struct {
 	// Client wrap k8s client.
 	Client *InfraClient
 
-	// apiReader is an uncached reader backed by the live API server, used for
-	// ownership-conflict checks that must observe resources the label-filtered
-	// cache would miss (e.g. an unmanaged same-name Deployment/DaemonSet in
-	// GatewayNamespace mode). It may be nil (e.g. in unit tests), in which case
-	// checkOwnership falls back to the cached client.
+	// apiReader reads resources and managed fields directly from the API server.
+	// The cache filters some resources by label and strips managed fields.
+	// It may be nil when the client itself can serve live reads (e.g. in tests).
 	apiReader client.Reader
 
 	logger logging.Logger

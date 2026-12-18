@@ -7,13 +7,41 @@ package kubernetes
 
 import (
 	"context"
+	"fmt"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
+	applyappsv1 "k8s.io/client-go/applyconfigurations/apps/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/envoyproxy/gateway/internal/infrastructure/kubernetes/ratelimit"
 )
+
+const rateLimitReplicasFieldManager = "envoy-gateway-ratelimit-replicas"
+
+// handoffRateLimitReplicas returns the version from which Envoy Gateway can
+// safely omit replicas in its apply.
+func (i *Infra) handoffRateLimitReplicas(ctx context.Context, deployment *appsv1.Deployment) (string, error) {
+	owned, err := applyappsv1.ExtractDeployment(deployment, envoyGatewayFieldManager)
+	if err != nil {
+		return "", fmt.Errorf("failed to extract rate limit deployment field ownership: %w", err)
+	}
+	if owned.Spec == nil || owned.Spec.Replicas == nil {
+		return deployment.ResourceVersion, nil
+	}
+
+	// Share ownership at the current value so omitting replicas does not reset
+	// them to the API default. An HPA scale change takes ownership of the field.
+	handoff := applyappsv1.Deployment(deployment.Name, deployment.Namespace).
+		WithUID(deployment.UID).
+		WithResourceVersion(deployment.ResourceVersion).
+		WithSpec(applyappsv1.DeploymentSpec().WithReplicas(*owned.Spec.Replicas))
+	if err := i.Client.Apply(ctx, handoff, client.FieldOwner(rateLimitReplicasFieldManager)); err != nil {
+		return "", fmt.Errorf("failed to hand off rate limit deployment replicas: %w", err)
+	}
+	return *handoff.ResourceVersion, nil
+}
 
 // CreateOrUpdateRateLimitInfra creates the managed kube rate limit infra, if it doesn't exist.
 func (i *Infra) CreateOrUpdateRateLimitInfra(ctx context.Context) error {
