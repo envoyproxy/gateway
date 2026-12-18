@@ -187,6 +187,7 @@ func newProvider(ctx context.Context, restCfg *rest.Config, svrCfg *ec.Server,
 			},
 			&corev1.Node{}: {
 				UnsafeDisableDeepCopy: new(true),
+				Transform:             transformNode,
 			},
 			&corev1.Namespace{}: {
 				UnsafeDisableDeepCopy: new(true),
