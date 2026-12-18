@@ -52,10 +52,10 @@ CLEAN_NODE_MODULES ?= true
 ##@ Docs
 
 .PHONY: docs-gen
-docs-gen: docs.clean helm-readme-gen docs-api copy-current-release-docs docs-sync-owners ## Generate Envoy Gateway Docs Sources
+docs-gen: docs.clean helm-readme-gen docs-api copy-current-release-docs docs-sync-owners $(tools/dart-sass) ## Generate Envoy Gateway Docs Sources
 	@$(LOG_TARGET)
 	cd $(ROOT_DIR)/site && npm ci
-	cd $(ROOT_DIR)/site && npm run build:production
+	cd $(ROOT_DIR)/site && PATH="$(ROOT_DIR)/$(tools.dart-sass.dir):$$PATH" npm run build:production
 	cp tools/hack/get-egctl.sh $(DOCS_OUTPUT_DIR)
 
 .PHONY: docs
@@ -79,9 +79,9 @@ copy-current-release-docs:  ## Copy the current release docs to the docs folder
 docs-release: docs-release-prepare docs-release-gen docs  ## Generate Envoy Gateway Release Docs
 
 .PHONY: docs-serve
-docs-serve: copy-current-release-docs ## Start Envoy Gateway Site Locally
+docs-serve: copy-current-release-docs $(tools/dart-sass) ## Start Envoy Gateway Site Locally
 	@$(LOG_TARGET)
-	cd $(ROOT_DIR)/site && npm run serve
+	cd $(ROOT_DIR)/site && PATH="$(ROOT_DIR)/$(tools.dart-sass.dir):$$PATH" npm run serve
 
 .PHONY: clean
 clean: ## Remove all files that are created during builds.
