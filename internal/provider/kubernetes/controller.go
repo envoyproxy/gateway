@@ -88,6 +88,11 @@ type gatewayAPIReconciler struct {
 	extSecretGVKs        []schema.GroupVersionKind
 	gatewayNamespaceMode bool
 
+	// endpointRevisions gives each backend's endpoints a revision. Both the full
+	// and endpoint controllers load endpoints through it, so the two paths agree
+	// on revisions.
+	endpointRevisions revisionTracker
+
 	backendCRDExists       bool
 	btlsCRDExists          bool
 	btpCRDExists           bool
@@ -240,10 +245,7 @@ func newGatewayAPIController(ctx context.Context, mgr manager.Manager, cfg *conf
 		Reconciler:         r,
 		SkipNameValidation: skipNameValidation(),
 		NewQueue: func(controllerName string, rateLimiter workqueue.TypedRateLimiter[reconcile.Request]) workqueue.TypedRateLimitingInterface[reconcile.Request] {
-			q := workqueue.NewTypedRateLimitingQueueWithConfig(rateLimiter, workqueue.TypedRateLimitingQueueConfig[reconcile.Request]{
-				Name:            controllerName,
-				MetricsProvider: workqueuemetrics.WorkqueueMetricsProvider{},
-			})
+			q := newWorkqueue(controllerName, rateLimiter)
 			if !apihelpers.IsDebounceEnabled(debounce) {
 				return q
 			}
@@ -258,6 +260,11 @@ func newGatewayAPIController(ctx context.Context, mgr manager.Manager, cfg *conf
 	// Watch resources
 	if err := r.watchResources(ctx, mgr, c); err != nil {
 		return fmt.Errorf("error watching resources: %w", err)
+	}
+	if r.endpointFastPathEnabled() {
+		if err := r.watchEndpointUpdates(mgr, name+"-endpoints"); err != nil {
+			return fmt.Errorf("error watching endpoint updates: %w", err)
+		}
 	}
 
 	leaderElectionEnabled := apihelpers.IsRunningOnKubernetes(cfg.EnvoyGateway.Provider) &&
@@ -340,6 +347,14 @@ func byNamespaceSelectorEnabled(eg *egv1a1.EnvoyGateway) bool {
 	}
 }
 
+// newWorkqueue builds a controller queue that reports EG's workqueue metrics.
+func newWorkqueue[T comparable](name string, rateLimiter workqueue.TypedRateLimiter[T]) workqueue.TypedRateLimitingInterface[T] {
+	return workqueue.NewTypedRateLimitingQueueWithConfig(rateLimiter, workqueue.TypedRateLimitingQueueConfig[T]{
+		Name:            name,
+		MetricsProvider: workqueuemetrics.WorkqueueMetricsProvider{},
+	})
+}
+
 // isTransientError reports whether err is likely to clear up on its own, either an
 // API server response such as a timeout or throttling, or a connection-level failure
 // (refused, reset, dropped) that client-go returns without a Kubernetes status.
@@ -392,6 +407,9 @@ func (r *gatewayAPIReconciler) Reconcile(ctx context.Context, _ reconcile.Reques
 
 	// The gatewayclass was already deleted/finalized and there are stale queue entries.
 	if managedGCs == nil {
+		if r.endpointFastPathEnabled() {
+			r.pruneBackends(nil)
+		}
 		r.resources.GatewayAPIResources.Delete(string(r.classController))
 		logger.Info("no accepted gatewayclass")
 		return reconcile.Result{}, nil
@@ -414,6 +432,15 @@ func (r *gatewayAPIReconciler) Reconcile(ctx context.Context, _ reconcile.Reques
 			return reconcile.Result{}, err
 		}
 		gwcResources = append(gwcResources, gwcResource)
+	}
+
+	if r.endpointFastPathEnabled() {
+		// Load each referenced backend's endpoints now that every reference is known.
+		// This takes turns with the endpoint controller, so full and fast updates
+		// always see the same endpoints and revisions.
+		if err := r.loadBackendEndpoints(ctx, gwcResources); err != nil {
+			return reconcile.Result{}, err
+		}
 	}
 
 	// Sort before storing to:
@@ -496,6 +523,13 @@ func (r *gatewayAPIReconciler) reconcileGatewayClass(ctx context.Context, manage
 			gcLogger.Error(err, "transient error processing Wasm module refs for the default EnvoyProxy spec")
 			return nil, err
 		}
+	}
+
+	// Resolve the Telemetry backendRefs of the EnvoyProxy default spec, which applies to every
+	// Gateway of this class that doesn't reference an EnvoyProxy itself.
+	if err := r.processEnvoyProxyDefaultSpec(ctx, gwcResourceMapping, gwcResource); err != nil {
+		gcLogger.Error(err, "transient error processing default EnvoyProxy spec")
+		return nil, err
 	}
 
 	// process envoy gateway secret refs
@@ -958,8 +992,13 @@ func (r *gatewayAPIReconciler) processBackendRefs(ctx context.Context, gwcResour
 			}
 		}
 
-		// Retrieve the EndpointSlices associated with the Service and ServiceImport
-		if endpointSliceLabelKey != "" {
+		// Retrieve the EndpointSlices associated with the Service and ServiceImport.
+		// With the endpoint fast path, loadBackendEndpoints loads them at the end
+		// of reconcile instead, so the slices and the BackendEndpoints revision come
+		// from the same read.
+		// TODO(robin): Always load endpoints through loadBackendEndpoints so there
+		// is a single source of endpoint data, and remove this listing: https://github.com/envoyproxy/gateway/issues/10712
+		if endpointSliceLabelKey != "" && !r.endpointFastPathEnabled() {
 			endpointSliceList := new(discoveryv1.EndpointSliceList)
 			opts := []client.ListOption{
 				client.InNamespace(string(*backendRef.Namespace)),
@@ -1273,12 +1312,14 @@ func (r *gatewayAPIReconciler) processSecurityPolicyObjectRefs(
 }
 
 func getBackendRefs(backendCluster egv1a1.BackendCluster) []gwapiv1.BackendObjectReference {
-	backendRefs := make([]gwapiv1.BackendObjectReference, 0, 1+len(backendCluster.BackendRefs))
+	// There is a CEL validation rule to ensure that backendRefs and backendRef
+	// cannot both be set at the same time, so at most one of them contributes.
+	// Size the slice from BackendRefs alone (avoiding len+1 arithmetic); append
+	// grows it if BackendRef is set.
+	backendRefs := make([]gwapiv1.BackendObjectReference, 0, len(backendCluster.BackendRefs))
 	if backendCluster.BackendRef != nil {
 		backendRefs = append(backendRefs, *backendCluster.BackendRef)
 	}
-	// There is a CEL validation rule to ensure that backendRefs and backendRef
-	// cannot both be set at the same time.
 	for _, ref := range backendCluster.BackendRefs {
 		backendRefs = append(backendRefs, ref.BackendObjectReference)
 	}
@@ -1432,6 +1473,10 @@ func (r *gatewayAPIReconciler) processRateLimitService(ctx context.Context, reso
 		r.log.Info("processing rate limit Service", "namespace", r.namespace, "name", rateLimitServiceName)
 	}
 
+	if r.endpointFastPathEnabled() {
+		// Full and fast collection share a serialized capture at the end of reconcile.
+		return nil
+	}
 	endpointSliceList := new(discoveryv1.EndpointSliceList)
 	opts := []client.ListOption{client.InNamespace(r.namespace)}
 	if r.endpointSliceIndexEnabled() {
@@ -2795,7 +2840,7 @@ func (r *gatewayAPIReconciler) watchResources(ctx context.Context, mgr manager.M
 				handler.TypedEnqueueRequestsFromMapFunc(func(ctx context.Context, si *mcsapiv1a1.ServiceImport) []reconcile.Request {
 					return r.enqueueClass(ctx, si)
 				}),
-				predicate.TypedGenerationChangedPredicate[*mcsapiv1a1.ServiceImport]{},
+				metadataPredicate[*mcsapiv1a1.ServiceImport](),
 				predicate.NewTypedPredicateFuncs(func(si *mcsapiv1a1.ServiceImport) bool {
 					return r.validateServiceImportForReconcile(si)
 				}))); err != nil {
@@ -2845,7 +2890,7 @@ func (r *gatewayAPIReconciler) watchResources(ctx context.Context, mgr manager.M
 	} else {
 		// Watch Backend CRUDs and process affected *Route objects.
 		backendPredicates := []predicate.TypedPredicate[*egv1a1.Backend]{
-			predicate.TypedGenerationChangedPredicate[*egv1a1.Backend]{},
+			metadataPredicate[*egv1a1.Backend](),
 			predicate.NewTypedPredicateFuncs(func(be *egv1a1.Backend) bool {
 				return r.validateBackendForReconcile(be)
 			}),
@@ -3450,6 +3495,23 @@ func (r *gatewayAPIReconciler) processEnvoyProxy(ctx context.Context, ep, gatewa
 
 	resourceMap.allAssociatedEnvoyProxies.Insert(key)
 	return nil
+}
+
+// processEnvoyProxyDefaultSpec resolves the Telemetry backendRefs of the EnvoyProxy default spec
+// from the EnvoyGateway configuration when there's no GatewayClass-level EnvoyProxy. Gateways
+// of the class that don't reference an EnvoyProxy use the default spec as is, so the backends it
+// references must be in the resourceTree even if no EnvoyProxy is processed. If there's a
+// GatewayClass-level EnvoyProxy, processEnvoyProxy already resolves the merged config.
+//
+// Like processEnvoyProxyTelemetryBackendRefs, it only returns transient errors.
+func (r *gatewayAPIReconciler) processEnvoyProxyDefaultSpec(ctx context.Context, resourceMap *resourceMappings, resourceTree *resource.Resources) error {
+	if resourceTree.EnvoyProxyForGatewayClass != nil || resourceTree.EnvoyProxyDefaultSpec == nil {
+		return nil
+	}
+
+	// The translation layer uses the default spec as an EnvoyProxy with no name or namespace.
+	defaultProxy := &egv1a1.EnvoyProxy{Spec: *resourceTree.EnvoyProxyDefaultSpec}
+	return r.processEnvoyProxyTelemetryBackendRefs(ctx, defaultProxy, resourceMap, resourceTree)
 }
 
 // processEnvoyProxyTelemetryBackendRefs registers the Telemetry backendRefs of the provided

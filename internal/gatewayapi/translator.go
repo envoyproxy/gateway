@@ -379,6 +379,7 @@ func (t *Translator) Translate(ctx context.Context, resources *resource.Resource
 	translatorContext.SetConfigMaps(resources.ConfigMaps)
 	translatorContext.SetClusterTrustBundles(resources.ClusterTrustBundles)
 	translatorContext.SetEndpointSlicesForBackend(resources.EndpointSlices)
+	translatorContext.SetBackendEndpoints(resources.BackendEndpoints)
 	translatorContext.BackendTLSPolicyIndex = BuildBackendTLSPolicyIndex(resources.BackendTLSPolicies)
 	translatorContext.ExtensionRefIndex = BuildExtensionRefIndex(resources.ExtensionRefFilters)
 
@@ -762,7 +763,7 @@ func (t *Translator) GetRelevantGateways(resources *resource.Resources) (
 func (t *Translator) setEnvoyProxyWarnings(ep *egv1a1.EnvoyProxy, ancestor *gwapiv1.ParentReference,
 	invalidFields []validation.InvalidField, extra ...*status.EnvoyProxyWarning,
 ) {
-	warnings := []*status.EnvoyProxyWarning{status.DeprecatedFieldsWarning(deprecatedFieldsUsedInEnvoyProxy(ep))}
+	warnings := []*status.EnvoyProxyWarning{status.DeprecatedFieldsWarning(deprecation.EnvoyProxy(ep))}
 	if t.EnvoyProxyPatchDisabled {
 		warnings = append(warnings, status.PatchDisabledWarning(disabledPatchFieldsUsedInEnvoyProxy(ep)))
 	}
@@ -808,12 +809,6 @@ func fieldErrors(fields []validation.InvalidField) []error {
 		errs = append(errs, f)
 	}
 	return errs
-}
-
-func deprecatedFieldsUsedInEnvoyProxy(ep *egv1a1.EnvoyProxy) map[string]status.DeprecatedField {
-	deprecatedFields := make(map[string]status.DeprecatedField)
-	deprecation.AddDeprecatedEnvoyProxySpecFields(deprecatedFields, "spec", &ep.Spec, false)
-	return deprecatedFields
 }
 
 // disabledPatchFieldsUsedInEnvoyProxy returns the Kubernetes resource `patch`

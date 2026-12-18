@@ -1776,6 +1776,14 @@ func TestValidateEnvoyGatewayRateLimitURLRef(t *testing.T) {
 			expectErr: true,
 		},
 		{
+			name: "url with unknown type",
+			rateLimit: redisBackend(&egv1a1.RateLimitRedisSettings{
+				URL:  new("redis.redis.svc:6379"),
+				Type: new(egv1a1.RateLimitRedisType("Replicated")),
+			}),
+			expectErr: true,
+		},
+		{
 			name: "urlRef optional false",
 			rateLimit: redisBackend(&egv1a1.RateLimitRedisSettings{
 				URLRef: &egv1a1.RedisURLSource{
