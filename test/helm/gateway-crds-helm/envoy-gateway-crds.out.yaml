@@ -435,6 +435,25 @@ spec:
                     description: |-
                       SignatureAlgorithms specifies which signature algorithms the listener should
                       support.
+                      For Envoy TLS signature algorithm configuration semantics, see the Envoy documentation:
+                      https://www.envoyproxy.io/docs/envoy/latest/api-v3/extensions/transport_sockets/tls/v3/common.proto#extensions-transport-sockets-tls-v3-tlsparameters
+                      Supported signature algorithm names (Envoy/BoringSSL requires exact lowercase names):
+                      - ecdsa_secp256r1_sha256
+                      - ecdsa_secp384r1_sha384
+                      - ecdsa_secp521r1_sha512
+                      - rsa_pss_rsae_sha256
+                      - rsa_pss_rsae_sha384
+                      - rsa_pss_rsae_sha512
+                      - rsa_pkcs1_sha256
+                      - rsa_pkcs1_sha384
+                      - rsa_pkcs1_sha512
+                      - ed25519
+                      - mldsa44
+                      - mldsa65
+                      - mldsa87
+                      BoringSSL PKEY+HASH pairs (e.g., RSA+SHA256, ECDSA+SHA256, RSA-PSS+SHA256, PSS+SHA256) are also accepted.
+                      Note: ML-DSA certificates require RFC 9881 seed-only PKCS#8 private keys
+                      in the referenced TLS Secret.
                     items:
                       type: string
                     type: array
@@ -7470,6 +7489,25 @@ spec:
                     description: |-
                       SignatureAlgorithms specifies which signature algorithms the listener should
                       support.
+                      For Envoy TLS signature algorithm configuration semantics, see the Envoy documentation:
+                      https://www.envoyproxy.io/docs/envoy/latest/api-v3/extensions/transport_sockets/tls/v3/common.proto#extensions-transport-sockets-tls-v3-tlsparameters
+                      Supported signature algorithm names (Envoy/BoringSSL requires exact lowercase names):
+                      - ecdsa_secp256r1_sha256
+                      - ecdsa_secp384r1_sha384
+                      - ecdsa_secp521r1_sha512
+                      - rsa_pss_rsae_sha256
+                      - rsa_pss_rsae_sha384
+                      - rsa_pss_rsae_sha512
+                      - rsa_pkcs1_sha256
+                      - rsa_pkcs1_sha384
+                      - rsa_pkcs1_sha512
+                      - ed25519
+                      - mldsa44
+                      - mldsa65
+                      - mldsa87
+                      BoringSSL PKEY+HASH pairs (e.g., RSA+SHA256, ECDSA+SHA256, RSA-PSS+SHA256, PSS+SHA256) are also accepted.
+                      Note: ML-DSA certificates require RFC 9881 seed-only PKCS#8 private keys
+                      in the referenced TLS Secret.
                     items:
                       type: string
                     type: array
@@ -13189,6 +13227,25 @@ spec:
                     description: |-
                       SignatureAlgorithms specifies which signature algorithms the listener should
                       support.
+                      For Envoy TLS signature algorithm configuration semantics, see the Envoy documentation:
+                      https://www.envoyproxy.io/docs/envoy/latest/api-v3/extensions/transport_sockets/tls/v3/common.proto#extensions-transport-sockets-tls-v3-tlsparameters
+                      Supported signature algorithm names (Envoy/BoringSSL requires exact lowercase names):
+                      - ecdsa_secp256r1_sha256
+                      - ecdsa_secp384r1_sha384
+                      - ecdsa_secp521r1_sha512
+                      - rsa_pss_rsae_sha256
+                      - rsa_pss_rsae_sha384
+                      - rsa_pss_rsae_sha512
+                      - rsa_pkcs1_sha256
+                      - rsa_pkcs1_sha384
+                      - rsa_pkcs1_sha512
+                      - ed25519
+                      - mldsa44
+                      - mldsa65
+                      - mldsa87
+                      BoringSSL PKEY+HASH pairs (e.g., RSA+SHA256, ECDSA+SHA256, RSA-PSS+SHA256, PSS+SHA256) are also accepted.
+                      Note: ML-DSA certificates require RFC 9881 seed-only PKCS#8 private keys
+                      in the referenced TLS Secret.
                     items:
                       type: string
                     type: array

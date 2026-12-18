@@ -1,0 +1,1 @@
+Fixed `ClientTrafficPolicy` accepting unsupported, duplicate, or `rsa_pkcs1_md5_sha1`-only TLS `signatureAlgorithms` values that fail at Envoy runtime, and improved ML-DSA PKCS#8 private key parse error diagnostics to call out the RFC 9881 `seed-only` encoding requirement.

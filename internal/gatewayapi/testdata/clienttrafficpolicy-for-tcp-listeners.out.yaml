@@ -33,8 +33,8 @@ clientTrafficPolicies:
       maxVersion: "1.2"
       minVersion: "1.0"
       signatureAlgorithms:
-      - sig1
-      - sig2
+      - ecdsa_secp256r1_sha256
+      - rsa_pss_rsae_sha256
   status:
     ancestors:
     - ancestorRef:
@@ -264,8 +264,8 @@ xdsIR:
             maxVersion: "1.2"
             minVersion: "1.0"
             signatureAlgorithms:
-            - sig1
-            - sig2
+            - ecdsa_secp256r1_sha256
+            - rsa_pss_rsae_sha256
       tcpKeepalive:
         idleTime: 1200
         interval: 60
@@ -287,8 +287,8 @@ xdsIR:
         maxVersion: "1.2"
         minVersion: "1.0"
         signatureAlgorithms:
-        - sig1
-        - sig2
+        - ecdsa_secp256r1_sha256
+        - rsa_pss_rsae_sha256
     - address: 0.0.0.0
       connection:
         bufferLimit: 50000000
