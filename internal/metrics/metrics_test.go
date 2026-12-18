@@ -127,6 +127,32 @@ func metricFunc() {
 	currentIRsNum.With(NewLabel("ir-type").Value("xds")).Record(2)
 }
 
+func TestGaugeDelete(t *testing.T) {
+	reader := metric.NewManualReader()
+	otel.SetMeterProvider(metric.NewMeterProvider(metric.WithReader(reader)))
+
+	irType := NewLabel("ir-type")
+	g := NewGauge("deletable_gauge", "a gauge whose series can be deleted")
+	g.With(irType.Value("xds")).Record(1)
+	g.With(irType.Value("infra")).Record(2)
+
+	g.Delete(irType.Value("infra"))
+	// Deleting a series that was never recorded is a no-op.
+	g.Delete(irType.Value("missing"))
+
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(context.Background(), &rm))
+	require.Len(t, rm.ScopeMetrics, 1)
+	require.Len(t, rm.ScopeMetrics[0].Metrics, 1)
+
+	data, ok := rm.ScopeMetrics[0].Metrics[0].Data.(metricdata.Gauge[float64])
+	require.True(t, ok)
+	require.Len(t, data.DataPoints, 1)
+	got, _ := data.DataPoints[0].Attributes.Value("ir-type")
+	require.Equal(t, "xds", got.AsString())
+	require.InDelta(t, 1.0, data.DataPoints[0].Value, 0)
+}
+
 func TestHistogram(t *testing.T) {
 	name := "histogram_metric"
 

@@ -1,0 +1,1 @@
+Added the `resource_status_condition` control plane metric, which reports the status conditions of ClientTrafficPolicy, BackendTrafficPolicy, SecurityPolicy, EnvoyExtensionPolicy, EnvoyPatchPolicy, Backend and EnvoyProxy resources, so that a rejected policy can be alerted on.

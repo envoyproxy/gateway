@@ -50,6 +50,20 @@ Envoy Gateway collects the following metrics in Status Updater:
 
 Each metric includes `kind` label to identify the corresponding resources.
 
+## Resource Status
+
+Envoy Gateway reports the status conditions it computes for its own resources:
+`ClientTrafficPolicy`, `BackendTrafficPolicy`, `SecurityPolicy`, `EnvoyExtensionPolicy`, `EnvoyPatchPolicy`, `Backend` and `EnvoyProxy`.
+
+Envoy Gateway collects the following metrics in Resource Status:
+
+| Name                        | Description                                                                                  |
+|-----------------------------|----------------------------------------------------------------------------------------------|
+| `resource_status_condition` | Status condition of a resource. `1` if the condition is `True`, `0` if `False` or `Unknown`. |
+
+Each metric includes `kind`, `namespace` and `name` labels to identify the resource, `ancestor_kind`, `ancestor_namespace`, `ancestor_name`
+and `ancestor_section_name` labels to identify the ancestor the condition applies to, and `type` and `reason` labels for the condition.
+
 ## xDS Server
 
 Envoy Gateway monitors the cache and xDS connection status in xDS Server.
