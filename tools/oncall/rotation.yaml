@@ -1,0 +1,28 @@
+# Who is on-call: the maintainers in `rotation`, for a week each from `start_date`, in turn.
+# Weeks start on Sunday at 00:00 UTC, so `start_date` must be a Sunday.
+#
+# `rotation` must list exactly the maintainers in OWNERS; `make lint` checks it.
+#
+# To swap days, add an override. `oncall` may be any maintainer or reviewer in OWNERS:
+#
+# overrides:
+# - start_date: 2027-03-01
+#   duration_days: 3
+#   oncall: someone
+#   reason: Why, which is optional
+#
+# See who is on-call with `cd tools && go run ./src/oncall schedule`.
+
+start_date: 2027-01-03
+rotation:
+- arkodg
+- guydc
+- Xunzhuo
+- zirain
+- shawnh2
+- cnvergence
+- zhaohuabing
+- rudrakhp
+- kkk777-7
+- jukie
+overrides: []
