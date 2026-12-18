@@ -127,3 +127,37 @@ spec:
 
 See [HeaderSettings](../../api/extension_types#headersettings) for the other actions
 (`RejectRequest`, `DropHeader`).
+
+## Why does a request with `%2F` in the path get redirected instead of reaching my backend?
+
+Requests whose path contains an escaped slash (`%2F`, `%2f`, `%5C`, or `%5c`) are redirected
+to the unescaped path by default. An upstream that relies on `%2F` in a path segment, such as
+GitLab's `<organization>%2F<project>` project references, sees the redirect and its API calls
+break.
+
+**Root cause:** [`ClientTrafficPolicy`](../../api/extension_types#clienttrafficpolicy)
+[`path.escapedSlashesAction`](../../api/extension_types#pathsettings) defaults to
+`UnescapeAndRedirect` when it is unset. Envoy Gateway unescapes the sequence and returns a
+redirect to the new path, so the escaped slash never reaches the backend.
+
+To keep escaped slashes as they arrive, set `escapedSlashesAction: KeepUnchanged` on a
+`ClientTrafficPolicy` that targets the Gateway:
+
+```yaml
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: ClientTrafficPolicy
+metadata:
+  name: keep-escaped-slashes
+  namespace: default
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: eg
+  path:
+    escapedSlashesAction: KeepUnchanged
+```
+
+See [PathSettings](../../api/extension_types#pathsettings) for the other actions
+(`UnescapeAndForward`, `RejectRequest`). `UnescapeAndForward` should not be used when
+intermediaries make path-based access decisions, because it can enable path confusion.
