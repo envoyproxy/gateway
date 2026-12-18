@@ -3006,6 +3006,21 @@ func (t *Translator) buildFaultInjection(policy *egv1a1.BackendTrafficPolicy) *i
 			if policy.Spec.FaultInjection.Abort.HTTPStatus != nil {
 				fi.Abort.HTTPStatus = policy.Spec.FaultInjection.Abort.HTTPStatus
 			}
+			if responseHeaders := policy.Spec.FaultInjection.Abort.ResponseHeaders; responseHeaders != nil {
+				for _, header := range responseHeaders.Set {
+					fi.Abort.ResponseHeaders = append(fi.Abort.ResponseHeaders, ir.AddHeader{
+						Name:  string(header.Name),
+						Value: []string{header.Value},
+					})
+				}
+				for _, header := range responseHeaders.Add {
+					fi.Abort.ResponseHeaders = append(fi.Abort.ResponseHeaders, ir.AddHeader{
+						Name:   string(header.Name),
+						Value:  []string{header.Value},
+						Append: true,
+					})
+				}
+			}
 		}
 	}
 	return fi
