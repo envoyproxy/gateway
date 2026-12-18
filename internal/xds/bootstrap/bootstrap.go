@@ -10,14 +10,10 @@ import (
 	_ "embed"
 	"encoding/base64"
 	"fmt"
-	"net"
-	"strconv"
 	"strings"
 	"text/template"
 
 	protobuf "google.golang.org/protobuf/proto"
-	"k8s.io/apimachinery/pkg/util/sets"
-	"k8s.io/utils/ptr"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
@@ -288,42 +284,10 @@ func GetRenderedBootstrapConfig(opts *RenderBootstrapConfigOptions) (string, err
 			}
 		}
 
-		// Use pre-resolved metric sinks if provided
-		if len(opts.ResolvedMetricSinks) > 0 {
-			metricSinks = opts.ResolvedMetricSinks
-		} else {
-			// Fall back to the deprecated host/port fields.
-			// Sinks with backendRefs are never resolved here: the translation layer is the
-			// authority on whether a backendRef is valid and permitted (e.g. a cross-namespace
-			// reference requires a ReferenceGrant), and it omits rejected sinks from
-			// ResolvedMetricSinks. Resolving them here would bypass that check.
-			addresses := sets.New[string]()
-			for _, sink := range proxyMetrics.Sinks {
-				if sink.OpenTelemetry == nil ||
-					sink.OpenTelemetry.Host == nil ||
-					len(sink.OpenTelemetry.BackendRefs) > 0 {
-					continue
-				}
-
-				host, port := *sink.OpenTelemetry.Host, uint32(sink.OpenTelemetry.Port)
-
-				// skip duplicate sinks
-				addr := net.JoinHostPort(host, strconv.Itoa(int(port)))
-				if addresses.Has(addr) {
-					continue
-				}
-				addresses.Insert(addr)
-
-				metricSinks = append(metricSinks, MetricSink{
-					Address:                  host,
-					Port:                     port,
-					ReportCountersAsDeltas:   ptr.Deref(sink.OpenTelemetry.ReportCountersAsDeltas, false),
-					ReportHistogramsAsDeltas: ptr.Deref(sink.OpenTelemetry.ReportHistogramsAsDeltas, false),
-					Prefix:                   ptr.Deref(sink.OpenTelemetry.Prefix, ""),
-					Headers:                  sink.OpenTelemetry.Headers,
-				})
-			}
-		}
+		// Metric sinks are resolved by the translation layer, which is the authority on
+		// whether a backendRef is valid and permitted (e.g. a cross-namespace reference
+		// requires a ReferenceGrant). Rejected sinks are omitted from ResolvedMetricSinks.
+		metricSinks = opts.ResolvedMetricSinks
 
 		if proxyMetrics.Matches != nil {
 			// Add custom envoy proxy stats

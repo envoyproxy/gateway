@@ -126,29 +126,8 @@ func TestGetRenderedBootstrapConfig(t *testing.T) {
 			},
 		},
 		{
-			name: "otel-metrics",
-			opts: &RenderBootstrapConfigOptions{
-				ProxyMetrics: &egv1a1.ProxyMetrics{
-					Prometheus: &egv1a1.ProxyPrometheusProvider{
-						Disable: true,
-					},
-					Sinks: []egv1a1.ProxyMetricSink{
-						{
-							Type: egv1a1.MetricSinkTypeOpenTelemetry,
-							OpenTelemetry: &egv1a1.ProxyOpenTelemetrySink{
-								Host: new("otel-collector.monitoring.svc"),
-								Port: 4317,
-							},
-						},
-					},
-				},
-				SdsConfig: sds,
-			},
-		},
-		{
 			// A backendRef sink that isn't in ResolvedMetricSinks was rejected (or couldn't be
-			// resolved) by the translation layer, so it must not be exported to - neither via the
-			// backendRef itself nor via the deprecated host/port fallback.
+			// resolved) by the translation layer, so it must not be exported to.
 			name: "otel-metrics-backendref-unresolved",
 			opts: &RenderBootstrapConfigOptions{
 				ProxyMetrics: &egv1a1.ProxyMetrics{
@@ -159,8 +138,6 @@ func TestGetRenderedBootstrapConfig(t *testing.T) {
 						{
 							Type: egv1a1.MetricSinkTypeOpenTelemetry,
 							OpenTelemetry: &egv1a1.ProxyOpenTelemetrySink{
-								Host: new("otel-collector.monitoring.svc"),
-								Port: 4317,
 								BackendCluster: egv1a1.BackendCluster{
 									BackendRefs: []egv1a1.BackendRef{
 										{
@@ -186,16 +163,13 @@ func TestGetRenderedBootstrapConfig(t *testing.T) {
 					Prometheus: &egv1a1.ProxyPrometheusProvider{
 						Disable: true,
 					},
-					Sinks: []egv1a1.ProxyMetricSink{
-						{
-							Type: egv1a1.MetricSinkTypeOpenTelemetry,
-							OpenTelemetry: &egv1a1.ProxyOpenTelemetrySink{
-								Host:                     new("otel-collector.monitoring.svc"),
-								Port:                     4317,
-								ReportCountersAsDeltas:   new(true),
-								ReportHistogramsAsDeltas: new(true),
-							},
-						},
+				},
+				ResolvedMetricSinks: []MetricSink{
+					{
+						Address:                  "otel-collector.monitoring.svc",
+						Port:                     4317,
+						ReportCountersAsDeltas:   true,
+						ReportHistogramsAsDeltas: true,
 					},
 				},
 				SdsConfig: sds,
@@ -208,16 +182,13 @@ func TestGetRenderedBootstrapConfig(t *testing.T) {
 					Prometheus: &egv1a1.ProxyPrometheusProvider{
 						Disable: true,
 					},
-					Sinks: []egv1a1.ProxyMetricSink{
-						{
-							Type: egv1a1.MetricSinkTypeOpenTelemetry,
-							OpenTelemetry: &egv1a1.ProxyOpenTelemetrySink{
-								Host:                     new("otel-collector.monitoring.svc"),
-								Port:                     4317,
-								ReportHistogramsAsDeltas: new(true),
-								Prefix:                   new("envoy"),
-							},
-						},
+				},
+				ResolvedMetricSinks: []MetricSink{
+					{
+						Address:                  "otel-collector.monitoring.svc",
+						Port:                     4317,
+						ReportHistogramsAsDeltas: true,
+						Prefix:                   "envoy",
 					},
 				},
 				SdsConfig: sds,
@@ -230,22 +201,19 @@ func TestGetRenderedBootstrapConfig(t *testing.T) {
 					Prometheus: &egv1a1.ProxyPrometheusProvider{
 						Disable: true,
 					},
-					Sinks: []egv1a1.ProxyMetricSink{
-						{
-							Type: egv1a1.MetricSinkTypeOpenTelemetry,
-							OpenTelemetry: &egv1a1.ProxyOpenTelemetrySink{
-								Host: new("otel-collector.monitoring.svc"),
-								Port: 4317,
-								Headers: []gwapiv1.HTTPHeader{
-									{
-										Name:  "Authorization",
-										Value: "Bearer my-api-key",
-									},
-									{
-										Name:  "X-Tenant-ID",
-										Value: "tenant-123",
-									},
-								},
+				},
+				ResolvedMetricSinks: []MetricSink{
+					{
+						Address: "otel-collector.monitoring.svc",
+						Port:    4317,
+						Headers: []gwapiv1.HTTPHeader{
+							{
+								Name:  "Authorization",
+								Value: "Bearer my-api-key",
+							},
+							{
+								Name:  "X-Tenant-ID",
+								Value: "tenant-123",
 							},
 						},
 					},
