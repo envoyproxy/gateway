@@ -37,8 +37,9 @@ type routeClusterSelector struct {
 	Patch *ir.JSONPatchConfig
 }
 
-// patchKey identifies a patch for deduplication across selectors and
-// against identical exact-name patches already present on a policy. Pointer
+// patchKey identifies a patch for deduplication of adjacent identical
+// operations on one resource, across selectors and against identical
+// exact-name patches already present on a policy. Pointer
 // presence is part of the key: an unset field and a field pointing at an
 // empty string are different operations (for example, remove with
 // from: "" is invalid while remove without from is fine), so they must
@@ -78,16 +79,39 @@ func patchKeyFor(p *ir.JSONPatchConfig) patchKey {
 	return key
 }
 
+// patchResourceKey identifies the xDS resource a patch targets.
+type patchResourceKey struct {
+	typ  string
+	name string
+}
+
+func patchResourceKeyFor(p *ir.JSONPatchConfig) patchResourceKey {
+	return patchResourceKey{typ: p.Type, name: p.Name}
+}
+
+// isWholeResourceAdd reports whether the patch adds a complete resource. The
+// resource it creates is named inside the operation value rather than by the
+// patch name, so it cannot be attributed to a single patchResourceKey.
+func isWholeResourceAdd(p *ir.JSONPatchConfig) bool {
+	return p.Operation.Op == ir.JSONPatchOpAdd && p.Operation.IsPathNilOrEmpty() && p.Operation.IsJSONPathNilOrEmpty()
+}
+
 // processJSONPatchesWithClusterSelectors expands each selector into
 // exact-name cluster patches and then runs the existing patch application
 // step. It is a proof of concept for design discussion: Translate does not
 // call it yet, because there is no agreed API surface to populate selectors
 // from. Expansion errors are joined with patch application errors, and a
 // failing selector does not prevent the remaining selectors or exact-name
-// patches from being applied. Identical expanded patches (same target,
-// operation and value) are applied only once, whether the duplicate comes
-// from another selector or from an existing exact-name patch; this matters
-// for non-idempotent operations such as add and remove.
+// patches from being applied.
+//
+// An expanded patch is dropped as a duplicate only when it is identical
+// (same target, operation and value) to the operation that runs directly
+// before or after it on the same resource, whether that neighbour comes from
+// another selector or from an existing exact-name patch. This matters for
+// non-idempotent operations such as add and remove. An identical operation
+// separated by any other operation on that resource is kept, because the
+// intervening operation may have changed the resource: replace, add, replace
+// is three operations, not two.
 func processJSONPatchesWithClusterSelectors(ctx context.Context, tCtx *xdstypes.ResourceVersionTable, policies []*ir.EnvoyPatchPolicy, selectors []*routeClusterSelector) error {
 	var errs error
 	expandedPolicies := make([]*ir.EnvoyPatchPolicy, 0, len(policies))
@@ -108,14 +132,27 @@ func processJSONPatchesWithClusterSelectors(ctx context.Context, tCtx *xdstypes.
 	clusterRoutes := collectRouteClusterRefs(tCtx)
 	existing := existingClusterNames(tCtx)
 
-	seen := make(map[patchKey]struct{})
-	for _, policy := range expandedPolicies {
-		for _, p := range policy.JSONPatches {
-			if p != nil {
-				seen[patchKeyFor(p)] = struct{}{}
+	// Expanded patches are attached to the first policy, so they run after
+	// its exact-name patches and before those of the following policies.
+	// last tracks, per resource, the operation queued most recently in that
+	// order.
+	last := make(map[patchResourceKey]patchKey)
+	if len(expandedPolicies) > 0 {
+		for _, p := range expandedPolicies[0].JSONPatches {
+			if p == nil {
+				continue
 			}
+			if isWholeResourceAdd(p) {
+				// The created resource is named in the value, so treat
+				// it as a change to every resource.
+				clear(last)
+				continue
+			}
+			last[patchResourceKeyFor(p)] = patchKeyFor(p)
 		}
 	}
+	// tail holds, per resource, the last expanded patch queued for it.
+	tail := make(map[patchResourceKey]*ir.JSONPatchConfig)
 	for i, sel := range selectors {
 		patches, err := expandRouteClusterSelectorWithIndex(sel, clusterRoutes, existing)
 		if err != nil {
@@ -134,18 +171,65 @@ func processJSONPatchesWithClusterSelectors(ctx context.Context, tCtx *xdstypes.
 		// to the first policy. Status attribution for selector errors is
 		// one of the open design questions.
 		for _, p := range patches {
-			key := patchKeyFor(p)
-			if _, ok := seen[key]; ok {
+			resource, key := patchResourceKeyFor(p), patchKeyFor(p)
+			if prev, ok := last[resource]; ok && prev == key {
 				continue
 			}
-			seen[key] = struct{}{}
+			last[resource] = key
+			tail[resource] = p
 			expandedPolicies[0].JSONPatches = append(expandedPolicies[0].JSONPatches, p)
 		}
 	}
+	dropPatchesRepeatedByLaterPolicies(expandedPolicies, tail)
 	if err := processJSONPatches(ctx, tCtx, expandedPolicies); err != nil {
 		errs = errors.Join(errs, err)
 	}
 	return errs
+}
+
+// dropPatchesRepeatedByLaterPolicies removes an expanded patch from the first
+// policy when the next operation on the same resource, in one of the
+// following policies, is an identical exact-name patch. The exact-name patch
+// is the one kept, so existing exact-name behaviour does not change.
+func dropPatchesRepeatedByLaterPolicies(policies []*ir.EnvoyPatchPolicy, tail map[patchResourceKey]*ir.JSONPatchConfig) {
+	if len(policies) < 2 || len(tail) == 0 {
+		return
+	}
+	// next is the first operation on each resource in the following
+	// policies. Scanning stops at a whole-resource add, which may change
+	// any resource.
+	next := make(map[patchResourceKey]patchKey)
+scan:
+	for _, policy := range policies[1:] {
+		for _, p := range policy.JSONPatches {
+			if p == nil {
+				continue
+			}
+			if isWholeResourceAdd(p) {
+				break scan
+			}
+			resource := patchResourceKeyFor(p)
+			if _, ok := next[resource]; !ok {
+				next[resource] = patchKeyFor(p)
+			}
+		}
+	}
+	repeated := make(map[*ir.JSONPatchConfig]struct{})
+	for resource, p := range tail {
+		if key, ok := next[resource]; ok && key == patchKeyFor(p) {
+			repeated[p] = struct{}{}
+		}
+	}
+	if len(repeated) == 0 {
+		return
+	}
+	kept := make([]*ir.JSONPatchConfig, 0, len(policies[0].JSONPatches)-len(repeated))
+	for _, p := range policies[0].JSONPatches {
+		if _, ok := repeated[p]; !ok {
+			kept = append(kept, p)
+		}
+	}
+	policies[0].JSONPatches = kept
 }
 
 // existingClusterNames returns the set of cluster names present in the

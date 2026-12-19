@@ -464,6 +464,91 @@ func TestProcessJSONPatchesWithClusterSelectorsMalformedDoesNotSuppressValid(t *
 	require.Nil(t, cluster.ConnectTimeout, "valid selector patch should have removed connect_timeout")
 }
 
+// A selector patch that failed earlier must not suppress an identical patch
+// that becomes valid after another selector changed the cluster in between.
+func TestProcessJSONPatchesWithClusterSelectorsKeepsPatchAfterInterveningChange(t *testing.T) {
+	routeA := types.NamespacedName{Namespace: "default", Name: "route-a"}
+	cluster := selectorTestCluster(selectorClusterName("default", "route-a", 0), false)
+	table := selectorTestTable(t, []*clusterv3.Cluster{cluster},
+		selectorTestRoute("httproute/default/route-a/rule/0/match/0/example.com", "", "", cluster.Name))
+
+	add := &ir.JSONPatchConfig{
+		Type: resourcev3.ClusterType,
+		Operation: ir.JSONPatchOperation{
+			Op:    ir.JSONPatchOpAdd,
+			Path:  new("/connect_timeout"),
+			Value: &apiextensionsv1.JSON{Raw: []byte(`"5s"`)},
+		},
+	}
+	policies := []*ir.EnvoyPatchPolicy{{
+		EnvoyPatchPolicyStatus: ir.EnvoyPatchPolicyStatus{Name: "policy", Namespace: "default", Status: &gwapiv1.PolicyStatus{}},
+	}}
+	err := processJSONPatchesWithClusterSelectors(t.Context(), table, policies, []*routeClusterSelector{
+		{Routes: []types.NamespacedName{routeA}, Patch: connectTimeoutTemplate()},
+		{Routes: []types.NamespacedName{routeA}, Patch: add},
+		{Routes: []types.NamespacedName{routeA}, Patch: connectTimeoutTemplate()},
+	})
+	// The first replace fails because connect_timeout is not set yet. The
+	// add then sets it, so the final replace is valid and must run.
+	require.Error(t, err)
+	patched := table.FindCluster(cluster.Name)
+	require.NotNil(t, patched)
+	require.NotNil(t, patched.ConnectTimeout)
+	require.Equal(t, 30*time.Second, patched.ConnectTimeout.AsDuration())
+}
+
+// A selector patch identical to an exact-name patch that runs directly
+// before or after it on the same cluster is applied only once.
+func TestProcessJSONPatchesWithClusterSelectorsDeduplicatesAgainstExactName(t *testing.T) {
+	routeA := types.NamespacedName{Namespace: "default", Name: "route-a"}
+	clusterName := selectorClusterName("default", "route-a", 0)
+	remove := func(name string) *ir.JSONPatchConfig {
+		return &ir.JSONPatchConfig{
+			Type: resourcev3.ClusterType,
+			Name: name,
+			Operation: ir.JSONPatchOperation{
+				Op:   ir.JSONPatchOpRemove,
+				Path: new("/connect_timeout"),
+			},
+		}
+	}
+	policy := func(name string, patches ...*ir.JSONPatchConfig) *ir.EnvoyPatchPolicy {
+		return &ir.EnvoyPatchPolicy{
+			EnvoyPatchPolicyStatus: ir.EnvoyPatchPolicyStatus{Name: name, Namespace: "default", Status: &gwapiv1.PolicyStatus{}},
+			JSONPatches:            patches,
+		}
+	}
+
+	testCases := []struct {
+		name     string
+		policies []*ir.EnvoyPatchPolicy
+	}{
+		{
+			name:     "exact-name patch in the first policy",
+			policies: []*ir.EnvoyPatchPolicy{policy("first", remove(clusterName))},
+		},
+		{
+			name:     "exact-name patch in a later policy",
+			policies: []*ir.EnvoyPatchPolicy{policy("first"), policy("second", remove(clusterName))},
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := selectorTestCluster(clusterName, true)
+			table := selectorTestTable(t, []*clusterv3.Cluster{cluster},
+				selectorTestRoute("httproute/default/route-a/rule/0/match/0/example.com", "", "", cluster.Name))
+			// A remove only succeeds once; applying it twice would fail.
+			err := processJSONPatchesWithClusterSelectors(t.Context(), table, tc.policies, []*routeClusterSelector{
+				{Routes: []types.NamespacedName{routeA}, Patch: remove("")},
+			})
+			require.NoError(t, err)
+			patched := table.FindCluster(cluster.Name)
+			require.NotNil(t, patched)
+			require.Nil(t, patched.ConnectTimeout)
+		})
+	}
+}
+
 // buildSelectorBenchState builds a table with totalRoutes routes and
 // backendsPerRoute generated backend clusters per route. It returns the
 // table, the generated cluster names per route, and logs the candidate and
