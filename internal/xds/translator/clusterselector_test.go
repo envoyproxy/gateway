@@ -749,8 +749,9 @@ func BenchmarkEnvoyPatchPolicyExactNameEndToEnd(b *testing.B) {
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
 				table, _, _ := buildSelectorBenchState(b, tc.totalRoutes, tc.backendsPerRoute)
+				policies := exactNameBenchPolicy(names)
 				b.StartTimer()
-				err := processJSONPatches(b.Context(), table, exactNameBenchPolicy(names))
+				err := processJSONPatches(b.Context(), table, policies)
 				b.StopTimer()
 				if err != nil {
 					b.Fatal(err)
@@ -772,11 +773,13 @@ func BenchmarkEnvoyPatchPolicySelectorEndToEnd(b *testing.B) {
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
 				table, _, _ := buildSelectorBenchState(b, tc.totalRoutes, tc.backendsPerRoute)
-				b.StartTimer()
-				err := processJSONPatchesWithClusterSelectors(b.Context(), table, exactNameBenchPolicy(nil), []*routeClusterSelector{{
-					Routes: selected,
+				policies := exactNameBenchPolicy(nil)
+				selectors := []*routeClusterSelector{{
+					Routes: append([]types.NamespacedName(nil), selected...),
 					Patch:  connectTimeoutTemplate(),
-				}})
+				}}
+				b.StartTimer()
+				err := processJSONPatchesWithClusterSelectors(b.Context(), table, policies, selectors)
 				b.StopTimer()
 				if err != nil {
 					b.Fatal(err)
