@@ -15,14 +15,14 @@ import (
 
 // FromSlices is the shared full/fast endpoint conversion. Callers supply slices
 // in provider order; nil ports cannot identify a usable endpoint.
-func FromSlices(slices []*discoveryv1.EndpointSlice, name string, protocol corev1.Protocol) ([]*ir.DestinationEndpoint, *ir.DestinationAddressType) {
+func FromSlices(slices []*discoveryv1.EndpointSlice, name string, protocol corev1.Protocol, includePodMetadata bool) ([]*ir.DestinationEndpoint, *ir.DestinationAddressType) {
 	var capacity int
 	for _, slice := range slices {
 		capacity += len(slice.Endpoints)
 	}
 	endpoints := make([]*ir.DestinationEndpoint, 0, capacity)
 	for _, slice := range slices {
-		endpoints = append(endpoints, FromSlice(slice, name, protocol)...)
+		endpoints = append(endpoints, FromSlice(slice, name, protocol, includePodMetadata)...)
 	}
 	if len(endpoints) == 0 {
 		endpoints = nil
@@ -30,7 +30,7 @@ func FromSlices(slices []*discoveryv1.EndpointSlice, name string, protocol corev
 	return endpoints, addressType(slices)
 }
 
-func FromSlice(slice *discoveryv1.EndpointSlice, name string, protocol corev1.Protocol) []*ir.DestinationEndpoint {
+func FromSlice(slice *discoveryv1.EndpointSlice, name string, protocol corev1.Protocol, includePodMetadata bool) []*ir.DestinationEndpoint {
 	var endpoints []*ir.DestinationEndpoint
 	for _, endpoint := range slice.Endpoints {
 		for _, port := range slice.Ports {
@@ -42,11 +42,35 @@ func FromSlice(slice *discoveryv1.EndpointSlice, name string, protocol corev1.Pr
 			conditions := endpoint.Conditions
 			draining := !ptr.Deref(conditions.Ready, true) || ptr.Deref(conditions.Terminating, false)
 			for _, address := range endpoint.Addresses {
-				endpoints = append(endpoints, ir.NewDestEndpoint(nil, address, uint32(*port.Port), draining, endpoint.Zone))
+				ep := ir.NewDestEndpoint(nil, address, uint32(*port.Port), draining, endpoint.Zone)
+				if includePodMetadata {
+					ep.Pod = endpointPodIdentity(slice, &endpoint)
+				}
+				endpoints = append(endpoints, ep)
 			}
 		}
 	}
 	return endpoints
+}
+
+// endpointPodIdentity returns the name and namespace of the Pod backing an endpoint.
+// Only a core Pod reference in the EndpointSlice's own namespace is used, so FQDN
+// endpoints, non-Pod targets and cross-namespace references yield no identity.
+func endpointPodIdentity(endpointSlice *discoveryv1.EndpointSlice, endpoint *discoveryv1.Endpoint) *ir.PodMetadata {
+	ref := endpoint.TargetRef
+	if ref == nil || ref.Kind != "Pod" || ref.Name == "" || endpointSlice.Namespace == "" {
+		return nil
+	}
+	if endpointSlice.AddressType != discoveryv1.AddressTypeIPv4 && endpointSlice.AddressType != discoveryv1.AddressTypeIPv6 {
+		return nil
+	}
+	if ref.APIVersion != "" && ref.APIVersion != "v1" {
+		return nil
+	}
+	if ref.Namespace != "" && ref.Namespace != endpointSlice.Namespace {
+		return nil
+	}
+	return &ir.PodMetadata{Name: ref.Name, Namespace: endpointSlice.Namespace}
 }
 
 func portName(port discoveryv1.EndpointPort) string {
