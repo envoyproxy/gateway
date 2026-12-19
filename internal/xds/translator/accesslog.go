@@ -7,6 +7,7 @@ package translator
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 
 	accesslog "github.com/envoyproxy/go-control-plane/envoy/config/accesslog/v3"
@@ -18,7 +19,10 @@ import (
 	reqwithoutqueryformatter "github.com/envoyproxy/go-control-plane/envoy/extensions/formatter/req_without_query/v3"
 	"github.com/envoyproxy/go-control-plane/pkg/wellknown"
 	otlpcommonv1 "go.opentelemetry.io/proto/otlp/common/v1"
+	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/structpb"
+	"google.golang.org/protobuf/types/known/wrapperspb"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/ir"
@@ -227,6 +231,9 @@ func buildXdsAccessLog(al *ir.AccessLog, accessLogType ir.ProxyAccessLogType) ([
 			},
 			TransportApiVersion: cfgcore.ApiVersion_V3,
 		}
+		if err := applyAccessLogBuffer(cc, als.BufferFlushInterval, als.BufferSizeBytes); err != nil {
+			return nil, err
+		}
 
 		switch als.Type {
 		case egv1a1.ALSEnvoyProxyAccessLogTypeHTTP:
@@ -287,20 +294,25 @@ func buildXdsAccessLog(al *ir.AccessLog, accessLogType ir.ProxyAccessLogType) ([
 		// NR is only added to listener logs originating from a global log configuration
 		defaultLogTypeForListener := accessLogType == ir.ProxyAccessLogTypeListener && otel.LogType == nil
 
-		al := &otelaccesslog.OpenTelemetryAccessLogConfig{
-			CommonConfig: &grpcaccesslog.CommonGrpcAccessLogConfig{
-				LogName: otelLogName,
-				GrpcService: &cfgcore.GrpcService{
-					TargetSpecifier: &cfgcore.GrpcService_EnvoyGrpc_{
-						EnvoyGrpc: &cfgcore.GrpcService_EnvoyGrpc{
-							ClusterName: otel.Destination.Name,
-							Authority:   otel.Authority,
-						},
+		commonConfig := &grpcaccesslog.CommonGrpcAccessLogConfig{
+			LogName: otelLogName,
+			GrpcService: &cfgcore.GrpcService{
+				TargetSpecifier: &cfgcore.GrpcService_EnvoyGrpc_{
+					EnvoyGrpc: &cfgcore.GrpcService_EnvoyGrpc{
+						ClusterName: otel.Destination.Name,
+						Authority:   otel.Authority,
 					},
-					InitialMetadata: buildGrpcInitialMetadata(otel.Headers),
 				},
-				TransportApiVersion: cfgcore.ApiVersion_V3,
+				InitialMetadata: buildGrpcInitialMetadata(otel.Headers),
 			},
+			TransportApiVersion: cfgcore.ApiVersion_V3,
+		}
+		if err := applyAccessLogBuffer(commonConfig, otel.BufferFlushInterval, otel.BufferSizeBytes); err != nil {
+			return nil, err
+		}
+
+		al := &otelaccesslog.OpenTelemetryAccessLogConfig{
+			CommonConfig:       commonConfig,
 			ResourceAttributes: convertToKeyValueList(otel.ResourceAttributes, false),
 		}
 
@@ -350,6 +362,24 @@ func buildXdsAccessLog(al *ir.AccessLog, accessLogType ir.ProxyAccessLogType) ([
 	}
 
 	return accessLogs, nil
+}
+
+// applyAccessLogBuffer applies the configured buffering settings to a gRPC access log config.
+// Unset settings leave the corresponding field nil so Envoy's defaults apply.
+func applyAccessLogBuffer(common *grpcaccesslog.CommonGrpcAccessLogConfig, flushInterval *metav1.Duration, sizeBytes *uint32) error {
+	if flushInterval != nil {
+		if flushInterval.Duration <= 0 {
+			return fmt.Errorf("access log buffer flush interval must be greater than 0, got %s", flushInterval.Duration)
+		}
+		common.BufferFlushInterval = durationpb.New(flushInterval.Duration)
+	}
+	if sizeBytes != nil {
+		if *sizeBytes == 0 {
+			return fmt.Errorf("access log buffer size must be greater than 0")
+		}
+		common.BufferSizeBytes = wrapperspb.UInt32(*sizeBytes)
+	}
+	return nil
 }
 
 // accessLogTypeMatch checks if the access log type from the IR matches the desired access log type for the proxy (listener, route or Upstream).

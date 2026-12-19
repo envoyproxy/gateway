@@ -67,6 +67,7 @@ _Appears in:_
 | `logName` | _string_ |  false  |  | LogName defines the friendly name of the access log to be returned in<br />StreamAccessLogsMessage.Identifier. This allows the access log server<br />to differentiate between different access logs coming from the same Envoy. |
 | `type` | _[ALSEnvoyProxyAccessLogType](#alsenvoyproxyaccesslogtype)_ |  true  |  | Type defines the type of accesslog. Supported types are "HTTP" and "TCP". |
 | `http` | _[ALSEnvoyProxyHTTPAccessLogConfig](#alsenvoyproxyhttpaccesslogconfig)_ |  false  |  | HTTP defines additional configuration specific to HTTP access logs. |
+| `buffer` | _[AccessLogBufferSettings](#accesslogbuffersettings)_ |  false  |  | Buffer defines the buffering settings for the gRPC ALS sink. |
 
 
 #### ALSEnvoyProxyAccessLogType
@@ -115,6 +116,24 @@ _Appears in:_
 | `extractFrom` | _[ExtractFrom](#extractfrom) array_ |  true  |  | ExtractFrom is where to fetch the key from the coming request.<br />The value from the first source that has a key will be used. |
 | `forwardClientIDHeader` | _string_ |  false  |  | ForwardClientIDHeader is the name of the header to forward the client identity to the backend<br />service. The header will be added to the request with the client id as the value. |
 | `sanitize` | _boolean_ |  false  |  | Sanitize indicates whether to remove the API key from the request before forwarding it to the backend service. |
+
+
+#### AccessLogBufferSettings
+
+
+
+AccessLogBufferSettings defines the buffering settings for a gRPC access log sink.
+The settings apply to both the ALS and OpenTelemetry sinks, which use Envoy's
+CommonGrpcAccessLogConfig buffering.
+
+_Appears in:_
+- [ALSEnvoyProxyAccessLog](#alsenvoyproxyaccesslog)
+- [OpenTelemetryEnvoyProxyAccessLog](#opentelemetryenvoyproxyaccesslog)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `flushInterval` | _[Duration](https://gateway-api.sigs.k8s.io/reference/api-spec/1.5/spec/#duration)_ |  false  |  | FlushInterval defines the interval at which buffered access log entries are<br />flushed to the gRPC sink. Envoy flushes the buffer when this interval elapses<br />or when Size is reached, whichever comes first.<br />Defaults to 1s when unset. |
+| `size` | _[Quantity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#quantity-resource-api)_ |  false  |  | Size defines the maximum size of the access log buffer for the gRPC sink.<br />Envoy flushes the buffer when it reaches this size or when FlushInterval<br />elapses, whichever comes first.<br />Accepts values in resource.Quantity format (e.g., "64Ki", "1Mi").<br />When the suffix is not provided, the value is interpreted as bytes.<br />Must be greater than 0 and at most 4294967295 bytes.<br />Defaults to 16384 bytes when unset. |
 
 
 #### ActiveHealthCheck
@@ -5114,6 +5133,7 @@ _Appears in:_
 | `resources` | _object (keys:string, values:string)_ |  false  |  | Resources is a set of labels that describe the source of a log entry, including envoy node info.<br />It's recommended to follow [semantic conventions](https://opentelemetry.io/docs/reference/specification/resource/semantic_conventions/).<br />Deprecated: Use ResourceAttributes instead. |
 | `resourceAttributes` | _object (keys:string, values:string)_ |  false  |  | ResourceAttributes is a set of labels that describe the source of a log entry, including envoy node info.<br />It's recommended to follow [semantic conventions](https://opentelemetry.io/docs/reference/specification/resource/semantic_conventions/). |
 | `headers` | _[HTTPHeader](#httpheader) array_ |  false  |  | Headers is a list of additional headers to send with OTLP export requests.<br />These headers are added as gRPC initial metadata for the OTLP gRPC service. |
+| `buffer` | _[AccessLogBufferSettings](#accesslogbuffersettings)_ |  false  |  | Buffer defines the buffering settings for the gRPC OpenTelemetry sink. |
 
 
 #### OpenTelemetryTracingProvider

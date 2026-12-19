@@ -189,6 +189,55 @@ Verify logs from envoy-als:
 curl -s "http://$LOKI_IP:3100/loki/api/v1/query_range" --data-urlencode "query={exporter=\"OTLP\"}" | jq '.data.result[0].values'
 ```
 
+## Access Log Buffering
+
+The ALS and OpenTelemetry sinks use Envoy's gRPC access log buffering. By default, Envoy flushes
+buffered entries every 1 second or when the buffer reaches 16384 bytes, whichever comes first.
+You can tune both limits per gRPC sink with the optional `buffer` field:
+
+- `buffer.flushInterval` sets how often buffered entries are flushed. Must be greater than 0.
+- `buffer.size` sets the maximum buffer size (for example `64Ki` or `1Mi`). Must be between
+  1 and 4294967295 bytes.
+
+Unset fields keep Envoy's defaults. A larger buffer, combined with a longer flush interval, allows
+a sink outage to last longer before buffered access log entries are dropped.
+
+```shell
+kubectl apply -f - <<EOF
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: eg
+spec:
+  controllerName: gateway.envoyproxy.io/gatewayclass-controller
+  parametersRef:
+    group: gateway.envoyproxy.io
+    kind: EnvoyProxy
+    name: otel-access-logging-buffer
+    namespace: envoy-gateway-system
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: otel-access-logging-buffer
+  namespace: envoy-gateway-system
+spec:
+  telemetry:
+    accessLog:
+      settings:
+        - sinks:
+            - type: OpenTelemetry
+              openTelemetry:
+                backendRefs:
+                  - name: otel-collector
+                    namespace: monitoring
+                    port: 4317
+                buffer:
+                  flushInterval: 30s
+                  size: 4Mi
+EOF
+```
+
 ## CEL Expressions
 
 Envoy Gateway provides [CEL expressions](https://www.envoyproxy.io/docs/envoy/latest/xds/type/v3/cel.proto.html#common-expression-language-cel-proto) to filter access log .
