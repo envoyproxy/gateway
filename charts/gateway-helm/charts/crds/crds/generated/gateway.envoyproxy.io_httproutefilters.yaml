@@ -376,6 +376,8 @@ spec:
                       If unset, defaults to 200.
                       Note: when this filter is referenced from a GRPCRoute, a 2xx status code
                       (including the default 200) is rejected; a non-2xx status code must be set.
+                    maximum: 599
+                    minimum: 200
                     type: integer
                 type: object
               grpcJSONTranscoder:

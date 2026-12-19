@@ -134,6 +134,7 @@ type RemoteJWKS struct {
 	// Duration after which the cached JWKS should be expired. If not specified, default cache duration is 5 minutes.
 
 	// +kubebuilder:default="300s"
+	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="cacheDuration must be greater than 0"
 	// +optional
 	CacheDuration *gwapiv1.Duration `json:"cacheDuration,omitempty"`
 
