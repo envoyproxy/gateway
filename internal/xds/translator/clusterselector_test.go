@@ -497,6 +497,54 @@ func TestProcessJSONPatchesWithClusterSelectorsKeepsPatchAfterInterveningChange(
 	require.Equal(t, 30*time.Second, patched.ConnectTimeout.AsDuration())
 }
 
+// Lookup names can refer to the same cluster on either side of a selector.
+func TestProcessJSONPatchesWithClusterSelectorsAcrossRenames(t *testing.T) {
+	replace := func(typ, name, path, value string) *ir.JSONPatchConfig {
+		return &ir.JSONPatchConfig{
+			Type: typ,
+			Name: name,
+			Operation: ir.JSONPatchOperation{
+				Op:    ir.JSONPatchOpReplace,
+				Path:  &path,
+				Value: &apiextensionsv1.JSON{Raw: []byte(fmt.Sprintf("%q", value))},
+			},
+		}
+	}
+	policy := func(patches ...*ir.JSONPatchConfig) *ir.EnvoyPatchPolicy {
+		return &ir.EnvoyPatchPolicy{
+			EnvoyPatchPolicyStatus: ir.EnvoyPatchPolicyStatus{Status: &gwapiv1.PolicyStatus{}},
+			JSONPatches:            patches,
+		}
+	}
+	rename := replace(resourcev3.ClusterType, "A", "/name", "B")
+	restore := replace(resourcev3.ClusterType, "B", "/name", "A")
+	retarget := replace(resourcev3.RouteType, "listener-httproute", "/virtual_hosts/0/routes/0/route/cluster", "B")
+	timeout := replace(resourcev3.ClusterType, "B", "/connect_timeout", "30s")
+	for _, tc := range []struct {
+		name     string
+		policies []*ir.EnvoyPatchPolicy
+	}{
+		{"exact renames before selector", []*ir.EnvoyPatchPolicy{policy(rename, timeout, restore, retarget)}},
+		{"exact renames after selector", []*ir.EnvoyPatchPolicy{policy(retarget), policy(timeout, restore, rename)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			table := selectorTestTable(t, []*clusterv3.Cluster{selectorTestCluster("A", true)},
+				selectorTestRouteSingle("route", "default", "route-a", "A"))
+			err := processJSONPatchesWithClusterSelectors(t.Context(), table, tc.policies, []*routeClusterSelector{{
+				Routes: []types.NamespacedName{{Namespace: "default", Name: "route-a"}},
+				Patch:  rename,
+			}})
+			require.NoError(t, err)
+			routeConfig := table.XdsResources[resourcev3.RouteType][0].(*routev3.RouteConfiguration)
+			target := routeConfig.VirtualHosts[0].Routes[0].GetRoute().GetCluster()
+			require.Equal(t, "B", target)
+			cluster := table.FindCluster(target)
+			require.NotNil(t, cluster)
+			require.Equal(t, 30*time.Second, cluster.GetConnectTimeout().AsDuration())
+		})
+	}
+}
+
 // A selector patch identical to an exact-name patch that runs directly
 // before or after it on the same cluster is applied only once.
 func TestProcessJSONPatchesWithClusterSelectorsDeduplicatesAgainstExactName(t *testing.T) {

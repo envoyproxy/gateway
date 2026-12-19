@@ -89,11 +89,16 @@ func patchResourceKeyFor(p *ir.JSONPatchConfig) patchResourceKey {
 	return patchResourceKey{typ: p.Type, name: p.Name}
 }
 
-// isWholeResourceAdd reports whether the patch adds a complete resource. The
-// resource it creates is named inside the operation value rather than by the
-// patch name, so it cannot be attributed to a single patchResourceKey.
-func isWholeResourceAdd(p *ir.JSONPatchConfig) bool {
-	return p.Operation.Op == ir.JSONPatchOpAdd && p.Operation.IsPathNilOrEmpty() && p.Operation.IsJSONPathNilOrEmpty()
+// A lookup name identifies a cluster only until a patch can change its name
+// or create another cluster. JSONPath targets are resolved at application
+// time, so we conservatively treat dynamic writes as barriers too.
+func mayChangeClusterIdentity(p *ir.JSONPatchConfig) bool {
+	op := &p.Operation
+	if p.Type != resourcev3.ClusterType || op.Op == ir.JSONPatchOpTest {
+		return false
+	}
+	return op.IsPathNilOrEmpty() || op.JSONPath != nil || *op.Path == "/name" ||
+		(op.Op == ir.JSONPatchOpMove && op.From != nil && (*op.From == "" || *op.From == "/name"))
 }
 
 // processJSONPatchesWithClusterSelectors expands each selector into
@@ -111,7 +116,8 @@ func isWholeResourceAdd(p *ir.JSONPatchConfig) bool {
 // non-idempotent operations such as add and remove. An identical operation
 // separated by any other operation on that resource is kept, because the
 // intervening operation may have changed the resource: replace, add, replace
-// is three operations, not two.
+// is three operations, not two. Patches that may change cluster identity
+// are always kept and interrupt name-based deduplication.
 func processJSONPatchesWithClusterSelectors(ctx context.Context, tCtx *xdstypes.ResourceVersionTable, policies []*ir.EnvoyPatchPolicy, selectors []*routeClusterSelector) error {
 	var errs error
 	expandedPolicies := make([]*ir.EnvoyPatchPolicy, 0, len(policies))
@@ -142,9 +148,7 @@ func processJSONPatchesWithClusterSelectors(ctx context.Context, tCtx *xdstypes.
 			if p == nil {
 				continue
 			}
-			if isWholeResourceAdd(p) {
-				// The created resource is named in the value, so treat
-				// it as a change to every resource.
+			if mayChangeClusterIdentity(p) {
 				clear(last)
 				continue
 			}
@@ -171,12 +175,17 @@ func processJSONPatchesWithClusterSelectors(ctx context.Context, tCtx *xdstypes.
 		// to the first policy. Status attribution for selector errors is
 		// one of the open design questions.
 		for _, p := range patches {
-			resource, key := patchResourceKeyFor(p), patchKeyFor(p)
-			if prev, ok := last[resource]; ok && prev == key {
-				continue
+			if mayChangeClusterIdentity(p) {
+				clear(last)
+				clear(tail)
+			} else {
+				resource, key := patchResourceKeyFor(p), patchKeyFor(p)
+				if prev, ok := last[resource]; ok && prev == key {
+					continue
+				}
+				last[resource] = key
+				tail[resource] = p
 			}
-			last[resource] = key
-			tail[resource] = p
 			expandedPolicies[0].JSONPatches = append(expandedPolicies[0].JSONPatches, p)
 		}
 	}
@@ -196,8 +205,7 @@ func dropPatchesRepeatedByLaterPolicies(policies []*ir.EnvoyPatchPolicy, tail ma
 		return
 	}
 	// next is the first operation on each resource in the following
-	// policies. Scanning stops at a whole-resource add, which may change
-	// any resource.
+	// policies. A possible change of cluster identity ends the scan.
 	next := make(map[patchResourceKey]patchKey)
 scan:
 	for _, policy := range policies[1:] {
@@ -205,7 +213,7 @@ scan:
 			if p == nil {
 				continue
 			}
-			if isWholeResourceAdd(p) {
+			if mayChangeClusterIdentity(p) {
 				break scan
 			}
 			resource := patchResourceKeyFor(p)
