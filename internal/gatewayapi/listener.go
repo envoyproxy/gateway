@@ -640,7 +640,7 @@ func checkOverlappingCertificates(httpsListeners []*ListenerContext) {
 				break
 			}
 			for _, dnsName := range listener.tls.certDNSNames {
-				if areOverlappingHostnames(sdsListener.Hostname, new(gwapiv1.Hostname(dnsName))) {
+				if listenerHostnameOverlapsCertificate(*sdsListener.Hostname, dnsName) {
 					disableHTTP2 = true
 					break
 				}
