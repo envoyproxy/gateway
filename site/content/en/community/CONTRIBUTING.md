@@ -98,6 +98,39 @@ to the following guidelines for all code, APIs, and documentation:
   overwrite the body with the original commit message from the PR (cleaning it up if necessary)
   while preserving the PR author's final DCO sign-off.
 
+## Maintainer On-Call
+
+Maintainers take turns being on-call, one week each, starting Sunday at 00:00 UTC. Any maintainer
+is welcome to do the tasks below at any time. The on-call maintainer doesn't have to answer every
+question or review every PR, but does make sure each one is being covered by someone.
+
+During their week, the on-call maintainer:
+
+* Triages new issues: applies `kind/` and `area/` labels, marks issues `help wanted` or
+  `good first issue` where that fits, and asks for missing details.
+* Makes sure new PRs get a reviewer, including a maintainer from a different affiliation than the
+  author, and nudges PRs that have stalled.
+* Watches CI on `main` and the release branches, and files or fixes issues for breakages and
+  flaky tests.
+* Moves the month's patch-release issues forward.
+
+The rotation is kept in [`tools/oncall/rotation.yaml`][rotation] and must list exactly the
+maintainers in `OWNERS`; `make lint` checks it. Each Sunday the on-call maintainer and the next one
+are announced in Slack.
+
+* To swap days, open a PR that adds an override to `rotation.yaml`. Anyone listed as a maintainer
+  or reviewer in `OWNERS` can cover.
+* To see the coming weeks, run `cd tools && go run ./src/oncall schedule`.
+* When a maintainer is added to or removed from `OWNERS`, update the rotation in the same PR with
+  `go run ./src/oncall add <login>` or `go run ./src/oncall remove <login>` (from `tools/`). These
+  keep everyone's coming weeks where they can, and print the weeks that changed so those people
+  can be told.
+* To be mentioned in the Slack announcement, add a Slack member ID to
+  [`tools/oncall/slack.yaml`][slack].
+
+[rotation]: https://github.com/envoyproxy/gateway/blob/main/tools/oncall/rotation.yaml
+[slack]: https://github.com/envoyproxy/gateway/blob/main/tools/oncall/slack.yaml
+
 ## Decision making
 
 This is a new and complex project, and we need to make a lot of decisions very quickly.

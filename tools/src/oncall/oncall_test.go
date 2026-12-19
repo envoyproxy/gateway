@@ -1,0 +1,286 @@
+// Copyright Envoy Gateway Authors
+// SPDX-License-Identifier: Apache-2.0
+// The full text of the Apache license is available in the LICENSE file at
+// the root of the repo.
+
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func date(t *testing.T, s string) time.Time {
+	t.Helper()
+	d, err := parseDate(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+func testRotation(t *testing.T, overrides ...Override) *Rotation {
+	t.Helper()
+	r := &Rotation{StartDate: "2026-12-20", Rotation: []string{"a", "b", "c"}, Overrides: overrides}
+	if err := r.parse(); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func TestWho(t *testing.T) {
+	r := testRotation(t, Override{StartDate: "2027-01-05", DurationDays: 6, OnCall: "x"})
+	for _, tc := range []struct{ day, want string }{
+		{"2026-12-20", "a"}, // the first day
+		{"2026-12-26", "a"}, // Saturday, still a's week
+		{"2026-12-27", "b"}, // Sunday starts the next week
+		{"2027-01-01", "b"}, // across the new year
+		{"2027-01-04", "c"},
+		{"2027-01-05", "x"}, // the override starts mid-week
+		{"2027-01-09", "x"},
+		{"2027-01-10", "x"}, // and runs into a's week
+		{"2027-01-11", "a"}, // until it ends
+		{"2027-01-17", "b"},
+	} {
+		got, err := r.Who(date(t, tc.day))
+		if err != nil {
+			t.Fatalf("%s: %v", tc.day, err)
+		}
+		if got != tc.want {
+			t.Errorf("Who(%s) = %s, want %s", tc.day, got, tc.want)
+		}
+	}
+	if _, err := r.Who(date(t, "2026-12-19")); err == nil {
+		t.Error("Who before the start date did not fail")
+	}
+}
+
+func TestLaterOverrideWins(t *testing.T) {
+	r := testRotation(t,
+		Override{StartDate: "2026-12-20", DurationDays: 7, OnCall: "x"},
+		Override{StartDate: "2026-12-22", DurationDays: 1, OnCall: "y"},
+	)
+	for day, want := range map[string]string{"2026-12-21": "x", "2026-12-22": "y", "2026-12-23": "x"} {
+		if got, _ := r.Who(date(t, day)); got != want {
+			t.Errorf("Who(%s) = %s, want %s", day, got, want)
+		}
+	}
+}
+
+func TestWeekStart(t *testing.T) {
+	r := testRotation(t)
+	for day, want := range map[string]string{
+		"2026-12-20": "2026-12-20",
+		"2026-12-26": "2026-12-20",
+		"2027-01-02": "2026-12-27",
+		"2027-01-03": "2027-01-03",
+	} {
+		if got := r.weekStart(date(t, day)).Format(dateLayout); got != want {
+			t.Errorf("weekStart(%s) = %s, want %s", day, got, want)
+		}
+	}
+}
+
+func TestParse(t *testing.T) {
+	for name, r := range map[string]Rotation{
+		"not a Sunday": {StartDate: "2026-12-21", Rotation: []string{"a"}},
+		"bad date":     {StartDate: "2026-13-01", Rotation: []string{"a"}},
+		"empty":        {StartDate: "2026-12-20"},
+		"twice":        {StartDate: "2026-12-20", Rotation: []string{"a", "A"}},
+		"no days": {
+			StartDate: "2026-12-20", Rotation: []string{"a"},
+			Overrides: []Override{{StartDate: "2026-12-21", OnCall: "b"}},
+		},
+		"no oncall": {
+			StartDate: "2026-12-20", Rotation: []string{"a"},
+			Overrides: []Override{{StartDate: "2026-12-21", DurationDays: 1}},
+		},
+	} {
+		if err := r.parse(); err == nil {
+			t.Errorf("%s: parse did not fail", name)
+		}
+	}
+}
+
+func TestCheck(t *testing.T) {
+	owners := &Owners{Maintainers: []string{"a", "B", "c"}, Reviewers: []string{"r"}}
+
+	r := testRotation(t, Override{StartDate: "2026-12-21", DurationDays: 1, OnCall: "r"})
+	if p := r.Check(owners); len(p) != 0 {
+		t.Errorf("Check of a matching rotation = %v", p)
+	}
+
+	r = testRotation(t, Override{StartDate: "2026-12-21", DurationDays: 1, OnCall: "stranger"})
+	r.Rotation = []string{"a", "b", "d"}
+	want := []string{
+		"d is in the rotation but is not a maintainer in OWNERS",
+		"maintainer c is in OWNERS but not in the rotation",
+		"override on 2026-12-21: stranger is not a maintainer or reviewer in OWNERS",
+	}
+	if got := r.Check(owners); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("Check = %q, want %q", got, want)
+	}
+
+	ids := map[string]string{"a": "U1", "r": "", "gone": "U2"}
+	if got := checkSlackIDs(ids, owners); len(got) != 2 {
+		t.Errorf("checkSlackIDs = %q, want the empty id and the unknown login", got)
+	}
+}
+
+func TestNotifyMessage(t *testing.T) {
+	r := testRotation(t, Override{StartDate: "2026-12-23", DurationDays: 2, OnCall: "c"})
+	msg, err := notifyMessage(r, map[string]string{"A": "U123"}, date(t, "2026-12-20"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload struct{ Text string }
+	if err := json.Unmarshal(msg, &payload); err != nil {
+		t.Fatalf("not JSON: %v", err)
+	}
+	for _, want := range []string{
+		"week of 2026-12-20: <@U123>",                               // Slack id, matched case-insensitively
+		"<https://github.com/c|@c> covers 2026-12-23 to 2026-12-24", // no Slack id: GitHub link
+		"Next week: <https://github.com/b|@b>",
+		"q=is%3Aissue+is%3Aopen+no%3Alabel",
+	} {
+		if !strings.Contains(payload.Text, want) {
+			t.Errorf("message lacks %q:\n%s", want, payload.Text)
+		}
+	}
+}
+
+// TestRepoFiles checks the real rotation against the real OWNERS, as make lint does.
+func TestRepoFiles(t *testing.T) {
+	var out bytes.Buffer
+	if err := run([]string{"check"}, &out, time.Now()); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+}
+
+func TestRunNotifyBeforeStart(t *testing.T) {
+	dir := t.TempDir()
+	rotation := filepath.Join(dir, "rotation.yaml")
+	if err := os.WriteFile(rotation, []byte("start_date: 2026-12-20\nrotation: [a]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"-rotation", rotation, "-owners", filepath.Join(dir, "OWNERS"), "-slack", filepath.Join(dir, "slack.yaml"), "notify"}
+	var out bytes.Buffer
+	if err := run(args, &out, date(t, "2026-12-19")); err != nil || out.Len() != 0 {
+		t.Errorf("notify before the start = %q, %v; want nothing", out.String(), err)
+	}
+	if err := run(args, &out, date(t, "2026-12-22")); err != nil || !strings.Contains(out.String(), "@a") {
+		t.Errorf("notify in the first week = %q, %v", out.String(), err)
+	}
+}
+
+// weeks lists who is on-call for n weeks from the given Sunday.
+func weeks(t *testing.T, r *Rotation, from string, n int) []string {
+	t.Helper()
+	got := make([]string, 0, n)
+	for i := range n {
+		who, err := r.Who(date(t, from).Add(time.Duration(i) * week))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, who)
+	}
+	return got
+}
+
+func TestAddKeepsComingWeeks(t *testing.T) {
+	r := testRotation(t) // a, b, c from 2026-12-20
+	// On Wednesday of c's week (the third), d joins.
+	if err := r.Add("d", date(t, "2027-01-06")); err != nil {
+		t.Fatal(err)
+	}
+	if r.StartDate != "2027-01-03" || strings.Join(r.Rotation, ",") != "c,a,b,d" {
+		t.Errorf("after add: start %s, rotation %v", r.StartDate, r.Rotation)
+	}
+	// c this week, then a and b as before, then d, then around again.
+	if got := strings.Join(weeks(t, r, "2027-01-03", 5), ","); got != "c,a,b,d,c" {
+		t.Errorf("weeks after add = %s", got)
+	}
+	if err := r.Add("A", date(t, "2027-01-06")); err == nil {
+		t.Error("adding someone already in the rotation did not fail")
+	}
+}
+
+func TestRemoveMovesOnlyThoseAfter(t *testing.T) {
+	r := testRotation(t)
+	r.Rotation = []string{"a", "b", "c", "d"}
+	// In a's week (the first), c leaves: a and b keep their weeks, d moves up.
+	if err := r.Remove("c", date(t, "2026-12-21")); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(weeks(t, r, "2026-12-20", 4), ","); got != "a,b,d,a" {
+		t.Errorf("weeks after remove = %s", got)
+	}
+	if err := r.Remove("x", date(t, "2026-12-21")); err == nil {
+		t.Error("removing someone not in the rotation did not fail")
+	}
+	r.Rotation = []string{"a"}
+	if err := r.Remove("a", date(t, "2026-12-21")); err == nil {
+		t.Error("removing the last one did not fail")
+	}
+}
+
+func TestReplace(t *testing.T) {
+	r := testRotation(t)
+	if err := r.Replace("b", "x"); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(weeks(t, r, "2026-12-20", 3), ","); got != "a,x,c" {
+		t.Errorf("weeks after replace = %s", got)
+	}
+	if err := r.Replace("a", "c"); err == nil {
+		t.Error("replacing with someone already in the rotation did not fail")
+	}
+}
+
+func TestChangeBeforeStartKeepsStartDate(t *testing.T) {
+	r := testRotation(t)
+	if err := r.Add("d", date(t, "2026-12-01")); err != nil {
+		t.Fatal(err)
+	}
+	if r.StartDate != "2026-12-20" || strings.Join(r.Rotation, ",") != "a,b,c,d" {
+		t.Errorf("add before the start: start %s, rotation %v", r.StartDate, r.Rotation)
+	}
+}
+
+func TestRunRemoveWritesFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "rotation.yaml")
+	in := "# Header comment.\n\nstart_date: 2026-12-20\nrotation:\n- a\n- b\n- c\n" +
+		"overrides:\n- start_date: 2027-01-05\n  duration_days: 2\n  oncall: x\n  reason: \"swap: a trip\"\n"
+	if err := os.WriteFile(path, []byte(in), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	args := []string{"-rotation", path, "-owners", filepath.Join(dir, "OWNERS"), "-slack", filepath.Join(dir, "slack.yaml"), "remove", "b"}
+	if err := run(args, &out, date(t, "2026-12-22")); err != nil {
+		t.Fatal(err)
+	}
+	// b's week goes to c, and the cycle is a week shorter after that.
+	if !strings.Contains(out.String(), "2026-12-27  b -> c") {
+		t.Errorf("changes = %q", out.String())
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(got), "# Header comment.\n\nstart_date: 2026-12-20\nrotation:\n- a\n- c\n") {
+		t.Errorf("written file:\n%s", got)
+	}
+	r, err := loadRotation(path)
+	if err != nil {
+		t.Fatalf("written file does not load: %v\n%s", err, got)
+	}
+	if len(r.Overrides) != 1 || r.Overrides[0].Reason != "swap: a trip" {
+		t.Errorf("overrides after write = %+v", r.Overrides)
+	}
+}
