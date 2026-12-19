@@ -9,6 +9,18 @@ import (
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
+// OverlappingTLSHandling controls how overlapping TLS listeners handle HTTP/2 requests.
+// +kubebuilder:validation:Enum=DowngradeToHTTP1;MisdirectedRequest
+type OverlappingTLSHandling string
+
+const (
+	// OverlappingTLSHandlingDowngradeToHTTP1 preserves the default ALPN downgrade.
+	OverlappingTLSHandlingDowngradeToHTTP1 OverlappingTLSHandling = "DowngradeToHTTP1"
+	// OverlappingTLSHandlingMisdirectedRequest keeps HTTP/2 enabled and returns 421 for HTTP/2
+	// requests whose host belongs to another listener with an overlapping certificate.
+	OverlappingTLSHandlingMisdirectedRequest OverlappingTLSHandling = "MisdirectedRequest"
+)
+
 // TLSOCSPKey is the key for the OCSP stapled response in a Secret.
 const TLSOCSPKey = "tls.ocsp-staple"
 
@@ -18,6 +30,20 @@ type ClientTLSSettings struct {
 	// +optional
 	ClientValidation *ClientValidationContext `json:"clientValidation,omitempty"`
 	TLSSettings      `json:",inline"`
+
+	// OverlappingTLSHandling controls how overlapping TLS listeners handle HTTP/2
+	// requests, as described in [GEP-3567](https://gateway-api.sigs.k8s.io/geps/gep-3567/).
+	// When unset or set to DowngradeToHTTP1, the existing ALPN downgrade is preserved
+	// unless alpnProtocols is explicitly configured.
+	// MisdirectedRequest keeps HTTP/2 enabled and returns 421 Misdirected Request for
+	// HTTP/2 requests whose host belongs to another listener with an overlapping
+	// certificate. The host is not otherwise checked against the SNI, and HTTP/1.1 and
+	// HTTP/3 requests are not checked. The downgrade is preserved when an overlapping
+	// certificate is served over SDS, as its hostnames cannot be inspected, and when the
+	// certificate covers the hostname of a TLS listener on the same port.
+	//
+	// +optional
+	OverlappingTLSHandling OverlappingTLSHandling `json:"overlappingTLSHandling,omitempty"`
 
 	// Session defines settings related to TLS session management.
 	// +optional
