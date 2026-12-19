@@ -61,3 +61,23 @@ http:
           portName: http
           protocol: TCP
           revision: 7
+envoyPatchPolicies:
+- name: endpoint-whole-resource-add
+  namespace: default
+  generation: 1
+  status:
+    ancestors:
+    - ancestorRef:
+        group: gateway.networking.k8s.io
+        kind: Gateway
+        namespace: default
+        name: gateway
+  jsonPatches:
+  - type: type.googleapis.com/envoy.config.endpoint.v3.ClusterLoadAssignment
+    name: unused-patch-name
+    operation:
+      op: add
+      path: ""
+      value:
+        clusterName: orders
+        endpoints: []

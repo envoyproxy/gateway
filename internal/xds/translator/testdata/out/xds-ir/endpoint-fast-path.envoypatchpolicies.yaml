@@ -1,0 +1,18 @@
+- generation: 1
+  name: endpoint-whole-resource-add
+  namespace: default
+  status:
+    ancestors:
+    - ancestorRef:
+        group: gateway.networking.k8s.io
+        kind: Gateway
+        name: gateway
+        namespace: default
+      conditions:
+      - lastTransitionTime: null
+        message: Patches have been successfully applied.
+        observedGeneration: 1
+        reason: Programmed
+        status: "True"
+        type: Programmed
+      controllerName: ""
