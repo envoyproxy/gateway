@@ -9,12 +9,16 @@ import (
 	"context"
 	"crypto/tls"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
@@ -35,6 +39,13 @@ func TestRunner(t *testing.T) {
 	infraIR := new(message.InfraIR)
 	cfg, err := config.New(os.Stdout, os.Stderr)
 	require.NoError(t, err)
+	// No TLS config for the Wasm cache, so translation does not wait for it.
+	cfg.EnvoyGateway.Provider = &egv1a1.EnvoyGatewayProvider{
+		Type: egv1a1.ProviderTypeCustom,
+		Custom: &egv1a1.EnvoyGatewayCustomProvider{
+			Resource: egv1a1.EnvoyGatewayResourceProvider{Type: egv1a1.ResourceProviderTypeFile},
+		},
+	}
 	extMgr, closeFunc, err := registry.NewInMemoryManager(&egv1a1.ExtensionManager{}, &pb.UnimplementedEnvoyGatewayExtensionServer{})
 	require.NoError(t, err)
 	defer closeFunc()
@@ -526,6 +537,305 @@ func TestLoadTLSConfig_HostMode(t *testing.T) {
 	require.NotNil(t, tlsConfig.GetConfigForClient)
 	require.Equal(t, tls.RequireAndVerifyClientCert, tlsConfig.ClientAuth)
 	require.Equal(t, uint16(tls.VersionTLS13), tlsConfig.MinVersion)
+}
+
+// writeHostModeCerts writes the Envoy Gateway TLS certificates into a temporary
+// host-mode config home and returns a config pointing at it. The HMAC secret is
+// returned rather than written, so callers decide when it becomes available.
+func writeHostModeCerts(t *testing.T) (cfg *config.Server, hmacFile string, hmacSecret []byte) {
+	t.Helper()
+	configHome := t.TempDir()
+	certsDir := filepath.Join(configHome, "certs", "envoy-gateway")
+	hmacDir := filepath.Join(configHome, "certs", "envoy-oidc-hmac")
+	require.NoError(t, os.MkdirAll(certsDir, 0o750))
+	require.NoError(t, os.MkdirAll(hmacDir, 0o750))
+
+	cfg, err := config.New(os.Stdout, os.Stderr)
+	require.NoError(t, err)
+	certs, err := crypto.GenerateCerts(cfg)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(certsDir, "ca.crt"), certs.CACertificate, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(certsDir, "tls.crt"), certs.EnvoyGatewayCertificate, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(certsDir, "tls.key"), certs.EnvoyGatewayPrivateKey, 0o600))
+
+	cfg.EnvoyGateway.Provider = &egv1a1.EnvoyGatewayProvider{
+		Type: egv1a1.ProviderTypeCustom,
+		Custom: &egv1a1.EnvoyGatewayCustomProvider{
+			Infrastructure: &egv1a1.EnvoyGatewayInfrastructureProvider{
+				Type: egv1a1.InfrastructureProviderTypeHost,
+				Host: &egv1a1.EnvoyGatewayHostInfrastructureProvider{
+					ConfigHome: &configHome,
+				},
+			},
+		},
+	}
+	return cfg, filepath.Join(hmacDir, "hmac-secret"), certs.OIDCHMACSecret
+}
+
+// TestStartWasmCacheRetriesUntilTLSConfigLoads verifies that a transient failure to
+// load the HMAC secret delays the Wasm cache instead of disabling it until restart.
+func TestStartWasmCacheRetriesUntilTLSConfigLoads(t *testing.T) {
+	// The Wasm cache directory is created under the home directory in host mode.
+	t.Setenv("HOME", t.TempDir())
+	cfg, hmacFile, hmacSecret := writeHostModeCerts(t)
+
+	r := New(&Config{Server: *cfg})
+	r.wasmListenAddr = "127.0.0.1:0"
+	r.wasmCacheRetry = true
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- r.startWasmCache(t.Context())
+	}()
+
+	// The HMAC secret is missing at startup and becomes available shortly after.
+	time.Sleep(200 * time.Millisecond)
+	require.NoError(t, os.WriteFile(hmacFile, hmacSecret, 0o600))
+
+	select {
+	case err := <-errCh:
+		require.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("wasm cache was not started after the HMAC secret became available")
+	}
+	require.NotNil(t, r.wasmCache)
+}
+
+// TestStartWasmCacheGivesUpAfterTimeout verifies that startWasmCache returns the
+// load error once its retry time is up, so the runner fails to start.
+func TestStartWasmCacheGivesUpAfterTimeout(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cfg, _, _ := writeHostModeCerts(t)
+
+	r := New(&Config{Server: *cfg})
+	r.wasmListenAddr = "127.0.0.1:0"
+	r.wasmCacheRetry = true
+	r.wasmCacheStartTimeout = 300 * time.Millisecond
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- r.startWasmCache(t.Context())
+	}()
+	select {
+	case err := <-errCh:
+		require.ErrorContains(t, err, "failed to get hmac secret")
+	case <-time.After(5 * time.Second):
+		t.Fatal("startWasmCache kept retrying past its timeout")
+	}
+	require.Nil(t, r.wasmCache)
+}
+
+// TestStartWasmCacheStopsRetryingOnContextDone verifies that startWasmCache returns
+// once the context is done if the HMAC secret never becomes available.
+func TestStartWasmCacheStopsRetryingOnContextDone(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cfg, _, _ := writeHostModeCerts(t)
+
+	r := New(&Config{Server: *cfg})
+	r.wasmListenAddr = "127.0.0.1:0"
+	r.wasmCacheRetry = true
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- r.startWasmCache(ctx)
+	}()
+
+	time.Sleep(200 * time.Millisecond)
+	cancel()
+
+	select {
+	case err := <-errCh:
+		require.ErrorIs(t, err, context.Canceled)
+		require.NotContains(t, err.Error(), "gave up")
+	case <-time.After(5 * time.Second):
+		t.Fatal("startWasmCache did not return after the context was cancelled")
+	}
+	require.Nil(t, r.wasmCache)
+}
+
+// TestStartWasmCacheSkippedWithoutTLSConfig verifies that a provider with no TLS
+// config for the Wasm cache starts without it straight away, as before.
+func TestStartWasmCacheSkippedWithoutTLSConfig(t *testing.T) {
+	cfg, err := config.New(os.Stdout, os.Stderr)
+	require.NoError(t, err)
+	cfg.EnvoyGateway.Provider = &egv1a1.EnvoyGatewayProvider{
+		Type: egv1a1.ProviderTypeCustom,
+		Custom: &egv1a1.EnvoyGatewayCustomProvider{
+			Resource: egv1a1.EnvoyGatewayResourceProvider{Type: egv1a1.ResourceProviderTypeFile},
+		},
+	}
+
+	r := New(&Config{Server: *cfg})
+	start := time.Now()
+	require.NoError(t, r.startWasmCache(t.Context()))
+	require.Less(t, time.Since(start), time.Second, "startWasmCache retried although the provider has no TLS config")
+	require.Nil(t, r.wasmCache)
+}
+
+// TestStartFailsWhenWasmCacheCannotStart verifies that Start returns an error,
+// and starts no translation, when the Wasm cache cannot be started in time.
+func TestStartFailsWhenWasmCacheCannotStart(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cfg, _, _ := writeHostModeCerts(t)
+
+	r := New(&Config{
+		Server:            *cfg,
+		ProviderResources: new(message.ProviderResources),
+		RunnerErrors:      new(message.RunnerErrors),
+		XdsIR:             new(message.XdsIR),
+		InfraIR:           new(message.InfraIR),
+	})
+	r.wasmListenAddr = "127.0.0.1:0"
+	r.wasmCacheRetry = true
+	r.wasmCacheStartTimeout = 300 * time.Millisecond
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- r.Start(t.Context())
+	}()
+	var err error
+	select {
+	case err = <-errCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Start kept retrying past the wasm cache timeout")
+	}
+	require.ErrorContains(t, err, "failed to start wasm cache")
+	require.ErrorContains(t, err, "failed to get hmac secret")
+	// No goroutine was started, so Close returns straight away.
+	require.NoError(t, r.Close())
+}
+
+// TestWasmPolicyAcceptedWhenSecretArrivesDuringStart verifies that Start waits
+// for an HMAC secret that appears during its retries, so an EnvoyExtensionPolicy
+// with an HTTP Wasm source is accepted rather than rejected for a missing cache.
+func TestWasmPolicyAcceptedWhenSecretArrivesDuringStart(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cfg, hmacFile, hmacSecret := writeHostModeCerts(t)
+
+	wasmServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		// The smallest valid Wasm module: the magic number and the version.
+		_, _ = w.Write([]byte{0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00})
+	}))
+	defer wasmServer.Close()
+
+	pResources := new(message.ProviderResources)
+	r := New(&Config{
+		Server:            *cfg,
+		ProviderResources: pResources,
+		RunnerErrors:      new(message.RunnerErrors),
+		XdsIR:             new(message.XdsIR),
+		InfraIR:           new(message.InfraIR),
+	})
+	r.wasmListenAddr = "127.0.0.1:0"
+	r.wasmCacheRetry = true
+	ctx, cancel := context.WithCancel(context.Background())
+	// The HMAC secret is missing when Start begins and appears during its retries.
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		_ = os.WriteFile(hmacFile, hmacSecret, 0o600)
+	}()
+	require.NoError(t, r.Start(ctx))
+	defer func() {
+		cancel()
+		require.NoError(t, r.Close())
+	}()
+	require.NotNil(t, r.wasmCache)
+
+	policyKey := types.NamespacedName{Namespace: "default", Name: "wasm"}
+	pResources.GatewayAPIResources.Store(cfg.EnvoyGateway.Gateway.ControllerName, &resource.ControllerResourcesContext{
+		Context: ctx,
+		Resources: &resource.ControllerResources{{
+			GatewayClass: &gwapiv1.GatewayClass{
+				ObjectMeta: metav1.ObjectMeta{Name: "eg"},
+				Spec:       gwapiv1.GatewayClassSpec{ControllerName: gwapiv1.GatewayController(cfg.EnvoyGateway.Gateway.ControllerName)},
+			},
+			Gateways: []*gwapiv1.Gateway{{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "eg"},
+				Spec: gwapiv1.GatewaySpec{
+					GatewayClassName: "eg",
+					Listeners:        []gwapiv1.Listener{{Name: "http", Protocol: gwapiv1.HTTPProtocolType, Port: 80}},
+				},
+			}},
+			EnvoyExtensionPolicies: []*egv1a1.EnvoyExtensionPolicy{{
+				ObjectMeta: metav1.ObjectMeta{Namespace: policyKey.Namespace, Name: policyKey.Name},
+				Spec: egv1a1.EnvoyExtensionPolicySpec{
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{{
+							LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+								Group: gwapiv1.GroupName,
+								Kind:  "Gateway",
+								Name:  "eg",
+							},
+						}},
+					},
+					Wasm: []egv1a1.Wasm{{
+						Code: &egv1a1.WasmCodeSource{
+							Type: egv1a1.HTTPWasmCodeSourceType,
+							HTTP: &egv1a1.HTTPWasmCodeSource{URL: wasmServer.URL + "/filter.wasm"},
+						},
+					}},
+				},
+			}},
+		}},
+	})
+
+	policyMessage := func() string {
+		status, ok := pResources.EnvoyExtensionPolicyStatuses.Load(policyKey)
+		if !ok || len(status.Ancestors) == 0 {
+			return ""
+		}
+		for _, cond := range status.Ancestors[0].Conditions {
+			if cond.Type == string(gwapiv1.PolicyConditionAccepted) {
+				return string(cond.Status) + ": " + cond.Message
+			}
+		}
+		return ""
+	}
+
+	var last string
+	require.Eventually(t, func() bool {
+		last = policyMessage()
+		return strings.HasPrefix(last, string(metav1.ConditionTrue))
+	}, 10*time.Second, 50*time.Millisecond)
+	require.NotContains(t, last, "wasm cache is not initialized")
+}
+
+// TestStartReturnsNilWhenStoppedDuringWasmCacheRetry verifies that a shutdown
+// while Start is retrying the Wasm cache is not reported as a startup failure.
+func TestStartReturnsNilWhenStoppedDuringWasmCacheRetry(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cfg, _, _ := writeHostModeCerts(t)
+
+	r := New(&Config{
+		Server:            *cfg,
+		ProviderResources: new(message.ProviderResources),
+		RunnerErrors:      new(message.RunnerErrors),
+		XdsIR:             new(message.XdsIR),
+		InfraIR:           new(message.InfraIR),
+	})
+	r.wasmListenAddr = "127.0.0.1:0"
+	r.wasmCacheRetry = true
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(200*time.Millisecond, cancel)
+
+	require.NoError(t, r.Start(ctx))
+	require.NoError(t, r.Close())
+	require.Nil(t, r.wasmCache)
+}
+
+// TestStartWasmCacheNoRetryInHostMode verifies that host mode, where the HMAC
+// secret is a local file, fails on the first attempt instead of retrying.
+func TestStartWasmCacheNoRetryInHostMode(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cfg, _, _ := writeHostModeCerts(t)
+
+	r := New(&Config{Server: *cfg})
+	start := time.Now()
+	err := r.startWasmCache(t.Context())
+	require.ErrorContains(t, err, "failed to get hmac secret")
+	require.NotContains(t, err.Error(), "gave up")
+	require.Less(t, time.Since(start), time.Second)
+	require.Nil(t, r.wasmCache)
 }
 
 func TestXdsServiceAccount(t *testing.T) {
