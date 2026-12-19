@@ -185,6 +185,15 @@ type HeaderSettings struct {
 	// +optional
 	EarlyRequestHeaders *HTTPHeaderFilter `json:"earlyRequestHeaders,omitempty"`
 
+	// LateRequestHeaders defines settings for global request header modification, after all other
+	// HTTP filters have run and right before the request is routed upstream. The filters can still
+	// read the headers that are removed here.
+	// Route level request header modifiers, such as the HTTPRoute RequestHeaderModifier filter,
+	// are applied after it.
+	//
+	// +optional
+	LateRequestHeaders *HTTPHeaderFilter `json:"lateRequestHeaders,omitempty"`
+
 	// LateResponseHeaders defines settings for global response header modification.
 	//
 	// +optional

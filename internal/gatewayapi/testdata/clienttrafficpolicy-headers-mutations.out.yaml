@@ -30,6 +30,18 @@ clientTrafficPolicies:
             header:
               name: x-if-exists
               value: override
+      lateRequestHeaders:
+        mutations:
+        - write:
+            action: Set
+            header:
+              name: x-late
+              value: "1"
+        - removeOnMatch:
+            type: Prefix
+            value: x-example-
+        remove:
+        - x-session
       lateResponseHeaders:
         mutations:
         - write:
@@ -172,6 +184,16 @@ xdsIR:
             action: Add
             name: x-legacy
             value: legacy-value
+        lateRequestHeaderMutations:
+        - write:
+            action: Set
+            name: x-late
+            value: "1"
+        - removeOnMatch:
+            distinct: false
+            name: ""
+            prefix: x-example-
+        - remove: x-session
         lateResponseHeaderMutations:
         - write:
             action: Set
