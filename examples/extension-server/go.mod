@@ -5,7 +5,7 @@ go 1.27.5
 require (
 	github.com/envoyproxy/gateway v1.3.1
 	github.com/envoyproxy/go-control-plane v0.15.0
-	github.com/envoyproxy/go-control-plane/envoy v1.40.1-0.20261014170222-9c4befd3c419
+	github.com/envoyproxy/go-control-plane/envoy v1.40.1-0.20261218192819-6a30ce59cd3e
 	github.com/urfave/cli/v2 v2.27.7
 	google.golang.org/grpc v1.86.0
 	google.golang.org/protobuf v1.36.12

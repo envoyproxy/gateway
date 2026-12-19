@@ -4226,6 +4226,38 @@ func TestReportRejectedBackendPolicy(t *testing.T) {
 	}
 }
 
+func TestBuildFaultInjectionAbortResponseHeaders(t *testing.T) {
+	policy := &egv1a1.BackendTrafficPolicy{
+		Spec: egv1a1.BackendTrafficPolicySpec{
+			FaultInjection: &egv1a1.FaultInjection{
+				Abort: &egv1a1.FaultInjectionAbort{
+					HTTPStatus: new(int32(503)),
+					ResponseHeaders: &egv1a1.FaultInjectionAbortResponseHeaders{
+						Set: []gwapiv1.HTTPHeader{
+							{Name: "Retry-After", Value: "30"},
+						},
+						Add: []gwapiv1.HTTPHeader{
+							{Name: "X-Fault-Reason", Value: "injected-unavailability"},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	got := (&Translator{}).buildFaultInjection(policy)
+
+	require.Equal(t, &ir.FaultInjection{
+		Abort: &ir.FaultInjectionAbort{
+			HTTPStatus: new(int32(503)),
+			ResponseHeaders: []ir.AddHeader{
+				{Name: "Retry-After", Value: []string{"30"}},
+				{Name: "X-Fault-Reason", Value: []string{"injected-unavailability"}, Append: true},
+			},
+		},
+	}, got)
+}
+
 func TestValidateBackendTrafficPolicyForRoute(t *testing.T) {
 	tests := []struct {
 		name        string

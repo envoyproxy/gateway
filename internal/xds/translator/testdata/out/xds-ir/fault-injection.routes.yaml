@@ -20,6 +20,14 @@
             percentage:
               denominator: MILLION
               numerator: 100
+            responseHeadersToAdd:
+            - appendAction: OVERWRITE_IF_EXISTS_OR_ADD
+              header:
+                key: Retry-After
+                value: "30"
+            - header:
+                key: X-Fault-Reason
+                value: injected-unavailability
     - match:
         path: example
       name: second-route
@@ -70,6 +78,14 @@
             percentage:
               denominator: MILLION
               numerator: 1000000
+            responseHeadersToAdd:
+            - appendAction: OVERWRITE_IF_EXISTS_OR_ADD
+              header:
+                key: Content-Type
+                value: application/json
+            - header:
+                key: X-Fault-Reason
+                value: injected-grpc-failure
           delay:
             fixedDelay: 5.005s
             percentage:
