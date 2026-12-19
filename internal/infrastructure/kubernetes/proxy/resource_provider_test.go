@@ -3663,6 +3663,75 @@ func TestShutdownManagerNativeSidecarPatchDirectives(t *testing.T) {
 		}
 	})
 
+	t.Run("re-adds shutdown-manager after a delete entry instead of merging into the generated sidecar", func(t *testing.T) {
+		containers := `"containers":[
+			{"name":"shutdown-manager","$patch":"delete"},
+			{
+				"name":"shutdown-manager",
+				"image":"example.com/shutdown-manager:custom",
+				"readinessProbe":{"tcpSocket":{"port":19002}}
+			}
+		]`
+		for _, tc := range []struct {
+			name      string
+			podSpec   string
+			initNames []string
+		}{
+			{
+				name:      "without initContainers",
+				podSpec:   `{` + containers + `}`,
+				initNames: []string{shutdownManagerContainerName},
+			},
+			{
+				name:      "with another initContainers entry",
+				podSpec:   `{` + containers + `,"initContainers":[{"name":"setup","image":"busybox"}]}`,
+				initNames: []string{"setup", shutdownManagerContainerName},
+			},
+			{
+				name:      "with a shutdown-manager initContainers entry",
+				podSpec:   `{` + containers + `,"initContainers":[{"name":"shutdown-manager","args":["custom"]}]}`,
+				initNames: []string{shutdownManagerContainerName},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				for _, kind := range []string{"Deployment", "DaemonSet"} {
+					t.Run(kind, func(t *testing.T) {
+						patch := &egv1a1.KubernetesPatchSpec{
+							Type: new(egv1a1.StrategicMerge),
+							Value: apiextensionsv1.JSON{
+								Raw: []byte(`{"spec":{"template":{"spec":` + tc.podSpec + `}}}`),
+							},
+						}
+						pod := renderPod(t, kind, patch)
+
+						require.Len(t, pod.Containers, 1)
+						require.Equal(t, envoyContainerName, pod.Containers[0].Name)
+						var names []string
+						var shutdown *corev1.Container
+						for i := range pod.InitContainers {
+							names = append(names, pod.InitContainers[i].Name)
+							if pod.InitContainers[i].Name == shutdownManagerContainerName {
+								shutdown = &pod.InitContainers[i]
+							}
+						}
+						require.ElementsMatch(t, tc.initNames, names)
+						require.NotNil(t, shutdown)
+						require.Equal(t, "example.com/shutdown-manager:custom", shutdown.Image)
+						require.NotNil(t, shutdown.RestartPolicy)
+						require.Equal(t, corev1.ContainerRestartPolicyAlways, *shutdown.RestartPolicy)
+						require.NotNil(t, shutdown.ReadinessProbe)
+						require.Nil(t, shutdown.ReadinessProbe.HTTPGet)
+						require.NotNil(t, shutdown.ReadinessProbe.TCPSocket)
+						require.Equal(t, intstr.FromInt32(19002), shutdown.ReadinessProbe.TCPSocket.Port)
+						// The re-added container does not inherit generated defaults.
+						require.Nil(t, shutdown.StartupProbe)
+						require.Nil(t, shutdown.Lifecycle)
+					})
+				}
+			})
+		}
+	})
+
 	t.Run("replaces an atomic resizePolicy list from a later duplicate entry", func(t *testing.T) {
 		patch := &egv1a1.KubernetesPatchSpec{
 			Type: new(egv1a1.StrategicMerge),

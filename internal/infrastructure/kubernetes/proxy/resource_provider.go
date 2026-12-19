@@ -971,11 +971,23 @@ func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPa
 		}
 	} else {
 		var movedEntry map[string]any
+		// deleteFirst records that a shutdown-manager $patch: delete entry was
+		// followed by an entry that re-adds the container. The composed entry then
+		// holds only the re-added fields, and a delete marker must precede it in
+		// initContainers so the re-added container replaces the generated native
+		// sidecar instead of merging into it (and inheriting, for example, its
+		// httpGet readinessProbe next to a tcpSocket one).
+		deleteFirst := false
 		if containersListReplace {
 			movedEntry = nativeSidecarContainer(moved)
 		} else {
 			movedEntry = moved[0]
 			for _, extra := range moved[1:] {
+				if hasReplaceOrDeleteDirective(extra) {
+					deleteFirst = false
+				} else if movedEntry["$patch"] == "delete" {
+					deleteFirst = true
+				}
 				movedEntry = mergeContainerPatchEntry(movedEntry, extra)
 			}
 		}
@@ -992,7 +1004,8 @@ func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPa
 
 		initVal, hasInitContainers := podSpec["initContainers"]
 		if !hasInitContainers {
-			podSpec["initContainers"] = []any{protectNativeSidecarRestartPolicy(movedEntry)}
+			podSpec["initContainers"] = withShutdownManagerDeleteMarker(
+				[]any{protectNativeSidecarRestartPolicy(movedEntry)}, 0, deleteFirst)
 		} else {
 			initContainers, ok := initVal.([]any)
 			if !ok {
@@ -1047,6 +1060,7 @@ func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPa
 				existingEntry := initContainers[existingIdx].(map[string]any)
 				// Explicit initContainers fields take precedence over legacy containers fields.
 				initContainers[existingIdx] = protectNativeSidecarRestartPolicy(mergeContainerPatchEntry(movedEntry, existingEntry))
+				initContainers = withShutdownManagerDeleteMarker(initContainers, existingIdx, deleteFirst && !hasReplaceOrDeleteDirective(existingEntry))
 			case listReplace:
 				// List-level replace without shutdown-manager removes the native sidecar.
 				if !containersListReplace {
@@ -1056,6 +1070,7 @@ func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPa
 			default:
 				orderList, _ := podSpec[setElementOrderInitContainersKey].([]any)
 				initContainers = insertInitContainerForOrder(initContainers, protectNativeSidecarRestartPolicy(movedEntry), orderList)
+				initContainers = withShutdownManagerDeleteMarker(initContainers, len(initContainers), deleteFirst)
 			}
 			podSpec["initContainers"] = initContainers
 		}
@@ -1089,6 +1104,20 @@ func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPa
 		Type:  patch.Type,
 		Value: apiextensionsv1.JSON{Raw: rewritten},
 	}, nil
+}
+
+// withShutdownManagerDeleteMarker inserts a shutdown-manager $patch: delete
+// entry into the initContainers patch list at idx when enabled. Strategic merge
+// removes every deleted key from the original list before it merges the other
+// entries, so the marker deletes the generated native sidecar and the named
+// shutdown-manager entry next to it is added as a new container, whatever the
+// marker's position in the list.
+func withShutdownManagerDeleteMarker(initContainers []any, idx int, enabled bool) []any {
+	if !enabled {
+		return initContainers
+	}
+	marker := map[string]any{"name": shutdownManagerContainerName, "$patch": "delete"}
+	return slices.Insert(initContainers, min(max(idx, 0), len(initContainers)), any(marker))
 }
 
 // restoreLegacyShutdownManagerContainer adds the rendered shutdown-manager, as a
