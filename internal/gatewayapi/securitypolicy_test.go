@@ -1299,6 +1299,44 @@ func TestBuildAuthorizationCEL(t *testing.T) {
 		require.Equal(t, string(celExpression), *authorization.Rules[0].CEL)
 	})
 
+	t.Run("valid cel with cel.bind is translated to string pointer", func(t *testing.T) {
+		celExpression := egv1a1.CELExpression("cel.bind(jwt, metadata.filter_metadata['envoy.filters.http.jwt_authn']['fromOidc'], jwt.sub == 'alice' && 'admin' in jwt.roles)")
+		policy := sp("default", "authz-cel-bind")
+		policy.Spec.Authorization = &egv1a1.Authorization{
+			Rules: []egv1a1.AuthorizationRule{
+				{
+					Action: egv1a1.AuthorizationActionAllow,
+					CEL:    &celExpression,
+				},
+			},
+		}
+
+		authorization, err := tr.buildAuthorization(policy, &securityPolicyOwners{})
+
+		require.NoError(t, err)
+		require.Len(t, authorization.Rules, 1)
+		require.NotNil(t, authorization.Rules[0].CEL)
+		require.Equal(t, string(celExpression), *authorization.Rules[0].CEL)
+	})
+
+	t.Run("invalid cel.bind variable returns translation error", func(t *testing.T) {
+		celExpression := egv1a1.CELExpression("cel.bind(123, 'alice', true)")
+		policy := sp("test", "authz-cel-bind-invalid")
+		policy.Spec.Authorization = &egv1a1.Authorization{
+			Rules: []egv1a1.AuthorizationRule{
+				{
+					Action: egv1a1.AuthorizationActionAllow,
+					CEL:    &celExpression,
+				},
+			},
+		}
+
+		authorization, err := tr.buildAuthorization(policy, &securityPolicyOwners{})
+
+		require.ErrorContains(t, err, "invalid CEL expression:")
+		require.Nil(t, authorization)
+	})
+
 	t.Run("invalid cel returns translation error", func(t *testing.T) {
 		celExpression := egv1a1.CELExpression(")++++")
 		policy := sp("test", "authz-cel-invalid")
