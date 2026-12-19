@@ -1986,13 +1986,14 @@ func (t *Translator) processHTTPRouteParentRefListener(route RouteContext, route
 			hasHostnameIntersection = true
 			listener.IncrementAttachedRoutes()
 		}
-		hosts := computeHosts(GetHostnames(route), listener)
-		if len(hosts) == 0 {
+		routeHostnameByHost := computeHostsWithRouteHostname(GetHostnames(route), listener)
+		if len(routeHostnameByHost) == 0 {
 			continue
 		}
 		if !listener.IsReady() {
 			continue
 		}
+		hosts := sets.List(sets.KeySet(routeHostnameByHost))
 
 		gwIR := xdsIR[t.getIRKey(listener.gateway.Gateway)]
 
@@ -2027,6 +2028,9 @@ func (t *Translator) processHTTPRouteParentRefListener(route RouteContext, route
 				underscoredHost := strings.ReplaceAll(host, ".", "_")
 				routeRoute.Name = fmt.Sprintf("%s/%s", routeRoute.Name, underscoredHost)
 				routeRoute.Hostname = host
+				if routeHostname := routeHostnameByHost[host]; routeHostname != host {
+					routeRoute.RouteHostname = routeHostname
+				}
 
 				if routeWithBackends.routeBackendDestinations != nil {
 					routeRoute.Destination = t.routeDestinationForListener(
