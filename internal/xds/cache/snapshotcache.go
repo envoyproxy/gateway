@@ -69,6 +69,10 @@ type SnapshotCacheWithCallbacks interface {
 	ServiceAccountBinding(irKey string) (ServiceAccountBinding, bool)
 	// ServiceAccountBindingForVersion returns the binding the snapshot version of irKey was published under.
 	ServiceAccountBindingForVersion(irKey, version string) (ServiceAccountBinding, bool)
+	// SetOnNACKChange registers a callback invoked whenever the active xDS NACK state for an irKey changes.
+	// The callback is invoked synchronously while holding the snapshot cache lock, so implementations must
+	// be non-blocking and must not call back into the cache.
+	SetOnNACKChange(fn OnNACKChangeFunc)
 }
 
 type snapshotMap map[string]*cachev3.Snapshot
@@ -90,6 +94,16 @@ type snapshotCache struct {
 	streamDuration        streamDurationMap
 	deltaStreamDuration   streamDurationMap
 	lastSnapshot          snapshotMap
+	nacks                 irNACKMap
+	ackedPubSeq           ackedPubSeqMap
+	publications          publicationHistoryMap
+	streamOpenSeq         streamSeqMap
+	nextEventSeq          uint64
+	sotwResponses         sotwResponseMap
+	deltaResponses        deltaResponseMap
+	deltaSubscriptions    deltaSubscriptionMap
+	snapshotDeletedAt     map[streamKey]uint64
+	onNACKChange          OnNACKChangeFunc
 	log                   *zap.SugaredLogger
 	mu                    sync.Mutex
 
@@ -110,12 +124,16 @@ func (s *snapshotCache) PublishSnapshot(irKey string, serviceAccount ktypes.Name
 	deleted := snapshot == nil
 	if deleted {
 		delete(s.lastSnapshot, irKey)
+		delete(s.publications, irKey)
+		s.markSnapshotDeleted(irKey)
+		s.clearIRKeyNACKs(irKey)
 		var err error
 		snapshot, err = PrepareSnapshot(ctx, nil)
 		if err != nil {
 			return err
 		}
 	} else {
+		s.recordSnapshotPublication(irKey, snapshot)
 		s.lastSnapshot[irKey] = snapshot
 	}
 	// Bind before handing the snapshot to any node, so no response for it
@@ -177,6 +195,12 @@ func PrepareSnapshot(ctx context.Context, resources types.XdsResources) (*cachev
 	}
 	snapshot, err := cachev3.NewSnapshot(version, resources)
 	if err == nil {
+		// NewSnapshot leaves absent resource types with an empty version. Give
+		// them a version too so a response removing the last resource of a type
+		// can be correlated with the publication that produced it.
+		for i := range snapshot.Resources {
+			snapshot.Resources[i].Version = version
+		}
 		err = snapshot.ConstructVersionMap()
 	}
 	if err != nil {
@@ -235,6 +259,12 @@ func NewSnapshotCache(ads bool, logger logging.Logger) SnapshotCacheWithCallback
 		SnapshotCache:         cachev3.NewSnapshotCache(ads, &Hash, wrappedLogger),
 		log:                   wrappedLogger,
 		lastSnapshot:          make(snapshotMap),
+		nacks:                 make(irNACKMap),
+		ackedPubSeq:           make(ackedPubSeqMap),
+		publications:          make(publicationHistoryMap),
+		streamOpenSeq:         make(streamSeqMap),
+		sotwResponses:         make(sotwResponseMap),
+		deltaResponses:        make(deltaResponseMap),
 		bindings:              make(map[string]*irKeyBinding),
 		streamIDNodeInfo:      make(nodeInfoMap),
 		deltaStreamIDNodeInfo: make(nodeInfoMap),
@@ -267,6 +297,7 @@ func (s *snapshotCache) OnStreamOpen(_ context.Context, streamID int64, _ string
 
 	s.streamIDNodeInfo[streamID] = nil
 	s.streamDuration[streamID] = time.Now()
+	s.registerStreamOpen(streamKey{id: streamID, isDelta: false})
 
 	return nil
 }
@@ -276,25 +307,41 @@ func (s *snapshotCache) OnStreamClosed(_ context.Context, streamID int64, node *
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if (node == nil || node.Id == "") && s.streamIDNodeInfo[streamID] != nil {
+		node = s.streamIDNodeInfo[streamID]
+	}
+
 	if startTime, ok := s.streamDuration[streamID]; ok {
 		streamDuration := time.Since(startTime)
 		xdsStreamDurationSeconds.With(
 			streamIDLabel.Value(strconv.FormatInt(streamID, 10)),
-			nodeIDLabel.Value(node.Id),
+			nodeIDLabel.Value(node.GetId()),
 			isDeltaStreamLabel.Value("false"),
 		).Record(streamDuration.Seconds())
 	}
 
 	delete(s.streamIDNodeInfo, streamID)
 	delete(s.streamDuration, streamID)
+	delete(s.sotwResponses, streamID)
+	sk := streamKey{id: streamID, isDelta: false}
+	defer delete(s.streamOpenSeq, sk)
+	defer delete(s.snapshotDeletedAt, sk)
+
+	if node.GetId() == "" {
+		return
+	}
 
 	s.nodeFrequency[node.Id] -= 1
 	if s.nodeFrequency[node.Id] <= 0 {
 		delete(s.nodeFrequency, node.Id)
+		s.clearNodeNACKs(node.Id)
 
 		// Only snapshots for nodes with active connections are updated, we need to clear
 		// the snapshot for this node so it doesn't get stale data when it reconnects.
 		s.ClearSnapshot(node.Id)
+	} else {
+		s.clearStreamNACKs(node.Id, sk)
+		s.pruneAckHistory(node.GetCluster())
 	}
 }
 
@@ -308,7 +355,7 @@ func (s *snapshotCache) OnStreamRequest(_ context.Context, streamID int64, req *
 	// We also need to save the node ID to the node list anyway.
 	// So check if we have a nodeID for this stream already, then set it if not.
 	if s.streamIDNodeInfo[streamID] == nil {
-		if req.Node.Id == "" {
+		if req.GetNode().GetId() == "" {
 			return fmt.Errorf("couldn't get the node ID from the first discovery request on stream %d", streamID)
 		}
 		s.log.Debugf("First discovery request on stream %d, got nodeID %s", streamID, req.Node.Id)
@@ -354,6 +401,7 @@ func (s *snapshotCache) OnStreamRequest(_ context.Context, streamID int64, req *
 		errorMessage = status.Message
 		xdsNACKTotal.With(nodeIDLabel.Value(nodeID), typeURLLabel.Value(req.GetTypeUrl())).Increment()
 	}
+	s.handleSotWNACKOrACK(streamID, cluster, nodeID, req)
 
 	s.log.Debugf("handling v3 xDS resource request, version_info %s, response_nonce %s, nodeID %s, node_version %s, resource_names %v, type_url %s, errorCode %d, errorMessage %s",
 		req.VersionInfo, req.ResponseNonce,
@@ -368,9 +416,16 @@ func (s *snapshotCache) OnStreamRequest(_ context.Context, streamID int64, req *
 	return nil
 }
 
-func (s *snapshotCache) OnStreamResponse(_ context.Context, streamID int64, _ *discoveryv3.DiscoveryRequest, _ *discoveryv3.DiscoveryResponse) {
+func (s *snapshotCache) OnStreamResponse(_ context.Context, streamID int64, req *discoveryv3.DiscoveryRequest, resp *discoveryv3.DiscoveryResponse) {
 	s.mu.Lock()
 	node := s.streamIDNodeInfo[streamID]
+	irKey := ""
+	if node != nil {
+		irKey = node.Cluster
+	} else if req != nil && req.GetNode() != nil {
+		irKey = req.GetNode().Cluster
+	}
+	s.recordSotWResponse(streamID, irKey, req, resp)
 	s.mu.Unlock()
 	if node == nil {
 		s.log.Errorf("Tried to send a response to a node we haven't seen yet on stream %d", streamID)
@@ -389,6 +444,7 @@ func (s *snapshotCache) OnDeltaStreamOpen(_ context.Context, streamID int64, _ s
 	// Ensure that we're adding the streamID to the Node ID list.
 	s.deltaStreamIDNodeInfo[streamID] = nil
 	s.deltaStreamDuration[streamID] = time.Now()
+	s.registerStreamOpen(streamKey{id: streamID, isDelta: true})
 
 	return nil
 }
@@ -398,25 +454,42 @@ func (s *snapshotCache) OnDeltaStreamClosed(_ context.Context, streamID int64, n
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if (node == nil || node.Id == "") && s.deltaStreamIDNodeInfo[streamID] != nil {
+		node = s.deltaStreamIDNodeInfo[streamID]
+	}
+
 	if startTime, ok := s.deltaStreamDuration[streamID]; ok {
 		deltaStreamDuration := time.Since(startTime)
 		xdsStreamDurationSeconds.With(
 			streamIDLabel.Value(strconv.FormatInt(streamID, 10)),
-			nodeIDLabel.Value(node.Id),
+			nodeIDLabel.Value(node.GetId()),
 			isDeltaStreamLabel.Value("true"),
 		).Record(deltaStreamDuration.Seconds())
 	}
 
 	delete(s.deltaStreamIDNodeInfo, streamID)
 	delete(s.deltaStreamDuration, streamID)
+	delete(s.deltaResponses, streamID)
+	delete(s.deltaSubscriptions, streamID)
+	sk := streamKey{id: streamID, isDelta: true}
+	defer delete(s.streamOpenSeq, sk)
+	defer delete(s.snapshotDeletedAt, sk)
+
+	if node.GetId() == "" {
+		return
+	}
 
 	s.nodeFrequency[node.Id] -= 1
 	if s.nodeFrequency[node.Id] <= 0 {
 		delete(s.nodeFrequency, node.Id)
+		s.clearNodeNACKs(node.Id)
 
 		// Only snapshots for nodes with active connections are updated, we need to clear
 		// the snapshot for this node so it doesn't get stale data when it reconnects.
 		s.ClearSnapshot(node.Id)
+	} else {
+		s.clearStreamNACKs(node.Id, sk)
+		s.pruneAckHistory(node.GetCluster())
 	}
 }
 
@@ -435,7 +508,7 @@ func (s *snapshotCache) OnStreamDeltaRequest(_ context.Context, streamID int64, 
 	// So check if we have a nodeID for this stream already, then set it if not.
 	node := s.deltaStreamIDNodeInfo[streamID]
 	if node == nil {
-		if req.Node.Id == "" {
+		if req.GetNode().GetId() == "" {
 			return fmt.Errorf("couldn't get the node ID from the first incremental discovery request on stream %d", streamID)
 		}
 		s.log.Debugf("First incremental discovery request on stream %d, got nodeID %s", streamID, req.Node.Id)
@@ -444,6 +517,8 @@ func (s *snapshotCache) OnStreamDeltaRequest(_ context.Context, streamID int64, 
 	}
 	nodeID := s.deltaStreamIDNodeInfo[streamID].Id
 	cluster := s.deltaStreamIDNodeInfo[streamID].Cluster
+
+	s.updateDeltaSubscription(streamID, req)
 
 	// If no snapshot has been written into the snapshotCache yet, we can't do anything, so don't mess with
 	// this request. go-control-plane will respond with an empty response, then send an update when a
@@ -477,6 +552,7 @@ func (s *snapshotCache) OnStreamDeltaRequest(_ context.Context, streamID int64, 
 		errorMessage = status.Message
 		xdsNACKTotal.With(nodeIDLabel.Value(nodeID), typeURLLabel.Value(req.GetTypeUrl())).Increment()
 	}
+	s.handleDeltaNACKOrACK(streamID, cluster, nodeID, req.GetTypeUrl(), req.GetResponseNonce(), s.deltaUnsubscriptions(streamID, cluster, nodeID, req.GetTypeUrl(), req.GetResponseNonce()), req.ErrorDetail)
 	s.log.Debugf("handling v3 xDS resource request, response_nonce %s, nodeID %s, node_version %s, resource_names_subscribe %v, resource_names_unsubscribe %v, type_url %s, errorCode %d, errorMessage %s",
 		req.ResponseNonce,
 		nodeID, nodeVersion,
@@ -492,9 +568,16 @@ func (s *snapshotCache) OnStreamDeltaRequest(_ context.Context, streamID int64, 
 	return nil
 }
 
-func (s *snapshotCache) OnStreamDeltaResponse(_ context.Context, streamID int64, _ *discoveryv3.DeltaDiscoveryRequest, _ *discoveryv3.DeltaDiscoveryResponse) {
+func (s *snapshotCache) OnStreamDeltaResponse(_ context.Context, streamID int64, req *discoveryv3.DeltaDiscoveryRequest, resp *discoveryv3.DeltaDiscoveryResponse) {
 	s.mu.Lock()
 	node := s.deltaStreamIDNodeInfo[streamID]
+	irKey := ""
+	if node != nil {
+		irKey = node.Cluster
+	} else if req != nil && req.GetNode() != nil {
+		irKey = req.GetNode().Cluster
+	}
+	s.recordDeltaResponse(streamID, irKey, resp)
 	s.mu.Unlock()
 	if node == nil {
 		s.log.Errorf("Tried to send a response to a node we haven't seen yet on stream %d", streamID)

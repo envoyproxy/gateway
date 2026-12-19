@@ -174,6 +174,9 @@ func getRandomMaxConnectionAge() time.Duration {
 // Close implements Runner interface.
 func (r *Runner) Close() error {
 	r.done.Wait()
+	if r.cache != nil {
+		r.cache.SetOnNACKChange(nil)
+	}
 	return nil
 }
 
@@ -181,6 +184,22 @@ func (r *Runner) Close() error {
 func (r *Runner) Start(ctx context.Context) error {
 	r.Logger = r.Logger.WithName(r.Name()).WithValues("runner", r.Name())
 	r.cache = cache.NewSnapshotCache(true, r.Logger)
+	if r.ProviderResources != nil {
+		r.cache.SetOnNACKChange(func(irKey string, summary *cache.NACKSummary) {
+			if ctx.Err() != nil {
+				return
+			}
+			if summary == nil {
+				r.ProviderResources.XdsNACKs.Delete(irKey)
+				return
+			}
+			r.ProviderResources.XdsNACKs.Store(irKey, &message.XdsNACK{
+				TypeURL: summary.TypeURL,
+				Code:    summary.Code,
+				Message: summary.Message,
+			})
+		})
+	}
 
 	// Set up the gRPC server and register the xDS handler.
 	// Create SnapshotCache before start subscribeAndTranslate,
