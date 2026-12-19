@@ -1370,6 +1370,36 @@ func Test_validateHtpasswdFormat(t *testing.T) {
 			htpasswd:  "user1:{SHA}W6ph5Mm5Pz8GgiULbPgzG37mj9g=\r\nuser2:{SHA}qUqP5cyxm6YcTAhz05Hph5gvu9M=\r\n",
 			wantError: false,
 		},
+		{
+			name:      "invalid htpasswd with duplicate username",
+			htpasswd:  "user1:{SHA}W6ph5Mm5Pz8GgiULbPgzG37mj9g=\nuser1:{SHA}qUqP5cyxm6YcTAhz05Hph5gvu9M=",
+			wantError: true,
+		},
+		{
+			name:      "invalid htpasswd with empty username",
+			htpasswd:  ":{SHA}W6ph5Mm5Pz8GgiULbPgzG37mj9g=",
+			wantError: true,
+		},
+		{
+			name:      "invalid htpasswd with trailing space after the hash",
+			htpasswd:  "user1:{SHA}W6ph5Mm5Pz8GgiULbPgzG37mj9g= ",
+			wantError: true,
+		},
+		{
+			name:      "invalid htpasswd with whitespace-only line",
+			htpasswd:  "user1:{SHA}W6ph5Mm5Pz8GgiULbPgzG37mj9g=\n  \nuser2:{SHA}qUqP5cyxm6YcTAhz05Hph5gvu9M=",
+			wantError: true,
+		},
+		{
+			name:      "invalid htpasswd with stray carriage return after the hash",
+			htpasswd:  "user1:{SHA}W6ph5Mm5Pz8GgiULbPgzG37mj9g=\r\r\n",
+			wantError: true,
+		},
+		{
+			name:      "valid htpasswd with comment lines",
+			htpasswd:  "# users: test\n#user1:{SHA}W6ph5Mm5Pz8GgiULbPgzG37mj9g=\n#user1:{SHA}W6ph5Mm5Pz8GgiULbPgzG37mj9g=\nuser1:{SHA}qUqP5cyxm6YcTAhz05Hph5gvu9M=\n",
+			wantError: false,
+		},
 	}
 
 	for _, tt := range tests {
