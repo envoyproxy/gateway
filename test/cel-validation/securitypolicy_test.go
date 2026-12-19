@@ -3863,3 +3863,140 @@ func TestSecurityPolicyOIDCCookieNames(t *testing.T) {
 		})
 	}
 }
+
+func TestSecurityPolicyL4Authorization(t *testing.T) {
+	ctx := context.Background()
+
+	targetRef := func(kind string) egv1a1.PolicyTargetReferences {
+		return egv1a1.PolicyTargetReferences{
+			TargetRef: &gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+				LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+					Group: gwapiv1.Group("gateway.networking.k8s.io"),
+					Kind:  gwapiv1.Kind(kind),
+					Name:  gwapiv1.ObjectName("eg"),
+				},
+			},
+		}
+	}
+	targetRefs := func(kinds ...string) egv1a1.PolicyTargetReferences {
+		refs := egv1a1.PolicyTargetReferences{}
+		for _, kind := range kinds {
+			refs.TargetRefs = append(refs.TargetRefs, gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+				LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+					Group: gwapiv1.Group("gateway.networking.k8s.io"),
+					Kind:  gwapiv1.Kind(kind),
+					Name:  gwapiv1.ObjectName("eg"),
+				},
+			})
+		}
+		return refs
+	}
+	targetSelector := func(kind string) egv1a1.PolicyTargetReferences {
+		return egv1a1.PolicyTargetReferences{
+			TargetSelectors: []egv1a1.TargetSelector{{
+				Kind:        gwapiv1.Kind(kind),
+				MatchLabels: map[string]string{"app": "foo"},
+			}},
+		}
+	}
+	connAuthz := &egv1a1.ConnectionAuthorization{
+		DefaultAction: new(egv1a1.AuthorizationActionDeny),
+		Rules: []egv1a1.ConnectionAuthorizationRule{{
+			Action:    egv1a1.AuthorizationActionAllow,
+			Principal: egv1a1.ConnectionPrincipal{ClientCIDRs: []egv1a1.CIDR{"10.0.0.0/8"}},
+		}},
+	}
+	udpAuthz := &egv1a1.UDPAuthorization{
+		DefaultAction: new(egv1a1.AuthorizationActionDeny),
+		Rules: []egv1a1.UDPAuthorizationRule{{
+			Action:    egv1a1.AuthorizationActionAllow,
+			Principal: egv1a1.UDPPrincipal{ClientCIDRs: []egv1a1.CIDR{"10.0.0.0/8"}},
+		}},
+	}
+
+	cases := []struct {
+		desc       string
+		spec       egv1a1.SecurityPolicySpec
+		wantErrors []string
+	}{
+		{
+			desc: "connection and udp authorization on Gateway",
+			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRef("Gateway"), Connection: &egv1a1.ConnectionSecuritySettings{Authorization: connAuthz}, UDP: &egv1a1.UDPSecuritySettings{Authorization: udpAuthz}},
+		},
+		{
+			desc: "connection and udp authorization on ListenerSet",
+			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRef("ListenerSet"), Connection: &egv1a1.ConnectionSecuritySettings{Authorization: connAuthz}, UDP: &egv1a1.UDPSecuritySettings{Authorization: udpAuthz}},
+		},
+		{
+			desc: "connection authorization on TCPRoute",
+			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRef("TCPRoute"), Connection: &egv1a1.ConnectionSecuritySettings{Authorization: connAuthz}},
+		},
+		{
+			desc: "udp authorization on UDPRoute",
+			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRef("UDPRoute"), UDP: &egv1a1.UDPSecuritySettings{Authorization: udpAuthz}},
+		},
+		{
+			desc: "empty connection authorization",
+			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRef("TCPRoute"), Connection: &egv1a1.ConnectionSecuritySettings{Authorization: &egv1a1.ConnectionAuthorization{}}},
+		},
+		{
+			desc: "connection and udp authorization on mixed TCPRoute and UDPRoute targetRefs",
+			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRefs("TCPRoute", "UDPRoute"), Connection: &egv1a1.ConnectionSecuritySettings{Authorization: connAuthz}, UDP: &egv1a1.UDPSecuritySettings{Authorization: udpAuthz}},
+		},
+		{
+			desc: "connection authorization on mixed HTTPRoute and TCPRoute targetRefs",
+			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRefs("HTTPRoute", "TCPRoute"), Connection: &egv1a1.ConnectionSecuritySettings{Authorization: connAuthz}},
+		},
+		{
+			desc: "udp authorization on GRPCRoute targetSelector is ignored",
+			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetSelector("GRPCRoute"), UDP: &egv1a1.UDPSecuritySettings{Authorization: udpAuthz}},
+		},
+		{
+			desc: "connection rule without client CIDRs",
+			spec: egv1a1.SecurityPolicySpec{
+				PolicyTargetReferences: targetRef("TCPRoute"),
+				Connection: &egv1a1.ConnectionSecuritySettings{Authorization: &egv1a1.ConnectionAuthorization{Rules: []egv1a1.ConnectionAuthorizationRule{{
+					Action: egv1a1.AuthorizationActionAllow,
+				}}}},
+			},
+			wantErrors: []string{"clientCIDRs must be specified"},
+		},
+		{
+			desc: "udp rule without client CIDRs",
+			spec: egv1a1.SecurityPolicySpec{
+				PolicyTargetReferences: targetRef("UDPRoute"),
+				UDP: &egv1a1.UDPSecuritySettings{Authorization: &egv1a1.UDPAuthorization{Rules: []egv1a1.UDPAuthorizationRule{{
+					Action: egv1a1.AuthorizationActionAllow,
+				}}}},
+			},
+			wantErrors: []string{"clientCIDRs must be specified"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.desc, func(t *testing.T) {
+			sp := &egv1a1.SecurityPolicy{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      fmt.Sprintf("sp-l4-authz-%v", time.Now().UnixNano()),
+					Namespace: metav1.NamespaceDefault,
+				},
+				Spec: tc.spec,
+			}
+
+			err := c.Create(ctx, sp)
+			if (len(tc.wantErrors) != 0) != (err != nil) {
+				t.Fatalf("Unexpected response while creating SecurityPolicy; got err=\n%v\n;want error=%v", err, tc.wantErrors)
+			}
+
+			var missingErrorStrings []string
+			for _, wantError := range tc.wantErrors {
+				if !strings.Contains(strings.ToLower(err.Error()), strings.ToLower(wantError)) {
+					missingErrorStrings = append(missingErrorStrings, wantError)
+				}
+			}
+			if len(missingErrorStrings) != 0 {
+				t.Errorf("Unexpected response while creating SecurityPolicy; got err=\n%v\n;missing strings within error=%q", err, missingErrorStrings)
+			}
+		})
+	}
+}
