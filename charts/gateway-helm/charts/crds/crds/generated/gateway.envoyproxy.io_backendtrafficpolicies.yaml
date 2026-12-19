@@ -3583,7 +3583,10 @@ spec:
                             type: string
                         type: object
                       timeout:
-                        description: Timeout is the timeout per retry attempt.
+                        description: |-
+                          Timeout is the timeout per retry attempt.
+                          ExtAuth (gRPC and HTTP) and ExtProc backends do not support this field.
+                          Kubernetes rejects it at admission for these backends.
                         pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                         type: string
                     type: object
