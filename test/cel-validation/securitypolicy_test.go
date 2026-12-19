@@ -22,6 +22,37 @@ import (
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 )
 
+func retryBackend(timeout *gwapiv1.Duration) egv1a1.BackendCluster {
+	return egv1a1.BackendCluster{
+		BackendRefs: []egv1a1.BackendRef{{
+			BackendObjectReference: gwapiv1.BackendObjectReference{
+				Name: "retry-service", Port: new(gwapiv1.PortNumber(80)),
+			},
+		}},
+		BackendSettings: &egv1a1.BackendSettings{
+			Retry: &egv1a1.Retry{
+				NumRetries: new(int32(3)),
+				PerRetry: &egv1a1.PerRetryPolicy{
+					Timeout: timeout,
+					BackOff: &egv1a1.BackOffPolicy{BaseInterval: new(gwapiv1.Duration("1s"))},
+				},
+			},
+		},
+	}
+}
+
+func retryPolicyTarget() egv1a1.PolicyTargetReferences {
+	return egv1a1.PolicyTargetReferences{
+		TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{{
+			LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+				Group: "gateway.networking.k8s.io",
+				Kind:  "Gateway",
+				Name:  "eg",
+			},
+		}},
+	}
+}
+
 func TestSecurityPolicyTarget(t *testing.T) {
 	ctx := context.Background()
 	baseSP := egv1a1.SecurityPolicy{
@@ -1860,6 +1891,44 @@ func TestSecurityPolicyTarget(t *testing.T) {
 				}
 			},
 			wantErrors: []string{},
+		},
+		{
+			desc: "GRPC ExtAuth with perRetry.timeout",
+			mutate: func(sp *egv1a1.SecurityPolicy) {
+				sp.Spec.PolicyTargetReferences = retryPolicyTarget()
+				sp.Spec.ExtAuth = &egv1a1.ExtAuth{
+					GRPC: &egv1a1.GRPCExtAuthService{BackendCluster: retryBackend(new(gwapiv1.Duration("10s")))},
+				}
+			},
+			wantErrors: []string{"Retry timeout is not supported."},
+		},
+		{
+			desc: "GRPC ExtAuth without perRetry.timeout",
+			mutate: func(sp *egv1a1.SecurityPolicy) {
+				sp.Spec.PolicyTargetReferences = retryPolicyTarget()
+				sp.Spec.ExtAuth = &egv1a1.ExtAuth{
+					GRPC: &egv1a1.GRPCExtAuthService{BackendCluster: retryBackend(nil)},
+				}
+			},
+		},
+		{
+			desc: "HTTP ExtAuth with perRetry.timeout",
+			mutate: func(sp *egv1a1.SecurityPolicy) {
+				sp.Spec.PolicyTargetReferences = retryPolicyTarget()
+				sp.Spec.ExtAuth = &egv1a1.ExtAuth{
+					HTTP: &egv1a1.HTTPExtAuthService{BackendCluster: retryBackend(new(gwapiv1.Duration("10s")))},
+				}
+			},
+			wantErrors: []string{"Retry timeout is not supported."},
+		},
+		{
+			desc: "HTTP ExtAuth without perRetry.timeout",
+			mutate: func(sp *egv1a1.SecurityPolicy) {
+				sp.Spec.PolicyTargetReferences = retryPolicyTarget()
+				sp.Spec.ExtAuth = &egv1a1.ExtAuth{
+					HTTP: &egv1a1.HTTPExtAuthService{BackendCluster: retryBackend(nil)},
+				}
+			},
 		},
 		{
 			desc: "GRPC external auth service with http1 backendSettings is rejected",
