@@ -182,8 +182,6 @@ type EnvoyProxySpec struct {
 	//
 	// - envoy.filters.http.dynamic_forward_proxy
 	//
-	// - envoy.filters.http.alternate_protocols_cache
-	//
 	// - envoy.filters.http.router
 	//
 	// Note: "envoy.filters.http.router" cannot be reordered, it's always the last filter in the chain.
@@ -550,6 +548,9 @@ const (
 	EnvoyFilterDynamicForwardProxy EnvoyFilter = "envoy.filters.http.dynamic_forward_proxy"
 
 	// EnvoyFilterAlternateProtocolsCache defines the Envoy HTTP alternate protocols cache filter.
+	// It is no longer added to the HCM filter chain: it runs in the cluster's upstream filter
+	// chain, so listing it in filterOrder has no effect. The value is kept so existing
+	// configurations still pass validation.
 	EnvoyFilterAlternateProtocolsCache EnvoyFilter = "envoy.filters.http.alternate_protocols_cache"
 
 	// EnvoyFilterRouter defines the Envoy HTTP router filter.
