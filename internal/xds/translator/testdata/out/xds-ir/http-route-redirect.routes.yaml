@@ -28,7 +28,7 @@
       redirect:
         regexRewrite:
           pattern:
-            regex: ^/redirect/\/*
+            regex: ^/redirect\/*
           substitution: /
     - match:
         prefix: /
