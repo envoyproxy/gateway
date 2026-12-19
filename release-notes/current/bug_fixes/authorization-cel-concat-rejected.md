@@ -1,0 +1,1 @@
+SecurityPolicy authorization rules whose CEL expression uses string or list concatenation with `+` are now rejected with `Accepted: False`. Envoy's CEL matcher doesn't support concatenation, so these rules were accepted before but never matched.
