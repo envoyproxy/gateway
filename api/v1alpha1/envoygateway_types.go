@@ -619,10 +619,12 @@ type KubernetesWatchMode struct {
 	// set by Type, or in all namespaces when Type is unset.
 	//
 	// +optional
+	// +notImplementedHide
 	Secrets *KubernetesWatchSecrets `json:"secrets,omitempty"`
 }
 
 // KubernetesWatchSecrets limits the namespaces Envoy Gateway reads Secrets from.
+// +notImplementedHide
 type KubernetesWatchSecrets struct {
 	// Namespaces is the list of namespaces Envoy Gateway reads Secrets from.
 	//
