@@ -4534,6 +4534,7 @@ _Appears in:_
 | `type` | _[KubernetesWatchModeType](#kuberneteswatchmodetype)_ |  true  |  | Type indicates what watch mode to use. KubernetesWatchModeTypeNamespaces and<br />KubernetesWatchModeTypeNamespaceSelector are currently supported<br />By default, when this field is unset or empty, Envoy Gateway will watch for input namespaced resources<br />from all namespaces. |
 | `namespaces` | _string array_ |  true  |  | Namespaces holds the list of namespaces that Envoy Gateway will watch for namespaced scoped<br />resources such as Gateway, HTTPRoute and Service.<br />The namespace where Envoy Gateway runs is always included so Envoy Gateway can reconcile its<br />own managed infrastructure resources.<br />Note that Envoy Gateway will continue to reconcile relevant cluster scoped resources such as<br />GatewayClass that it is linked to. Precisely one of Namespaces and NamespaceSelector must be set. |
 | `namespaceSelector` | _[LabelSelector](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#labelselector-v1-meta)_ |  true  |  | NamespaceSelector holds the label selector used to dynamically select namespaces.<br />Envoy Gateway will watch for namespaces matching the specified label selector.<br />The namespace where Envoy Gateway runs is always included so Envoy Gateway can reconcile its<br />own managed infrastructure resources.<br />Precisely one of Namespaces and NamespaceSelector must be set. |
+| `secrets` | _[KubernetesWatchSecrets](#kuberneteswatchsecrets)_ |  false  |  | Secrets limits the namespaces Envoy Gateway reads Secrets from, so it does not<br />need cluster-wide read access to Secrets. Other resources are still watched as<br />set by Type, or in all namespaces when Type is unset. |
 
 
 #### KubernetesWatchModeType
@@ -4545,6 +4546,20 @@ KubernetesWatchModeType defines the type of KubernetesWatchMode
 _Appears in:_
 - [KubernetesWatchMode](#kuberneteswatchmode)
 
+
+
+#### KubernetesWatchSecrets
+
+
+
+KubernetesWatchSecrets limits the namespaces Envoy Gateway reads Secrets from.
+
+_Appears in:_
+- [KubernetesWatchMode](#kuberneteswatchmode)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `namespaces` | _string array_ |  true  |  | Namespaces is the list of namespaces Envoy Gateway reads Secrets from.<br />The namespace where Envoy Gateway runs is always included, so Envoy Gateway can<br />read the Secrets it manages for itself and its infrastructure.<br />This field only narrows the watched namespaces, never widens them:<br />with the Namespaces watch mode, every namespace listed here must also be listed in<br />Namespaces; with the NamespaceSelector watch mode, Secrets are read only from listed<br />namespaces that also match the selector.<br />A reference to a Secret outside these namespaces does not resolve, and the<br />referencing resource reports it in its status conditions. |
 
 
 #### LeaderElection
