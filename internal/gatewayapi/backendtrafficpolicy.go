@@ -2560,15 +2560,6 @@ func (t *Translator) buildLocalRateLimit(policy *egv1a1.BackendTrafficPolicy) (*
 
 	local := policy.Spec.RateLimit.Local
 
-	// Envoy's local rate limit token bucket requires max_tokens and tokens_per_fill
-	// to be greater than zero, so a zero limit would be rejected by Envoy after the
-	// policy is reported as accepted.
-	for _, rule := range local.Rules {
-		if rule.Limit.Requests == 0 {
-			return nil, fmt.Errorf("local rateLimit rule limit requests must be greater than 0")
-		}
-	}
-
 	// Envoy local rateLimit requires a default limit to be set for a route.
 	// EG uses the first rule without clientSelectors as the default route-level
 	// limit. If no such rule is found, EG uses a default limit of uint32 max.
