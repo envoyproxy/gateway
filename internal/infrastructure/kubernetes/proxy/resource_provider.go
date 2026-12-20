@@ -1488,8 +1488,17 @@ func composeSetElementOrder(base, override, merged map[string]any, field, mergeK
 	orderKey := "$setElementOrder/" + field
 	baseOrder, baseHas := base[orderKey].([]any)
 	overrideOrder, overrideHas := override[orderKey].([]any)
+	// Without either directive, strategic merge still orders each patch's
+	// keyed entries by the patch list itself, so two plain keyed lists need the
+	// same composition; reorder merged[field] but emit no directive.
+	listOnly := false
 	if !baseHas && !overrideHas {
-		return
+		_, baseIsList := base[field].([]any)
+		_, overrideIsList := override[field].([]any)
+		if !baseIsList || !overrideIsList {
+			return
+		}
+		listOnly = true
 	}
 	listVal, hasList := merged[field]
 	var list []any
@@ -1616,7 +1625,9 @@ func composeSetElementOrder(base, override, merged map[string]any, field, mergeK
 		order = append(order, map[string]any{mergeKey: overrideKeys[j]})
 	}
 
-	merged[orderKey] = order
+	if !listOnly {
+		merged[orderKey] = order
+	}
 	if !hasList {
 		return
 	}

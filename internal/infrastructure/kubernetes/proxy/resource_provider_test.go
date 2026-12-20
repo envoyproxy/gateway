@@ -5309,6 +5309,24 @@ func TestComposeSetElementOrderMatchesSequentialStrategicMerge(t *testing.T) {
 			wantOrder: []string{"B"},
 		},
 		{
+			name:      "GOMEMLIMIT before LIMIT without ordering directives",
+			base:      `{"name":"shutdown-manager","env":[{"name":"GOMEMLIMIT","value":"$(LIMIT)"}]}`,
+			override:  `{"name":"shutdown-manager","env":[{"name":"LIMIT","value":"128MiB"}]}`,
+			wantOrder: []string{"LIMIT", "GOMEMLIMIT"},
+		},
+		{
+			name:      "plain lists keep base-only item before shared key",
+			base:      `{"name":"shutdown-manager","env":[{"name":"A","value":"a"},{"name":"B","value":"b1"}]}`,
+			override:  `{"name":"shutdown-manager","env":[{"name":"X","value":"x"},{"name":"B","value":"b2"}]}`,
+			wantOrder: []string{"X", "A", "B"},
+		},
+		{
+			name:      "plain lists with override delete and new key",
+			base:      `{"name":"shutdown-manager","env":[{"name":"A","value":"a"},{"name":"B","value":"b"}]}`,
+			override:  `{"name":"shutdown-manager","env":[{"name":"A","$patch":"delete"},{"name":"C","value":"c"}]}`,
+			wantOrder: []string{"C", "B"},
+		},
+		{
 			name:     "order-only directives without env field",
 			base:     `{"name":"shutdown-manager","$setElementOrder/env":[{"name":"ENVOY_SERVICE_ZONE"},{"name":"ENVOY_POD_NAMESPACE"}]}`,
 			override: `{"name":"shutdown-manager","$setElementOrder/env":[{"name":"ENVOY_POD_NAMESPACE"}]}`,
