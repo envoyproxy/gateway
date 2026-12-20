@@ -44,6 +44,7 @@ import (
 	mcsapiv1a1 "sigs.k8s.io/mcs-api/pkg/apis/v1alpha1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/apihelpers"
 	"github.com/envoyproxy/gateway/internal/envoygateway/config"
 	"github.com/envoyproxy/gateway/internal/gatewayapi"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
@@ -60,6 +61,13 @@ var skipNameValidation = func() *bool {
 }
 
 var tracer = otel.Tracer("envoy-gateway/provider/runner")
+
+// errNoMatchingReferenceGrant is returned by processBackendRef when a cross-namespace backendRef has no
+// permitting ReferenceGrant. This is an expected condition - the Gateway API translation layer is the
+// authority on whether the reference is ultimately allowed (e.g. EnvoyProxy Telemetry backendRefs may be
+// permitted there via the PermissiveTelemetryReferenceGrant runtime flag) - so callers can use errors.Is
+// to distinguish it from genuine failures when deciding how to log it.
+var errNoMatchingReferenceGrant = errors.New("no matching ReferenceGrants found")
 
 type gatewayAPIReconciler struct {
 	client               client.Client
@@ -79,6 +87,11 @@ type gatewayAPIReconciler struct {
 	extBackendGVKs       []schema.GroupVersionKind
 	extSecretGVKs        []schema.GroupVersionKind
 	gatewayNamespaceMode bool
+
+	// endpointRevisions gives each backend's endpoints a revision. Both the full
+	// and endpoint controllers load endpoints through it, so the two paths agree
+	// on revisions.
+	endpointRevisions revisionTracker
 
 	backendCRDExists       bool
 	btlsCRDExists          bool
@@ -167,7 +180,7 @@ func newGatewayAPIController(ctx context.Context, mgr manager.Manager, cfg *conf
 	var extGVKs []schema.GroupVersionKind
 	var extBackendGVKs []schema.GroupVersionKind
 	var extSecretGVKs []schema.GroupVersionKind
-	extensionManagers := cfg.EnvoyGateway.GetExtensionManagers()
+	extensionManagers := apihelpers.GetExtensionManagers(&cfg.EnvoyGateway.EnvoyGatewaySpec)
 	for i := range extensionManagers {
 		em := &extensionManagers[i]
 		for _, rsrc := range em.Resources {
@@ -205,11 +218,11 @@ func newGatewayAPIController(ctx context.Context, mgr manager.Manager, cfg *conf
 		extBackendCRDExists:  make(map[schema.GroupVersionKind]bool),
 		extSecretGVKs:        extSecretGVKs,
 		extSecretCRDExists:   make(map[schema.GroupVersionKind]bool),
-		gatewayNamespaceMode: cfg.EnvoyGateway.GatewayNamespaceMode(),
+		gatewayNamespaceMode: apihelpers.GatewayNamespaceMode(cfg.EnvoyGateway),
 	}
 
 	if byNamespaceSelectorEnabled(cfg.EnvoyGateway) {
-		r.namespaceLabel = cfg.EnvoyGateway.Provider.GetKubernetesConfiguration().Watch.NamespaceSelector
+		r.namespaceLabel = apihelpers.GetKubernetesConfiguration(cfg.EnvoyGateway.Provider).Watch.NamespaceSelector
 		// Always allow controller-namespace infrastructure resources to bypass
 		// user namespace selectors.
 		r.client = newNamespaceSelectorClient(r.client, r.namespaceLabel, cfg.ControllerNamespace)
@@ -217,9 +230,9 @@ func newGatewayAPIController(ctx context.Context, mgr manager.Manager, cfg *conf
 
 	debounce := cfg.EnvoyGateway.Debounce
 	var debounceAfter, debounceMax time.Duration
-	if debounce.Enabled() {
+	if apihelpers.IsDebounceEnabled(debounce) {
 		var err error
-		if debounceAfter, debounceMax, err = debounce.ResolveDurations(); err != nil {
+		if debounceAfter, debounceMax, err = apihelpers.ResolveDebounceDurations(debounce); err != nil {
 			return err
 		}
 		r.log.Info("debouncing reconcile requests", "after", debounceAfter, "max", debounceMax)
@@ -232,11 +245,8 @@ func newGatewayAPIController(ctx context.Context, mgr manager.Manager, cfg *conf
 		Reconciler:         r,
 		SkipNameValidation: skipNameValidation(),
 		NewQueue: func(controllerName string, rateLimiter workqueue.TypedRateLimiter[reconcile.Request]) workqueue.TypedRateLimitingInterface[reconcile.Request] {
-			q := workqueue.NewTypedRateLimitingQueueWithConfig(rateLimiter, workqueue.TypedRateLimitingQueueConfig[reconcile.Request]{
-				Name:            controllerName,
-				MetricsProvider: workqueuemetrics.WorkqueueMetricsProvider{},
-			})
-			if !debounce.Enabled() {
+			q := newWorkqueue(controllerName, rateLimiter)
+			if !apihelpers.IsDebounceEnabled(debounce) {
 				return q
 			}
 			return newDebouncingQueue(q, debounceAfter, debounceMax)
@@ -251,12 +261,17 @@ func newGatewayAPIController(ctx context.Context, mgr manager.Manager, cfg *conf
 	if err := r.watchResources(ctx, mgr, c); err != nil {
 		return fmt.Errorf("error watching resources: %w", err)
 	}
+	if r.endpointFastPathEnabled() {
+		if err := r.watchEndpointUpdates(mgr, name+"-endpoints"); err != nil {
+			return fmt.Errorf("error watching endpoint updates: %w", err)
+		}
+	}
 
-	leaderElectionEnabled := cfg.EnvoyGateway.Provider.IsRunningOnKubernetes() &&
-		!ptr.Deref(cfg.EnvoyGateway.Provider.GetKubernetesConfiguration().LeaderElection.Disable, false)
+	leaderElectionEnabled := apihelpers.IsRunningOnKubernetes(cfg.EnvoyGateway.Provider) &&
+		!ptr.Deref(apihelpers.GetKubernetesConfiguration(cfg.EnvoyGateway.Provider).LeaderElection.Disable, false)
 	if err := mgr.Add(&statusSubscriptionRunnable{
 		reconciler:              r,
-		extensionManagerEnabled: len(cfg.EnvoyGateway.GetExtensionManagers()) > 0,
+		extensionManagerEnabled: len(apihelpers.GetExtensionManagers(&cfg.EnvoyGateway.EnvoyGatewaySpec)) > 0,
 		leaderElection:          leaderElectionEnabled,
 	}); err != nil {
 		return fmt.Errorf("error adding status subscription runnable: %w", err)
@@ -304,14 +319,22 @@ func (r *gatewayAPIReconciler) endpointSliceIndexEnabled() bool {
 	if r != nil && r.envoyGateway != nil {
 		flags = r.envoyGateway.RuntimeFlags
 	}
-	return flags.IsEnabled(egv1a1.EndpointSliceIndex)
+	return apihelpers.IsRuntimeFlagEnabled(flags, egv1a1.EndpointSliceIndex)
+}
+
+func (r *gatewayAPIReconciler) permissiveTelemetryReferenceGrantEnabled() bool {
+	var flags *egv1a1.RuntimeFlags
+	if r != nil && r.envoyGateway != nil {
+		flags = r.envoyGateway.RuntimeFlags
+	}
+	return apihelpers.IsRuntimeFlagEnabled(flags, egv1a1.PermissiveTelemetryReferenceGrant)
 }
 
 func byNamespaceSelectorEnabled(eg *egv1a1.EnvoyGateway) bool {
 	if eg.Provider == nil {
 		return false
 	}
-	watch := eg.Provider.GetKubernetesConfiguration().Watch
+	watch := apihelpers.GetKubernetesConfiguration(eg.Provider).Watch
 	if watch == nil {
 		return false
 	}
@@ -322,6 +345,14 @@ func byNamespaceSelectorEnabled(eg *egv1a1.EnvoyGateway) bool {
 	default:
 		return false
 	}
+}
+
+// newWorkqueue builds a controller queue that reports EG's workqueue metrics.
+func newWorkqueue[T comparable](name string, rateLimiter workqueue.TypedRateLimiter[T]) workqueue.TypedRateLimitingInterface[T] {
+	return workqueue.NewTypedRateLimitingQueueWithConfig(rateLimiter, workqueue.TypedRateLimitingQueueConfig[T]{
+		Name:            name,
+		MetricsProvider: workqueuemetrics.WorkqueueMetricsProvider{},
+	})
 }
 
 // isTransientError reports whether err is likely to clear up on its own, either an
@@ -376,6 +407,9 @@ func (r *gatewayAPIReconciler) Reconcile(ctx context.Context, _ reconcile.Reques
 
 	// The gatewayclass was already deleted/finalized and there are stale queue entries.
 	if managedGCs == nil {
+		if r.endpointFastPathEnabled() {
+			r.pruneBackends(nil)
+		}
 		r.resources.GatewayAPIResources.Delete(string(r.classController))
 		logger.Info("no accepted gatewayclass")
 		return reconcile.Result{}, nil
@@ -398,6 +432,15 @@ func (r *gatewayAPIReconciler) Reconcile(ctx context.Context, _ reconcile.Reques
 			return reconcile.Result{}, err
 		}
 		gwcResources = append(gwcResources, gwcResource)
+	}
+
+	if r.endpointFastPathEnabled() {
+		// Load each referenced backend's endpoints now that every reference is known.
+		// This takes turns with the endpoint controller, so full and fast updates
+		// always see the same endpoints and revisions.
+		if err := r.loadBackendEndpoints(ctx, gwcResources); err != nil {
+			return reconcile.Result{}, err
+		}
 	}
 
 	// Sort before storing to:
@@ -442,7 +485,7 @@ func (r *gatewayAPIReconciler) reconcileGatewayClass(ctx context.Context, manage
 	// Set default EnvoyProxySpec from EnvoyGateway configuration if available.
 	// This serves as the lowest priority fallback when no GatewayClass or Gateway level EnvoyProxy is specified.
 	if r.envoyGateway != nil {
-		gwcResource.EnvoyProxyDefaultSpec = r.envoyGateway.GetEnvoyProxyDefaultSpec()
+		gwcResource.EnvoyProxyDefaultSpec = apihelpers.GetEnvoyProxyDefaultSpec(r.envoyGateway)
 	}
 
 	gwcResourceMapping := newResourceMapping()
@@ -471,6 +514,13 @@ func (r *gatewayAPIReconciler) reconcileGatewayClass(ctx context.Context, manage
 			}, 1)
 			failToProcessGCParamsRef = true
 		}
+	}
+
+	// Resolve the Telemetry backendRefs of the EnvoyProxy default spec, which applies to every
+	// Gateway of this class that doesn't reference an EnvoyProxy itself.
+	if err := r.processEnvoyProxyDefaultSpec(ctx, gwcResourceMapping, gwcResource); err != nil {
+		gcLogger.Error(err, "transient error processing default EnvoyProxy spec")
+		return nil, err
 	}
 
 	// process envoy gateway secret refs
@@ -933,8 +983,13 @@ func (r *gatewayAPIReconciler) processBackendRefs(ctx context.Context, gwcResour
 			}
 		}
 
-		// Retrieve the EndpointSlices associated with the Service and ServiceImport
-		if endpointSliceLabelKey != "" {
+		// Retrieve the EndpointSlices associated with the Service and ServiceImport.
+		// With the endpoint fast path, loadBackendEndpoints loads them at the end
+		// of reconcile instead, so the slices and the BackendEndpoints revision come
+		// from the same read.
+		// TODO(robin): Always load endpoints through loadBackendEndpoints so there
+		// is a single source of endpoint data, and remove this listing: https://github.com/envoyproxy/gateway/issues/10712
+		if endpointSliceLabelKey != "" && !r.endpointFastPathEnabled() {
 			endpointSliceList := new(discoveryv1.EndpointSliceList)
 			opts := []client.ListOption{
 				client.InNamespace(string(*backendRef.Namespace)),
@@ -1248,12 +1303,14 @@ func (r *gatewayAPIReconciler) processSecurityPolicyObjectRefs(
 }
 
 func getBackendRefs(backendCluster egv1a1.BackendCluster) []gwapiv1.BackendObjectReference {
-	backendRefs := make([]gwapiv1.BackendObjectReference, 0, 1+len(backendCluster.BackendRefs))
+	// There is a CEL validation rule to ensure that backendRefs and backendRef
+	// cannot both be set at the same time, so at most one of them contributes.
+	// Size the slice from BackendRefs alone (avoiding len+1 arithmetic); append
+	// grows it if BackendRef is set.
+	backendRefs := make([]gwapiv1.BackendObjectReference, 0, len(backendCluster.BackendRefs))
 	if backendCluster.BackendRef != nil {
 		backendRefs = append(backendRefs, *backendCluster.BackendRef)
 	}
-	// There is a CEL validation rule to ensure that backendRefs and backendRef
-	// cannot both be set at the same time.
 	for _, ref := range backendCluster.BackendRefs {
 		backendRefs = append(backendRefs, ref.BackendObjectReference)
 	}
@@ -1319,8 +1376,8 @@ func (r *gatewayAPIReconciler) processBackendRef(
 			return fmt.Errorf("failed to find ReferenceGrant: %w", err)
 		case refGrant == nil:
 			return fmt.Errorf(
-				"no matching ReferenceGrants found: from %s/%s to %s/%s",
-				from.kind, from.namespace, to.kind, to.namespace)
+				"%w: from %s/%s to %s/%s",
+				errNoMatchingReferenceGrant, from.kind, from.namespace, to.kind, to.namespace)
 		default:
 			// RefGrant found
 			if !resourceMap.allAssociatedReferenceGrants.Has(utils.NamespacedName(refGrant).String()) {
@@ -1407,6 +1464,10 @@ func (r *gatewayAPIReconciler) processRateLimitService(ctx context.Context, reso
 		r.log.Info("processing rate limit Service", "namespace", r.namespace, "name", rateLimitServiceName)
 	}
 
+	if r.endpointFastPathEnabled() {
+		// Full and fast collection share a serialized capture at the end of reconcile.
+		return nil
+	}
 	endpointSliceList := new(discoveryv1.EndpointSliceList)
 	opts := []client.ListOption{client.InNamespace(r.namespace)}
 	if r.endpointSliceIndexEnabled() {
@@ -2176,7 +2237,7 @@ func (r *gatewayAPIReconciler) processGateways(ctx context.Context, managedGC *g
 // Called on a GatewayClass when merged gateways mode is enabled for it.
 func (r *gatewayAPIReconciler) processServiceClusterForGatewayClass(ctx context.Context, ep *egv1a1.EnvoyProxy, gatewayClass *gwapiv1.GatewayClass, resourceMap *resourceMappings) {
 	// Skip processing if topology injector is disabled
-	if r.envoyGateway != nil && r.envoyGateway.TopologyInjectorDisabled() {
+	if r.envoyGateway != nil && apihelpers.TopologyInjectorDisabled(r.envoyGateway) {
 		return
 	}
 
@@ -2184,7 +2245,7 @@ func (r *gatewayAPIReconciler) processServiceClusterForGatewayClass(ctx context.
 
 	// Check if the service name was specified in EnvoyProxy
 	if ep != nil {
-		provider := ep.GetEnvoyProxyProvider()
+		provider := apihelpers.GetEnvoyProxyProvider(ep)
 		if provider.Kubernetes != nil && provider.Kubernetes.EnvoyService != nil && provider.Kubernetes.EnvoyService.Name != nil {
 			proxySvcName = *provider.Kubernetes.EnvoyService.Name
 		}
@@ -2196,7 +2257,7 @@ func (r *gatewayAPIReconciler) processServiceClusterForGatewayClass(ctx context.
 // Called on a Gateway when merged gateways mode is not enabled for its parent GatewayClass.
 func (r *gatewayAPIReconciler) processServiceClusterForGateway(ctx context.Context, ep *egv1a1.EnvoyProxy, gateway *gwapiv1.Gateway, resourceMap *resourceMappings) {
 	// Skip processing if topology injector is disabled
-	if r.envoyGateway != nil && r.envoyGateway.TopologyInjectorDisabled() {
+	if r.envoyGateway != nil && apihelpers.TopologyInjectorDisabled(r.envoyGateway) {
 		return
 	}
 
@@ -2209,7 +2270,7 @@ func (r *gatewayAPIReconciler) processServiceClusterForGateway(ctx context.Conte
 
 	// Check if the service name was specified in EnvoyProxy
 	if ep != nil {
-		provider := ep.GetEnvoyProxyProvider()
+		provider := apihelpers.GetEnvoyProxyProvider(ep)
 		if provider.Kubernetes != nil && provider.Kubernetes.EnvoyService != nil && provider.Kubernetes.EnvoyService.Name != nil {
 			proxySvcName = *provider.Kubernetes.EnvoyService.Name
 		}
@@ -2772,7 +2833,7 @@ func (r *gatewayAPIReconciler) watchResources(ctx context.Context, mgr manager.M
 				handler.TypedEnqueueRequestsFromMapFunc(func(ctx context.Context, si *mcsapiv1a1.ServiceImport) []reconcile.Request {
 					return r.enqueueClass(ctx, si)
 				}),
-				predicate.TypedGenerationChangedPredicate[*mcsapiv1a1.ServiceImport]{},
+				metadataPredicate[*mcsapiv1a1.ServiceImport](),
 				predicate.NewTypedPredicateFuncs(func(si *mcsapiv1a1.ServiceImport) bool {
 					return r.validateServiceImportForReconcile(si)
 				}))); err != nil {
@@ -2822,7 +2883,7 @@ func (r *gatewayAPIReconciler) watchResources(ctx context.Context, mgr manager.M
 	} else {
 		// Watch Backend CRUDs and process affected *Route objects.
 		backendPredicates := []predicate.TypedPredicate[*egv1a1.Backend]{
-			predicate.TypedGenerationChangedPredicate[*egv1a1.Backend]{},
+			metadataPredicate[*egv1a1.Backend](),
 			predicate.NewTypedPredicateFuncs(func(be *egv1a1.Backend) bool {
 				return r.validateBackendForReconcile(be)
 			}),
@@ -3306,7 +3367,9 @@ func (r *gatewayAPIReconciler) processGatewayParamsRef(ctx context.Context, gtw 
 	// Discard Status to reduce memory consumption in watchable
 	// It will be recomputed by the gateway-api layer
 	ep.Status = egv1a1.EnvoyProxyStatus{}
-	r.processEnvoyProxy(ep, resourceMap)
+	if err := r.processEnvoyProxy(ctx, ep, resourceTree.EnvoyProxyForGatewayClass, resourceMap, resourceTree); err != nil {
+		return err
+	}
 
 	// Missing secret shouldn't stop the Gateway infrastructure from coming up
 	if ep.Spec.BackendTLS != nil && ep.Spec.BackendTLS.ClientCertificateRef != nil {
@@ -3345,33 +3408,85 @@ func (r *gatewayAPIReconciler) processGatewayClassParamsRef(ctx context.Context,
 	// Discard Status to reduce memory consumption in watchable
 	// It will be recomputed by the gateway-api layer
 	ep.Status = egv1a1.EnvoyProxyStatus{}
-	r.processEnvoyProxy(ep, resourceMap)
+	if err := r.processEnvoyProxy(ctx, ep, nil, resourceMap, resourceTree); err != nil {
+		return err
+	}
 	resourceTree.EnvoyProxyForGatewayClass = ep
 	return nil
 }
 
 // processEnvoyProxy processes the parametersRef of the provided GatewayClass/Gateway.
-func (r *gatewayAPIReconciler) processEnvoyProxy(ep *egv1a1.EnvoyProxy, resourceMap *resourceMappings) {
+// It also resolves any cross-namespace Telemetry backendRefs so that the ReferenceGrant
+// permitting them (if any) is discovered and added to the resourceTree - the Gateway API
+// translation layer relies on that ReferenceGrant being present to authorize the reference.
+//
+// gatewayClassProxy is the GatewayClass-level EnvoyProxy when ep is referenced by a Gateway,
+// and nil when ep is the GatewayClass-level EnvoyProxy itself.
+func (r *gatewayAPIReconciler) processEnvoyProxy(ctx context.Context, ep, gatewayClassProxy *egv1a1.EnvoyProxy, resourceMap *resourceMappings, resourceTree *resource.Resources) error {
 	key := utils.NamespacedName(ep).String()
 	if resourceMap.allAssociatedEnvoyProxies.Has(key) {
 		r.log.Info("current EnvoyProxy has been processed already", "namespace", ep.Namespace, "name", ep.Name)
-		return
+		return nil
 	}
 
 	r.log.Info("processing EnvoyProxy", "namespace", ep.Namespace, "name", ep.Name)
 
+	if err := r.processEnvoyProxyTelemetryBackendRefs(ctx, ep, resourceMap, resourceTree); err != nil {
+		return err
+	}
+
+	// The translation layer authorizes Telemetry backendRefs against the effective EnvoyProxy,
+	// i.e. the result of merging this EnvoyProxy over the GatewayClass-level EnvoyProxy and the
+	// EnvoyGateway defaults. The merged proxy carries this EnvoyProxy's namespace but may contain
+	// backendRefs inherited from the other levels, so discover the ReferenceGrants for the merged
+	// proxy as well, using exactly the same identity the translation layer will check against.
+	merged, err := gatewayapi.MergeEnvoyProxyConfigs(resourceTree.EnvoyProxyDefaultSpec, gatewayClassProxy, ep)
+	if err != nil {
+		// The translation layer surfaces the merge failure; nothing more to discover here.
+		r.log.Error(err, "failed to merge EnvoyProxy configs", "namespace", ep.Namespace, "name", ep.Name)
+	} else if merged != nil && merged != ep {
+		if err := r.processEnvoyProxyTelemetryBackendRefs(ctx, merged, resourceMap, resourceTree); err != nil {
+			return err
+		}
+	}
+
+	resourceMap.allAssociatedEnvoyProxies.Insert(key)
+	return nil
+}
+
+// processEnvoyProxyDefaultSpec resolves the Telemetry backendRefs of the EnvoyProxy default spec
+// from the EnvoyGateway configuration when there's no GatewayClass-level EnvoyProxy. Gateways
+// of the class that don't reference an EnvoyProxy use the default spec as is, so the backends it
+// references must be in the resourceTree even if no EnvoyProxy is processed. If there's a
+// GatewayClass-level EnvoyProxy, processEnvoyProxy already resolves the merged config.
+//
+// Like processEnvoyProxyTelemetryBackendRefs, it only returns transient errors.
+func (r *gatewayAPIReconciler) processEnvoyProxyDefaultSpec(ctx context.Context, resourceMap *resourceMappings, resourceTree *resource.Resources) error {
+	if resourceTree.EnvoyProxyForGatewayClass != nil || resourceTree.EnvoyProxyDefaultSpec == nil {
+		return nil
+	}
+
+	// The translation layer uses the default spec as an EnvoyProxy with no name or namespace.
+	defaultProxy := &egv1a1.EnvoyProxy{Spec: *resourceTree.EnvoyProxyDefaultSpec}
+	return r.processEnvoyProxyTelemetryBackendRefs(ctx, defaultProxy, resourceMap, resourceTree)
+}
+
+// processEnvoyProxyTelemetryBackendRefs registers the Telemetry backendRefs of the provided
+// EnvoyProxy and discovers the ReferenceGrants permitting the cross-namespace ones, using the
+// EnvoyProxy's namespace as the referencing namespace.
+func (r *gatewayAPIReconciler) processEnvoyProxyTelemetryBackendRefs(ctx context.Context, ep *egv1a1.EnvoyProxy, resourceMap *resourceMappings, resourceTree *resource.Resources) error {
 	if ep.Spec.Telemetry != nil {
-		var backendRefs []egv1a1.BackendRef
+		var backendRefs []gwapiv1.BackendObjectReference
 		telemetry := ep.Spec.Telemetry
 
 		if telemetry.AccessLog != nil {
 			for _, setting := range telemetry.AccessLog.Settings {
 				for _, sink := range setting.Sinks {
 					if sink.OpenTelemetry != nil {
-						backendRefs = append(backendRefs, sink.OpenTelemetry.BackendRefs...)
+						backendRefs = append(backendRefs, getBackendRefs(sink.OpenTelemetry.BackendCluster)...)
 					}
 					if sink.ALS != nil {
-						backendRefs = append(backendRefs, sink.ALS.BackendRefs...)
+						backendRefs = append(backendRefs, getBackendRefs(sink.ALS.BackendCluster)...)
 					}
 				}
 			}
@@ -3380,29 +3495,58 @@ func (r *gatewayAPIReconciler) processEnvoyProxy(ep *egv1a1.EnvoyProxy, resource
 		if telemetry.Metrics != nil {
 			for _, sink := range telemetry.Metrics.Sinks {
 				if sink.OpenTelemetry != nil {
-					backendRefs = append(backendRefs, sink.OpenTelemetry.BackendRefs...)
+					backendRefs = append(backendRefs, getBackendRefs(sink.OpenTelemetry.BackendCluster)...)
 				}
 			}
 		}
 
 		if telemetry.Tracing != nil {
-			backendRefs = append(backendRefs, telemetry.Tracing.Provider.BackendRefs...)
+			backendRefs = append(backendRefs, getBackendRefs(telemetry.Tracing.Provider.BackendCluster)...)
 		}
 
-		for _, backendRef := range backendRefs {
-			backendNamespace := gatewayapi.NamespaceDerefOr(backendRef.Namespace, ep.Namespace)
-			normalizedRef := gwapiv1.BackendObjectReference{
-				Group:     backendRef.Group,
-				Kind:      backendRef.Kind,
-				Namespace: gatewayapi.NamespacePtr(backendNamespace),
-				Name:      backendRef.Name,
-				Port:      backendRef.Port,
+		// When the PermissiveTelemetryReferenceGrant runtime flag is enabled, the translation
+		// layer authorizes cross-namespace Telemetry backendRefs regardless of a matching
+		// ReferenceGrant, so there's no need to discover one here - just register the
+		// backendRef directly, same as before ReferenceGrants were enforced for Telemetry.
+		if r.permissiveTelemetryReferenceGrantEnabled() {
+			for _, backendRef := range backendRefs {
+				backendNamespace := gatewayapi.NamespaceDerefOr(backendRef.Namespace, ep.Namespace)
+				resourceMap.insertBackendRef(gwapiv1.BackendObjectReference{
+					Group:     backendRef.Group,
+					Kind:      backendRef.Kind,
+					Namespace: gatewayapi.NamespacePtr(backendNamespace),
+					Name:      backendRef.Name,
+					Port:      backendRef.Port,
+				})
 			}
-			resourceMap.insertBackendRef(normalizedRef)
+		} else {
+			for _, backendRef := range backendRefs {
+				if err := r.processBackendRef(
+					ctx, resourceMap, resourceTree,
+					egv1a1.KindEnvoyProxy, ep.Namespace, ep.Name,
+					backendRef); err != nil {
+					// If the error is transient, we return it to allow Reconcile to retry.
+					if isTransientError(err) {
+						return err
+					}
+					// A missing ReferenceGrant is expected here: the Gateway API translation layer is
+					// the authority on whether the Telemetry backendRef is ultimately allowed, and it
+					// surfaces rejection through the Gateway's status. Log it for visibility without
+					// treating it as a processing failure.
+					if errors.Is(err, errNoMatchingReferenceGrant) {
+						r.log.Info("Telemetry backendRef for EnvoyProxy has no matching ReferenceGrant; "+
+							"the translation layer will reject it",
+							"envoyproxy", ep, "backendRef", backendRef)
+						continue
+					}
+					r.log.Error(err, "failed to process Telemetry BackendRef for EnvoyProxy",
+						"envoyproxy", ep, "backendRef", backendRef)
+				}
+			}
 		}
 	}
 
-	resourceMap.allAssociatedEnvoyProxies.Insert(key)
+	return nil
 }
 
 // crdExists checks for the existence of the CRD in k8s APIServer before watching it.

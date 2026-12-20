@@ -3379,6 +3379,144 @@ func backendTrafficPolicyCases() []backendTrafficPolicyCase {
 			},
 		},
 		{
+			desc: "valid udp health checker",
+			mutate: func(btp *egv1a1.BackendTrafficPolicy) {
+				setActiveHealthCheck(btp, &egv1a1.ActiveHealthCheck{
+					Type: egv1a1.ActiveHealthCheckerTypeUDP,
+					UDP: &egv1a1.UDPActiveHealthChecker{
+						Send: egv1a1.ActiveHealthCheckPayload{
+							Type: egv1a1.ActiveHealthCheckPayloadTypeText,
+							Text: new("ping"),
+						},
+						Receive: egv1a1.ActiveHealthCheckPayload{
+							Type:   egv1a1.ActiveHealthCheckPayloadTypeBinary,
+							Binary: []byte("pong"),
+						},
+					},
+				})
+			},
+			wantErrors: []string{},
+		},
+		{
+			desc: "udp health checker type without udp settings",
+			mutate: func(btp *egv1a1.BackendTrafficPolicy) {
+				setActiveHealthCheck(btp, &egv1a1.ActiveHealthCheck{
+					Type: egv1a1.ActiveHealthCheckerTypeUDP,
+				})
+			},
+			wantErrors: []string{
+				"If Health Checker type is UDP, udp field needs to be set.",
+			},
+		},
+		{
+			desc: "udp settings with tcp health checker type",
+			mutate: func(btp *egv1a1.BackendTrafficPolicy) {
+				setActiveHealthCheck(btp, &egv1a1.ActiveHealthCheck{
+					Type: egv1a1.ActiveHealthCheckerTypeTCP,
+					TCP:  &egv1a1.TCPActiveHealthChecker{},
+					UDP: &egv1a1.UDPActiveHealthChecker{
+						Send: egv1a1.ActiveHealthCheckPayload{
+							Type: egv1a1.ActiveHealthCheckPayloadTypeText,
+							Text: new("ping"),
+						},
+						Receive: egv1a1.ActiveHealthCheckPayload{
+							Type: egv1a1.ActiveHealthCheckPayloadTypeText,
+							Text: new("pong"),
+						},
+					},
+				})
+			},
+			wantErrors: []string{
+				"If Health Checker type is UDP, udp field needs to be set.",
+			},
+		},
+		{
+			desc: "udp health checker with disableConnectionReuse",
+			mutate: func(btp *egv1a1.BackendTrafficPolicy) {
+				setActiveHealthCheck(btp, &egv1a1.ActiveHealthCheck{
+					Type:                   egv1a1.ActiveHealthCheckerTypeUDP,
+					DisableConnectionReuse: new(true),
+					UDP: &egv1a1.UDPActiveHealthChecker{
+						Send: egv1a1.ActiveHealthCheckPayload{
+							Type: egv1a1.ActiveHealthCheckPayloadTypeText,
+							Text: new("ping"),
+						},
+						Receive: egv1a1.ActiveHealthCheckPayload{
+							Type: egv1a1.ActiveHealthCheckPayloadTypeText,
+							Text: new("pong"),
+						},
+					},
+				})
+			},
+			wantErrors: []string{
+				"disableConnectionReuse cannot be set if the Health Checker type is UDP.",
+			},
+		},
+		{
+			desc: "udp health checker with an invalid send payload",
+			mutate: func(btp *egv1a1.BackendTrafficPolicy) {
+				setActiveHealthCheck(btp, &egv1a1.ActiveHealthCheck{
+					Type: egv1a1.ActiveHealthCheckerTypeUDP,
+					UDP: &egv1a1.UDPActiveHealthChecker{
+						Send: egv1a1.ActiveHealthCheckPayload{
+							Type:   egv1a1.ActiveHealthCheckPayloadTypeText,
+							Binary: []byte("ping"),
+						},
+						Receive: egv1a1.ActiveHealthCheckPayload{
+							Type: egv1a1.ActiveHealthCheckPayloadTypeText,
+							Text: new("pong"),
+						},
+					},
+				})
+			},
+			wantErrors: []string{
+				"spec.HealthCheck.active.udp.send: Invalid value:",
+				"If payload type is Text, text field needs to be set.",
+			},
+		},
+		{
+			desc: "udp health checker with an empty send payload",
+			mutate: func(btp *egv1a1.BackendTrafficPolicy) {
+				setActiveHealthCheck(btp, &egv1a1.ActiveHealthCheck{
+					Type: egv1a1.ActiveHealthCheckerTypeUDP,
+					UDP: &egv1a1.UDPActiveHealthChecker{
+						Send: egv1a1.ActiveHealthCheckPayload{
+							Type: egv1a1.ActiveHealthCheckPayloadTypeText,
+							Text: new(""),
+						},
+						Receive: egv1a1.ActiveHealthCheckPayload{
+							Type: egv1a1.ActiveHealthCheckPayloadTypeText,
+							Text: new("pong"),
+						},
+					},
+				})
+			},
+			wantErrors: []string{
+				"The UDP health check send payload must not be empty.",
+			},
+		},
+		{
+			desc: "udp health checker with an empty receive payload",
+			mutate: func(btp *egv1a1.BackendTrafficPolicy) {
+				setActiveHealthCheck(btp, &egv1a1.ActiveHealthCheck{
+					Type: egv1a1.ActiveHealthCheckerTypeUDP,
+					UDP: &egv1a1.UDPActiveHealthChecker{
+						Send: egv1a1.ActiveHealthCheckPayload{
+							Type: egv1a1.ActiveHealthCheckPayloadTypeText,
+							Text: new("ping"),
+						},
+						Receive: egv1a1.ActiveHealthCheckPayload{
+							Type: egv1a1.ActiveHealthCheckPayloadTypeText,
+							Text: new(""),
+						},
+					},
+				})
+			},
+			wantErrors: []string{
+				"The UDP health check receive payload must not be empty.",
+			},
+		},
+		{
 			desc: " valid timeout",
 			mutate: func(btp *egv1a1.BackendTrafficPolicy) {
 				d := gwapiv1.Duration("3s")
@@ -4822,6 +4960,152 @@ func backendTrafficPolicyCases() []backendTrafficPolicyCase {
 			},
 		},
 		{
+			desc: "valid Global rate limit rule with refund on response",
+			mutate: func(btp *egv1a1.BackendTrafficPolicy) {
+				btp.Spec = egv1a1.BackendTrafficPolicySpec{
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRef: &gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+								Group: gwapiv1.Group("gateway.networking.k8s.io"),
+								Kind:  gwapiv1.Kind("Gateway"),
+								Name:  gwapiv1.ObjectName("eg"),
+							},
+						},
+					},
+					RateLimit: &egv1a1.RateLimitSpec{
+						Global: &egv1a1.GlobalRateLimit{
+							Rules: []egv1a1.RateLimitRule{
+								{
+									Limit: egv1a1.RateLimitValue{Requests: 10, Unit: "Hour"},
+									Cost: &egv1a1.RateLimitCost{
+										Request: &egv1a1.RateLimitCostSpecifier{
+											From:   egv1a1.RateLimitCostFromNumber,
+											Number: new(uint64(1)),
+										},
+										RefundOnResponse: new(true),
+									},
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{},
+		},
+		{
+			desc: "invalid Global rate limit rule with refund on response and metadata request cost",
+			mutate: func(btp *egv1a1.BackendTrafficPolicy) {
+				btp.Spec = egv1a1.BackendTrafficPolicySpec{
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRef: &gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+								Group: gwapiv1.Group("gateway.networking.k8s.io"),
+								Kind:  gwapiv1.Kind("Gateway"),
+								Name:  gwapiv1.ObjectName("eg"),
+							},
+						},
+					},
+					RateLimit: &egv1a1.RateLimitSpec{
+						Global: &egv1a1.GlobalRateLimit{
+							Rules: []egv1a1.RateLimitRule{
+								{
+									Limit: egv1a1.RateLimitValue{Requests: 10, Unit: "Hour"},
+									Cost: &egv1a1.RateLimitCost{
+										Request: &egv1a1.RateLimitCostSpecifier{
+											From: egv1a1.RateLimitCostFromMetadata,
+											Metadata: &egv1a1.RateLimitCostMetadata{
+												Namespace: "com.test.my_filter",
+												Key:       "on_request_key",
+											},
+										},
+										RefundOnResponse: new(true),
+									},
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{
+				"spec.rateLimit.global.rules[0].cost: Invalid value:",
+				": refundOnResponse requires a Number request cost and cannot be used with a response cost",
+			},
+		},
+		{
+			desc: "invalid Global rate limit rule with refund on response and Number request cost set from metadata",
+			mutate: func(btp *egv1a1.BackendTrafficPolicy) {
+				btp.Spec = egv1a1.BackendTrafficPolicySpec{
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRef: &gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+								Group: gwapiv1.Group("gateway.networking.k8s.io"),
+								Kind:  gwapiv1.Kind("Gateway"),
+								Name:  gwapiv1.ObjectName("eg"),
+							},
+						},
+					},
+					RateLimit: &egv1a1.RateLimitSpec{
+						Global: &egv1a1.GlobalRateLimit{
+							Rules: []egv1a1.RateLimitRule{
+								{
+									Limit: egv1a1.RateLimitValue{Requests: 10, Unit: "Hour"},
+									Cost: &egv1a1.RateLimitCost{
+										Request: &egv1a1.RateLimitCostSpecifier{
+											From: egv1a1.RateLimitCostFromNumber,
+											Metadata: &egv1a1.RateLimitCostMetadata{
+												Namespace: "com.test.my_filter",
+												Key:       "on_request_key",
+											},
+										},
+										RefundOnResponse: new(true),
+									},
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{
+				"spec.rateLimit.global.rules[0].cost: Invalid value:",
+				": refundOnResponse requires a Number request cost and cannot be used with a response cost",
+			},
+		},
+		{
+			desc: "invalid Global rate limit rule with refund on response and Number request cost without a number",
+			mutate: func(btp *egv1a1.BackendTrafficPolicy) {
+				btp.Spec = egv1a1.BackendTrafficPolicySpec{
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRef: &gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+								Group: gwapiv1.Group("gateway.networking.k8s.io"),
+								Kind:  gwapiv1.Kind("Gateway"),
+								Name:  gwapiv1.ObjectName("eg"),
+							},
+						},
+					},
+					RateLimit: &egv1a1.RateLimitSpec{
+						Global: &egv1a1.GlobalRateLimit{
+							Rules: []egv1a1.RateLimitRule{
+								{
+									Limit: egv1a1.RateLimitValue{Requests: 10, Unit: "Hour"},
+									Cost: &egv1a1.RateLimitCost{
+										Request: &egv1a1.RateLimitCostSpecifier{
+											From: egv1a1.RateLimitCostFromNumber,
+										},
+										RefundOnResponse: new(true),
+									},
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{
+				"spec.rateLimit.global.rules[0].cost: Invalid value:",
+				": refundOnResponse requires a Number request cost and cannot be used with a response cost",
+			},
+		},
+		{
 			desc: "invalid count of local rate limit rules specifying costPerResponse",
 			mutate: func(btp *egv1a1.BackendTrafficPolicy) {
 				btp.Spec = egv1a1.BackendTrafficPolicySpec{
@@ -4851,7 +5135,72 @@ func backendTrafficPolicyCases() []backendTrafficPolicyCase {
 					},
 				}
 			},
-			wantErrors: []string{`response cost is not supported for Local Rate Limits`},
+			wantErrors: []string{`response cost and refundOnResponse are not supported for Local Rate Limits`},
+		},
+		{
+			desc: "invalid local rate limit rule with refund on response",
+			mutate: func(btp *egv1a1.BackendTrafficPolicy) {
+				btp.Spec = egv1a1.BackendTrafficPolicySpec{
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Group: gwapiv1.Group("gateway.networking.k8s.io"),
+									Kind:  gwapiv1.Kind("Gateway"),
+									Name:  gwapiv1.ObjectName("eg"),
+								},
+							},
+						},
+					},
+					RateLimit: &egv1a1.RateLimitSpec{
+						Local: &egv1a1.LocalRateLimit{
+							Rules: []egv1a1.RateLimitRule{
+								{
+									Limit: egv1a1.RateLimitValue{Requests: 10, Unit: "Minute"},
+									Cost: &egv1a1.RateLimitCost{
+										// This is not supported for LocalRateLimit.
+										Request:          &egv1a1.RateLimitCostSpecifier{From: egv1a1.RateLimitCostFromNumber, Number: new(uint64(1))},
+										RefundOnResponse: new(true),
+									},
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{`response cost and refundOnResponse are not supported for Local Rate Limits`},
+		},
+		{
+			desc: "valid local rate limit rule with refund on response set to false",
+			mutate: func(btp *egv1a1.BackendTrafficPolicy) {
+				btp.Spec = egv1a1.BackendTrafficPolicySpec{
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Group: gwapiv1.Group("gateway.networking.k8s.io"),
+									Kind:  gwapiv1.Kind("Gateway"),
+									Name:  gwapiv1.ObjectName("eg"),
+								},
+							},
+						},
+					},
+					RateLimit: &egv1a1.RateLimitSpec{
+						Local: &egv1a1.LocalRateLimit{
+							Rules: []egv1a1.RateLimitRule{
+								{
+									Limit: egv1a1.RateLimitValue{Requests: 10, Unit: "Minute"},
+									Cost: &egv1a1.RateLimitCost{
+										Request:          &egv1a1.RateLimitCostSpecifier{From: egv1a1.RateLimitCostFromNumber, Number: new(uint64(1))},
+										RefundOnResponse: new(false),
+									},
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{},
 		},
 		{
 			desc: "invalid local rate limit rule sourcing limit from metadata",
@@ -6244,4 +6593,26 @@ func TestBackendTrafficPolicyTarget(t *testing.T) {
 			t.Fatalf("Unexpected response while creating BackendTrafficPolicy; got err=\n%v\n;want error=%q", err, wantError)
 		}
 	})
+}
+
+// setActiveHealthCheck points btp at the eg Gateway with the given active health check.
+func setActiveHealthCheck(btp *egv1a1.BackendTrafficPolicy, active *egv1a1.ActiveHealthCheck) {
+	btp.Spec = egv1a1.BackendTrafficPolicySpec{
+		PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+			TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+				{
+					LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+						Group: gwapiv1.Group("gateway.networking.k8s.io"),
+						Kind:  gwapiv1.Kind("Gateway"),
+						Name:  gwapiv1.ObjectName("eg"),
+					},
+				},
+			},
+		},
+		BackendSettings: egv1a1.BackendSettings{
+			ClusterSettings: egv1a1.ClusterSettings{
+				HealthCheck: &egv1a1.HealthCheck{Active: active},
+			},
+		},
+	}
 }

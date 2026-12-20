@@ -1,0 +1,1 @@
+The Exact path type in BackendTrafficPolicy rate limit client selectors now ignores the query string and path parameters, matching HTTPRoute Exact. Use RegularExpression (for example `^/api/users$`) to match the full :path.
