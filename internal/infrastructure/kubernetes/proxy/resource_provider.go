@@ -1448,8 +1448,7 @@ func mergeContainerPatchEntry(base, override map[string]any) map[string]any {
 			continue
 		}
 		if baseVal == nil {
-			_, mergeKeyed := containerListMergeKeys[k]
-			merged[k] = replaceAfterDelete(overrideVal, mergeKeyed)
+			merged[k] = replaceAfterDelete(overrideVal, containerListMergeKeys[k])
 			continue
 		}
 		if mergeKey, ok := containerListMergeKeys[k]; ok {
@@ -1653,7 +1652,7 @@ func composeSetElementOrder(base, override, merged map[string]any, field, mergeK
 
 func mergeRawJSONValue(baseVal, overrideVal any) any {
 	if baseVal == nil {
-		return replaceAfterDelete(overrideVal, false)
+		return replaceAfterDelete(overrideVal, "")
 	}
 	baseMap, baseIsMap := baseVal.(map[string]any)
 	overrideMap, overrideIsMap := overrideVal.(map[string]any)
@@ -1703,8 +1702,7 @@ func composeRetainKeys(base, override, merged map[string]any, listMergeKeys map[
 	if baseHas {
 		for k, v := range override {
 			if _, inBase := base[k]; isField(k) && v != nil && !inBase && !slices.Contains(baseKeys, any(k)) {
-				_, mergeKeyed := listMergeKeys[k]
-				merged[k] = replaceAfterDelete(v, mergeKeyed)
+				merged[k] = replaceAfterDelete(v, listMergeKeys[k])
 			}
 		}
 	}
@@ -1746,8 +1744,8 @@ func composeRetainKeys(base, override, merged map[string]any, listMergeKeys map[
 // element, so the composed entry still discards what the null deleted. Atomic
 // lists are replaced whole by a strategic merge already, and a directive element
 // in one would be applied verbatim as an empty list item, so they are returned
-// unchanged.
-func replaceAfterDelete(overrideVal any, mergeKeyedList bool) any {
+// unchanged. mergeKey names the list's merge key, empty for an atomic list.
+func replaceAfterDelete(overrideVal any, mergeKey string) any {
 	switch v := overrideVal.(type) {
 	case map[string]any:
 		if _, hasPatch := v["$patch"]; hasPatch {
@@ -1757,7 +1755,7 @@ func replaceAfterDelete(overrideVal any, mergeKeyedList bool) any {
 		out["$patch"] = "replace"
 		return out
 	case []any:
-		if !mergeKeyedList {
+		if mergeKey == "" {
 			return v
 		}
 		// An empty merge-keyed list after a null still has to clear the
@@ -1768,8 +1766,10 @@ func replaceAfterDelete(overrideVal any, mergeKeyedList bool) any {
 				// A list of scalars is replaced whole by a strategic merge anyway.
 				return v
 			}
+			// A directive without the merge key is list-level; one carrying
+			// it (a keyed delete) still needs the replace marker before it.
 			if _, hasPatch := m["$patch"]; hasPatch {
-				if _, hasName := m["name"]; !hasName {
+				if _, hasKey := m[mergeKey]; !hasKey {
 					return v
 				}
 			}

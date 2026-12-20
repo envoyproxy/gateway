@@ -5571,6 +5571,17 @@ func TestMergeContainerPatchEntryNullThenListMatchesSequentialStrategicMerge(t *
 				require.Empty(t, got.VolumeMounts)
 			},
 		},
+		{
+			name:     "keyed volumeMounts delete after null is not mistaken for a list directive",
+			base:     `{"name":"shutdown-manager","volumeMounts":null}`,
+			override: `{"name":"shutdown-manager","volumeMounts":[{"mountPath":"/old","$patch":"delete"},{"name":"custom","mountPath":"/custom"}]}`,
+			check: func(t *testing.T, composed map[string]any, got corev1.Container) {
+				mounts, ok := composed["volumeMounts"].([]any)
+				require.True(t, ok)
+				require.Equal(t, map[string]any{"$patch": "replace"}, mounts[0])
+				require.Equal(t, []corev1.VolumeMount{{Name: "custom", MountPath: "/custom"}}, got.VolumeMounts)
+			},
+		},
 	}
 
 	for _, tc := range cases {
