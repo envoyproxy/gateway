@@ -3672,6 +3672,16 @@ func TestShutdownManagerNativeSidecarPatchDirectives(t *testing.T) {
 				"readinessProbe":{"tcpSocket":{"port":19002}}
 			}
 		]`
+		// Strategic merge applies every delete marker before the other entries,
+		// whatever its position, so a trailing delete also re-adds the container.
+		deleteLast := `"containers":[
+			{
+				"name":"shutdown-manager",
+				"image":"example.com/shutdown-manager:custom",
+				"readinessProbe":{"tcpSocket":{"port":19002}}
+			},
+			{"name":"shutdown-manager","$patch":"delete"}
+		]`
 		for _, tc := range []struct {
 			name      string
 			podSpec   string
@@ -3690,6 +3700,21 @@ func TestShutdownManagerNativeSidecarPatchDirectives(t *testing.T) {
 			{
 				name:      "with a shutdown-manager initContainers entry",
 				podSpec:   `{` + containers + `,"initContainers":[{"name":"shutdown-manager","args":["custom"]}]}`,
+				initNames: []string{shutdownManagerContainerName},
+			},
+			{
+				name:      "delete last without initContainers",
+				podSpec:   `{` + deleteLast + `}`,
+				initNames: []string{shutdownManagerContainerName},
+			},
+			{
+				name:      "delete last with another initContainers entry",
+				podSpec:   `{` + deleteLast + `,"initContainers":[{"name":"setup","image":"busybox"}]}`,
+				initNames: []string{"setup", shutdownManagerContainerName},
+			},
+			{
+				name:      "delete last with a shutdown-manager initContainers entry",
+				podSpec:   `{` + deleteLast + `,"initContainers":[{"name":"shutdown-manager","args":["custom"]}]}`,
 				initNames: []string{shutdownManagerContainerName},
 			},
 		} {

@@ -971,8 +971,10 @@ func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPa
 		}
 	} else {
 		var movedEntry map[string]any
-		// deleteFirst records that a shutdown-manager $patch: delete entry was
-		// followed by an entry that re-adds the container. The composed entry then
+		// deleteFirst records that the containers list carries a shutdown-manager
+		// $patch: delete entry next to entries that re-add the container. Strategic
+		// merge removes every deleted key from the original list before it merges
+		// the other entries, whatever the marker's position, so the composed entry
 		// holds only the re-added fields, and a delete marker must precede it in
 		// initContainers so the re-added container replaces the generated native
 		// sidecar instead of merging into it (and inheriting, for example, its
@@ -981,14 +983,23 @@ func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPa
 		if containersListReplace {
 			movedEntry = nativeSidecarContainer(moved)
 		} else {
-			movedEntry = moved[0]
-			for _, extra := range moved[1:] {
-				if hasReplaceOrDeleteDirective(extra) {
-					deleteFirst = false
-				} else if movedEntry["$patch"] == "delete" {
-					deleteFirst = true
+			hasDelete := false
+			for _, entry := range moved {
+				if entry["$patch"] == "delete" {
+					hasDelete = true
+					continue
 				}
-				movedEntry = mergeContainerPatchEntry(movedEntry, extra)
+				if movedEntry == nil {
+					movedEntry = entry
+				} else {
+					movedEntry = mergeContainerPatchEntry(movedEntry, entry)
+				}
+			}
+			if movedEntry == nil {
+				// Only delete markers: the patch removes the container.
+				movedEntry = moved[0]
+			} else {
+				deleteFirst = hasDelete && !hasReplaceDirective(movedEntry)
 			}
 		}
 
