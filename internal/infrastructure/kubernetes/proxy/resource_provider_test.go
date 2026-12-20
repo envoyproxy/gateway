@@ -5502,8 +5502,9 @@ func TestMergeContainerPatchEntryPatchDirectives(t *testing.T) {
 
 func TestMergeContainerPatchEntryNullThenListMatchesSequentialStrategicMerge(t *testing.T) {
 	target := corev1.Container{
-		Name: shutdownManagerContainerName,
-		Env:  []corev1.EnvVar{{Name: "GENERATED", Value: "1"}},
+		Name:         shutdownManagerContainerName,
+		Env:          []corev1.EnvVar{{Name: "GENERATED", Value: "1"}},
+		VolumeMounts: []corev1.VolumeMount{{Name: "shutdown-manager-tmp", MountPath: "/tmp"}},
 		EnvFrom: []corev1.EnvFromSource{{
 			ConfigMapRef: &corev1.ConfigMapEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: "generated-env"}},
 		}},
@@ -5551,6 +5552,23 @@ func TestMergeContainerPatchEntryNullThenListMatchesSequentialStrategicMerge(t *
 			override: `{"name":"shutdown-manager","env":[{"name":"CUSTOM","value":"2"}]}`,
 			check: func(t *testing.T, _ map[string]any, got corev1.Container) {
 				require.Equal(t, []corev1.EnvVar{{Name: "CUSTOM", Value: "2"}}, got.Env)
+			},
+		},
+		{
+			name:     "empty merge-keyed env list still drops generated entries",
+			base:     `{"name":"shutdown-manager","env":null}`,
+			override: `{"name":"shutdown-manager","env":[]}`,
+			check: func(t *testing.T, composed map[string]any, got corev1.Container) {
+				require.Equal(t, []any{map[string]any{"$patch": "replace"}}, composed["env"])
+				require.Empty(t, got.Env)
+			},
+		},
+		{
+			name:     "empty merge-keyed volumeMounts list still drops generated mounts",
+			base:     `{"name":"shutdown-manager","volumeMounts":null}`,
+			override: `{"name":"shutdown-manager","volumeMounts":[]}`,
+			check: func(t *testing.T, _ map[string]any, got corev1.Container) {
+				require.Empty(t, got.VolumeMounts)
 			},
 		},
 	}

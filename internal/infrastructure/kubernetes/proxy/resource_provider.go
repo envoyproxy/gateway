@@ -1757,9 +1757,11 @@ func replaceAfterDelete(overrideVal any, mergeKeyedList bool) any {
 		out["$patch"] = "replace"
 		return out
 	case []any:
-		if !mergeKeyedList || len(v) == 0 {
+		if !mergeKeyedList {
 			return v
 		}
+		// An empty merge-keyed list after a null still has to clear the
+		// generated entries, so it composes to a lone replace directive.
 		for _, item := range v {
 			m, ok := item.(map[string]any)
 			if !ok {
