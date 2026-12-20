@@ -597,7 +597,7 @@ func TestCheckOverlappingCertificates(t *testing.T) {
 					},
 					listenerStatusIdx: 0,
 					tls: ListenerTLSConfig{
-						certDNSNames: []string{"*.example.com"},
+						certDNSNames: []string{"*.EXAMPLE.COM"},
 					},
 				},
 				{
@@ -608,7 +608,7 @@ func TestCheckOverlappingCertificates(t *testing.T) {
 					},
 					listenerStatusIdx: 1,
 					tls: ListenerTLSConfig{
-						certDNSNames: []string{"foo.example.com"},
+						certDNSNames: []string{"Foo.Example.com"},
 					},
 				},
 			},
@@ -618,14 +618,14 @@ func TestCheckOverlappingCertificates(t *testing.T) {
 					condition:    gwapiv1.ListenerConditionOverlappingTLSConfig,
 					status:       metav1.ConditionTrue,
 					reason:       gwapiv1.ListenerReasonOverlappingCertificates,
-					message:      "The certificate SAN *.example.com overlaps with the certificate SAN foo.example.com in listener listener-2. ALPN will default to HTTP/1.1 to prevent HTTP/2 connection coalescing, unless explicitly configured via ClientTrafficPolicy",
+					message:      "The certificate SAN *.EXAMPLE.COM overlaps with the certificate SAN Foo.Example.com in listener listener-2. ALPN will default to HTTP/1.1 to prevent HTTP/2 connection coalescing, unless explicitly configured via ClientTrafficPolicy",
 				},
 				{
 					listenerName: "listener-2",
 					condition:    gwapiv1.ListenerConditionOverlappingTLSConfig,
 					status:       metav1.ConditionTrue,
 					reason:       gwapiv1.ListenerReasonOverlappingCertificates,
-					message:      "The certificate SAN foo.example.com overlaps with the certificate SAN *.example.com in listener listener-1. ALPN will default to HTTP/1.1 to prevent HTTP/2 connection coalescing, unless explicitly configured via ClientTrafficPolicy",
+					message:      "The certificate SAN Foo.Example.com overlaps with the certificate SAN *.EXAMPLE.COM in listener listener-1. ALPN will default to HTTP/1.1 to prevent HTTP/2 connection coalescing, unless explicitly configured via ClientTrafficPolicy",
 				},
 			},
 			expectedTLSOverlaps: map[string][]string{"listener-1": {"*"}, "listener-2": {"*"}},
@@ -746,11 +746,11 @@ func TestCheckOverlappingCertificates(t *testing.T) {
 			listeners: []*ListenerContext{
 				{
 					Listener: &gwapiv1.Listener{Name: "catch-all", Protocol: gwapiv1.HTTPSProtocolType, Port: 443},
-					tls:      ListenerTLSConfig{certDNSNames: []string{"foo.bar.example.com", "other.example.net"}},
+					tls:      ListenerTLSConfig{certDNSNames: []string{"foo.bar.Example.COM", "other.example.net"}},
 				},
 				{
 					Listener: &gwapiv1.Listener{Name: "other", Protocol: gwapiv1.HTTPSProtocolType, Port: 443, Hostname: new(gwapiv1.Hostname("other.example.net"))},
-					tls:      ListenerTLSConfig{certDNSNames: []string{"foo.bar.example.com", "other.example.net"}},
+					tls:      ListenerTLSConfig{certDNSNames: []string{"foo.bar.Example.COM", "other.example.net"}},
 				},
 				{
 					Listener: &gwapiv1.Listener{Name: "sds", Protocol: gwapiv1.HTTPSProtocolType, Port: 443, Hostname: new(gwapiv1.Hostname("*.example.com"))},
@@ -765,14 +765,14 @@ func TestCheckOverlappingCertificates(t *testing.T) {
 					condition:    gwapiv1.ListenerConditionOverlappingTLSConfig,
 					status:       metav1.ConditionTrue,
 					reason:       gwapiv1.ListenerReasonOverlappingCertificates,
-					message:      "The certificate SAN foo.bar.example.com overlaps with the certificate SAN foo.bar.example.com in listener other. ALPN will default to HTTP/1.1 to prevent HTTP/2 connection coalescing, unless explicitly configured via ClientTrafficPolicy",
+					message:      "The certificate SAN foo.bar.Example.COM overlaps with the certificate SAN foo.bar.Example.COM in listener other. ALPN will default to HTTP/1.1 to prevent HTTP/2 connection coalescing, unless explicitly configured via ClientTrafficPolicy",
 				},
 				{
 					listenerName: "other",
 					condition:    gwapiv1.ListenerConditionOverlappingTLSConfig,
 					status:       metav1.ConditionTrue,
 					reason:       gwapiv1.ListenerReasonOverlappingCertificates,
-					message:      "The certificate SAN foo.bar.example.com overlaps with the certificate SAN foo.bar.example.com in listener catch-all. ALPN will default to HTTP/1.1 to prevent HTTP/2 connection coalescing, unless explicitly configured via ClientTrafficPolicy",
+					message:      "The certificate SAN foo.bar.Example.COM overlaps with the certificate SAN foo.bar.Example.COM in listener catch-all. ALPN will default to HTTP/1.1 to prevent HTTP/2 connection coalescing, unless explicitly configured via ClientTrafficPolicy",
 				},
 				{
 					listenerName: "sds",
@@ -1999,6 +1999,12 @@ func TestClearTLSOverlapsHostnamesForTLSPeers(t *testing.T) {
 		"listener wildcard matches more labels": {tlsHostname: new(gwapiv1.Hostname("*.example.com")), certDNSNames: []string{"foo.bar.example.com"}, wantCleared: true},
 		"listener wildcard covers certificate wildcard": {
 			tlsHostname: new(gwapiv1.Hostname("*.example.com")), certDNSNames: []string{"*.bar.example.com"}, wantCleared: true,
+		},
+		"mixed-case SAN matches an exact listener hostname": {
+			tlsHostname: new(gwapiv1.Hostname("foo.example.com")), certDNSNames: []string{"Foo.Example.COM"}, wantCleared: true,
+		},
+		"uppercase certificate wildcard matches a lowercase listener hostname": {
+			tlsHostname: new(gwapiv1.Hostname("foo.example.com")), certDNSNames: []string{"*.EXAMPLE.COM"}, wantCleared: true,
 		},
 		"certificate wildcard matches one label": {tlsHostname: new(gwapiv1.Hostname("foo.example.com")), certDNSNames: []string{"*.example.com"}, wantCleared: true},
 		"certificate wildcard does not match more labels": {

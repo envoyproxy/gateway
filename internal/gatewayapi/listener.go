@@ -507,6 +507,7 @@ func clearTLSOverlapsHostnamesForTLSPeers(httpsListeners, tlsListeners []*Listen
 // listenerHostnameOverlapsCertificate reports whether a certificate DNS name covers a hostname the listener accepts.
 // A listener wildcard matches one or more labels, while a certificate wildcard matches exactly one.
 func listenerHostnameOverlapsCertificate(listenerHostname gwapiv1.Hostname, dnsName string) bool {
+	dnsName = strings.ToLower(dnsName)
 	hostname := string(listenerHostname)
 	if hostname == dnsName {
 		return true
@@ -805,8 +806,11 @@ type overlappingCertificate struct {
 
 func isOverlappingCertificate(cert1DNSNames, cert2DNSNames []string) *overlappingCertificate {
 	for _, dns1 := range cert1DNSNames {
+		// Keep the original SANs for listener status messages.
+		host1 := gwapiv1.Hostname(strings.ToLower(dns1))
 		for _, dns2 := range cert2DNSNames {
-			if areOverlappingHostnames(new(gwapiv1.Hostname(dns1)), new(gwapiv1.Hostname(dns2))) {
+			host2 := gwapiv1.Hostname(strings.ToLower(dns2))
+			if areOverlappingHostnames(&host1, &host2) {
 				return &overlappingCertificate{
 					san1: dns1,
 					san2: dns2,
