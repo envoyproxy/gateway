@@ -583,10 +583,6 @@ func (r *UDPRouteContext) SetRouteParentContext(forParentRef gwapiv1.ParentRefer
 	r.ParentRefs[forParentRef] = ctx
 }
 
-func (r *UDPRouteContext) GetParentRefs() map[gwapiv1.ParentReference]*RouteParentContext {
-	return r.ParentRefs
-}
-
 // TCPRouteContext wraps a TCPRoute and provides helper methods for
 // accessing the route's parents.
 type TCPRouteContext struct {
