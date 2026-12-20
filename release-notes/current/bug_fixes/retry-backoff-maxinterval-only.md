@@ -1,0 +1,1 @@
+Fixed a retry backoff with only `maxInterval` set being accepted and then failing xDS validation, which blocked config updates for the whole gateway; the policy is now rejected with a status message that `baseInterval` must be set.

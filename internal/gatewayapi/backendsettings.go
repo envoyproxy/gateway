@@ -885,6 +885,9 @@ func buildRetry(r *egv1a1.Retry) (*ir.Retry, error) {
 					}
 				}
 				if r.PerRetry.BackOff.MaxInterval != nil {
+					if bop.BaseInterval == nil {
+						return nil, fmt.Errorf("baseInterval must be set when maxInterval is set")
+					}
 					if d, err := time.ParseDuration(string(*r.PerRetry.BackOff.MaxInterval)); err == nil {
 						bop.MaxInterval = ir.MetaV1DurationPtr(d)
 						if bop.MaxInterval.Duration == 0 {
