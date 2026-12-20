@@ -101,9 +101,9 @@ func (p *Provider) Start(ctx context.Context) error {
 
 	// workers tracks the goroutines that write to shared state so Start can
 	// block until they've actually exited, rather than returning as soon as
-	// ctx is cancelled while they're still running.
+	// ctx is cancelled while they're still running. Wait only on the ctx.Done
+	// return: a deferred Wait would hold a panic in Start until shutdown.
 	var workers sync.WaitGroup
-	defer waitOrRepanic(&workers)
 	workers.Go(func() {
 		p.startReconciling(ctx, wg)
 	})
@@ -146,6 +146,7 @@ func (p *Provider) Start(ctx context.Context) error {
 	for {
 		select {
 		case <-ctx.Done():
+			workers.Wait()
 			return nil
 		case event := <-aggCh:
 			// Ignore the irrelevant event.
@@ -201,17 +202,6 @@ func (p *Provider) Start(ctx context.Context) error {
 			}
 		}
 	}
-}
-
-// waitOrRepanic waits for wg on a normal return. If the caller is panicking it
-// re-panics at once instead: the workers only exit when ctx is cancelled, so
-// waiting would hold the panic and hang the process until shutdown.
-// It must be deferred directly so that recover works.
-func waitOrRepanic(wg *sync.WaitGroup) {
-	if r := recover(); r != nil {
-		panic(r)
-	}
-	wg.Wait()
 }
 
 // startReconciling starts reconcile on offline controller when receiving signal from resources store.

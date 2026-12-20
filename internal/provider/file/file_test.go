@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"sync"
 	"testing"
 	"time"
 
@@ -92,28 +91,6 @@ func newFileProviderConfig(paths []string) (*config.Server, error) {
 		EnableEnvoyPatchPolicy: true,
 	}
 	return cfg, nil
-}
-
-// TestWaitOrRepanic checks that a panic in Start isn't held by the deferred
-// wait on workers that only exit on ctx cancel, which hung standalone mode.
-func TestWaitOrRepanic(t *testing.T) {
-	var wg sync.WaitGroup
-	wg.Add(1) // never done while the panic is in flight
-	defer wg.Done()
-
-	done := make(chan any)
-	go func() {
-		defer func() { done <- recover() }()
-		defer waitOrRepanic(&wg)
-		panic("boom")
-	}()
-
-	select {
-	case r := <-done:
-		require.Equal(t, "boom", r)
-	case <-time.After(5 * time.Second):
-		t.Fatal("waitOrRepanic held the panic instead of re-panicking")
-	}
 }
 
 func TestFileProvider(t *testing.T) {
