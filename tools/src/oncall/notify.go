@@ -82,6 +82,5 @@ func notifyMessage(r *Rotation, ids map[string]string, weekStart time.Time) ([]b
 		u := repoURL + l.path + "?" + l.param + "=" + url.QueryEscape(l.query)
 		fmt.Fprintf(&b, "• <%s|%s>\n", u, l.name)
 	}
-	fmt.Fprintf(&b, "\nSwap days with an override in <%s/blob/main/tools/oncall/rotation.yaml|rotation.yaml>.", repoURL)
-	return json.Marshal(map[string]string{"text": b.String()})
+	return json.Marshal(map[string]string{"text": strings.TrimSuffix(b.String(), "\n")})
 }
