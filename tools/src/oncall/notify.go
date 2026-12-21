@@ -58,9 +58,21 @@ func mention(login string, ids map[string]string) string {
 // notifyMessage is the Slack chat.postMessage payload, less the channel, announcing the week
 // starting at weekStart.
 func notifyMessage(r *Rotation, ids map[string]string, weekStart time.Time) ([]byte, error) {
-	who, err := r.Who(weekStart)
+	end := weekStart.Add(week)
+	// The headline names whoever has the whole week: the scheduled person, or
+	// an override that covers all of it. Shorter overrides are listed below.
+	who, err := r.scheduled(weekStart)
 	if err != nil {
 		return nil, err
+	}
+	var partial []Override
+	for _, o := range r.Overrides {
+		switch {
+		case !o.start.After(weekStart) && !o.end().Before(end):
+			who, partial = o.OnCall, partial[:0]
+		case o.start.Before(end) && o.end().After(weekStart):
+			partial = append(partial, o)
+		}
 	}
 	next, err := r.Who(weekStart.Add(week))
 	if err != nil {
@@ -69,13 +81,10 @@ func notifyMessage(r *Rotation, ids map[string]string, weekStart time.Time) ([]b
 	var b strings.Builder
 	fmt.Fprintf(&b, ":pager: Envoy Gateway maintainer on-call for the week of %s: %s\n",
 		weekStart.Format(dateLayout), mention(who, ids))
-	// Overrides inside the week, so a partial swap is visible up front.
-	end := weekStart.Add(week)
-	for _, o := range r.Overrides {
-		if o.start.After(weekStart) && o.start.Before(end) {
-			fmt.Fprintf(&b, "%s covers %s to %s\n", mention(o.OnCall, ids),
-				o.StartDate, o.end().Add(-day).Format(dateLayout))
-		}
+	for _, o := range partial {
+		from, to := maxTime(o.start, weekStart), minTime(o.end(), end).Add(-day)
+		fmt.Fprintf(&b, "%s covers %s to %s\n", mention(o.OnCall, ids),
+			from.Format(dateLayout), to.Format(dateLayout))
 	}
 	fmt.Fprintf(&b, "Next week: %s\n\n", mention(next, ids))
 	for _, l := range triageLinks {
@@ -83,4 +92,18 @@ func notifyMessage(r *Rotation, ids map[string]string, weekStart time.Time) ([]b
 		fmt.Fprintf(&b, "• <%s|%s>\n", u, l.name)
 	}
 	return json.Marshal(map[string]string{"text": strings.TrimSuffix(b.String(), "\n")})
+}
+
+func maxTime(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
 }

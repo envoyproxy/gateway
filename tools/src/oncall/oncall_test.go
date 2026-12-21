@@ -153,6 +153,24 @@ func TestNotifyMessage(t *testing.T) {
 			t.Errorf("message lacks %q:\n%s", want, payload.Text)
 		}
 	}
+
+	// An override from the week before that ends mid-week is listed, not the headline;
+	// one covering the whole week is the headline.
+	for _, tc := range []struct {
+		o    Override
+		want string
+	}{
+		{Override{StartDate: "2026-12-19", DurationDays: 5, OnCall: "c"}, "week of 2026-12-21: <https://github.com/a|@a>\n<https://github.com/c|@c> covers 2026-12-21 to 2026-12-23\n"},
+		{Override{StartDate: "2026-12-21", DurationDays: 7, OnCall: "c"}, "week of 2026-12-21: <https://github.com/c|@c>\nNext week"},
+	} {
+		msg, err := notifyMessage(testRotation(t, tc.o), nil, date(t, "2026-12-21"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(msg, &payload); err != nil || !strings.Contains(payload.Text, tc.want) {
+			t.Errorf("for %+v, message lacks %q:\n%s", tc.o, tc.want, payload.Text)
+		}
+	}
 }
 
 // TestRepoFiles checks the real rotation against the real OWNERS, as make lint does.
