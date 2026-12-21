@@ -115,13 +115,19 @@ During their week, the on-call maintainer:
 * Moves the month's patch-release issues forward.
 
 The rotation is kept in [`tools/oncall/rotation.yaml`][rotation] and must list exactly the
-maintainers in `OWNERS`; `make lint` checks it. Each Monday the on-call maintainer and the next one
-are announced in Slack.
+maintainers in `OWNERS`; `make lint` checks it.
+
+To find out who is on-call:
+
+* Every Monday, a Slack message in the #gateway-maintainers channel announces this week's on-call
+  maintainer and the next one, with links to issues and PRs that need triage.
+* Subscribe to the on-call calendar at `https://gateway.envoyproxy.io/oncall.ics` (in Google
+  Calendar: Other calendars, then "+", then "From URL"). It updates when the rotation changes.
+* Run `cd tools && go run ./src/oncall schedule` to list the coming weeks.
+
+To change the rotation:
 
 * To swap days, open a PR that adds an override to `rotation.yaml`. Any maintainer can cover.
-* To see the coming weeks, run `cd tools && go run ./src/oncall schedule`, or subscribe to the
-  on-call calendar at `https://gateway.envoyproxy.io/oncall.ics` (in Google Calendar: Other
-  calendars, then "+", then "From URL"). It updates when the rotation changes.
 * When a maintainer is added to or removed from `OWNERS`, update the rotation in the same PR with
   `go run ./src/oncall add <login>` or `go run ./src/oncall remove <login>` (from `tools/`). These
   keep everyone's coming weeks where they can, and print the weeks that changed so those people
