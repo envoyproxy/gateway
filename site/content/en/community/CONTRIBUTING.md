@@ -102,7 +102,8 @@ to the following guidelines for all code, APIs, and documentation:
 
 Maintainers take turns being on-call, one week each, starting Monday at 00:00 UTC. Any maintainer
 is welcome to do the tasks below at any time. The on-call maintainer doesn't have to answer every
-question or review every PR, but does make sure each one is being covered by someone.
+question or review every PR. There are more than one person can handle, so they do their best to
+keep things moving, and can point the rest to someone who can help.
 
 During their week, the on-call maintainer:
 
