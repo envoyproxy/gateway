@@ -1,0 +1,1 @@
+Fixed the extension manager gRPC retry policy accepting a non-positive initial or max backoff, which produced an invalid service config; such values are now rejected the same way a non-positive timeout already was.

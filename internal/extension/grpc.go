@@ -278,12 +278,12 @@ func buildServiceConfig(svcName string, ext *egv1a1.ExtensionService) (string, e
 	}
 
 	initialBackoffDuration, err := time.ParseDuration(string(initialBackoff))
-	if err != nil {
+	if err != nil || initialBackoffDuration <= 0 {
 		return "", fmt.Errorf("invalid Extension Manager GRPC Retry Initial Backoff %s", initialBackoff)
 	}
 
 	maxBackoffDuration, err := time.ParseDuration(string(maxBackoff))
-	if err != nil {
+	if err != nil || maxBackoffDuration <= 0 {
 		return "", fmt.Errorf("invalid Extension Manager GRPC Retry Max Backoff %s", maxBackoff)
 	}
 
