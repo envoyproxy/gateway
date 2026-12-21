@@ -298,12 +298,12 @@ func TestManagedBy(t *testing.T) {
 	}
 }
 
-// fetchPath is a Path that returns fixed objects.
-type fetchPath []client.Object
+// fetchMigrator is a Migrator that returns fixed objects.
+type fetchMigrator []client.Object
 
-func (fetchPath) Migrate(*Object) ([]Finding, error) { return nil, nil }
+func (fetchMigrator) Migrate(*Object) ([]Finding, error) { return nil, nil }
 
-func (p fetchPath) Fetch(context.Context, client.Client, string) ([]client.Object, error) {
+func (p fetchMigrator) Fetch(context.Context, client.Client, string) ([]client.Object, error) {
 	return p, nil
 }
 
@@ -327,7 +327,7 @@ func TestLoadCluster(t *testing.T) {
 	}
 	cli := fake.NewClientBuilder().WithScheme(clientgoscheme.Scheme).Build()
 
-	inputs, err := loadCluster(t.Context(), fetchPath{policy, config}, cli, "")
+	inputs, err := loadCluster(t.Context(), fetchMigrator{policy, config}, cli, "")
 	require.NoError(t, err)
 	require.Len(t, inputs, 1)
 	var out bytes.Buffer

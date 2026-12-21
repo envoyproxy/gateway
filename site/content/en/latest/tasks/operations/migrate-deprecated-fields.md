@@ -2,9 +2,10 @@
 title: "Migrate Deprecated API Fields"
 ---
 
-Several Envoy Gateway API fields have been deprecated for more than a year and are removed in v1.11.
+Several Envoy Gateway API fields are deprecated, and most of them are scheduled for removal.
 Envoy Gateway reports them in a `DeprecatedField` warning condition on the status of the policy or
-EnvoyProxy that uses them, and in its logs for the EnvoyGateway configuration.
+EnvoyProxy that uses them, and in its logs for the EnvoyGateway configuration. Both name the release
+that removes each field.
 
 `egctl x migrate deprecated` rewrites these fields to their replacements, so you can update your
 manifests before upgrading. Follow the instructions [here](./../../install/install-egctl.md) to
