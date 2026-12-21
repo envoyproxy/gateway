@@ -212,8 +212,8 @@ func (r *Rotation) Add(login string, today time.Time) error {
 	return nil
 }
 
-// Remove takes login out. Weeks before their next one stay as they were, and
-// everyone after them moves up a week.
+// Remove takes login out, with their overrides. Weeks before their next one stay
+// as they were, and everyone after them moves up a week.
 func (r *Rotation) Remove(login string, today time.Time) error {
 	if r.index(login) < 0 {
 		return fmt.Errorf("%s is not in the rotation", login)
@@ -224,6 +224,9 @@ func (r *Rotation) Remove(login string, today time.Time) error {
 	r.reanchor(today)
 	i := r.index(login)
 	r.Rotation = append(r.Rotation[:i], r.Rotation[i+1:]...)
+	r.Overrides = slices.DeleteFunc(r.Overrides, func(o Override) bool {
+		return strings.EqualFold(o.OnCall, login)
+	})
 	r.dropSlackID(login)
 	return nil
 }

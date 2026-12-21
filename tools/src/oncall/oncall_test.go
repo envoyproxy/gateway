@@ -221,6 +221,14 @@ func TestRemoveMovesOnlyThoseAfter(t *testing.T) {
 	if got := strings.Join(weeks(t, r, "2026-12-21", 4), ","); got != "a,b,d,a" {
 		t.Errorf("weeks after remove = %s", got)
 	}
+	// Their overrides go too, or the OWNERS check would flag them.
+	r.Overrides = []Override{{StartDate: "2026-12-23", DurationDays: 1, OnCall: "B"}, {StartDate: "2026-12-24", DurationDays: 1, OnCall: "d"}}
+	if err := r.Remove("b", date(t, "2026-12-22")); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Overrides) != 1 || r.Overrides[0].OnCall != "d" {
+		t.Errorf("overrides after remove = %+v", r.Overrides)
+	}
 	if err := r.Remove("x", date(t, "2026-12-22")); err == nil {
 		t.Error("removing someone not in the rotation did not fail")
 	}
