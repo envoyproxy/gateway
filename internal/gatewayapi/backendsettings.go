@@ -250,6 +250,9 @@ func buildTCPKeepAlive(policy *egv1a1.BackendSettings) (*ir.TCPKeepalive, error)
 		}
 		ka.Interval = new(uint32(d.Seconds()))
 	}
+	if err := validateTCPKeepalive(ka); err != nil {
+		return nil, err
+	}
 	return ka, nil
 }
 

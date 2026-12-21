@@ -1,0 +1,1 @@
+Fixed TCP keepalive probes, idleTime and interval outside what Linux accepts (1-127 probes, 1s-32767s) being accepted and then making Envoy fail to create the listener; the policy is now marked Invalid.

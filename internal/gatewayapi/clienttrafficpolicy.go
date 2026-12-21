@@ -981,7 +981,34 @@ func buildKeepAlive(tcpKeepAlive *egv1a1.TCPKeepalive) (*ir.TCPKeepalive, error)
 		irTCPKeepalive.Interval = new(uint32(d.Seconds()))
 	}
 
+	if err := validateTCPKeepalive(irTCPKeepalive); err != nil {
+		return nil, err
+	}
 	return irTCPKeepalive, nil
+}
+
+// Linux accepts TCP_KEEPCNT in 1..127 and TCP_KEEPIDLE / TCP_KEEPINTVL in 1..32767 seconds.
+// Envoy applies these as socket options and fails to create the listener, or the
+// upstream connection, when the kernel rejects a value.
+const (
+	maxTCPKeepaliveProbes  = 127
+	maxTCPKeepaliveSeconds = 32767
+)
+
+// validateTCPKeepalive checks the values, after rounding down to whole seconds, against
+// the ranges the kernel accepts.
+func validateTCPKeepalive(ka *ir.TCPKeepalive) error {
+	var errs error
+	if ka.Probes != nil && (*ka.Probes < 1 || *ka.Probes > maxTCPKeepaliveProbes) {
+		errs = errors.Join(errs, fmt.Errorf("TCPKeepalive.Probes must be between 1 and %d, got %d", maxTCPKeepaliveProbes, *ka.Probes))
+	}
+	if ka.IdleTime != nil && (*ka.IdleTime < 1 || *ka.IdleTime > maxTCPKeepaliveSeconds) {
+		errs = errors.Join(errs, fmt.Errorf("TCPKeepalive.IdleTime must be between 1s and %ds, got %ds", maxTCPKeepaliveSeconds, *ka.IdleTime))
+	}
+	if ka.Interval != nil && (*ka.Interval < 1 || *ka.Interval > maxTCPKeepaliveSeconds) {
+		errs = errors.Join(errs, fmt.Errorf("TCPKeepalive.Interval must be between 1s and %ds, got %ds", maxTCPKeepaliveSeconds, *ka.Interval))
+	}
+	return errs
 }
 
 func translatePathSettings(pathSettings *egv1a1.PathSettings, httpIR *ir.HTTPListener) {
