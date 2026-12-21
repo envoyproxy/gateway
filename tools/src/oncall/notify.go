@@ -17,11 +17,12 @@ import (
 const repoURL = "https://github.com/envoyproxy/gateway"
 
 // Searches the on-call starts from each week: issues nobody has triaged, PRs
-// nobody has reviewed, and failed CI on main. The Actions page filters with
+// nobody has reviewed, and failed CI on main. Issues are newest first, since
+// many old ones still carry the triage label. The Actions page filters with
 // "query" rather than "q".
 var triageLinks = []struct{ name, path, param, query string }{
-	{"Issues to triage", "/issues", "q", "is:issue is:open no:label"},
-	{"Issues labeled triage", "/issues", "q", "is:issue is:open label:triage"},
+	{"Issues to triage", "/issues", "q", "is:issue is:open no:label sort:created-desc"},
+	{"Issues labeled triage", "/issues", "q", "is:issue is:open label:triage sort:created-desc"},
 	{"PRs waiting for a first review", "/pulls", "q", "is:pr is:open draft:false review:none -label:hold"},
 	{"Failed CI on main", "/actions/workflows/build_and_test.yaml", "query", "branch:main is:failure"},
 }
