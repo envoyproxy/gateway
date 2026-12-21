@@ -262,15 +262,19 @@ func (r *Rotation) clone() *Rotation {
 
 // overridesExample is written above `overrides` every time the file is
 // rewritten, since only the comments at the top of the file are kept.
-const overridesExample = `# To swap days, add an override. It needn't start on a Sunday or last a week, and
+const overridesExample = `# To swap, add overrides. They needn't start on a Sunday or last a week, and
 # ` + "`oncall`" + ` may be any maintainer in OWNERS. Where two overlap, the later one wins.
-# For example, alice covering three days of bob's week:
+# For example, alice and bob swapping weeks:
 #
 # overrides:
-# - start_date: 2027-01-12
-#   duration_days: 3
+# - start_date: 2027-01-03
+#   duration_days: 7
+#   oncall: bob
+#   reason: swap with alice
+# - start_date: 2027-01-10
+#   duration_days: 7
 #   oncall: alice
-#   reason: bob is traveling
+#   reason: swap with bob
 `
 
 // write saves the rotation to path, keeping the comments at the top of the file.
