@@ -11,8 +11,6 @@ description: "This section includes Maintainers of Envoy Gateway."
 - @jukie
 - @kkk777-7
 - @rudrakhp
-- @shawnh2
-- @Xunzhuo
 - @zhaohuabing
 - @zirain
 
@@ -23,5 +21,7 @@ description: "This section includes Maintainers of Envoy Gateway."
 - @danehans
 - @LukeShu
 - @qicz
+- @shawnh2
 - @skriss
+- @Xunzhuo
 - @youngnick
