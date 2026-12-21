@@ -173,6 +173,25 @@ func TestNotifyMessage(t *testing.T) {
 	}
 }
 
+func TestNotifyOverlappingOverrides(t *testing.T) {
+	// b covers Tue-Thu, then c takes Thu-Fri: Thursday is c's, as Who says.
+	r := testRotation(t,
+		Override{StartDate: "2026-12-22", DurationDays: 3, OnCall: "b"},
+		Override{StartDate: "2026-12-24", DurationDays: 2, OnCall: "c"})
+	msg, err := notifyMessage(r, nil, date(t, "2026-12-21"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload struct{ Text string }
+	if err := json.Unmarshal(msg, &payload); err != nil {
+		t.Fatal(err)
+	}
+	want := "@b> covers 2026-12-22 to 2026-12-23\n<https://github.com/c|@c> covers 2026-12-24 to 2026-12-25\n"
+	if !strings.Contains(payload.Text, want) {
+		t.Errorf("message lacks %q:\n%s", want, payload.Text)
+	}
+}
+
 // TestRepoFiles checks the real rotation against the real OWNERS, as make lint does.
 func TestRepoFiles(t *testing.T) {
 	var out bytes.Buffer
@@ -266,6 +285,25 @@ func TestChangeBeforeStartKeepsStartDate(t *testing.T) {
 	}
 }
 
+func TestRunRemoveReportsDroppedOverride(t *testing.T) {
+	// b covers two days of a's week; removing b hands them back to a.
+	dir := t.TempDir()
+	path := filepath.Join(dir, "rotation.yaml")
+	in := "start_date: 2026-12-21\nrotation: [a, b, c]\n" +
+		"overrides:\n- start_date: 2026-12-23\n  duration_days: 2\n  oncall: b\n"
+	if err := os.WriteFile(path, []byte(in), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	args := []string{"-rotation", path, "-owners", filepath.Join(dir, "OWNERS"), "remove", "b"}
+	if err := run(args, &out, date(t, "2026-12-22")); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "2026-12-23 to 2026-12-24  b -> a") {
+		t.Errorf("changes = %q", out.String())
+	}
+}
+
 func TestRunRemoveWritesFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "rotation.yaml")
@@ -281,7 +319,7 @@ func TestRunRemoveWritesFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	// b's week goes to c, and the cycle is a week shorter after that.
-	if !strings.Contains(out.String(), "2026-12-28  b -> c") {
+	if !strings.Contains(out.String(), "2026-12-28 to 2027-01-03  b -> c") {
 		t.Errorf("changes = %q", out.String())
 	}
 	got, err := os.ReadFile(path)

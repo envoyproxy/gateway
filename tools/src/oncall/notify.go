@@ -58,20 +58,30 @@ func mention(login string, ids map[string]string) string {
 // notifyMessage is the Slack chat.postMessage payload, less the channel, announcing the week
 // starting at weekStart.
 func notifyMessage(r *Rotation, ids map[string]string, weekStart time.Time) ([]byte, error) {
-	end := weekStart.Add(week)
-	// The headline names whoever has the whole week: the scheduled person, or
-	// an override that covers all of it. Shorter overrides are listed below.
-	who, err := r.scheduled(weekStart)
-	if err != nil {
-		return nil, err
+	// Group the week's days by who is on-call, so overlapping overrides resolve
+	// as Who does. If one person has every day they lead; otherwise the
+	// scheduled person leads and everyone covering is listed with their dates.
+	type run struct {
+		who      string
+		from, to time.Time
 	}
-	var partial []Override
-	for _, o := range r.Overrides {
-		switch {
-		case !o.start.After(weekStart) && !o.end().Before(end):
-			who, partial = o.OnCall, partial[:0]
-		case o.start.Before(end) && o.end().After(weekStart):
-			partial = append(partial, o)
+	var runs []run
+	for d := weekStart; d.Before(weekStart.Add(week)); d = d.Add(day) {
+		who, err := r.Who(d)
+		if err != nil {
+			return nil, err
+		}
+		if n := len(runs); n > 0 && runs[n-1].who == who {
+			runs[n-1].to = d
+		} else {
+			runs = append(runs, run{who, d, d})
+		}
+	}
+	lead := runs[0].who
+	if len(runs) > 1 {
+		var err error
+		if lead, err = r.scheduled(weekStart); err != nil {
+			return nil, err
 		}
 	}
 	next, err := r.Who(weekStart.Add(week))
@@ -80,11 +90,12 @@ func notifyMessage(r *Rotation, ids map[string]string, weekStart time.Time) ([]b
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, ":pager: Envoy Gateway maintainer on-call for the week of %s: %s\n",
-		weekStart.Format(dateLayout), mention(who, ids))
-	for _, o := range partial {
-		from, to := maxTime(o.start, weekStart), minTime(o.end(), end).Add(-day)
-		fmt.Fprintf(&b, "%s covers %s to %s\n", mention(o.OnCall, ids),
-			from.Format(dateLayout), to.Format(dateLayout))
+		weekStart.Format(dateLayout), mention(lead, ids))
+	for _, ru := range runs {
+		if ru.who != lead {
+			fmt.Fprintf(&b, "%s covers %s to %s\n", mention(ru.who, ids),
+				ru.from.Format(dateLayout), ru.to.Format(dateLayout))
+		}
 	}
 	fmt.Fprintf(&b, "Next week: %s\n\n", mention(next, ids))
 	for _, l := range triageLinks {
@@ -92,18 +103,4 @@ func notifyMessage(r *Rotation, ids map[string]string, weekStart time.Time) ([]b
 		fmt.Fprintf(&b, "• <%s|%s>\n", u, l.name)
 	}
 	return json.Marshal(map[string]string{"text": strings.TrimSuffix(b.String(), "\n")})
-}
-
-func maxTime(a, b time.Time) time.Time {
-	if a.After(b) {
-		return a
-	}
-	return b
-}
-
-func minTime(a, b time.Time) time.Time {
-	if a.Before(b) {
-		return a
-	}
-	return b
 }

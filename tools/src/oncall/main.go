@@ -179,30 +179,45 @@ func repoRoot() (string, error) {
 	}
 }
 
-// printChanges says whose week changed over the next cycle, so whoever
+// printChanges says whose days changed over the next cycle, so whoever
 // edits the rotation knows who to tell.
 func printChanges(before, after *Rotation, out io.Writer, today time.Time) error {
 	from := after.start
 	if today.After(from) {
 		from = after.weekStart(today)
 	}
-	changed := false
-	for i := range max(len(before.Rotation), len(after.Rotation)) {
-		w := from.Add(time.Duration(i) * week)
-		was, err := before.Who(w)
+	// Compare day by day over a full cycle, so changes to overrides that start
+	// mid-week show up too. Consecutive days with the same change print as one line.
+	type change struct {
+		was, now string
+		from, to time.Time
+	}
+	var changes []change
+	days := max(len(before.Rotation), len(after.Rotation)) * 7
+	for i := range days {
+		d := from.Add(time.Duration(i) * day)
+		was, err := before.Who(d)
 		if err != nil {
 			return err
 		}
-		now, err := after.Who(w)
+		now, err := after.Who(d)
 		if err != nil {
 			return err
 		}
-		if was != now {
-			fmt.Fprintf(out, "%s  %s -> %s\n", w.Format(dateLayout), was, now)
-			changed = true
+		if was == now {
+			continue
+		}
+		if n := len(changes); n > 0 && changes[n-1].was == was && changes[n-1].now == now &&
+			changes[n-1].to.Add(day).Equal(d) {
+			changes[n-1].to = d
+		} else {
+			changes = append(changes, change{was, now, d, d})
 		}
 	}
-	if !changed {
+	for _, c := range changes {
+		fmt.Fprintf(out, "%s to %s  %s -> %s\n", c.from.Format(dateLayout), c.to.Format(dateLayout), c.was, c.now)
+	}
+	if len(changes) == 0 {
 		fmt.Fprintln(out, "No week changed.")
 	}
 	return nil
