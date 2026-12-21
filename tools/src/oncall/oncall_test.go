@@ -131,6 +131,10 @@ func TestCheck(t *testing.T) {
 	if got := checkSlackIDs(ids, owners); len(got) != 2 {
 		t.Errorf("checkSlackIDs = %q, want the empty id and the unknown login", got)
 	}
+	ids = map[string]string{"a": "U1", "A": "U2"}
+	if got := checkSlackIDs(ids, owners); len(got) != 1 || !strings.Contains(got[0], "more than once") {
+		t.Errorf("checkSlackIDs = %q, want the duplicate login", got)
+	}
 }
 
 func TestNotifyMessage(t *testing.T) {

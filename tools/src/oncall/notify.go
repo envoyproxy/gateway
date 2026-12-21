@@ -34,7 +34,13 @@ func checkSlackIDs(ids map[string]string, owners *Owners) []string {
 		known[strings.ToLower(s)] = true
 	}
 	var problems []string
+	seen := map[string]bool{}
 	for login, id := range ids {
+		// Logins match case-insensitively, so two spellings would make the mention ambiguous.
+		if seen[strings.ToLower(login)] {
+			problems = append(problems, fmt.Sprintf("slack id for %s is listed more than once", strings.ToLower(login)))
+		}
+		seen[strings.ToLower(login)] = true
 		if !known[strings.ToLower(login)] {
 			problems = append(problems, fmt.Sprintf("slack id for %s, who is not a maintainer in OWNERS", login))
 		}
