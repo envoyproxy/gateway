@@ -113,7 +113,6 @@ During their week, the on-call maintainer:
   the author, and nudges PRs that have stalled.
 * Watches CI on `main` and the release branches, and files or fixes issues for breakages and
   flaky tests.
-* Moves the month's patch-release issues forward.
 
 The rotation is kept in [`tools/oncall/rotation.yaml`][rotation] and must list exactly the
 maintainers in `OWNERS`; `make lint` checks it.
