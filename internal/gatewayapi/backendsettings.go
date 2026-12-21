@@ -829,6 +829,9 @@ func translateDNS(policy *egv1a1.BackendSettings, policyName string) *ir.DNS {
 	return irDNS
 }
 
+// defaultRetryBackOffBaseInterval is Envoy's default retry back-off base interval.
+const defaultRetryBackOffBaseInterval = 25 * time.Millisecond
+
 func buildRetry(r *egv1a1.Retry) (*ir.Retry, error) {
 	if r == nil {
 		return nil, nil
@@ -885,13 +888,14 @@ func buildRetry(r *egv1a1.Retry) (*ir.Retry, error) {
 					}
 				}
 				if r.PerRetry.BackOff.MaxInterval != nil {
-					if bop.BaseInterval == nil {
-						return nil, fmt.Errorf("baseInterval must be set when maxInterval is set")
-					}
 					if d, err := time.ParseDuration(string(*r.PerRetry.BackOff.MaxInterval)); err == nil {
 						bop.MaxInterval = ir.MetaV1DurationPtr(d)
 						if bop.MaxInterval.Duration == 0 {
 							return nil, fmt.Errorf("maxInterval cannot be set to 0s")
+						}
+						if bop.BaseInterval == nil {
+							// Envoy requires base_interval: use its default, capped at maxInterval.
+							bop.BaseInterval = ir.MetaV1DurationPtr(min(defaultRetryBackOffBaseInterval, d))
 						}
 						if bop.BaseInterval != nil && bop.BaseInterval.Duration > bop.MaxInterval.Duration {
 							return nil, fmt.Errorf("maxInterval cannot be less than baseInterval")
