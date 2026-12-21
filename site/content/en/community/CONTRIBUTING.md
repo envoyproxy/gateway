@@ -119,7 +119,9 @@ maintainers in `OWNERS`; `make lint` checks it. Each Sunday the on-call maintain
 are announced in Slack.
 
 * To swap days, open a PR that adds an override to `rotation.yaml`. Any maintainer can cover.
-* To see the coming weeks, run `cd tools && go run ./src/oncall schedule`.
+* To see the coming weeks, run `cd tools && go run ./src/oncall schedule`, or subscribe to the
+  on-call calendar at `https://gateway.envoyproxy.io/oncall.ics` (in Google Calendar: Other
+  calendars, then "+", then "From URL"). It updates when the rotation changes.
 * When a maintainer is added to or removed from `OWNERS`, update the rotation in the same PR with
   `go run ./src/oncall add <login>` or `go run ./src/oncall remove <login>` (from `tools/`). These
   keep everyone's coming weeks where they can, and print the weeks that changed so those people

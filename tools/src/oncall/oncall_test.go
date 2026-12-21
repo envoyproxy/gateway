@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func date(t *testing.T, s string) time.Time {
@@ -318,5 +319,50 @@ func TestRepoFileRoundTrip(t *testing.T) {
 	}
 	if !bytes.Equal(got, orig) {
 		t.Errorf("rewriting rotation.yaml changed it:\n%s", got)
+	}
+}
+
+func TestICSCalendar(t *testing.T) {
+	r := testRotation(t, Override{StartDate: "2026-12-23", DurationDays: 2, OnCall: "x", Reason: "c is out; back Friday, maybe"})
+	got := icsCalendar(r, date(t, "2026-12-01"))
+
+	if !strings.HasSuffix(got, "END:VCALENDAR\r\n") {
+		t.Errorf("calendar does not end with END:VCALENDAR and CRLF")
+	}
+	for _, l := range strings.SplitAfter(got, "\r\n") {
+		if l != "" && !strings.HasSuffix(l, "\r\n") {
+			t.Errorf("line not ended with CRLF: %q", l)
+		}
+		if len(strings.TrimSuffix(l, "\r\n")) > 75 {
+			t.Errorf("line longer than 75 bytes: %q", l)
+		}
+	}
+	unfolded := strings.ReplaceAll(got, "\r\n ", "")
+	for _, want := range []string{
+		// b's week is the second of the cycle, and it comes back every 3 weeks.
+		"UID:oncall-b@gateway.envoyproxy.io\r\nDTSTAMP:20261201T000000Z\r\n" +
+			"DTSTART;VALUE=DATE:20261227\r\nDTEND;VALUE=DATE:20270103\r\nRRULE:FREQ=WEEKLY;INTERVAL=3\r\n",
+		"SUMMARY:Envoy Gateway on-call: b\r\n",
+		// The override covers its own days, with its reason escaped.
+		"DTSTART;VALUE=DATE:20261223\r\nDTEND;VALUE=DATE:20261225\r\n",
+		"SUMMARY:Envoy Gateway on-call: x (covering)\r\n",
+		`DESCRIPTION:c is out\; back Friday\, maybe` + "\r\n",
+	} {
+		if !strings.Contains(unfolded, want) {
+			t.Errorf("calendar lacks %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestICSFold(t *testing.T) {
+	long := "SUMMARY:" + strings.Repeat("é", 60) // 2 bytes each
+	folded := icsFold(long)
+	if strings.ReplaceAll(folded, "\r\n ", "") != long+"\r\n" {
+		t.Errorf("unfolding does not give the line back: %q", folded)
+	}
+	for _, part := range strings.Split(strings.TrimSuffix(folded, "\r\n"), "\r\n") {
+		if len(part) > 75 || !utf8.ValidString(strings.TrimPrefix(part, " ")) {
+			t.Errorf("bad folded part %q", part)
+		}
 	}
 }

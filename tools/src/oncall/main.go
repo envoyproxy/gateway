@@ -9,6 +9,7 @@
 //	oncall who [YYYY-MM-DD]   who is on-call on that day (default today, UTC)
 //	oncall schedule [WEEKS]   the coming weeks (default 10), with overrides
 //	oncall notify             the Slack message for this week's post, as JSON
+//	oncall ics                the rotation as an iCalendar feed to subscribe to
 //	oncall check              the rotation is exactly the maintainers in OWNERS
 //	oncall add LOGIN          add a maintainer, last, without moving anyone's next week
 //	oncall remove LOGIN       remove a maintainer; those after them move up a week
@@ -43,7 +44,7 @@ func run(args []string, out io.Writer, now time.Time) error {
 		return err
 	}
 	if fs.NArg() == 0 {
-		return errors.New("usage: oncall [-rotation FILE] [-owners FILE] who|schedule|notify|check|add|remove|replace [ARG...]")
+		return errors.New("usage: oncall [-rotation FILE] [-owners FILE] who|schedule|notify|ics|check|add|remove|replace [ARG...]")
 	}
 	if *rotationPath == "" || *ownersPath == "" {
 		root, err := repoRoot()
@@ -99,6 +100,8 @@ func run(args []string, out io.Writer, now time.Time) error {
 			return err
 		}
 		fmt.Fprintln(out, string(msg))
+	case "ics":
+		fmt.Fprint(out, icsCalendar(r, now))
 	case "check":
 		owners, err := loadOwners(*ownersPath)
 		if err != nil {

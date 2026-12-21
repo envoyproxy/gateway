@@ -6,12 +6,18 @@ on:
     paths:
     - 'site/**'
     - 'tools/make/docs.mk'
+    # The on-call calendar (oncall.ics) is built from these with the site.
+    - 'tools/oncall/**'
+    - 'tools/src/oncall/**'
   pull_request:
     branches:
     - "main"
     paths:
     - 'site/**'
     - 'tools/make/docs.mk'
+    # The on-call calendar (oncall.ics) is built from these with the site.
+    - 'tools/oncall/**'
+    - 'tools/src/oncall/**'
 
 permissions:
   contents: read
