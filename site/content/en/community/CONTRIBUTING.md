@@ -118,8 +118,7 @@ The rotation is kept in [`tools/oncall/rotation.yaml`][rotation] and must list e
 maintainers in `OWNERS`; `make lint` checks it. Each Sunday the on-call maintainer and the next one
 are announced in Slack.
 
-* To swap days, open a PR that adds an override to `rotation.yaml`. Anyone listed as a maintainer
-  or reviewer in `OWNERS` can cover.
+* To swap days, open a PR that adds an override to `rotation.yaml`. Any maintainer can cover.
 * To see the coming weeks, run `cd tools && go run ./src/oncall schedule`.
 * When a maintainer is added to or removed from `OWNERS`, update the rotation in the same PR with
   `go run ./src/oncall add <login>` or `go run ./src/oncall remove <login>` (from `tools/`). These

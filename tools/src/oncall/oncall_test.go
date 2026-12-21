@@ -108,9 +108,9 @@ func TestParse(t *testing.T) {
 }
 
 func TestCheck(t *testing.T) {
-	owners := &Owners{Maintainers: []string{"a", "B", "c"}, Reviewers: []string{"r"}}
+	owners := &Owners{Maintainers: []string{"a", "B", "c"}}
 
-	r := testRotation(t, Override{StartDate: "2026-12-21", DurationDays: 1, OnCall: "r"})
+	r := testRotation(t, Override{StartDate: "2026-12-21", DurationDays: 1, OnCall: "C"})
 	if p := r.Check(owners); len(p) != 0 {
 		t.Errorf("Check of a matching rotation = %v", p)
 	}
@@ -120,13 +120,13 @@ func TestCheck(t *testing.T) {
 	want := []string{
 		"d is in the rotation but is not a maintainer in OWNERS",
 		"maintainer c is in OWNERS but not in the rotation",
-		"override on 2026-12-21: stranger is not a maintainer or reviewer in OWNERS",
+		"override on 2026-12-21: stranger is not a maintainer in OWNERS",
 	}
 	if got := r.Check(owners); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("Check = %q, want %q", got, want)
 	}
 
-	ids := map[string]string{"a": "U1", "r": "", "gone": "U2"}
+	ids := map[string]string{"a": "U1", "c": "", "gone": "U2"}
 	if got := checkSlackIDs(ids, owners); len(got) != 2 {
 		t.Errorf("checkSlackIDs = %q, want the empty id and the unknown login", got)
 	}

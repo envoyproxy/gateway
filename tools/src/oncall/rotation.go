@@ -51,7 +51,6 @@ func (o *Override) end() time.Time { return o.start.Add(time.Duration(o.Duration
 // Owners is the part of the repo's OWNERS file that the rotation is checked against.
 type Owners struct {
 	Maintainers []string `json:"maintainers"`
-	Reviewers   []string `json:"reviewers"`
 }
 
 func parseDate(s string) (time.Time, error) {
@@ -149,7 +148,7 @@ func (r *Rotation) Who(t time.Time) (string, error) {
 }
 
 // Check fails if the rotation is not exactly the maintainers in OWNERS, or an
-// override names someone who is not a maintainer or reviewer.
+// override names someone who is not a maintainer.
 func (r *Rotation) Check(owners *Owners) []string {
 	var problems []string
 	lower := func(list []string) map[string]string {
@@ -171,16 +170,10 @@ func (r *Rotation) Check(owners *Owners) []string {
 			problems = append(problems, fmt.Sprintf("%s is in the rotation but is not a maintainer in OWNERS", name))
 		}
 	}
-	reviewers := lower(owners.Reviewers)
 	for _, o := range r.Overrides {
-		k := strings.ToLower(o.OnCall)
-		if _, ok := maintainers[k]; ok {
-			continue
+		if _, ok := maintainers[strings.ToLower(o.OnCall)]; !ok {
+			problems = append(problems, fmt.Sprintf("override on %s: %s is not a maintainer in OWNERS", o.StartDate, o.OnCall))
 		}
-		if _, ok := reviewers[k]; ok {
-			continue
-		}
-		problems = append(problems, fmt.Sprintf("override on %s: %s is not a maintainer or reviewer in OWNERS", o.StartDate, o.OnCall))
 	}
 	sort.Strings(problems)
 	return problems
@@ -270,7 +263,7 @@ func (r *Rotation) clone() *Rotation {
 // overridesExample is written above `overrides` every time the file is
 // rewritten, since only the comments at the top of the file are kept.
 const overridesExample = `# To swap days, add an override. It needn't start on a Sunday or last a week, and
-# ` + "`oncall`" + ` may be any maintainer or reviewer in OWNERS. Where two overlap, the later one wins.
+# ` + "`oncall`" + ` may be any maintainer in OWNERS. Where two overlap, the later one wins.
 # For example, zirain covering three days of guydc's week:
 #
 # overrides:

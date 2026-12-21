@@ -26,16 +26,16 @@ var triageLinks = []struct{ name, path, param, query string }{
 	{"Failed CI on main", "/actions/workflows/build_and_test.yaml", "query", "branch:main is:failure"},
 }
 
-// checkSlackIDs fails for a login that is not a maintainer or reviewer in OWNERS.
+// checkSlackIDs fails for a login that is not a maintainer in OWNERS.
 func checkSlackIDs(ids map[string]string, owners *Owners) []string {
 	known := map[string]bool{}
-	for _, s := range append(append([]string{}, owners.Maintainers...), owners.Reviewers...) {
+	for _, s := range owners.Maintainers {
 		known[strings.ToLower(s)] = true
 	}
 	var problems []string
 	for login, id := range ids {
 		if !known[strings.ToLower(login)] {
-			problems = append(problems, fmt.Sprintf("slack id for %s, who is not a maintainer or reviewer in OWNERS", login))
+			problems = append(problems, fmt.Sprintf("slack id for %s, who is not a maintainer in OWNERS", login))
 		}
 		if id == "" {
 			problems = append(problems, fmt.Sprintf("slack id for %s is empty", login))
