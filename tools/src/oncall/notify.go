@@ -67,7 +67,7 @@ func notifyMessage(r *Rotation, ids map[string]string, weekStart time.Time) ([]b
 		return nil, err
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "Envoy Gateway maintainer on-call for the week of %s: %s\n",
+	fmt.Fprintf(&b, ":pager: Envoy Gateway maintainer on-call for the week of %s: %s\n",
 		weekStart.Format(dateLayout), mention(who, ids))
 	// Overrides inside the week, so a partial swap is visible up front.
 	end := weekStart.Add(week)
