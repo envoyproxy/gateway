@@ -147,7 +147,7 @@ func TestNotifyMessage(t *testing.T) {
 		"week of 2026-12-21: <@U123>",                               // Slack id, matched case-insensitively
 		"<https://github.com/c|@c> covers 2026-12-24 to 2026-12-25", // no Slack id: GitHub link
 		"Next week: <https://github.com/b|@b>",
-		"q=is%3Aissue+is%3Aopen+no%3Alabel+sort%3Acreated-desc",
+		"q=is%3Aissue+is%3Aopen+%28no%3Alabel+OR+label%3Atriage%29+sort%3Acreated-desc",
 	} {
 		if !strings.Contains(payload.Text, want) {
 			t.Errorf("message lacks %q:\n%s", want, payload.Text)
