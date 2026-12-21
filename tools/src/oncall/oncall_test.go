@@ -230,19 +230,6 @@ func TestRemoveMovesOnlyThoseAfter(t *testing.T) {
 	}
 }
 
-func TestReplace(t *testing.T) {
-	r := testRotation(t)
-	if err := r.Replace("b", "x"); err != nil {
-		t.Fatal(err)
-	}
-	if got := strings.Join(weeks(t, r, "2026-12-20", 3), ","); got != "a,x,c" {
-		t.Errorf("weeks after replace = %s", got)
-	}
-	if err := r.Replace("a", "c"); err == nil {
-		t.Error("replacing with someone already in the rotation did not fail")
-	}
-}
-
 func TestChangeBeforeStartKeepsStartDate(t *testing.T) {
 	r := testRotation(t)
 	if err := r.Add("d", date(t, "2026-12-01")); err != nil {

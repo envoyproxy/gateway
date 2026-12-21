@@ -228,20 +228,6 @@ func (r *Rotation) Remove(login string, today time.Time) error {
 	return nil
 }
 
-// Replace gives old's weeks to replacement, so nobody else's week moves.
-func (r *Rotation) Replace(old, replacement string) error {
-	i := r.index(old)
-	if i < 0 {
-		return fmt.Errorf("%s is not in the rotation", old)
-	}
-	if r.index(replacement) >= 0 {
-		return fmt.Errorf("%s is already in the rotation", replacement)
-	}
-	r.Rotation[i] = replacement
-	r.dropSlackID(old)
-	return nil
-}
-
 // dropSlackID forgets the Slack ID of someone leaving the rotation, who may be
 // leaving OWNERS too, which the check would then flag.
 func (r *Rotation) dropSlackID(login string) {
