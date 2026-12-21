@@ -23,13 +23,13 @@ rotation:
 - jukie
 # To swap days, add an override. It needn't start on a Sunday or last a week, and
 # `oncall` may be any maintainer in OWNERS. Where two overlap, the later one wins.
-# For example, zirain covering three days of guydc's week:
+# For example, alice covering three days of bob's week:
 #
 # overrides:
 # - start_date: 2027-01-12
 #   duration_days: 3
-#   oncall: zirain
-#   reason: guydc is traveling
+#   oncall: alice
+#   reason: bob is traveling
 overrides: []
 slack:
   arkodg: U0A1P1LSU4Q
