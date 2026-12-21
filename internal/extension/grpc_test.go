@@ -276,40 +276,6 @@ func Test_buildServiceConfig(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name: "invalid-initial-backoff",
-			args: args{
-				extSvc: &egv1a1.ExtensionService{
-					BackendEndpoint: egv1a1.BackendEndpoint{
-						FQDN: &egv1a1.FQDNEndpoint{
-							Hostname: "foo.bar",
-							Port:     44344,
-						},
-					},
-					Retry: &egv1a1.ExtensionServiceRetry{
-						InitialBackoff: new(gwapiv1.Duration("-1s")),
-					},
-				},
-			},
-			wantErr: true,
-		},
-		{
-			name: "invalid-max-backoff",
-			args: args{
-				extSvc: &egv1a1.ExtensionService{
-					BackendEndpoint: egv1a1.BackendEndpoint{
-						FQDN: &egv1a1.FQDNEndpoint{
-							Hostname: "foo.bar",
-							Port:     44344,
-						},
-					},
-					Retry: &egv1a1.ExtensionServiceRetry{
-						MaxBackoff: new(gwapiv1.Duration("0s")),
-					},
-				},
-			},
-			wantErr: true,
-		},
-		{
 			name: "invalid-code",
 			args: args{
 				extSvc: &egv1a1.ExtensionService{

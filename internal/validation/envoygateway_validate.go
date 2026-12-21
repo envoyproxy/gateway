@@ -514,5 +514,26 @@ func validateExtensionService(extensionService *egv1a1.ExtensionService) error {
 			}
 		}
 	}
+
+	if extensionService.Retry != nil {
+		if extensionService.Retry.InitialBackoff != nil {
+			d, err := time.ParseDuration(string(*extensionService.Retry.InitialBackoff))
+			if err != nil {
+				return fmt.Errorf("invalid initialBackoff: %w", err)
+			}
+			if d <= 0 {
+				return fmt.Errorf("initialBackoff must be greater than zero")
+			}
+		}
+		if extensionService.Retry.MaxBackoff != nil {
+			d, err := time.ParseDuration(string(*extensionService.Retry.MaxBackoff))
+			if err != nil {
+				return fmt.Errorf("invalid maxBackoff: %w", err)
+			}
+			if d <= 0 {
+				return fmt.Errorf("maxBackoff must be greater than zero")
+			}
+		}
+	}
 	return nil
 }
