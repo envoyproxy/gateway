@@ -164,13 +164,7 @@ func (*localRateLimit) patchRoute(route *routev3.Route, irRoute *ir.HTTPRoute, h
 		MaxDynamicDescriptors: &wrapperspb.UInt32Value{
 			Value: localRateLimitMaxDynamicDescriptors,
 		},
-		TokenBucket: &typev3.TokenBucket{
-			MaxTokens: local.Default.Requests,
-			TokensPerFill: &wrapperspb.UInt32Value{
-				Value: local.Default.Requests,
-			},
-			FillInterval: ratelimit.UnitToDuration(local.Default.Unit),
-		},
+		TokenBucket: localRateLimitTokenBucket(local.Default.Requests, local.Default.Unit),
 		FilterEnabled: &configv3.RuntimeFractionalPercent{
 			DefaultValue: &typev3.FractionalPercent{
 				Numerator:   100,
@@ -255,15 +249,9 @@ func buildRouteLocalRateLimits(local *ir.LocalRateLimit) (
 			rateLimit.XRatelimitOption = toEnvoyXRateLimitOption(rule.XRateLimitOption)
 			rateLimits = append(rateLimits, rateLimit)
 			descriptors = append(descriptors, &rlv3.LocalRateLimitDescriptor{
-				Entries: descriptorEntries,
-				TokenBucket: &typev3.TokenBucket{
-					MaxTokens: rule.Limit.Requests,
-					TokensPerFill: &wrapperspb.UInt32Value{
-						Value: rule.Limit.Requests,
-					},
-					FillInterval: ratelimit.UnitToDuration(rule.Limit.Unit),
-				},
-				ShadowMode: ptr.Deref(rule.ShadowMode, false),
+				Entries:     descriptorEntries,
+				TokenBucket: localRateLimitTokenBucket(rule.Limit.Requests, rule.Limit.Unit),
+				ShadowMode:  ptr.Deref(rule.ShadowMode, false),
 			})
 		}
 	}
@@ -498,5 +486,22 @@ func buildQueryParamMatchLocalRateLimitActions(
 		}
 		*rlActions = append(*rlActions, action)
 		*descriptorEntries = append(*descriptorEntries, entry)
+	}
+}
+
+// localRateLimitTokenBucket returns the token bucket for a local rate limit.
+// A limit of zero requests rejects every request: Envoy treats max_tokens 0 as
+// always reject, but requires tokens_per_fill to be greater than zero.
+func localRateLimitTokenBucket(requests uint32, unit ir.RateLimitUnit) *typev3.TokenBucket {
+	tokensPerFill := requests
+	if requests == 0 {
+		tokensPerFill = 1
+	}
+	return &typev3.TokenBucket{
+		MaxTokens: requests,
+		TokensPerFill: &wrapperspb.UInt32Value{
+			Value: tokensPerFill,
+		},
+		FillInterval: ratelimit.UnitToDuration(unit),
 	}
 }
