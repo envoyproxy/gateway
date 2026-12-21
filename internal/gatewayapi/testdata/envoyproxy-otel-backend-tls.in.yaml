@@ -68,3 +68,17 @@ backends:
             port: 443
       tls:
         wellKnownCACertificates: System
+referenceGrants:
+  - apiVersion: gateway.networking.k8s.io/v1beta1
+    kind: ReferenceGrant
+    metadata:
+      name: allow-envoyproxy-telemetry
+      namespace: envoy-gateway
+    spec:
+      from:
+        - group: gateway.envoyproxy.io
+          kind: EnvoyProxy
+          namespace: envoy-gateway-system
+      to:
+        - group: gateway.envoyproxy.io
+          kind: Backend

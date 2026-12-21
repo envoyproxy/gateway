@@ -22,6 +22,8 @@ import (
 	"github.com/envoyproxy/gateway/internal/crypto"
 	"github.com/envoyproxy/gateway/internal/envoygateway/config"
 	"github.com/envoyproxy/gateway/internal/extension/registry"
+	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
+	"github.com/envoyproxy/gateway/internal/ir"
 	"github.com/envoyproxy/gateway/internal/message"
 	pb "github.com/envoyproxy/gateway/proto/extension"
 )
@@ -524,4 +526,30 @@ func TestLoadTLSConfig_HostMode(t *testing.T) {
 	require.NotNil(t, tlsConfig.GetConfigForClient)
 	require.Equal(t, tls.RequireAndVerifyClientCert, tlsConfig.ClientAuth)
 	require.Equal(t, uint16(tls.VersionTLS13), tlsConfig.MinVersion)
+}
+
+func TestXdsServiceAccount(t *testing.T) {
+	custom := "custom-sa"
+	infraIR := resource.InfraIRMap{
+		"tenant-a/default": {Proxy: &ir.ProxyInfra{Namespace: "tenant-a", Name: "default"}},
+		"tenant-a/custom": {Proxy: &ir.ProxyInfra{Namespace: "tenant-a", Name: "custom", Config: &egv1a1.EnvoyProxy{
+			Spec: egv1a1.EnvoyProxySpec{Provider: &egv1a1.EnvoyProxyProvider{
+				Type: egv1a1.EnvoyProxyProviderTypeKubernetes,
+				Kubernetes: &egv1a1.EnvoyProxyKubernetesProvider{
+					EnvoyServiceAccount: &egv1a1.KubernetesServiceAccountSpec{Name: &custom},
+				},
+			}},
+		}}},
+		"tenant-a/mismatch": {Proxy: &ir.ProxyInfra{Namespace: "tenant-b", Name: "mismatch"}},
+		"tenant-a/no-proxy": {},
+	}
+	for key, want := range map[string]types.NamespacedName{
+		"tenant-a/default":  {Namespace: "tenant-a", Name: "default"},
+		"tenant-a/custom":   {Namespace: "tenant-a", Name: "custom-sa"},
+		"tenant-a/mismatch": {},
+		"tenant-a/no-proxy": {},
+		"tenant-a/missing":  {},
+	} {
+		require.Equal(t, want, xdsServiceAccount(key, infraIR, false), key)
+	}
 }
