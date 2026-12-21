@@ -2624,7 +2624,7 @@ func (r *gatewayAPIReconciler) watchResources(ctx context.Context, mgr manager.M
 		r.log.Info("ListenerSet CRD not found, skipping ListenerSet watch")
 	} else {
 		xlsPredicates := []predicate.TypedPredicate[*gwapiv1.ListenerSet]{
-			predicate.TypedGenerationChangedPredicate[*gwapiv1.ListenerSet]{},
+			metadataPredicate[*gwapiv1.ListenerSet](),
 		}
 		if r.namespaceLabel != nil {
 			xlsPredicates = append(xlsPredicates, predicate.NewTypedPredicateFuncs(func(obj *gwapiv1.ListenerSet) bool {
