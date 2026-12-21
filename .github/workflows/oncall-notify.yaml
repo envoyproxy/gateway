@@ -2,8 +2,8 @@ name: Announce Maintainer On-Call
 
 on:
   schedule:
-    # Every Sunday at 00:05 UTC, just after the on-call week changes.
-    - cron: '5 0 * * 0'
+    # Every Monday at 00:05 UTC, just after the on-call week changes.
+    - cron: '5 0 * * 1'
   workflow_dispatch:
 
 permissions:

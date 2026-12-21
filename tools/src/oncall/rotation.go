@@ -91,8 +91,8 @@ func (r *Rotation) parse() error {
 	if r.start, err = parseDate(r.StartDate); err != nil {
 		return fmt.Errorf("start_date: %w", err)
 	}
-	if r.start.Weekday() != time.Sunday {
-		return fmt.Errorf("start_date %s is a %s, not a Sunday", r.StartDate, r.start.Weekday())
+	if r.start.Weekday() != time.Monday {
+		return fmt.Errorf("start_date %s is a %s, not a Monday", r.StartDate, r.start.Weekday())
 	}
 	if len(r.Rotation) == 0 {
 		return fmt.Errorf("rotation is empty")
@@ -119,7 +119,7 @@ func (r *Rotation) parse() error {
 	return nil
 }
 
-// weekStart is the Sunday that starts the rotation week holding t.
+// weekStart is the Monday that starts the rotation week holding t.
 func (r *Rotation) weekStart(t time.Time) time.Time {
 	weeks := int(t.Sub(r.start) / week)
 	if t.Before(r.start) && t.Sub(r.start)%week != 0 {
@@ -248,16 +248,16 @@ func (r *Rotation) clone() *Rotation {
 
 // overridesExample is written above `overrides` every time the file is
 // rewritten, since only the comments at the top of the file are kept.
-const overridesExample = `# To swap, add overrides. They needn't start on a Sunday or last a week, and
+const overridesExample = `# To swap, add overrides. They needn't start on a Monday or last a week, and
 # ` + "`oncall`" + ` may be any maintainer in OWNERS. Where two overlap, the later one wins.
 # For example, alice and bob swapping weeks:
 #
 # overrides:
-# - start_date: 2027-01-03
+# - start_date: 2027-01-04
 #   duration_days: 7
 #   oncall: bob
 #   reason: swap with alice
-# - start_date: 2027-01-10
+# - start_date: 2027-01-11
 #   duration_days: 7
 #   oncall: alice
 #   reason: swap with bob

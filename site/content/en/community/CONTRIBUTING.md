@@ -100,7 +100,7 @@ to the following guidelines for all code, APIs, and documentation:
 
 ## Maintainer On-Call
 
-Maintainers take turns being on-call, one week each, starting Sunday at 00:00 UTC. Any maintainer
+Maintainers take turns being on-call, one week each, starting Monday at 00:00 UTC. Any maintainer
 is welcome to do the tasks below at any time. The on-call maintainer doesn't have to answer every
 question or review every PR, but does make sure each one is being covered by someone.
 
@@ -115,7 +115,7 @@ During their week, the on-call maintainer:
 * Moves the month's patch-release issues forward.
 
 The rotation is kept in [`tools/oncall/rotation.yaml`][rotation] and must list exactly the
-maintainers in `OWNERS`; `make lint` checks it. Each Sunday the on-call maintainer and the next one
+maintainers in `OWNERS`; `make lint` checks it. Each Monday the on-call maintainer and the next one
 are announced in Slack.
 
 * To swap days, open a PR that adds an override to `rotation.yaml`. Any maintainer can cover.

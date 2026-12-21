@@ -1,5 +1,5 @@
 # Who is on-call: the maintainers in `rotation`, for a week each from `start_date`, in turn.
-# Weeks start on Sunday at 00:00 UTC, so `start_date` must be a Sunday.
+# Weeks start on Monday at 00:00 UTC, so `start_date` must be a Monday.
 #
 # `rotation` must list exactly the maintainers in OWNERS; `make lint` checks it. When a maintainer
 # joins or leaves, change it with `oncall add` or `oncall remove` rather than by hand: they keep
@@ -11,7 +11,7 @@
 #
 # See who is on-call with `cd tools && go run ./src/oncall schedule`.
 
-start_date: 2027-01-03
+start_date: 2027-01-04
 rotation:
 - arkodg
 - guydc
@@ -21,16 +21,16 @@ rotation:
 - rudrakhp
 - kkk777-7
 - jukie
-# To swap, add overrides. They needn't start on a Sunday or last a week, and
+# To swap, add overrides. They needn't start on a Monday or last a week, and
 # `oncall` may be any maintainer in OWNERS. Where two overlap, the later one wins.
 # For example, alice and bob swapping weeks:
 #
 # overrides:
-# - start_date: 2027-01-03
+# - start_date: 2027-01-04
 #   duration_days: 7
 #   oncall: bob
 #   reason: swap with alice
-# - start_date: 2027-01-10
+# - start_date: 2027-01-11
 #   duration_days: 7
 #   oncall: alice
 #   reason: swap with bob
