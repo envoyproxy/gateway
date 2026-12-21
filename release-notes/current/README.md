@@ -17,10 +17,11 @@ adding a **new file** under the matching section directory, as described below.
    | `deprecations/`            | Features or APIs marked deprecated.                                     |
    | `other_changes/`           | Anything notable not covered above.                                     |
 
-2. Create a file named `<pr-number>-<short-slug>.md`, for example
-   `bug_fixes/9241-backend-tls-panic.md`. The PR (or issue) number keeps the
-   filename unique so two PRs never collide. The slug is lowercase letters,
-   digits, and hyphens.
+2. Create a file named `<short-slug>.md` or `<pr-number>-<short-slug>.md`, for
+   example `bug_fixes/backend-tls-panic.md` or `bug_fixes/9241-backend-tls-panic.md`.
+   The PR number is optional, so you can add the file before opening the PR. Pick
+   a slug specific enough that another PR is unlikely to use the same name. The
+   filename is lowercase letters, digits, and hyphens.
 
 3. Put the release note as a **single entry** in the file — one change per file.
    Write it as one sentence/paragraph; it becomes one bullet in the compiled

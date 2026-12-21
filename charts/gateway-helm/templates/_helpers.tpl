@@ -303,3 +303,29 @@ sorted by order and then name, without disabled entries, and with name set from 
 {{- end }}
 {{- toYaml (dict "items" $items) }}
 {{- end }}
+
+{{/*
+Renders each string in .value that contains "{{" as a template against .ctx. Rendering before
+toYaml lets toYaml quote the results, so a value with a quote or colon stays valid YAML.
+include only returns text, so the result comes back as JSON wrapped in {"v": ...}.
+*/}}
+{{- define "eg.tplValues" -}}
+{{- $v := .value -}}
+{{- if and (kindIs "string" $v) (contains "{{" $v) -}}
+{{- dict "v" (tpl $v .ctx) | toJson -}}
+{{- else if kindIs "map" $v -}}
+{{- $out := dict -}}
+{{- range $k, $x := $v -}}
+{{- $_ := set $out $k (include "eg.tplValues" (dict "value" $x "ctx" $.ctx) | fromJson).v -}}
+{{- end -}}
+{{- dict "v" $out | toJson -}}
+{{- else if kindIs "slice" $v -}}
+{{- $out := list -}}
+{{- range $x := $v -}}
+{{- $out = append $out (include "eg.tplValues" (dict "value" $x "ctx" $.ctx) | fromJson).v -}}
+{{- end -}}
+{{- dict "v" $out | toJson -}}
+{{- else -}}
+{{- dict "v" $v | toJson -}}
+{{- end -}}
+{{- end }}
