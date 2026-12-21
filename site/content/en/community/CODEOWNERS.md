@@ -10,7 +10,9 @@ description: "This section includes Maintainers of Envoy Gateway."
 - @guydc
 - @jukie
 - @kkk777-7
+- @muwaqar
 - @rudrakhp
+- @wweiwei-li
 - @zhaohuabing
 - @zirain
 
