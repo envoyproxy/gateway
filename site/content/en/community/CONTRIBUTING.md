@@ -109,8 +109,8 @@ During their week, the on-call maintainer:
 
 * Triages new issues: applies `kind/` and `area/` labels, marks issues `help wanted` or
   `good first issue` where that fits, and asks for missing details.
-* Makes sure new PRs get a reviewer, including a maintainer from a different affiliation than the
-  author, and nudges PRs that have stalled.
+* Helps new PRs find a reviewer, ideally including a maintainer from a different affiliation than
+  the author, and nudges PRs that have stalled.
 * Watches CI on `main` and the release branches, and files or fixes issues for breakages and
   flaky tests.
 * Moves the month's patch-release issues forward.
