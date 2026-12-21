@@ -150,6 +150,7 @@ func extAuthConfig(extAuth *ir.ExtAuth) (*extauthv3.ExtAuthz, error) {
 		if err != nil {
 			return nil, fmt.Errorf("build retry policy for http service: %w", err)
 		}
+		setNonRoutePerTryTimeout(rp, extAuth.Traffic.Retry)
 	}
 
 	if extAuth.HTTP != nil {

@@ -94,8 +94,8 @@ const (
 
 type PerRetryPolicy struct {
 	// Timeout is the timeout per retry attempt.
-	// ExtAuth (gRPC and HTTP) and ExtProc backends do not support this field.
-	// Kubernetes rejects it at admission for these backends.
+	// It is supported for ExtAuth (gRPC and HTTP) and ExtProc backends, where it is
+	// mapped to the Envoy per_try_timeout. It is still rejected for OIDC and remote JWKS backends.
 	//
 	// +optional
 	Timeout *gwapiv1.Duration `json:"timeout,omitempty"`

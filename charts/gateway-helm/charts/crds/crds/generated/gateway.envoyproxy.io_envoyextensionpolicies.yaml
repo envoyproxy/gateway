@@ -3269,8 +3269,8 @@ spec:
                                 timeout:
                                   description: |-
                                     Timeout is the timeout per retry attempt.
-                                    ExtAuth (gRPC and HTTP) and ExtProc backends do not support this field.
-                                    Kubernetes rejects it at admission for these backends.
+                                    It is supported for ExtAuth (gRPC and HTTP) and ExtProc backends, where it is
+                                    mapped to the Envoy per_try_timeout. It is still rejected for OIDC and remote JWKS backends.
                                   pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                   type: string
                               type: object
@@ -3589,9 +3589,6 @@ spec:
                   - message: http1 is not supported for ExtProc backends, which always
                       use gRPC.
                     rule: '!has(self.backendSettings) || !has(self.backendSettings.http1)'
-                  - message: Retry timeout is not supported.
-                    rule: has(self.backendSettings)? (has(self.backendSettings.retry)?(has(self.backendSettings.retry.perRetry)?
-                      !has(self.backendSettings.retry.perRetry.timeout):true):true):true
                   - message: http3 is only supported for route backends
                     rule: '!has(self.backendSettings) || !has(self.backendSettings.http3)'
                 maxItems: 16

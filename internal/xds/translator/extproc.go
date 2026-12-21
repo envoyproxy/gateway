@@ -133,6 +133,7 @@ func extProcConfig(extProc *ir.ExtProc) (*extprocv3.ExternalProcessor, error) {
 		if err != nil {
 			return nil, fmt.Errorf("failed to build retry policy for extproc: %w", err)
 		}
+		setNonRoutePerTryTimeout(rp, extProc.Traffic.Retry)
 		config.GrpcService.RetryPolicy = rp
 	}
 

@@ -30,6 +30,7 @@
               pathPrefix: /auth
               retryPolicy:
                 numRetries: 2
+                perTryTimeout: 3s
                 retryBackOff:
                   baseInterval: 0.200s
                   maxInterval: 3s
@@ -52,6 +53,7 @@
             httpService:
               retryPolicy:
                 numRetries: 2
+                perTryTimeout: 3s
                 retryBackOff:
                   baseInterval: 0.200s
                   maxInterval: 3s

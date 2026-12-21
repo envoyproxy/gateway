@@ -1681,15 +1681,15 @@ func TestEnvoyExtensionPolicyTarget(t *testing.T) {
 			},
 		},
 		{
-			desc: "ExtProc with perRetry.timeout",
+			desc: "ExtProc with perRetry.timeout is accepted",
 			mutate: func(eep *egv1a1.EnvoyExtensionPolicy) {
 				eep.Spec.PolicyTargetReferences = retryPolicyTarget()
 				eep.Spec.ExtProc = []egv1a1.ExtProc{{BackendCluster: retryBackend(new(gwapiv1.Duration("10s")))}}
 			},
-			wantErrors: []string{"Retry timeout is not supported."},
+			wantErrors: []string{},
 		},
 		{
-			desc: "ExtProc without perRetry.timeout",
+			desc: "ExtProc without perRetry.timeout is accepted",
 			mutate: func(eep *egv1a1.EnvoyExtensionPolicy) {
 				eep.Spec.PolicyTargetReferences = retryPolicyTarget()
 				eep.Spec.ExtProc = []egv1a1.ExtProc{{BackendCluster: retryBackend(nil)}}

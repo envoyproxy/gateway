@@ -1,1 +1,0 @@
-Kubernetes now rejects the previously ignored `backendSettings.retry.perRetry.timeout` field at admission for SecurityPolicy ExtAuth (gRPC and HTTP) and EnvoyExtensionPolicy ExtProc backends. Before upgrading the CRDs, remove only `perRetry.timeout` from existing policies and deployment manifests for these backends, keeping all other supported retry settings.

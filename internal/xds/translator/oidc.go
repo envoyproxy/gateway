@@ -429,9 +429,10 @@ func buildNonRouteRetryPolicy(rr *ir.Retry) (*corev3.RetryPolicy, error) {
 		RetryOn: retryDefaultRetryOn,
 	}
 
-	// These two fields in the RetryPolicy are just for route-level retries, they are not used for non-route retries.
-	// retry.PerRetry.Timeout
+	// These fields in the RetryPolicy are only used for route-level retries, so they are not set here:
 	// retry.RetryOn.HTTPStatusCodes
+	// retry.PerRetry.Timeout is also not set here. For ExtAuth and ExtProc it is mapped separately
+	// via setNonRoutePerTryTimeout; for OIDC and JWKS it is rejected at admission.
 
 	if rr.PerRetry != nil && rr.PerRetry.BackOff != nil {
 		rp.RetryBackOff = &corev3.BackoffStrategy{
@@ -456,6 +457,15 @@ func buildNonRouteRetryPolicy(rr *ir.Retry) (*corev3.RetryPolicy, error) {
 		}
 	}
 	return rp, nil
+}
+
+// setNonRoutePerTryTimeout maps the per-retry timeout to the core RetryPolicy per_try_timeout.
+// It is only set when explicitly configured. It is used by ExtAuth and ExtProc.
+func setNonRoutePerTryTimeout(rp *corev3.RetryPolicy, rr *ir.Retry) {
+	if rr == nil || rr.PerRetry == nil || rr.PerRetry.Timeout == nil || rr.PerRetry.Timeout.Duration == 0 {
+		return
+	}
+	rp.PerTryTimeout = durationpb.New(rr.PerRetry.Timeout.Duration)
 }
 
 // routeContainsOIDC returns true if OIDC exists for the provided route.
