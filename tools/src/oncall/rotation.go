@@ -267,6 +267,19 @@ func (r *Rotation) clone() *Rotation {
 	return &c
 }
 
+// overridesExample is written above `overrides` every time the file is
+// rewritten, since only the comments at the top of the file are kept.
+const overridesExample = `# To swap days, add an override. It needn't start on a Sunday or last a week, and
+# ` + "`oncall`" + ` may be any maintainer or reviewer in OWNERS. Where two overlap, the later one wins.
+# For example, zirain covering three days of guydc's week:
+#
+# overrides:
+# - start_date: 2027-01-12
+#   duration_days: 3
+#   oncall: zirain
+#   reason: guydc is traveling
+`
+
 // write saves the rotation to path, keeping the comments at the top of the file.
 func (r *Rotation) write(path string) error {
 	old, err := os.ReadFile(path)
@@ -284,6 +297,7 @@ func (r *Rotation) write(path string) error {
 	for _, m := range r.Rotation {
 		fmt.Fprintf(&b, "- %s\n", m)
 	}
+	b.WriteString(overridesExample)
 	if len(r.Overrides) == 0 {
 		b.WriteString("overrides: []\n")
 	} else {

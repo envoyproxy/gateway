@@ -289,3 +289,34 @@ func TestRunRemoveWritesFile(t *testing.T) {
 		t.Errorf("slack after write = %v", r.Slack)
 	}
 }
+
+// TestRepoFileRoundTrip rewrites the real rotation.yaml unchanged, so the
+// comments the writer adds stay in step with the file.
+func TestRepoFileRoundTrip(t *testing.T) {
+	root, err := repoRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	orig, err := os.ReadFile(filepath.Join(root, "tools", "oncall", "rotation.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "rotation.yaml")
+	if err := os.WriteFile(path, orig, 0o600); err != nil { //nolint:gosec // test temp dir
+		t.Fatal(err)
+	}
+	r, err := loadRotation(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.write(path); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, orig) {
+		t.Errorf("rewriting rotation.yaml changed it:\n%s", got)
+	}
+}

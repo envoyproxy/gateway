@@ -5,14 +5,6 @@
 # joins or leaves, change it with `oncall add`, `oncall remove` or `oncall replace` rather than by
 # hand: they keep everyone's coming weeks where they can, and print the weeks that changed.
 #
-# To swap days, add an override. `oncall` may be any maintainer or reviewer in OWNERS:
-#
-# overrides:
-# - start_date: 2027-03-01
-#   duration_days: 3
-#   oncall: someone
-#   reason: Why, which is optional
-#
 # `slack` maps GitHub logins to Slack member IDs, so the weekly post can mention people; anyone
 # without one is named by GitHub login. Every login in it must be a maintainer or reviewer in
 # OWNERS. To find a member ID, open the Slack profile, then "More" > "Copy member ID".
@@ -29,6 +21,15 @@ rotation:
 - rudrakhp
 - kkk777-7
 - jukie
+# To swap days, add an override. It needn't start on a Sunday or last a week, and
+# `oncall` may be any maintainer or reviewer in OWNERS. Where two overlap, the later one wins.
+# For example, zirain covering three days of guydc's week:
+#
+# overrides:
+# - start_date: 2027-01-12
+#   duration_days: 3
+#   oncall: zirain
+#   reason: guydc is traveling
 overrides: []
 slack:
   arkodg: U0A1P1LSU4Q
