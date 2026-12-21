@@ -7,6 +7,8 @@ package main
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 )
@@ -47,13 +49,14 @@ func icsCalendar(r *Rotation, now time.Time) string {
 			"TRANSP:TRANSPARENT",
 			"END:VEVENT")
 	}
-	for _, o := range r.Overrides {
+	for _, c := range overrideSpans(r) {
+		o := &r.Overrides[c.i]
 		summary := fmt.Sprintf("%s: %s (covering)", calendarName, o.OnCall)
 		add("BEGIN:VEVENT",
-			fmt.Sprintf("UID:oncall-override-%s-%s@%s", o.start.Format(icsDate), strings.ToLower(o.OnCall), uidDomain),
+			fmt.Sprintf("UID:oncall-override-%s-%s@%s", c.from.Format(icsDate), strings.ToLower(o.OnCall), uidDomain),
 			"DTSTAMP:"+stamp,
-			"DTSTART;VALUE=DATE:"+o.start.Format(icsDate),
-			"DTEND;VALUE=DATE:"+o.end().Format(icsDate),
+			"DTSTART;VALUE=DATE:"+c.from.Format(icsDate),
+			"DTEND;VALUE=DATE:"+c.to.Format(icsDate),
 			"SUMMARY:"+icsText(summary),
 			"TRANSP:TRANSPARENT")
 		if o.Reason != "" {
@@ -68,6 +71,35 @@ func icsCalendar(r *Rotation, now time.Time) string {
 		b.WriteString(icsFold(l))
 	}
 	return b.String()
+}
+
+// overrideSpan is days [from, to) on which override i is in effect.
+type overrideSpan struct {
+	i        int
+	from, to time.Time
+}
+
+// overrideSpans is the days each override is actually in effect: where two
+// overlap the later wins, as in Who.
+func overrideSpans(r *Rotation) []overrideSpan {
+	winner := map[time.Time]int{}
+	for i := range r.Overrides {
+		o := &r.Overrides[i]
+		for d := o.start; d.Before(o.end()); d = d.Add(day) {
+			winner[d] = i
+		}
+	}
+	days := slices.SortedFunc(maps.Keys(winner), func(a, b time.Time) int { return a.Compare(b) })
+	var spans []overrideSpan
+	for _, d := range days {
+		n := len(spans)
+		if n > 0 && spans[n-1].i == winner[d] && spans[n-1].to.Equal(d) {
+			spans[n-1].to = d.Add(day)
+		} else {
+			spans = append(spans, overrideSpan{winner[d], d, d.Add(day)})
+		}
+	}
+	return spans
 }
 
 // icsText escapes the characters iCalendar gives a meaning to in text.

@@ -190,6 +190,15 @@ func TestNotifyOverlappingOverrides(t *testing.T) {
 	if !strings.Contains(payload.Text, want) {
 		t.Errorf("message lacks %q:\n%s", want, payload.Text)
 	}
+
+	// A one-day cover next Monday doesn't make c next week's on-call; b still is.
+	r = testRotation(t, Override{StartDate: "2026-12-28", DurationDays: 1, OnCall: "c"})
+	if msg, err = notifyMessage(r, nil, date(t, "2026-12-21")); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(msg, &payload); err != nil || !strings.Contains(payload.Text, "Next week: <https://github.com/b|@b>") {
+		t.Errorf("next week is not b:\n%s", payload.Text)
+	}
 }
 
 // TestRepoFiles checks the real rotation against the real OWNERS, as make lint does.
@@ -370,6 +379,26 @@ func TestRepoFileRoundTrip(t *testing.T) {
 	}
 	if !bytes.Equal(got, orig) {
 		t.Errorf("rewriting rotation.yaml changed it:\n%s", got)
+	}
+}
+
+func TestICSOverlappingOverrides(t *testing.T) {
+	// x covers Thu-Sat, then y takes Fri: x's event splits around y's day.
+	r := testRotation(t,
+		Override{StartDate: "2026-12-24", DurationDays: 3, OnCall: "x"},
+		Override{StartDate: "2026-12-25", DurationDays: 1, OnCall: "y"})
+	got := icsCalendar(r, date(t, "2026-12-02"))
+	for _, want := range []string{
+		"DTSTART;VALUE=DATE:20261224\r\nDTEND;VALUE=DATE:20261225\r\nSUMMARY:Envoy Gateway on-call: x",
+		"DTSTART;VALUE=DATE:20261225\r\nDTEND;VALUE=DATE:20261226\r\nSUMMARY:Envoy Gateway on-call: y",
+		"DTSTART;VALUE=DATE:20261226\r\nDTEND;VALUE=DATE:20261227\r\nSUMMARY:Envoy Gateway on-call: x",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("calendar lacks %q:\n%s", want, got)
+		}
+	}
+	if n := strings.Count(got, "(covering)"); n != 3 {
+		t.Errorf("got %d override events, want 3", n)
 	}
 }
 

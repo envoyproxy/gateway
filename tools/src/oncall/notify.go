@@ -55,36 +55,41 @@ func mention(login string, ids map[string]string) string {
 	return fmt.Sprintf("<https://github.com/%s|@%s>", login, login)
 }
 
-// notifyMessage is the Slack chat.postMessage payload, less the channel, announcing the week
-// starting at weekStart.
-func notifyMessage(r *Rotation, ids map[string]string, weekStart time.Time) ([]byte, error) {
-	// Group the week's days by who is on-call, so overlapping overrides resolve
-	// as Who does. If one person has every day they lead; otherwise the
-	// scheduled person leads and everyone covering is listed with their dates.
-	type run struct {
-		who      string
-		from, to time.Time
-	}
-	var runs []run
+// coverage is who is on-call over the week starting at weekStart, as runs of
+// consecutive days, so overlapping overrides resolve as Who does. The lead is
+// whoever has every day, or else the scheduled person.
+type span struct {
+	who      string
+	from, to time.Time
+}
+
+func coverage(r *Rotation, weekStart time.Time) (lead string, runs []span, err error) {
 	for d := weekStart; d.Before(weekStart.Add(week)); d = d.Add(day) {
 		who, err := r.Who(d)
 		if err != nil {
-			return nil, err
+			return "", nil, err
 		}
 		if n := len(runs); n > 0 && runs[n-1].who == who {
 			runs[n-1].to = d
 		} else {
-			runs = append(runs, run{who, d, d})
+			runs = append(runs, span{who, d, d})
 		}
 	}
-	lead := runs[0].who
-	if len(runs) > 1 {
-		var err error
-		if lead, err = r.scheduled(weekStart); err != nil {
-			return nil, err
-		}
+	if len(runs) == 1 {
+		return runs[0].who, runs, nil
 	}
-	next, err := r.Who(weekStart.Add(week))
+	lead, err = r.scheduled(weekStart)
+	return lead, runs, err
+}
+
+// notifyMessage is the Slack chat.postMessage payload, less the channel, announcing the week
+// starting at weekStart: its lead, anyone covering part of it, and next week's lead.
+func notifyMessage(r *Rotation, ids map[string]string, weekStart time.Time) ([]byte, error) {
+	lead, runs, err := coverage(r, weekStart)
+	if err != nil {
+		return nil, err
+	}
+	next, _, err := coverage(r, weekStart.Add(week))
 	if err != nil {
 		return nil, err
 	}
