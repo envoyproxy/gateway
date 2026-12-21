@@ -112,6 +112,7 @@ func TestProvider(t *testing.T) {
 		"gatewayclass accepted status":         testGatewayClassAcceptedStatus,
 		"gatewayclass with parameters ref":     testGatewayClassWithParamRef,
 		"gateway scheduled status":             testGatewayScheduledStatus,
+		"gateway class switch":                 testGatewayClassSwitch,
 		"httproute":                            testHTTPRoute,
 		"tlsroute":                             testTLSRoute,
 		"stale service cleanup route deletion": testServiceCleanupForMultipleRoutes,
@@ -393,6 +394,53 @@ func testGatewayScheduledStatus(ctx context.Context, t *testing.T, provider *Pro
 	// to eliminate this endless loop:
 	// reconcile->store->translate->update-status->reconcile
 	require.Equal(t, gw.Spec, res.Gateways[0].Spec)
+}
+
+// testGatewayClassSwitch verifies that moving a Gateway to a GatewayClass of another controller
+// triggers a reconcile, so the Gateway is dropped from its former GatewayClass, which can then
+// release its finalizer.
+func testGatewayClassSwitch(ctx context.Context, t *testing.T, provider *Provider, resources *message.ProviderResources) {
+	cli := provider.manager.GetClient()
+
+	gc := test.GetGatewayClass("gateway-class-switch-test", egv1a1.GatewayControllerName, nil)
+	require.NoError(t, cli.Create(ctx, gc))
+	defer func() {
+		require.NoError(t, cli.Delete(ctx, gc))
+	}()
+
+	foreignGC := test.GetGatewayClass("gateway-class-switch-foreign", "example.com/other-controller", nil)
+	require.NoError(t, cli.Create(ctx, foreignGC))
+	defer func() {
+		require.NoError(t, cli.Delete(ctx, foreignGC))
+	}()
+
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "gateway-class-switch-test"}}
+	require.NoError(t, cli.Create(ctx, ns))
+
+	gw := test.GetGateway(types.NamespacedName{Namespace: ns.Name, Name: "gateway-class-switch-test"}, gc.Name, 8080)
+	require.NoError(t, cli.Create(ctx, gw))
+	defer func() {
+		require.NoError(t, cli.Delete(ctx, gw))
+	}()
+
+	requireResourceReady(t, resources, gc.Name, func(res *resource.Resources) bool {
+		return len(res.Gateways) == 1
+	})
+	hasFinalizer := func() bool {
+		return cli.Get(ctx, types.NamespacedName{Name: gc.Name}, gc) == nil &&
+			slices.Contains(gc.Finalizers, gatewayClassFinalizer)
+	}
+	require.Eventually(t, hasFinalizer, defaultWait, defaultTick, "GatewayClass was not finalized")
+
+	patch := client.MergeFrom(gw.DeepCopy())
+	gw.Spec.GatewayClassName = gwapiv1.ObjectName(foreignGC.Name)
+	require.NoError(t, cli.Patch(ctx, gw, patch))
+
+	requireResourceReady(t, resources, gc.Name, func(res *resource.Resources) bool {
+		return len(res.Gateways) == 0
+	})
+	require.Eventually(t, func() bool { return !hasFinalizer() },
+		defaultWait, defaultTick, "GatewayClass kept its finalizer after its last Gateway moved away")
 }
 
 func testHTTPRoute(ctx context.Context, t *testing.T, provider *Provider, resources *message.ProviderResources) {
