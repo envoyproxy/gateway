@@ -9,12 +9,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
-	"os"
 	"sort"
 	"strings"
 	"time"
-
-	"sigs.k8s.io/yaml"
 )
 
 const repoURL = "https://github.com/envoyproxy/gateway"
@@ -27,22 +24,6 @@ var triageLinks = []struct{ name, path, param, query string }{
 	{"Issues labeled triage", "/issues", "q", "is:issue is:open label:triage"},
 	{"PRs waiting for a first review", "/pulls", "q", "is:pr is:open draft:false review:none -label:hold"},
 	{"Failed CI on main", "/actions/workflows/build_and_test.yaml", "query", "branch:main is:failure"},
-}
-
-// loadSlackIDs reads tools/oncall/slack.yaml. A missing file means no IDs.
-func loadSlackIDs(path string) (map[string]string, error) {
-	data, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return map[string]string{}, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	ids := map[string]string{}
-	if err := yaml.UnmarshalStrict(data, &ids); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	return ids, nil
 }
 
 // checkSlackIDs fails for a login that is not a maintainer or reviewer in OWNERS.

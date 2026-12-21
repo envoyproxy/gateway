@@ -8,7 +8,9 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -23,11 +25,13 @@ const (
 )
 
 // Rotation is tools/oncall/rotation.yaml. It uses the same fields as Envoy's
-// tools/oncall/rotation.yaml so the two read alike.
+// tools/oncall/rotation.yaml so the two read alike, plus Slack: member IDs by
+// GitHub login, so the weekly post can mention people.
 type Rotation struct {
-	StartDate string     `json:"start_date"`
-	Rotation  []string   `json:"rotation"`
-	Overrides []Override `json:"overrides,omitempty"`
+	StartDate string            `json:"start_date"`
+	Rotation  []string          `json:"rotation"`
+	Overrides []Override        `json:"overrides,omitempty"`
+	Slack     map[string]string `json:"slack,omitempty"`
 
 	start time.Time
 }
@@ -227,6 +231,7 @@ func (r *Rotation) Remove(login string, today time.Time) error {
 	r.reanchor(today)
 	i := r.index(login)
 	r.Rotation = append(r.Rotation[:i], r.Rotation[i+1:]...)
+	r.dropSlackID(login)
 	return nil
 }
 
@@ -240,13 +245,25 @@ func (r *Rotation) Replace(old, replacement string) error {
 		return fmt.Errorf("%s is already in the rotation", replacement)
 	}
 	r.Rotation[i] = replacement
+	r.dropSlackID(old)
 	return nil
+}
+
+// dropSlackID forgets the Slack ID of someone leaving the rotation, who may be
+// leaving OWNERS too, which the check would then flag.
+func (r *Rotation) dropSlackID(login string) {
+	for k := range r.Slack {
+		if strings.EqualFold(k, login) {
+			delete(r.Slack, k)
+		}
+	}
 }
 
 func (r *Rotation) clone() *Rotation {
 	c := *r
 	c.Rotation = append([]string{}, r.Rotation...)
 	c.Overrides = append([]Override{}, r.Overrides...)
+	c.Slack = maps.Clone(r.Slack)
 	return &c
 }
 
@@ -278,6 +295,14 @@ func (r *Rotation) write(path string) error {
 				reason, _ := json.Marshal(o.Reason)
 				fmt.Fprintf(&b, "  reason: %s\n", reason)
 			}
+		}
+	}
+	if len(r.Slack) == 0 {
+		b.WriteString("slack: {}\n")
+	} else {
+		b.WriteString("slack:\n")
+		for _, login := range slices.Sorted(maps.Keys(r.Slack)) {
+			fmt.Fprintf(&b, "  %s: %s\n", login, r.Slack[login])
 		}
 	}
 	return os.WriteFile(path, []byte(b.String()), 0o600)

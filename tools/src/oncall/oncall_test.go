@@ -168,7 +168,7 @@ func TestRunNotifyBeforeStart(t *testing.T) {
 	if err := os.WriteFile(rotation, []byte("start_date: 2026-12-20\nrotation: [a]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"-rotation", rotation, "-owners", filepath.Join(dir, "OWNERS"), "-slack", filepath.Join(dir, "slack.yaml"), "notify"}
+	args := []string{"-rotation", rotation, "-owners", filepath.Join(dir, "OWNERS"), "notify"}
 	var out bytes.Buffer
 	if err := run(args, &out, date(t, "2026-12-19")); err != nil || out.Len() != 0 {
 		t.Errorf("notify before the start = %q, %v; want nothing", out.String(), err)
@@ -256,12 +256,13 @@ func TestRunRemoveWritesFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "rotation.yaml")
 	in := "# Header comment.\n\nstart_date: 2026-12-20\nrotation:\n- a\n- b\n- c\n" +
-		"overrides:\n- start_date: 2027-01-05\n  duration_days: 2\n  oncall: x\n  reason: \"swap: a trip\"\n"
+		"overrides:\n- start_date: 2027-01-05\n  duration_days: 2\n  oncall: x\n  reason: \"swap: a trip\"\n" +
+		"slack:\n  a: U1\n  b: U2\n"
 	if err := os.WriteFile(path, []byte(in), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	args := []string{"-rotation", path, "-owners", filepath.Join(dir, "OWNERS"), "-slack", filepath.Join(dir, "slack.yaml"), "remove", "b"}
+	args := []string{"-rotation", path, "-owners", filepath.Join(dir, "OWNERS"), "remove", "b"}
 	if err := run(args, &out, date(t, "2026-12-22")); err != nil {
 		t.Fatal(err)
 	}
@@ -282,5 +283,9 @@ func TestRunRemoveWritesFile(t *testing.T) {
 	}
 	if len(r.Overrides) != 1 || r.Overrides[0].Reason != "swap: a trip" {
 		t.Errorf("overrides after write = %+v", r.Overrides)
+	}
+	// b leaves the rotation and their Slack ID with it; a's stays.
+	if len(r.Slack) != 1 || r.Slack["a"] != "U1" {
+		t.Errorf("slack after write = %v", r.Slack)
 	}
 }

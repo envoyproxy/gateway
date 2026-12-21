@@ -39,14 +39,13 @@ func run(args []string, out io.Writer, now time.Time) error {
 	fs := flag.NewFlagSet("oncall", flag.ContinueOnError)
 	rotationPath := fs.String("rotation", "", "rotation file (default: tools/oncall/rotation.yaml in the repo)")
 	ownersPath := fs.String("owners", "", "OWNERS file (default: OWNERS in the repo)")
-	slackPath := fs.String("slack", "", "Slack ID file (default: tools/oncall/slack.yaml in the repo)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() == 0 {
-		return errors.New("usage: oncall [-rotation FILE] [-owners FILE] [-slack FILE] who|schedule|notify|check|add|remove|replace [ARG...]")
+		return errors.New("usage: oncall [-rotation FILE] [-owners FILE] who|schedule|notify|check|add|remove|replace [ARG...]")
 	}
-	if *rotationPath == "" || *ownersPath == "" || *slackPath == "" {
+	if *rotationPath == "" || *ownersPath == "" {
 		root, err := repoRoot()
 		if err != nil {
 			return err
@@ -56,9 +55,6 @@ func run(args []string, out io.Writer, now time.Time) error {
 		}
 		if *ownersPath == "" {
 			*ownersPath = filepath.Join(root, "OWNERS")
-		}
-		if *slackPath == "" {
-			*slackPath = filepath.Join(root, "tools", "oncall", "slack.yaml")
 		}
 	}
 	r, err := loadRotation(*rotationPath)
@@ -98,11 +94,7 @@ func run(args []string, out io.Writer, now time.Time) error {
 		if today.Before(r.start) {
 			return nil
 		}
-		ids, err := loadSlackIDs(*slackPath)
-		if err != nil {
-			return err
-		}
-		msg, err := notifyMessage(r, ids, r.weekStart(today))
+		msg, err := notifyMessage(r, r.Slack, r.weekStart(today))
 		if err != nil {
 			return err
 		}
@@ -112,11 +104,7 @@ func run(args []string, out io.Writer, now time.Time) error {
 		if err != nil {
 			return err
 		}
-		ids, err := loadSlackIDs(*slackPath)
-		if err != nil {
-			return err
-		}
-		problems := append(r.Check(owners), checkSlackIDs(ids, owners)...)
+		problems := append(r.Check(owners), checkSlackIDs(r.Slack, owners)...)
 		if len(problems) > 0 {
 			for _, p := range problems {
 				fmt.Fprintln(out, p)

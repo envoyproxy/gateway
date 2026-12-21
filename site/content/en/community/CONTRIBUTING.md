@@ -125,11 +125,10 @@ are announced in Slack.
   `go run ./src/oncall add <login>` or `go run ./src/oncall remove <login>` (from `tools/`). These
   keep everyone's coming weeks where they can, and print the weeks that changed so those people
   can be told.
-* To be mentioned in the Slack announcement, add a Slack member ID to
-  [`tools/oncall/slack.yaml`][slack].
+* To be mentioned in the Slack announcement, add a Slack member ID under `slack` in
+  `rotation.yaml`.
 
 [rotation]: https://github.com/envoyproxy/gateway/blob/main/tools/oncall/rotation.yaml
-[slack]: https://github.com/envoyproxy/gateway/blob/main/tools/oncall/slack.yaml
 
 ## Decision making
 

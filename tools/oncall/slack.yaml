@@ -1,9 +1,0 @@
-# Slack member IDs, by GitHub login, so the weekly on-call post can mention people.
-# Anyone without one is named by GitHub login instead. Every login here must be a
-# maintainer or reviewer in OWNERS; `make lint` checks it.
-#
-# Find a member ID in Slack: open the profile, then "More" > "Copy member ID".
-#
-# zhaohuabing: U0123456789
-
-{}
