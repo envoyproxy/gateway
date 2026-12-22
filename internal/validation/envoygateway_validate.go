@@ -238,6 +238,14 @@ func validateEnvoyGatewayRateLimit(rateLimit *egv1a1.RateLimit) error {
 		return fmt.Errorf("exactly one of ratelimit redis url or urlRef must be set")
 	}
 
+	if redis.Type != nil {
+		switch *redis.Type {
+		case egv1a1.RateLimitRedisTypeSingle, egv1a1.RateLimitRedisTypeCluster, egv1a1.RateLimitRedisTypeSentinel:
+		default:
+			return fmt.Errorf("unsupported ratelimit redis type %q", *redis.Type)
+		}
+	}
+
 	if hasURLRef {
 		ref := redis.URLRef.SecretKeyRef
 		if ref == nil || ref.Name == "" || ref.Key == "" {
