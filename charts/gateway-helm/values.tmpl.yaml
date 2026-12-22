@@ -28,9 +28,10 @@ global:
     envoyProxy:
       # -- Full image for the managed Envoy Proxy data plane.
       # This updates the generated `envoyProxy` config and does not change the `envoy-gateway`
-      # control plane Deployment image. If not specified, the default image built into
-      # `envoy-gateway` is used.
-      image: ""
+      # control plane Deployment image. Defaults to the Envoy Proxy image this Envoy Gateway
+      # release is built for. An image set inline under `config.envoyGateway.envoyProxy` takes
+      # precedence. Set to `""` to omit it and fall back to the default image built into `envoy-gateway`.
+      image: ${EnvoyProxyImage}
       # -- Image pull policy for the managed Envoy Proxy data plane.
       # Default behavior: IfNotPresent.
       pullPolicy: ""
@@ -63,7 +64,9 @@ deployment:
       tag: ""
     imagePullPolicy: ""
     imagePullSecrets: []
-    # -- Additional environment variables for the envoy-gateway container.
+    # -- Additional environment variables for the envoy-gateway container. Values are rendered
+    # as templates, so a parent chart can set one from a global value, e.g.
+    # `value: '{{ .Values.global.myValue }}'`.
     extraEnv: []
     resources:
       limits:
@@ -184,6 +187,8 @@ hpa:
 
 config:
 # -- EnvoyGateway configuration. Visit https://gateway.envoyproxy.io/docs/api/extension_types/#envoygateway to view all options.
+# Values are rendered as templates, so a parent chart can set one from a global value, e.g.
+# `value: '{{ .Values.global.myValue }}'` in `provider.kubernetes.rateLimitDeployment.container.env`.
   envoyGateway:
     gateway:
       controllerName: gateway.envoyproxy.io/gatewayclass-controller

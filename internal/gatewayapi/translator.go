@@ -145,6 +145,11 @@ type Translator struct {
 	// sharing a single system_ca_certificates secret. Disabled by default (shared secret used).
 	PerResourceSystemCASecret bool
 
+	// PermissiveTelemetryReferenceGrant allows a cross-namespace EnvoyProxy Telemetry (accessLog/
+	// tracing/metrics) backendRef to be used even when no ReferenceGrant permits it, logging a
+	// warning instead of rejecting the Gateway. Disabled by default (the reference is rejected).
+	PermissiveTelemetryReferenceGrant bool
+
 	// GatewayNamespaceMode is true if controller uses gateway namespace mode for infra deployments.
 	GatewayNamespaceMode bool
 
@@ -374,6 +379,7 @@ func (t *Translator) Translate(ctx context.Context, resources *resource.Resource
 	translatorContext.SetConfigMaps(resources.ConfigMaps)
 	translatorContext.SetClusterTrustBundles(resources.ClusterTrustBundles)
 	translatorContext.SetEndpointSlicesForBackend(resources.EndpointSlices)
+	translatorContext.SetBackendEndpoints(resources.BackendEndpoints)
 	translatorContext.BackendTLSPolicyIndex = BuildBackendTLSPolicyIndex(resources.BackendTLSPolicies)
 	translatorContext.ExtensionRefIndex = BuildExtensionRefIndex(resources.ExtensionRefFilters)
 
@@ -757,7 +763,7 @@ func (t *Translator) GetRelevantGateways(resources *resource.Resources) (
 func (t *Translator) setEnvoyProxyWarnings(ep *egv1a1.EnvoyProxy, ancestor *gwapiv1.ParentReference,
 	invalidFields []validation.InvalidField, extra ...*status.EnvoyProxyWarning,
 ) {
-	warnings := []*status.EnvoyProxyWarning{status.DeprecatedFieldsWarning(deprecatedFieldsUsedInEnvoyProxy(ep))}
+	warnings := []*status.EnvoyProxyWarning{status.DeprecatedFieldsWarning(deprecation.EnvoyProxy(ep))}
 	if t.EnvoyProxyPatchDisabled {
 		warnings = append(warnings, status.PatchDisabledWarning(disabledPatchFieldsUsedInEnvoyProxy(ep)))
 	}
@@ -805,12 +811,6 @@ func fieldErrors(fields []validation.InvalidField) []error {
 	return errs
 }
 
-func deprecatedFieldsUsedInEnvoyProxy(ep *egv1a1.EnvoyProxy) map[string]status.DeprecatedField {
-	deprecatedFields := make(map[string]status.DeprecatedField)
-	deprecation.AddDeprecatedEnvoyProxySpecFields(deprecatedFields, "spec", &ep.Spec, false)
-	return deprecatedFields
-}
-
 // disabledPatchFieldsUsedInEnvoyProxy returns the Kubernetes resource `patch`
 // fields configured on the given EnvoyProxy's Kubernetes provider settings, so
 // callers can surface which ones were ignored when patching is disabled.
@@ -856,6 +856,12 @@ func (t *Translator) InitIRs(acceptedGateways, failedGateways []*GatewayContext)
 	// which will cause the deletion of infra resources managed by the failed gateways.
 	for _, gtw := range failedGateways {
 		irKey, gwXdsIR, gwInfraIR := t.buildIR(gtw)
+		// Carry the EnvoyProxy config so the xDS server keeps authorizing the
+		// custom service account of workloads surviving a failed translation;
+		// ProcessListeners only populates it for accepted gateways.
+		if t.GatewayNamespaceMode {
+			gwInfraIR.Proxy.Config = gtw.envoyProxy
+		}
 		// save the IR references in the map before the translation starts
 		xdsIR[irKey] = gwXdsIR
 		infraIR[irKey] = gwInfraIR
