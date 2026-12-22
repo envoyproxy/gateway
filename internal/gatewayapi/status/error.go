@@ -38,7 +38,7 @@ const (
 	// non-critical issues that are accepted but require attention.
 	RouteConditionWarning gwapiv1.RouteConditionType = "Warning"
 
-	// RouteReasonNameContainsDots indicates that a dotted route name is used in
+	// RouteReasonNameContainsDots indicates that a dotted route or rule name is used in
 	// cluster stats and can produce duplicate Prometheus series.
 	RouteReasonNameContainsDots gwapiv1.RouteConditionReason = "NameContainsDots"
 )

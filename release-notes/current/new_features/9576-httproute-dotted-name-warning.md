@@ -1,1 +1,1 @@
-Envoy Gateway now sets a `Warning` condition (reason `NameContainsDots`) when a dotted HTTPRoute name is used in cluster stats and can cause duplicate Prometheus series. This applies to the default cluster name and to custom `clusterStatName` patterns that include `%ROUTE_NAME%`.
+Envoy Gateway now sets a `Warning` condition (reason `NameContainsDots`) when a dotted HTTPRoute or rule name is used in cluster stats and can cause duplicate Prometheus series. The warning accounts for custom `clusterStatName` patterns, request mirrors, and shared backend clusters.

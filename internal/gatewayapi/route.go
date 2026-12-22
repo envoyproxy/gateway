@@ -212,19 +212,52 @@ func (t *Translator) processHTTPRouteParentRefs(httpRoute *HTTPRouteContext, res
 			)
 		}
 
-		// The default cluster name uses the route name and rule index.
-		// A custom stat name can omit the route name entirely.
-		if strings.Contains(httpRoute.Name, ".") && (pattern == "" || strings.Contains(pattern, egv1a1.StatFormatterRouteName)) {
+		if warning := httpRouteNameWarning(httpRoute.Name, pattern, routeRoutes); warning != "" {
 			status.SetRouteStatusCondition(GetRouteStatus(httpRoute),
 				parentRef.routeParentStatusIdx,
 				httpRoute.GetGeneration(),
 				status.RouteConditionWarning,
 				metav1.ConditionTrue,
 				status.RouteReasonNameContainsDots,
-				fmt.Sprintf("Dots in HTTPRoute name %q can cause Envoy to truncate Prometheus cluster labels and produce duplicate metric series. Avoid dots in HTTPRoute names.", httpRoute.Name),
+				warning,
 			)
 		}
 	}
+}
+
+func httpRouteNameWarning(name, pattern string, routes []*ir.HTTPRoute) string {
+	dottedRoute := strings.Contains(name, ".")
+	usesRule := strings.Contains(pattern, egv1a1.StatFormatterRouteRuleName)
+	if !dottedRoute && !usesRule {
+		return ""
+	}
+
+	usesRoute := pattern == "" || strings.Contains(pattern, egv1a1.StatFormatterRouteName)
+	for _, route := range routes {
+		// Mirror clusters always use the route name, independent of clusterStatName.
+		if dottedRoute {
+			for _, mirror := range route.Mirrors {
+				if mirror.Destination != nil {
+					return dottedNameWarning("HTTPRoute", name)
+				}
+			}
+		}
+		dest := route.Destination
+		if dest == nil || !dest.NeedsRouteCluster() {
+			continue
+		}
+		if dottedRoute && usesRoute {
+			return dottedNameWarning("HTTPRoute", name)
+		}
+		if usesRule && dest.Metadata != nil && strings.Contains(dest.Metadata.SectionName, ".") {
+			return dottedNameWarning("HTTPRoute rule", dest.Metadata.SectionName)
+		}
+	}
+	return ""
+}
+
+func dottedNameWarning(kind, name string) string {
+	return fmt.Sprintf("Dots in %s name %q can cause Envoy to truncate Prometheus cluster labels and produce duplicate metric series. Avoid dots in %s names.", kind, name, kind)
 }
 
 func formatDroppedRuleMessage(unacceptedRules []int, err status.Error) string {

@@ -77,18 +77,56 @@ func TestHTTPRouteNameWarning(t *testing.T) {
 		name    string
 		route   string
 		pattern string
-		warn    bool
+		merge   bool
+		modify  func(*gwapiv1.HTTPRouteRule)
+		warn    string
 	}{
-		{"default uses rule index", "echo", "", false},
-		{"default uses route name", "echo.example", "", true},
-		{"custom omits route name", "echo.example", "%ROUTE_NAMESPACE%/%ROUTE_RULE_NUMBER%", false},
-		{"custom includes route name", "echo.example", "%ROUTE_NAMESPACE%/%ROUTE_NAME%", true},
+		{name: "default uses rule index", route: "echo"},
+		{name: "default uses route name", route: "echo.example", warn: "echo.example"},
+		{name: "custom omits route name", route: "echo.example", pattern: "%ROUTE_NAMESPACE%/%ROUTE_RULE_NUMBER%"},
+		{name: "custom includes route name", route: "echo.example", pattern: "%ROUTE_NAMESPACE%/%ROUTE_NAME%", warn: "echo.example"},
+		{name: "custom includes rule name", route: "echo", pattern: "%ROUTE_NAME%/%ROUTE_RULE_NAME%", warn: "rule.one"},
+		{name: "shared backend", route: "echo.example", merge: true},
+		{name: "shared backend ignores rule pattern", route: "echo", merge: true, pattern: "%ROUTE_RULE_NAME%"},
+		{
+			name: "mirror uses route name", route: "echo.example", pattern: "%ROUTE_RULE_NUMBER%", warn: "echo.example",
+			modify: func(rule *gwapiv1.HTTPRouteRule) {
+				rule.Filters = []gwapiv1.HTTPRouteFilter{{
+					Type: gwapiv1.HTTPRouteFilterRequestMirror,
+					RequestMirror: &gwapiv1.HTTPRequestMirrorFilter{
+						BackendRef: rule.BackendRefs[0].BackendObjectReference,
+					},
+				}}
+			},
+		},
+		{
+			name: "filtered backend cannot merge", route: "echo.example", merge: true, warn: "echo.example",
+			modify: func(rule *gwapiv1.HTTPRouteRule) {
+				rule.BackendRefs[0].Filters = []gwapiv1.HTTPRouteFilter{{
+					Type:                  gwapiv1.HTTPRouteFilterRequestHeaderModifier,
+					RequestHeaderModifier: &gwapiv1.HTTPHeaderFilter{Remove: []string{"x-test"}},
+				}}
+			},
+		},
+		{
+			name: "redirect has no cluster", route: "echo.example",
+			modify: func(rule *gwapiv1.HTTPRouteRule) {
+				rule.BackendRefs = nil
+				rule.Filters = []gwapiv1.HTTPRouteFilter{{
+					Type:            gwapiv1.HTTPRouteFilterRequestRedirect,
+					RequestRedirect: &gwapiv1.HTTPRequestRedirectFilter{Scheme: new("https")},
+				}}
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resources := fixture.DeepCopy()
 			route := resources.HTTPRoutes[0]
 			route.Name = tc.route
 			route.Spec.Rules[0].Name = new(gwapiv1.SectionName("rule.one"))
+			if tc.modify != nil {
+				tc.modify(&route.Spec.Rules[0])
+			}
 			if tc.pattern != "" {
 				resources.EnvoyProxyForGatewayClass = &egv1a1.EnvoyProxy{
 					Spec: egv1a1.EnvoyProxySpec{
@@ -99,6 +137,7 @@ func TestHTTPRouteNameWarning(t *testing.T) {
 				}
 			}
 			translator := &Translator{
+				MergeBackends:         tc.merge,
 				GatewayControllerName: egv1a1.GatewayControllerName,
 				GatewayClassName:      "envoy-gateway-class",
 				ControllerNamespace:   "envoy-gateway-system",
@@ -112,15 +151,17 @@ func TestHTTPRouteNameWarning(t *testing.T) {
 			require.True(t, meta.IsStatusConditionTrue(conditions, string(gwapiv1.RouteConditionAccepted)))
 			require.True(t, meta.IsStatusConditionTrue(conditions, string(gwapiv1.RouteConditionResolvedRefs)))
 			warning := meta.FindStatusCondition(conditions, string(status.RouteConditionWarning))
-			if !tc.warn {
+			if tc.warn == "" {
 				require.Nil(t, warning)
 				return
 			}
 			require.NotNil(t, warning)
 			require.Equal(t, metav1.ConditionTrue, warning.Status)
 			require.Equal(t, string(status.RouteReasonNameContainsDots), warning.Reason)
-			require.Contains(t, warning.Message, tc.route)
-			require.NotContains(t, warning.Message, "rule.one")
+			require.Contains(t, warning.Message, tc.warn)
+			if tc.warn == tc.route {
+				require.NotContains(t, warning.Message, "rule.one")
+			}
 		})
 	}
 }
