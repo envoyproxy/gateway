@@ -4547,20 +4547,6 @@ _Appears in:_
 
 
 
-#### KubernetesWatchSecrets
-
-
-
-KubernetesWatchSecrets limits the namespaces Envoy Gateway reads Secrets from.
-
-_Appears in:_
-- [KubernetesWatchMode](#kuberneteswatchmode)
-
-| Field | Type | Required | Default | Description |
-| ---   | ---  | ---      | ---     | ---         |
-| `namespaces` | _string array_ |  true  |  | Namespaces is the list of namespaces Envoy Gateway reads Secrets from.<br />The namespace where Envoy Gateway runs is always included, so Envoy Gateway can<br />read the Secrets it manages for itself and its infrastructure.<br />A reference to a Secret outside these namespaces does not resolve, and the<br />referencing resource reports it in its status conditions. |
-
-
 #### LeaderElection
 
 
