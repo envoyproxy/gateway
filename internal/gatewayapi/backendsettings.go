@@ -66,7 +66,11 @@ func translateExtServiceBackendSettings(policy *egv1a1.BackendSettings) (*ir.Tra
 
 	ret.ProxyProtocol = buildProxyProtocol(policy)
 
-	ret.HealthCheck = buildHealthCheck(policy)
+	hc, err := buildHealthCheck(policy)
+	if err != nil {
+		return nil, fmt.Errorf("invalid health check: %w", err)
+	}
+	ret.HealthCheck = hc
 
 	// The name for non-policy DNS settings is not used in xDS generation for now, so leave it empty.
 	ret.DNS = translateDNS(policy, "")
@@ -79,7 +83,6 @@ func translateExtServiceBackendSettings(policy *egv1a1.BackendSettings) (*ir.Tra
 
 	ret.HTTP1 = translateBackendHTTP1Settings(policy.HTTP1)
 
-	var err error
 	if ret.Retry, err = buildRetry(policy.Retry); err != nil {
 		return nil, err
 	}
@@ -539,19 +542,87 @@ func buildProxyProtocol(policy *egv1a1.BackendSettings) *ir.ProxyProtocol {
 	return pp
 }
 
-func buildHealthCheck(policy *egv1a1.BackendSettings) *ir.HealthCheck {
+// buildHealthCheck returns an error along with the health check when an active check payload is
+// invalid. Envoy rejects the whole cluster over such a payload, so the active check is dropped and
+// the rest is kept; the caller decides whether to warn or reject the resource.
+func buildHealthCheck(policy *egv1a1.BackendSettings) (*ir.HealthCheck, error) {
 	if policy.HealthCheck == nil {
-		return nil
+		return nil, nil
 	}
 
 	irhc := &ir.HealthCheck{}
 	irhc.Passive = buildPassiveHealthCheck(*policy.HealthCheck)
 	irhc.Active = buildActiveHealthCheck(*policy.HealthCheck)
 	irhc.PanicThreshold = policy.HealthCheck.PanicThreshold
+	err := validateHealthCheckPayloads(policy.HealthCheck)
+	if err != nil {
+		irhc.Active = nil
+		if irhc.Passive == nil && irhc.PanicThreshold == nil {
+			return nil, err
+		}
+	}
 	if irhc.Active != nil && policy.HealthCheck.Active != nil && policy.HealthCheck.Active.HealthCheckLog != nil {
 		irhc.Active.BackendHealthCheckLog = translateHealthCheckLog(policy.HealthCheck.Active.HealthCheckLog)
 	}
-	return irhc
+	return irhc, err
+}
+
+// Health check payload size limits, taken from Envoy.
+const (
+	// maxUDPHealthCheckPayloadSize is the largest payload Envoy's UDP health checker accepts:
+	// a 65,535-byte IPv4 packet minus the 20-byte IP header and the 8-byte UDP header.
+	maxUDPHealthCheckPayloadSize = 65507
+	// maxHTTPHealthCheckExpectedResponseSize is Envoy's default HTTP health check response buffer
+	// size, which EG doesn't change. Envoy rejects a longer expected response.
+	maxHTTPHealthCheckExpectedResponseSize = 1024
+)
+
+// healthCheckIgnoredPrefix starts the BackendTrafficPolicy warning for an invalid active health
+// check, which is dropped rather than failing the policy.
+const healthCheckIgnoredPrefix = "the active health check is ignored: "
+
+// validateHealthCheckPayloads reports an active health check payload that Envoy would reject for
+// being too large or, for the UDP checker, empty. It can't be done in CEL: measuring a text
+// payload's bytes needs size(bytes(text)), which goes over the CEL cost budget of the EnvoyProxy
+// CRD, and the payload type is shared by checkers with different limits.
+func validateHealthCheckPayloads(policy *egv1a1.HealthCheck) error {
+	if policy == nil {
+		return nil
+	}
+	hc := buildActiveHealthCheck(*policy)
+	if hc == nil {
+		return nil
+	}
+	type limited struct {
+		name     string
+		payload  *ir.HealthCheckPayload
+		limit    int
+		required bool
+	}
+	var checks []limited
+	if hc.UDP != nil {
+		// Envoy's UDP checker rejects an empty payload. CEL catches it too, but the file provider
+		// doesn't run CEL.
+		checks = append(checks,
+			limited{"UDP health check send", hc.UDP.Send, maxUDPHealthCheckPayloadSize, true},
+			limited{"UDP health check receive", hc.UDP.Receive, maxUDPHealthCheckPayloadSize, true})
+	}
+	if hc.HTTP != nil {
+		checks = append(checks,
+			limited{"HTTP health check expected response", hc.HTTP.ExpectedResponse, maxHTTPHealthCheckExpectedResponseSize, false})
+	}
+	var errs error
+	for _, c := range checks {
+		size := c.payload.Size()
+		if c.required && size == 0 {
+			errs = errors.Join(errs, fmt.Errorf("%s payload is empty", c.name))
+			continue
+		}
+		if size > c.limit {
+			errs = errors.Join(errs, fmt.Errorf("%s payload is %d bytes, more than the %d-byte limit", c.name, size, c.limit))
+		}
+	}
+	return errs
 }
 
 func buildPassiveHealthCheck(policy egv1a1.HealthCheck) *ir.OutlierDetection {
@@ -626,6 +697,18 @@ func buildActiveHealthCheck(policy egv1a1.HealthCheck) *ir.ActiveHealthCheck {
 			Service:   grpc.Service,
 			Authority: ptr.Deref(grpc.Hostname, ""),
 		}
+	case egv1a1.ActiveHealthCheckerTypeUDP:
+		if hc.UDP != nil {
+			irHC.UDP = &ir.UDPHealthChecker{
+				Send:    translateActiveHealthCheckPayload(&hc.UDP.Send),
+				Receive: translateActiveHealthCheckPayload(&hc.UDP.Receive),
+			}
+		}
+	}
+	// CEL requires the checker block for the chosen type, but the file provider skips CEL.
+	// Drop the active check rather than emit one with no checker, which fails xDS validation.
+	if irHC.HTTP == nil && irHC.TCP == nil && irHC.GRPC == nil && irHC.UDP == nil {
+		return nil
 	}
 
 	if hc.Overrides != nil {

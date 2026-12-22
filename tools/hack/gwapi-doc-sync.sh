@@ -17,8 +17,8 @@
 
 set -euo pipefail
 
-: "${GATEWAY_API_VERSION:=v1.6.1}"
-: "${GATEWAY_API_MINOR_VERSION:=1.6}"
+: "${GATEWAY_API_VERSION:=v1.7.0}"
+: "${GATEWAY_API_MINOR_VERSION:=1.7}"
 : "${RAW_BASE_URL:=https://raw.githubusercontent.com/kubernetes-sigs/gateway-api/${GATEWAY_API_VERSION}}"
 : "${DOC_SRC_PATH:=site/content/en/reference/api-types}"
 : "${DOC_DEST_DIR:=site/content/en/latest/api/gateway_api}"
@@ -40,7 +40,7 @@ for src_path in ${SYNC_FILES}; do
 
   # --fail is required: without it curl happily writes a "404: Not Found" body
   # into the destination file when the upstream layout changes.
-  curl -sSfL -o "${dest}" "${RAW_BASE_URL}/${DOC_SRC_PATH}/${src_path}"
+  curl -sSfL --retry 5 --retry-all-errors -o "${dest}" "${RAW_BASE_URL}/${DOC_SRC_PATH}/${src_path}"
 
   # Download every YAML example referenced by a readfile shortcode. The file
   # attribute is repo-root relative, e.g. "/examples/standard/basic-http.yaml".
@@ -49,7 +49,7 @@ for src_path in ${SYNC_FILES}; do
     yaml_dest="${YAML_TMP_DIR}/${yaml_path//\//_}"
     [ -f "${yaml_dest}" ] && continue
     echo "  downloading ${yaml_path}"
-    curl -sSfL -o "${yaml_dest}" "${RAW_BASE_URL}${yaml_path}"
+    curl -sSfL --retry 5 --retry-all-errors -o "${yaml_dest}" "${RAW_BASE_URL}${yaml_path}"
     # Drop the upstream test harness directives.
     perl -i -ne 'print unless /^#\$/' "${yaml_dest}"
   done < <(perl -ne 'print "$1\n" while /\{\{<\s*readfile\s+file="([^"]+)"/g' "${dest}")

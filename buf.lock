@@ -22,3 +22,6 @@ deps:
   - name: buf.build/prometheus/client-model
     commit: e171c0b235c546d5a9a597c2961bd357
     digest: b5:c26899a8592079d1f0cc168dee57c70df022d07c450ad0560fac8a1c6b5b9f73cbc6c44a21a67afbeb32e1e2127cf02c4e7f34368c8685a33b56bd936ea4273e
+  - name: buf.build/protocolbuffers/wellknowntypes
+    commit: f1151727eddb493abf82a1d919dc35e4
+    digest: b5:e05c29a4347e1ef07cb978e9ece8a44c59c8cb6ff31884cd632f88266f81baaba7a67bcfc6ac52d8caada7f77faf2d37683af0d69755ef52d9f1288cd1fd5d93

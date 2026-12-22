@@ -1,0 +1,1 @@
+Fixed label and annotation changes on Backend and ServiceImport resources not triggering reconciliation, which left `mergeBackends.selector` evaluated against stale labels until another change occurred.

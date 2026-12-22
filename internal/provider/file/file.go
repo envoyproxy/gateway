@@ -39,6 +39,7 @@ type Provider struct {
 	store        *resourcesStore
 	status       *StatusHandler
 	envoyGateway *egv1a1.EnvoyGateway
+	svr          *config.Server
 
 	// ready indicates whether the provider can start watching filesystem events.
 	ready atomic.Bool
@@ -70,6 +71,7 @@ func New(ctx context.Context, svr *config.Server, resources *message.ProviderRes
 		store:        newResourcesStore(svr.EnvoyGateway.Gateway.ControllerName, reconciler.Client, resources, logger),
 		status:       statusHandler,
 		envoyGateway: svr.EnvoyGateway,
+		svr:          svr,
 		errors:       errors,
 	}, nil
 }
@@ -88,7 +90,7 @@ func (p *Provider) Start(ctx context.Context) error {
 		if !p.ready.Load() {
 			return fmt.Errorf("file provider not ready yet")
 		}
-		return nil
+		return p.svr.RunnersStarted()
 	}
 	go p.startHealthProbeServer(ctx, readyzChecker)
 
