@@ -274,6 +274,72 @@ func TestValidateGatewayForReconcile(t *testing.T) {
 	}
 }
 
+func TestControlledGatewayPredicate(t *testing.T) {
+	const (
+		controlledClass      = "controlled"
+		otherControlledClass = "other-controlled"
+		foreignClass         = "foreign"
+		otherForeignClass    = "other-foreign"
+	)
+
+	r := gatewayAPIReconciler{
+		classController: egv1a1.GatewayControllerName,
+		log:             logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
+		client: fakeclient.NewClientBuilder().WithScheme(envoygateway.GetScheme()).WithObjects(
+			test.GetGatewayClass(controlledClass, egv1a1.GatewayControllerName, nil),
+			test.GetGatewayClass(otherControlledClass, egv1a1.GatewayControllerName, nil),
+			test.GetGatewayClass(foreignClass, "example.com/foreign", nil),
+			test.GetGatewayClass(otherForeignClass, "example.com/foreign", nil),
+		).Build(),
+	}
+	p := r.controlledGatewayPredicate()
+
+	gateway := func(class string) *gwapiv1.Gateway {
+		return test.GetGateway(types.NamespacedName{Namespace: "default", Name: "gw"}, class, 8080)
+	}
+
+	// An update must be seen when either the old or the new class is controlled by
+	// this controller, otherwise a Gateway moved away from it is never cleaned up.
+	updateCases := []struct {
+		name     string
+		oldClass string
+		newClass string
+		expect   bool
+	}{
+		{name: "stays on a controlled class", oldClass: controlledClass, newClass: controlledClass, expect: true},
+		{name: "moves between controlled classes", oldClass: controlledClass, newClass: otherControlledClass, expect: true},
+		{name: "moves from a foreign class to a controlled class", oldClass: foreignClass, newClass: controlledClass, expect: true},
+		{name: "moves from a controlled class to a foreign class", oldClass: controlledClass, newClass: foreignClass, expect: true},
+		{name: "moves from a controlled class to a missing class", oldClass: controlledClass, newClass: "missing", expect: true},
+		{name: "stays on a foreign class", oldClass: foreignClass, newClass: foreignClass, expect: false},
+		{name: "moves between foreign classes", oldClass: foreignClass, newClass: otherForeignClass, expect: false},
+	}
+	for _, tc := range updateCases {
+		t.Run("update "+tc.name, func(t *testing.T) {
+			got := p.Update(event.TypedUpdateEvent[*gwapiv1.Gateway]{
+				ObjectOld: gateway(tc.oldClass),
+				ObjectNew: gateway(tc.newClass),
+			})
+			require.Equal(t, tc.expect, got)
+		})
+	}
+
+	// The other event types only carry one object, which must belong to this controller.
+	for _, tc := range []struct {
+		class  string
+		expect bool
+	}{
+		{class: controlledClass, expect: true},
+		{class: foreignClass, expect: false},
+	} {
+		t.Run("single-object events for class "+tc.class, func(t *testing.T) {
+			require.Equal(t, tc.expect, p.Create(event.TypedCreateEvent[*gwapiv1.Gateway]{Object: gateway(tc.class)}))
+			require.Equal(t, tc.expect, p.Delete(event.TypedDeleteEvent[*gwapiv1.Gateway]{Object: gateway(tc.class)}))
+			require.Equal(t, tc.expect, p.Generic(event.TypedGenericEvent[*gwapiv1.Gateway]{Object: gateway(tc.class)}))
+		})
+	}
+}
+
 func TestFindOwningGateway(t *testing.T) {
 	controllerName := gwapiv1.GatewayController("example.com/foo")
 	otherControllerName := gwapiv1.GatewayController("example.com/bar")
