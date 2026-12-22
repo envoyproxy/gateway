@@ -186,6 +186,7 @@ func GetRateLimitServiceSettings(r *egv1a1.RateLimit) *egv1a1.ClusterSettings {
 var defaultRuntimeFlags = map[egv1a1.RuntimeFlag]bool{
 	egv1a1.XDSNameSchemeV2:                   false,
 	egv1a1.EndpointSliceIndex:                true,
+	egv1a1.EndpointFastPath:                  false,
 	egv1a1.EnvoyProxyPatch:                   true,
 	egv1a1.OIDCTokenCookieChunking:           true,
 	egv1a1.DynamicResolverProtection:         true,
