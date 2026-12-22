@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 	mcsapiv1a1 "sigs.k8s.io/mcs-api/pkg/apis/v1alpha1"
@@ -218,6 +219,27 @@ func (r *gatewayAPIReconciler) validateGatewayForReconcile(gw *gwapiv1.Gateway) 
 	}
 
 	return true
+}
+
+// controlledGatewayPredicate returns the predicate selecting the Gateway events
+// that trigger a reconcile: those of Gateways using a GatewayClass matching the
+// configured GatewayClass controller name.
+//
+// A Gateway can be moved to another GatewayClass, so an update also counts when
+// only the class it moved away from matches. Otherwise a Gateway moved to a class
+// of another controller is never reconciled, which leaves its infrastructure and
+// the finalizer of its former GatewayClass behind.
+func (r *gatewayAPIReconciler) controlledGatewayPredicate() predicate.TypedPredicate[*gwapiv1.Gateway] {
+	p := predicate.NewTypedPredicateFuncs(r.validateGatewayForReconcile)
+	p.UpdateFunc = func(e event.TypedUpdateEvent[*gwapiv1.Gateway]) bool {
+		if r.validateGatewayForReconcile(e.ObjectNew) {
+			return true
+		}
+		// The former class only needs a look when the Gateway has moved.
+		return e.ObjectOld.Spec.GatewayClassName != e.ObjectNew.Spec.GatewayClassName &&
+			r.validateGatewayForReconcile(e.ObjectOld)
+	}
+	return p
 }
 
 // validateSecretForReconcile checks whether the Secret belongs to a valid Gateway.
