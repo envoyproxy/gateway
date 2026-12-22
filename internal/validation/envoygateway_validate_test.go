@@ -870,7 +870,7 @@ func TestValidateEnvoyGateway(t *testing.T) {
 			expect: false,
 		},
 		{
-			name: "happy secrets namespaces without watch mode",
+			name: "happy secretNamespaces without watch mode",
 			eg: &egv1a1.EnvoyGateway{
 				EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{
 					Gateway: apihelpers.DefaultGateway(),
@@ -879,7 +879,7 @@ func TestValidateEnvoyGateway(t *testing.T) {
 						Kubernetes: &egv1a1.EnvoyGatewayKubernetesProvider{
 							EnvoyGatewayKubernetesConfiguration: egv1a1.EnvoyGatewayKubernetesConfiguration{
 								Watch: &egv1a1.KubernetesWatchMode{
-									Secrets: &egv1a1.KubernetesWatchSecrets{Namespaces: []string{"gateways"}},
+									SecretNamespaces: []string{"gateways"},
 								},
 							},
 						},
@@ -889,7 +889,7 @@ func TestValidateEnvoyGateway(t *testing.T) {
 			expect: true,
 		},
 		{
-			name: "fail secrets namespaces is empty",
+			name: "fail empty secretNamespaces without watch mode",
 			eg: &egv1a1.EnvoyGateway{
 				EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{
 					Gateway: apihelpers.DefaultGateway(),
@@ -898,7 +898,7 @@ func TestValidateEnvoyGateway(t *testing.T) {
 						Kubernetes: &egv1a1.EnvoyGatewayKubernetesProvider{
 							EnvoyGatewayKubernetesConfiguration: egv1a1.EnvoyGatewayKubernetesConfiguration{
 								Watch: &egv1a1.KubernetesWatchMode{
-									Secrets: &egv1a1.KubernetesWatchSecrets{Namespaces: []string{}},
+									SecretNamespaces: []string{},
 								},
 							},
 						},
@@ -908,7 +908,7 @@ func TestValidateEnvoyGateway(t *testing.T) {
 			expect: false,
 		},
 		{
-			name: "happy secrets namespaces are a subset of watched namespaces",
+			name: "happy secretNamespaces are a subset of watched namespaces",
 			eg: &egv1a1.EnvoyGateway{
 				EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{
 					Gateway: apihelpers.DefaultGateway(),
@@ -917,9 +917,9 @@ func TestValidateEnvoyGateway(t *testing.T) {
 						Kubernetes: &egv1a1.EnvoyGatewayKubernetesProvider{
 							EnvoyGatewayKubernetesConfiguration: egv1a1.EnvoyGatewayKubernetesConfiguration{
 								Watch: &egv1a1.KubernetesWatchMode{
-									Type:       egv1a1.KubernetesWatchModeTypeNamespaces,
-									Namespaces: []string{"gateways", "apps"},
-									Secrets:    &egv1a1.KubernetesWatchSecrets{Namespaces: []string{"gateways"}},
+									Type:             egv1a1.KubernetesWatchModeTypeNamespaces,
+									Namespaces:       []string{"gateways", "apps"},
+									SecretNamespaces: []string{"gateways"},
 								},
 							},
 						},
@@ -929,7 +929,7 @@ func TestValidateEnvoyGateway(t *testing.T) {
 			expect: true,
 		},
 		{
-			name: "fail secrets namespace is not a watched namespace",
+			name: "fail secretNamespaces entry is not a watched namespace",
 			eg: &egv1a1.EnvoyGateway{
 				EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{
 					Gateway: apihelpers.DefaultGateway(),
@@ -938,9 +938,9 @@ func TestValidateEnvoyGateway(t *testing.T) {
 						Kubernetes: &egv1a1.EnvoyGatewayKubernetesProvider{
 							EnvoyGatewayKubernetesConfiguration: egv1a1.EnvoyGatewayKubernetesConfiguration{
 								Watch: &egv1a1.KubernetesWatchMode{
-									Type:       egv1a1.KubernetesWatchModeTypeNamespaces,
-									Namespaces: []string{"apps"},
-									Secrets:    &egv1a1.KubernetesWatchSecrets{Namespaces: []string{"gateways"}},
+									Type:             egv1a1.KubernetesWatchModeTypeNamespaces,
+									Namespaces:       []string{"apps"},
+									SecretNamespaces: []string{"gateways"},
 								},
 							},
 						},
@@ -950,7 +950,7 @@ func TestValidateEnvoyGateway(t *testing.T) {
 			expect: false,
 		},
 		{
-			name: "happy secrets namespaces with watch mode NamespaceSelector",
+			name: "happy secretNamespaces with watch mode NamespaceSelector",
 			eg: &egv1a1.EnvoyGateway{
 				EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{
 					Gateway: apihelpers.DefaultGateway(),
@@ -961,7 +961,7 @@ func TestValidateEnvoyGateway(t *testing.T) {
 								Watch: &egv1a1.KubernetesWatchMode{
 									Type:              egv1a1.KubernetesWatchModeTypeNamespaceSelector,
 									NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"foo": ""}},
-									Secrets:           &egv1a1.KubernetesWatchSecrets{Namespaces: []string{"gateways"}},
+									SecretNamespaces:  []string{"gateways"},
 								},
 							},
 						},
@@ -980,8 +980,8 @@ func TestValidateEnvoyGateway(t *testing.T) {
 						Kubernetes: &egv1a1.EnvoyGatewayKubernetesProvider{
 							EnvoyGatewayKubernetesConfiguration: egv1a1.EnvoyGatewayKubernetesConfiguration{
 								Watch: &egv1a1.KubernetesWatchMode{
-									Namespaces: []string{"apps"},
-									Secrets:    &egv1a1.KubernetesWatchSecrets{Namespaces: []string{"gateways"}},
+									Namespaces:       []string{"apps"},
+									SecretNamespaces: []string{"gateways"},
 								},
 							},
 						},

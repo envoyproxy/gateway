@@ -118,32 +118,21 @@ func validateKubernetesWatchMode(watch *egv1a1.KubernetesWatchMode) error {
 			return fmt.Errorf("namespaceSelector should be specified when envoy gateway watch mode is 'NamespaceSelector'")
 		}
 	case "":
-		// An empty type is only valid when watch sets nothing but secrets:
+		// An empty type is only valid when watch sets nothing but secretNamespaces:
 		// every other resource is then watched in all namespaces.
-		if watch.Secrets == nil || len(watch.Namespaces) > 0 || watch.NamespaceSelector != nil {
+		if len(watch.SecretNamespaces) == 0 || len(watch.Namespaces) > 0 || watch.NamespaceSelector != nil {
 			return fmt.Errorf("envoy gateway watch mode invalid, should be 'Namespaces' or 'NamespaceSelector'")
 		}
 	default:
 		return fmt.Errorf("envoy gateway watch mode invalid, should be 'Namespaces' or 'NamespaceSelector'")
 	}
 
-	return validateKubernetesWatchSecrets(watch)
-}
-
-func validateKubernetesWatchSecrets(watch *egv1a1.KubernetesWatchMode) error {
-	if watch.Secrets == nil {
-		return nil
-	}
-	if len(watch.Secrets.Namespaces) == 0 {
-		return fmt.Errorf("secrets.namespaces should be specified when envoy gateway watch secrets is set")
-	}
-
-	// secrets.namespaces can only narrow the watched namespaces. A selector can't
+	// secretNamespaces can only narrow the watched namespaces. A selector can't
 	// be checked here because namespace labels change at runtime.
 	if watch.Type == egv1a1.KubernetesWatchModeTypeNamespaces {
-		for _, ns := range watch.Secrets.Namespaces {
+		for _, ns := range watch.SecretNamespaces {
 			if !slices.Contains(watch.Namespaces, ns) {
-				return fmt.Errorf("secrets namespace %q is not in the watched namespaces", ns)
+				return fmt.Errorf("secret namespace %q is not in the watched namespaces", ns)
 			}
 		}
 	}
