@@ -4558,7 +4558,7 @@ _Appears in:_
 
 | Field | Type | Required | Default | Description |
 | ---   | ---  | ---      | ---     | ---         |
-| `namespaces` | _string array_ |  true  |  | Namespaces is the list of namespaces Envoy Gateway reads Secrets from.<br />The namespace where Envoy Gateway runs is always included, so Envoy Gateway can<br />read the Secrets it manages for itself and its infrastructure.<br />This field only narrows the watched namespaces, never widens them:<br />with the Namespaces watch mode, every namespace listed here must also be listed in<br />Namespaces; with the NamespaceSelector watch mode, Secrets are read only from listed<br />namespaces that also match the selector.<br />A reference to a Secret outside these namespaces does not resolve, and the<br />referencing resource reports it in its status conditions. |
+| `namespaces` | _string array_ |  true  |  | Namespaces is the list of namespaces Envoy Gateway reads Secrets from.<br />The namespace where Envoy Gateway runs is always included, so Envoy Gateway can<br />read the Secrets it manages for itself and its infrastructure.<br />A reference to a Secret outside these namespaces does not resolve, and the<br />referencing resource reports it in its status conditions. |
 
 
 #### LeaderElection
