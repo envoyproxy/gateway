@@ -67,6 +67,106 @@ func TestClientTrafficPolicyTarget(t *testing.T) {
 			},
 		},
 		{
+			desc: "tcpKeepalive within the kernel's range",
+			mutate: func(ctp *egv1a1.ClientTrafficPolicy) {
+				ctp.Spec = egv1a1.ClientTrafficPolicySpec{
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Group: gwapiv1.Group("gateway.networking.k8s.io"),
+									Kind:  gwapiv1.Kind("Gateway"),
+									Name:  gwapiv1.ObjectName("eg"),
+								},
+							},
+						},
+					},
+					TCPKeepalive: &egv1a1.TCPKeepalive{Probes: new(uint32(127)), IdleTime: new(gwapiv1.Duration("32767s")), Interval: new(gwapiv1.Duration("1s"))},
+				}
+			},
+			wantErrors: []string{},
+		},
+		{
+			desc: "tcpKeepalive probes out of range",
+			mutate: func(ctp *egv1a1.ClientTrafficPolicy) {
+				ctp.Spec = egv1a1.ClientTrafficPolicySpec{
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Group: gwapiv1.Group("gateway.networking.k8s.io"),
+									Kind:  gwapiv1.Kind("Gateway"),
+									Name:  gwapiv1.ObjectName("eg"),
+								},
+							},
+						},
+					},
+					TCPKeepalive: &egv1a1.TCPKeepalive{Probes: new(uint32(128))},
+				}
+			},
+			wantErrors: []string{"spec.tcpKeepalive.probes: Invalid value: 128: spec.tcpKeepalive.probes in body should be less than or equal to 127"},
+		},
+		{
+			desc: "tcpKeepalive zero probes",
+			mutate: func(ctp *egv1a1.ClientTrafficPolicy) {
+				ctp.Spec = egv1a1.ClientTrafficPolicySpec{
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Group: gwapiv1.Group("gateway.networking.k8s.io"),
+									Kind:  gwapiv1.Kind("Gateway"),
+									Name:  gwapiv1.ObjectName("eg"),
+								},
+							},
+						},
+					},
+					TCPKeepalive: &egv1a1.TCPKeepalive{Probes: new(uint32(0))},
+				}
+			},
+			wantErrors: []string{"spec.tcpKeepalive.probes: Invalid value: 0: spec.tcpKeepalive.probes in body should be greater than or equal to 1"},
+		},
+		{
+			desc: "tcpKeepalive idleTime below one second",
+			mutate: func(ctp *egv1a1.ClientTrafficPolicy) {
+				ctp.Spec = egv1a1.ClientTrafficPolicySpec{
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Group: gwapiv1.Group("gateway.networking.k8s.io"),
+									Kind:  gwapiv1.Kind("Gateway"),
+									Name:  gwapiv1.ObjectName("eg"),
+								},
+							},
+						},
+					},
+					TCPKeepalive: &egv1a1.TCPKeepalive{IdleTime: new(gwapiv1.Duration("500ms"))},
+				}
+			},
+			wantErrors: []string{"idleTime must be between 1s and 32767s"},
+		},
+		{
+			desc: "tcpKeepalive interval above the kernel limit",
+			mutate: func(ctp *egv1a1.ClientTrafficPolicy) {
+				ctp.Spec = egv1a1.ClientTrafficPolicySpec{
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Group: gwapiv1.Group("gateway.networking.k8s.io"),
+									Kind:  gwapiv1.Kind("Gateway"),
+									Name:  gwapiv1.ObjectName("eg"),
+								},
+							},
+						},
+					},
+					TCPKeepalive: &egv1a1.TCPKeepalive{Interval: new(gwapiv1.Duration("10h"))},
+				}
+			},
+			wantErrors: []string{"interval must be between 1s and 32767s"},
+		},
+		{
 			desc: "targetRef unsupported kind",
 			mutate: func(ctp *egv1a1.ClientTrafficPolicy) {
 				ctp.Spec = egv1a1.ClientTrafficPolicySpec{
