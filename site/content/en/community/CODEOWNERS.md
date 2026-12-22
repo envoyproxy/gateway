@@ -10,9 +10,9 @@ description: "This section includes Maintainers of Envoy Gateway."
 - @guydc
 - @jukie
 - @kkk777-7
+- @muwaqar
 - @rudrakhp
-- @shawnh2
-- @Xunzhuo
+- @wweiwei-li
 - @zhaohuabing
 - @zirain
 
@@ -23,5 +23,7 @@ description: "This section includes Maintainers of Envoy Gateway."
 - @danehans
 - @LukeShu
 - @qicz
+- @shawnh2
 - @skriss
+- @Xunzhuo
 - @youngnick

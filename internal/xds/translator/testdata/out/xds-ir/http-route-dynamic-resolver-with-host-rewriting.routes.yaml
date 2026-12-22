@@ -55,7 +55,7 @@
                           valueMatch:
                             safeRegex:
                               googleRe2: {}
-                              regex: ^127\.0\.0\.1(?::\d+)?$
+                              regex: ^127\.0\.0\.1\.?(?::\d+)?$
                       - singlePredicate:
                           input:
                             name: http_header
@@ -65,7 +65,7 @@
                           valueMatch:
                             safeRegex:
                               googleRe2: {}
-                              regex: ^localhost(?::\d+)?$
+                              regex: (?i)^(?:.*\.)?localhost\.?(?::\d+)?$
                       - singlePredicate:
                           input:
                             name: http_header
@@ -75,7 +75,7 @@
                           valueMatch:
                             safeRegex:
                               googleRe2: {}
-                              regex: ^localhost\.localdomain(?::\d+)?$
+                              regex: (?i)^localhost\.localdomain\.?(?::\d+)?$
                       - singlePredicate:
                           input:
                             name: http_header
@@ -85,7 +85,7 @@
                           valueMatch:
                             safeRegex:
                               googleRe2: {}
-                              regex: ^ip6-localhost(?::\d+)?$
+                              regex: (?i)^ip6-localhost\.?(?::\d+)?$
                       - singlePredicate:
                           input:
                             name: http_header
@@ -95,7 +95,7 @@
                           valueMatch:
                             safeRegex:
                               googleRe2: {}
-                              regex: ^ip6-loopback(?::\d+)?$
+                              regex: (?i)^ip6-loopback\.?(?::\d+)?$
                       - singlePredicate:
                           input:
                             name: http_header
@@ -105,7 +105,7 @@
                           valueMatch:
                             safeRegex:
                               googleRe2: {}
-                              regex: ^\[::1\](?::\d+)?$
+                              regex: ^\[::1\]\.?(?::\d+)?$
                       - singlePredicate:
                           input:
                             name: http_header
@@ -115,7 +115,17 @@
                           valueMatch:
                             safeRegex:
                               googleRe2: {}
-                              regex: ^::1(?::\d+)?$
+                              regex: ^::1\.?(?::\d+)?$
+                      - singlePredicate:
+                          input:
+                            name: http_header
+                            typedConfig:
+                              '@type': type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput
+                              headerName: x-dynamic-host-header-1
+                          valueMatch:
+                            safeRegex:
+                              googleRe2: {}
+                              regex: .*,.*
               onNoMatch:
                 action:
                   name: default
@@ -164,7 +174,7 @@
                           valueMatch:
                             safeRegex:
                               googleRe2: {}
-                              regex: ^127\.0\.0\.1(?::\d+)?$
+                              regex: ^127\.0\.0\.1\.?(?::\d+)?$
                       - singlePredicate:
                           input:
                             name: http_header
@@ -174,7 +184,7 @@
                           valueMatch:
                             safeRegex:
                               googleRe2: {}
-                              regex: ^localhost(?::\d+)?$
+                              regex: (?i)^(?:.*\.)?localhost\.?(?::\d+)?$
                       - singlePredicate:
                           input:
                             name: http_header
@@ -184,7 +194,7 @@
                           valueMatch:
                             safeRegex:
                               googleRe2: {}
-                              regex: ^localhost\.localdomain(?::\d+)?$
+                              regex: (?i)^localhost\.localdomain\.?(?::\d+)?$
                       - singlePredicate:
                           input:
                             name: http_header
@@ -194,7 +204,7 @@
                           valueMatch:
                             safeRegex:
                               googleRe2: {}
-                              regex: ^ip6-localhost(?::\d+)?$
+                              regex: (?i)^ip6-localhost\.?(?::\d+)?$
                       - singlePredicate:
                           input:
                             name: http_header
@@ -204,7 +214,7 @@
                           valueMatch:
                             safeRegex:
                               googleRe2: {}
-                              regex: ^ip6-loopback(?::\d+)?$
+                              regex: (?i)^ip6-loopback\.?(?::\d+)?$
                       - singlePredicate:
                           input:
                             name: http_header
@@ -214,7 +224,7 @@
                           valueMatch:
                             safeRegex:
                               googleRe2: {}
-                              regex: ^\[::1\](?::\d+)?$
+                              regex: ^\[::1\]\.?(?::\d+)?$
                       - singlePredicate:
                           input:
                             name: http_header
@@ -224,7 +234,17 @@
                           valueMatch:
                             safeRegex:
                               googleRe2: {}
-                              regex: ^::1(?::\d+)?$
+                              regex: ^::1\.?(?::\d+)?$
+                      - singlePredicate:
+                          input:
+                            name: http_header
+                            typedConfig:
+                              '@type': type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput
+                              headerName: x-dynamic-host-header-2
+                          valueMatch:
+                            safeRegex:
+                              googleRe2: {}
+                              regex: .*,.*
               onNoMatch:
                 action:
                   name: default
@@ -260,7 +280,7 @@
                       typedConfig:
                         '@type': type.googleapis.com/envoy.config.rbac.v3.Action
                         action: DENY
-                        name: DENY
+                        name: disallow-forbidden-hosts
                   predicate:
                     singlePredicate:
                       input:
@@ -275,7 +295,7 @@
                   name: default
                   typedConfig:
                     '@type': type.googleapis.com/envoy.config.rbac.v3.Action
-                    name: ALLOW
+                    name: default
         envoy.filters.http.rbac.dfp_loopback_deny:
           '@type': type.googleapis.com/envoy.extensions.filters.http.rbac.v3.RBACPerRoute
           rbac:
@@ -301,7 +321,7 @@
                           valueMatch:
                             safeRegex:
                               googleRe2: {}
-                              regex: ^127\.0\.0\.1(?::\d+)?$
+                              regex: ^127\.0\.0\.1\.?(?::\d+)?$
                       - singlePredicate:
                           input:
                             name: http_header
@@ -311,7 +331,7 @@
                           valueMatch:
                             safeRegex:
                               googleRe2: {}
-                              regex: ^localhost(?::\d+)?$
+                              regex: (?i)^(?:.*\.)?localhost\.?(?::\d+)?$
                       - singlePredicate:
                           input:
                             name: http_header
@@ -321,7 +341,7 @@
                           valueMatch:
                             safeRegex:
                               googleRe2: {}
-                              regex: ^localhost\.localdomain(?::\d+)?$
+                              regex: (?i)^localhost\.localdomain\.?(?::\d+)?$
                       - singlePredicate:
                           input:
                             name: http_header
@@ -331,7 +351,7 @@
                           valueMatch:
                             safeRegex:
                               googleRe2: {}
-                              regex: ^ip6-localhost(?::\d+)?$
+                              regex: (?i)^ip6-localhost\.?(?::\d+)?$
                       - singlePredicate:
                           input:
                             name: http_header
@@ -341,7 +361,7 @@
                           valueMatch:
                             safeRegex:
                               googleRe2: {}
-                              regex: ^ip6-loopback(?::\d+)?$
+                              regex: (?i)^ip6-loopback\.?(?::\d+)?$
                       - singlePredicate:
                           input:
                             name: http_header
@@ -351,7 +371,7 @@
                           valueMatch:
                             safeRegex:
                               googleRe2: {}
-                              regex: ^\[::1\](?::\d+)?$
+                              regex: ^\[::1\]\.?(?::\d+)?$
                       - singlePredicate:
                           input:
                             name: http_header
@@ -361,7 +381,17 @@
                           valueMatch:
                             safeRegex:
                               googleRe2: {}
-                              regex: ^::1(?::\d+)?$
+                              regex: ^::1\.?(?::\d+)?$
+                      - singlePredicate:
+                          input:
+                            name: http_header
+                            typedConfig:
+                              '@type': type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput
+                              headerName: x-dynamic-host-header-3
+                          valueMatch:
+                            safeRegex:
+                              googleRe2: {}
+                              regex: .*,.*
               onNoMatch:
                 action:
                   name: default
