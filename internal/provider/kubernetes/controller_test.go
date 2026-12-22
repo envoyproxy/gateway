@@ -37,6 +37,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	fakeclient "sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 	gwapiv1b1 "sigs.k8s.io/gateway-api/apis/v1beta1"
 
@@ -47,6 +48,7 @@ import (
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
 	"github.com/envoyproxy/gateway/internal/infrastructure/kubernetes/proxy"
 	"github.com/envoyproxy/gateway/internal/logging"
+	"github.com/envoyproxy/gateway/internal/message"
 	"github.com/envoyproxy/gateway/internal/provider/kubernetes/test"
 	"github.com/envoyproxy/gateway/internal/utils"
 )
@@ -4275,4 +4277,318 @@ func TestProcessPoliciesSkipDeepCopyOnList(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestReconcileTransientErrorPreservesGatewayClassStatuses(t *testing.T) {
+	acceptedStatus := func(generation int64) *gwapiv1.GatewayClassStatus {
+		return &gwapiv1.GatewayClassStatus{Conditions: []metav1.Condition{{
+			Type:               string(gwapiv1.GatewayClassConditionStatusAccepted),
+			Status:             metav1.ConditionTrue,
+			Reason:             string(gwapiv1.GatewayClassReasonAccepted),
+			ObservedGeneration: generation,
+		}}}
+	}
+
+	transientErr := kerrors.NewServiceUnavailable("apiserver temporarily unavailable")
+	gcAKey := types.NamespacedName{Name: "gc-a"}
+	gcBKey := types.NamespacedName{Name: "gc-b"}
+	gcDeletedKey := types.NamespacedName{Name: "gc-deleted"}
+	oldSnapshotTime := time.Unix(1_700_000_000, 0).UTC()
+
+	t.Run("transient error during reconcileGatewayClass keeps unprocessed GatewayClass statuses", func(t *testing.T) {
+		gcA := &gwapiv1.GatewayClass{
+			ObjectMeta: metav1.ObjectMeta{Name: gcAKey.Name, Generation: 3},
+			Spec:       gwapiv1.GatewayClassSpec{ControllerName: egv1a1.GatewayControllerName},
+		}
+		gcB := &gwapiv1.GatewayClass{
+			ObjectMeta: metav1.ObjectMeta{Name: gcBKey.Name, Generation: 3},
+			Spec:       gwapiv1.GatewayClassSpec{ControllerName: egv1a1.GatewayControllerName},
+		}
+
+		failGatewayList := true
+		gatewayListCalls := 0
+		fakeClient := fakeclient.NewClientBuilder().
+			WithScheme(envoygateway.GetScheme()).
+			WithObjects(gcA, gcB).
+			WithIndex(&gwapiv1.Gateway{}, classGatewayIndex, gatewayIndexFunc).
+			WithInterceptorFuncs(interceptor.Funcs{
+				List: func(ctx context.Context, cli client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+					if _, ok := list.(*gwapiv1.GatewayList); ok {
+						gatewayListCalls++
+						if failGatewayList {
+							return transientErr
+						}
+					}
+					return cli.List(ctx, list, opts...)
+				},
+			}).
+			Build()
+
+		r := &gatewayAPIReconciler{
+			client:          fakeClient,
+			log:             logging.DefaultLogger(io.Discard, egv1a1.LogLevelError),
+			classController: egv1a1.GatewayControllerName,
+			resources:       new(message.ProviderResources),
+			mergeGateways:   sets.New[string](),
+		}
+		oldSnapshot := &resource.ControllerResourcesContext{
+			Resources: &resource.ControllerResources{},
+			StoredAt:  oldSnapshotTime,
+		}
+		r.resources.GatewayAPIResources.Store(string(egv1a1.GatewayControllerName), oldSnapshot)
+		r.resources.GatewayClassStatuses.Store(gcAKey, acceptedStatus(2))
+		r.resources.GatewayClassStatuses.Store(gcBKey, acceptedStatus(2))
+		r.resources.GatewayClassStatuses.Store(gcDeletedKey, acceptedStatus(1))
+
+		// First pass stores the visited class's generation-3 status, then fails transiently
+		// in processGateways before the second class is visited. The prior resource snapshot
+		// stays retained and no tracked GatewayClass status is evicted on an aborted pass.
+		_, err := r.Reconcile(t.Context(), reconcile.Request{})
+		require.ErrorIs(t, err, transientErr)
+		require.Equal(t, 1, gatewayListCalls)
+
+		gotA, okA := r.resources.GatewayClassStatuses.Load(gcAKey)
+		require.True(t, okA)
+		gotB, okB := r.resources.GatewayClassStatuses.Load(gcBKey)
+		require.True(t, okB)
+		require.ElementsMatch(t, []int64{2, 3}, []int64{
+			gotA.Conditions[0].ObservedGeneration,
+			gotB.Conditions[0].ObservedGeneration,
+		})
+
+		_, okDeleted := r.resources.GatewayClassStatuses.Load(gcDeletedKey)
+		require.True(t, okDeleted)
+
+		gotSnapshot, okSnapshot := r.resources.GatewayAPIResources.Load(string(egv1a1.GatewayControllerName))
+		require.True(t, okSnapshot)
+		require.Equal(t, oldSnapshotTime, gotSnapshot.StoredAt)
+		require.Empty(t, *gotSnapshot.Resources)
+
+		// Once the transient fault clears, reconciliation updates both classes, replaces the
+		// snapshot, and evicts only the deleted class.
+		failGatewayList = false
+		_, err = r.Reconcile(t.Context(), reconcile.Request{})
+		require.NoError(t, err)
+
+		gotA, okA = r.resources.GatewayClassStatuses.Load(gcAKey)
+		require.True(t, okA)
+		require.Equal(t, int64(3), gotA.Conditions[0].ObservedGeneration)
+		gotB, okB = r.resources.GatewayClassStatuses.Load(gcBKey)
+		require.True(t, okB)
+		require.Equal(t, int64(3), gotB.Conditions[0].ObservedGeneration)
+		_, okDeleted = r.resources.GatewayClassStatuses.Load(gcDeletedKey)
+		require.False(t, okDeleted)
+		gotSnapshot, okSnapshot = r.resources.GatewayAPIResources.Load(string(egv1a1.GatewayControllerName))
+		require.True(t, okSnapshot)
+		require.True(t, gotSnapshot.StoredAt.After(oldSnapshotTime))
+		require.Len(t, *gotSnapshot.Resources, 2)
+	})
+
+	t.Run("transient error before storing first GatewayClass status keeps all statuses", func(t *testing.T) {
+		proxyNS := gwapiv1.Namespace("default")
+		paramsRef := func(name string) *gwapiv1.ParametersReference {
+			return &gwapiv1.ParametersReference{
+				Group:     egv1a1.GroupName,
+				Kind:      egv1a1.KindEnvoyProxy,
+				Name:      name,
+				Namespace: &proxyNS,
+			}
+		}
+		gcA := &gwapiv1.GatewayClass{
+			ObjectMeta: metav1.ObjectMeta{Name: gcAKey.Name, Generation: 2},
+			Spec: gwapiv1.GatewayClassSpec{
+				ControllerName: egv1a1.GatewayControllerName,
+				ParametersRef:  paramsRef("ep-a"),
+			},
+		}
+		gcB := &gwapiv1.GatewayClass{
+			ObjectMeta: metav1.ObjectMeta{Name: gcBKey.Name, Generation: 2},
+			Spec: gwapiv1.GatewayClassSpec{
+				ControllerName: egv1a1.GatewayControllerName,
+				ParametersRef:  paramsRef("ep-b"),
+			},
+		}
+
+		fakeClient := fakeclient.NewClientBuilder().
+			WithScheme(envoygateway.GetScheme()).
+			WithObjects(gcA, gcB).
+			WithIndex(&gwapiv1.Gateway{}, classGatewayIndex, gatewayIndexFunc).
+			WithInterceptorFuncs(interceptor.Funcs{
+				Get: func(ctx context.Context, cli client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if _, ok := obj.(*egv1a1.EnvoyProxy); ok {
+						return transientErr
+					}
+					return cli.Get(ctx, key, obj, opts...)
+				},
+			}).
+			Build()
+
+		r := &gatewayAPIReconciler{
+			client:          fakeClient,
+			log:             logging.DefaultLogger(io.Discard, egv1a1.LogLevelError),
+			classController: egv1a1.GatewayControllerName,
+			resources:       new(message.ProviderResources),
+			mergeGateways:   sets.New[string](),
+		}
+		oldSnapshot := &resource.ControllerResourcesContext{
+			Resources: &resource.ControllerResources{},
+			StoredAt:  oldSnapshotTime,
+		}
+		r.resources.GatewayAPIResources.Store(string(egv1a1.GatewayControllerName), oldSnapshot)
+		r.resources.GatewayClassStatuses.Store(gcAKey, acceptedStatus(2))
+		r.resources.GatewayClassStatuses.Store(gcBKey, acceptedStatus(2))
+		r.resources.GatewayClassStatuses.Store(gcDeletedKey, acceptedStatus(1))
+
+		_, err := r.Reconcile(t.Context(), reconcile.Request{})
+		require.ErrorIs(t, err, transientErr)
+
+		gotA, okA := r.resources.GatewayClassStatuses.Load(gcAKey)
+		require.True(t, okA)
+		require.Equal(t, int64(2), gotA.Conditions[0].ObservedGeneration)
+
+		gotB, okB := r.resources.GatewayClassStatuses.Load(gcBKey)
+		require.True(t, okB)
+		require.Equal(t, int64(2), gotB.Conditions[0].ObservedGeneration)
+
+		_, okDeleted := r.resources.GatewayClassStatuses.Load(gcDeletedKey)
+		require.True(t, okDeleted)
+
+		gotSnapshot, okSnapshot := r.resources.GatewayAPIResources.Load(string(egv1a1.GatewayControllerName))
+		require.True(t, okSnapshot)
+		require.Equal(t, oldSnapshotTime, gotSnapshot.StoredAt)
+		require.Empty(t, *gotSnapshot.Resources)
+	})
+
+	t.Run("transient error during loadBackendEndpoints preserves GatewayClass statuses and snapshot", func(t *testing.T) {
+		gcA := &gwapiv1.GatewayClass{
+			ObjectMeta: metav1.ObjectMeta{Name: gcAKey.Name, Generation: 2},
+			Spec:       gwapiv1.GatewayClassSpec{ControllerName: egv1a1.GatewayControllerName},
+		}
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "default"}}
+		gw := &gwapiv1.Gateway{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "gw"},
+			Spec: gwapiv1.GatewaySpec{
+				GatewayClassName: gwapiv1.ObjectName(gcAKey.Name),
+				Listeners: []gwapiv1.Listener{{
+					Name:     "http",
+					Port:     80,
+					Protocol: gwapiv1.HTTPProtocolType,
+				}},
+			},
+		}
+		svc := &corev1.Service{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "orders", UID: "service-one"},
+			Spec:       corev1.ServiceSpec{Ports: []corev1.ServicePort{{Name: "http", Port: 80, Protocol: corev1.ProtocolTCP}}},
+		}
+		slice := &discoveryv1.EndpointSlice{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: "default",
+				Name:      "orders-1",
+				Labels:    map[string]string{discoveryv1.LabelServiceName: "orders"},
+			},
+			AddressType: discoveryv1.AddressTypeIPv4,
+			Ports:       []discoveryv1.EndpointPort{{Name: new("http"), Protocol: new(corev1.ProtocolTCP), Port: new(int32(8080))}},
+			Endpoints:   []discoveryv1.Endpoint{{Addresses: []string{"10.0.0.1"}}},
+		}
+		svcNN := types.NamespacedName{Namespace: svc.Namespace, Name: svc.Name}
+		route := test.GetHTTPRoute(svcNN, gw.Name, test.GetServiceBackendRef(svcNN, 80), "")
+
+		failEndpointSliceList := true
+		endpointSliceListCalls := 0
+		fakeClient := fakeclient.NewClientBuilder().
+			WithScheme(envoygateway.GetScheme()).
+			WithObjects(gcA, ns, gw, svc, slice, route).
+			WithIndex(&gwapiv1.Gateway{}, classGatewayIndex, gatewayIndexFunc).
+			WithIndex(&gwapiv1.HTTPRoute{}, gatewayHTTPRouteIndex, gatewayHTTPRouteIndexFunc).
+			WithIndex(&gwapiv1.HTTPRoute{}, backendHTTPRouteIndex, backendHTTPRouteIndexFunc).
+			WithInterceptorFuncs(interceptor.Funcs{
+				List: func(ctx context.Context, cli client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+					if _, ok := list.(*discoveryv1.EndpointSliceList); ok {
+						endpointSliceListCalls++
+						if failEndpointSliceList {
+							return transientErr
+						}
+					}
+					return cli.List(ctx, list, opts...)
+				},
+			}).
+			Build()
+
+		r := &gatewayAPIReconciler{
+			client:          fakeClient,
+			log:             logging.DefaultLogger(io.Discard, egv1a1.LogLevelError),
+			classController: egv1a1.GatewayControllerName,
+			resources:       new(message.ProviderResources),
+			mergeGateways:   sets.New[string](),
+			envoyGateway: &egv1a1.EnvoyGateway{RuntimeFlags: &egv1a1.RuntimeFlags{
+				Enabled:  []egv1a1.RuntimeFlag{egv1a1.EndpointFastPath},
+				Disabled: []egv1a1.RuntimeFlag{egv1a1.EndpointSliceIndex},
+			}},
+		}
+		oldSnapshot := &resource.ControllerResourcesContext{
+			Resources: &resource.ControllerResources{},
+			StoredAt:  oldSnapshotTime,
+		}
+		r.resources.GatewayAPIResources.Store(string(egv1a1.GatewayControllerName), oldSnapshot)
+		r.resources.GatewayClassStatuses.Store(gcAKey, acceptedStatus(1))
+		r.resources.GatewayClassStatuses.Store(gcDeletedKey, acceptedStatus(1))
+
+		// First pass finishes reconcileGatewayClass for gc-a (storing generation 2) and then
+		// fails in loadBackendEndpoints. Neither gc-deleted nor the prior snapshot may be dropped.
+		_, err := r.Reconcile(t.Context(), reconcile.Request{})
+		require.ErrorIs(t, err, transientErr)
+		require.Equal(t, 1, endpointSliceListCalls)
+
+		gotA, okA := r.resources.GatewayClassStatuses.Load(gcAKey)
+		require.True(t, okA)
+		require.Equal(t, int64(2), gotA.Conditions[0].ObservedGeneration)
+
+		_, okDeleted := r.resources.GatewayClassStatuses.Load(gcDeletedKey)
+		require.True(t, okDeleted)
+
+		gotSnapshot, okSnapshot := r.resources.GatewayAPIResources.Load(string(egv1a1.GatewayControllerName))
+		require.True(t, okSnapshot)
+		require.Equal(t, oldSnapshotTime, gotSnapshot.StoredAt)
+		require.Empty(t, *gotSnapshot.Resources)
+
+		// Once EndpointSlice listing recovers, reconciliation publishes a new snapshot and
+		// evicts only the deleted class.
+		failEndpointSliceList = false
+		_, err = r.Reconcile(t.Context(), reconcile.Request{})
+		require.NoError(t, err)
+		require.Equal(t, 2, endpointSliceListCalls)
+
+		gotA, okA = r.resources.GatewayClassStatuses.Load(gcAKey)
+		require.True(t, okA)
+		require.Equal(t, int64(2), gotA.Conditions[0].ObservedGeneration)
+
+		_, okDeleted = r.resources.GatewayClassStatuses.Load(gcDeletedKey)
+		require.False(t, okDeleted)
+
+		gotSnapshot, okSnapshot = r.resources.GatewayAPIResources.Load(string(egv1a1.GatewayControllerName))
+		require.True(t, okSnapshot)
+		require.True(t, gotSnapshot.StoredAt.After(oldSnapshotTime))
+		require.Len(t, *gotSnapshot.Resources, 1)
+	})
+
+	t.Run("no managed GatewayClasses deletes stale statuses", func(t *testing.T) {
+		fakeClient := fakeclient.NewClientBuilder().
+			WithScheme(envoygateway.GetScheme()).
+			Build()
+
+		r := &gatewayAPIReconciler{
+			client:          fakeClient,
+			log:             logging.DefaultLogger(io.Discard, egv1a1.LogLevelError),
+			classController: egv1a1.GatewayControllerName,
+			resources:       new(message.ProviderResources),
+			mergeGateways:   sets.New[string](),
+		}
+		r.resources.GatewayClassStatuses.Store(gcDeletedKey, acceptedStatus(1))
+
+		_, err := r.Reconcile(t.Context(), reconcile.Request{})
+		require.NoError(t, err)
+
+		_, okDeleted := r.resources.GatewayClassStatuses.Load(gcDeletedKey)
+		require.False(t, okDeleted)
+	})
 }
