@@ -69,6 +69,7 @@ var OwnedRouteConditionTypes = sets.New(
 	string(RouteConditionRouteRulesOverlap),
 	string(RouteConditionBackendPriorityIneffective),
 	string(RouteConditionBackendsAvailable),
+	string(RouteConditionWarning),
 	string(routeConditionAggregated),
 )
 

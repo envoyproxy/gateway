@@ -393,6 +393,7 @@ func TestMergeRouteParentStatusEntry(t *testing.T) {
 		// Envoy Gateway condition types that are not computed anymore are removed.
 		cond(string(RouteConditionRouteRulesOverlap), metav1.ConditionTrue, 1),
 		cond(string(RouteConditionBackendPriorityIneffective), metav1.ConditionTrue, 1),
+		cond(string(RouteConditionWarning), metav1.ConditionTrue, 1),
 		cond(string(routeConditionAggregated), metav1.ConditionTrue, 1),
 		cond(string(RouteConditionBackendsAvailable), metav1.ConditionFalse, 1),
 		cond(resolvedRefs, metav1.ConditionTrue, 1),
@@ -416,6 +417,14 @@ func TestMergeRouteParentStatusEntry(t *testing.T) {
 	require.Equal(t, want, MergeRouteParentStatusEntry(oldCopy, newCopy))
 	require.Equal(t, old, *oldCopy, "old entry must not be modified")
 	require.Equal(t, newEntry, *newCopy, "new entry must not be modified")
+
+	// A newly computed Warning condition is preserved on an existing parent status.
+	existing := entry("gateway1", cond(accepted, metav1.ConditionTrue, 1))
+	withWarning := entry("gateway1",
+		cond(accepted, metav1.ConditionTrue, 2),
+		cond(string(RouteConditionWarning), metav1.ConditionTrue, 2),
+	)
+	require.Equal(t, withWarning, MergeRouteParentStatusEntry(&existing, &withWarning))
 }
 
 func TestMergePolicyAncestorStatusEntry(t *testing.T) {
