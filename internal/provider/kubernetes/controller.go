@@ -2584,9 +2584,7 @@ func (r *gatewayAPIReconciler) watchResources(ctx context.Context, mgr manager.M
 	// Watch Gateway CRUDs and reconcile affected GatewayClass.
 	gPredicates := []predicate.TypedPredicate[*gwapiv1.Gateway]{
 		metadataPredicate[*gwapiv1.Gateway](),
-		predicate.NewTypedPredicateFuncs(func(gtw *gwapiv1.Gateway) bool {
-			return r.validateGatewayForReconcile(gtw)
-		}),
+		r.controlledGatewayPredicate(),
 	}
 	if r.namespaceLabel != nil {
 		gPredicates = append(gPredicates, predicate.NewTypedPredicateFuncs(func(gtw *gwapiv1.Gateway) bool {
