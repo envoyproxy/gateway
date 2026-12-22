@@ -518,3 +518,31 @@ func TestOIDCTokenCookieChunkingRuntimeFlag(t *testing.T) {
 		})
 	}
 }
+
+func TestPermissiveTelemetryReferenceGrantRuntimeFlag(t *testing.T) {
+	tests := []struct {
+		name     string
+		eg       egv1a1.EnvoyGateway
+		expected bool
+	}{
+		{
+			name:     "enabled by default",
+			eg:       egv1a1.EnvoyGateway{},
+			expected: true,
+		},
+		{
+			name: "explicitly disabled",
+			eg: egv1a1.EnvoyGateway{
+				EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{
+					RuntimeFlags: &egv1a1.RuntimeFlags{Disabled: []egv1a1.RuntimeFlag{egv1a1.PermissiveTelemetryReferenceGrant}},
+				},
+			},
+			expected: false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, IsRuntimeFlagEnabled(tt.eg.RuntimeFlags, egv1a1.PermissiveTelemetryReferenceGrant))
+		})
+	}
+}
