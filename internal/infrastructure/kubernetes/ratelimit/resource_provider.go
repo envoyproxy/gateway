@@ -21,6 +21,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/apihelpers"
 	"github.com/envoyproxy/gateway/internal/infrastructure/kubernetes/common"
 	"github.com/envoyproxy/gateway/internal/infrastructure/kubernetes/resource"
 	"github.com/envoyproxy/gateway/internal/utils"
@@ -53,7 +54,7 @@ type ResourceRender struct {
 
 // NewResourceRender returns a new ResourceRender.
 func NewResourceRender(ns string, gateway *egv1a1.EnvoyGateway, ownerReferenceUID map[string]types.UID) *ResourceRender {
-	prov := gateway.GetEnvoyGatewayProvider().GetEnvoyGatewayKubeProvider()
+	prov := apihelpers.GetEnvoyGatewayKubeProvider(apihelpers.GetEnvoyGatewayProvider(gateway))
 
 	render := &ResourceRender{
 		namespace:           ns,
@@ -138,7 +139,7 @@ func (r *ResourceRender) Service() (*corev1.Service, error) {
 
 	labels := rateLimitLabels()
 	kubernetesServiceSpec := &egv1a1.KubernetesServiceSpec{
-		Type: egv1a1.GetKubernetesServiceType(egv1a1.ServiceTypeClusterIP),
+		Type: apihelpers.GetKubernetesServiceType(egv1a1.ServiceTypeClusterIP),
 	}
 	serviceSpec := resource.ExpectedServiceSpec(kubernetesServiceSpec)
 	serviceSpec.Ports = ports
@@ -277,6 +278,9 @@ func (r *ResourceRender) Deployment() (*appsv1.Deployment, error) {
 					ImagePullSecrets:              r.rateLimitDeployment.Pod.ImagePullSecrets,
 					NodeSelector:                  r.rateLimitDeployment.Pod.NodeSelector,
 					TopologySpreadConstraints:     r.rateLimitDeployment.Pod.TopologySpreadConstraints,
+					// Honor rateLimitDeployment.pod.priorityClassName so the rate limit
+					// pod uses the same scheduling priority as other managed workloads.
+					PriorityClassName: ptr.Deref(r.rateLimitDeployment.Pod.PriorityClassName, ""),
 				},
 			},
 			RevisionHistoryLimit:    new(int32(10)),
@@ -305,9 +309,11 @@ func (r *ResourceRender) Deployment() (*appsv1.Deployment, error) {
 	}
 
 	// apply merge patch to deployment
+	// Patch is always applied here: the rate limit deployment config comes from
+	// EnvoyGateway.spec.rateLimit, which is admin-authored, not tenant-facing.
 	var err error
 	deploymentConfig := r.rateLimitDeployment
-	if deployment, err = utils.MergeWithPatch(deployment, deploymentConfig.Patch); err != nil {
+	if deployment, err = utils.MergeWithPatch(deployment, deploymentConfig.Patch, false); err != nil {
 		return nil, err
 	}
 
@@ -368,7 +374,9 @@ func (r *ResourceRender) HorizontalPodAutoscaler() (*autoscalingv2.HorizontalPod
 		hpa.Name = r.Name()
 	}
 
-	if hpa, err = utils.MergeWithPatch(hpa, hpaConfig.Patch); err != nil {
+	// Patch is always applied here: the rate limit HPA config comes from
+	// EnvoyGateway.spec.rateLimit, which is admin-authored, not tenant-facing.
+	if hpa, err = utils.MergeWithPatch(hpa, hpaConfig.Patch, false); err != nil {
 		return nil, err
 	}
 
@@ -387,10 +395,12 @@ func (r *ResourceRender) PodDisruptionBudget() (*policyv1.PodDisruptionBudget, e
 		resourceName = *pdb.Name
 	}
 
-	return common.GetPodDisruptionBudget(r.rateLimitPdb, resource.GetSelector(rateLimitLabels()), &types.NamespacedName{
+	// Patch is always applied here: the rate limit PDB config comes from
+	// EnvoyGateway.spec.rateLimit, which is admin-authored, not tenant-facing.
+	return common.GetPodDisruptionBudget(r.rateLimitPdb, resource.GetSelector(rateLimitLabels()), rateLimitLabels(), &types.NamespacedName{
 		Name:      resourceName,
 		Namespace: r.Namespace(),
-	}, r.ownerReferences())
+	}, r.ownerReferences(), false)
 }
 
 func (r *ResourceRender) ownerReferences() []metav1.OwnerReference {

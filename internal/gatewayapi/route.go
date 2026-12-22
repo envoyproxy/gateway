@@ -6,15 +6,19 @@
 package gatewayapi
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -24,10 +28,11 @@ import (
 	mcsapiv1a1 "sigs.k8s.io/mcs-api/pkg/apis/v1alpha1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/endpoint"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/status"
 	"github.com/envoyproxy/gateway/internal/ir"
-	"github.com/envoyproxy/gateway/internal/utils"
+	labelsutil "github.com/envoyproxy/gateway/internal/utils/labels"
 	"github.com/envoyproxy/gateway/internal/utils/regex"
 )
 
@@ -109,12 +114,12 @@ func (t *Translator) ProcessGRPCRoutes(grpcRoutes []*gwapiv1.GRPCRoute, gateways
 }
 
 func (t *Translator) processHTTPRouteParentRefs(httpRoute *HTTPRouteContext, resources *resource.Resources, xdsIR resource.XdsIRMap) {
-	for _, parentRef := range httpRoute.ParentRefs {
+	for _, parentRef := range GetManagedRouteParentContexts(httpRoute) {
 		// Need to compute Route rules within the parentRef loop because
 		// any conditions that come out of it have to go on each RouteParentStatus,
 		// not on the Route as a whole.
 		pattern := getStatPattern(httpRoute, parentRef, t.GatewayControllerName)
-		routeRoutes, errs, unacceptedRules := t.processHTTPRouteRules(httpRoute, parentRef, resources, xdsIR, pattern)
+		routesWithBackends, errs, unacceptedRules := t.processHTTPRouteRules(httpRoute, parentRef, resources, xdsIR, pattern)
 		if len(errs) > 0 {
 			routeStatus := GetRouteStatus(httpRoute)
 			// errs are already grouped by condition type in TypedErrorCollector
@@ -180,7 +185,7 @@ func (t *Translator) processHTTPRouteParentRefs(httpRoute *HTTPRouteContext, res
 				"Resolved all the Object references for the Route",
 			)
 		}
-		hasHostnameIntersection := t.processHTTPRouteParentRefListener(httpRoute, routeRoutes, parentRef, xdsIR)
+		hasHostnameIntersection, emittedRoutes := t.processHTTPRouteParentRefListener(httpRoute, routesWithBackends, parentRef, xdsIR)
 		if !hasHostnameIntersection {
 			routeStatus := GetRouteStatus(httpRoute)
 			status.SetRouteStatusCondition(routeStatus,
@@ -212,7 +217,7 @@ func (t *Translator) processHTTPRouteParentRefs(httpRoute *HTTPRouteContext, res
 			)
 		}
 
-		if warning := httpRouteNameWarning(httpRoute.Name, pattern, routeRoutes); warning != "" {
+		if warning := httpRouteNameWarning(httpRoute.Name, pattern, emittedRoutes); warning != "" {
 			status.SetRouteStatusCondition(GetRouteStatus(httpRoute),
 				parentRef.routeParentStatusIdx,
 				httpRoute.GetGeneration(),
@@ -264,10 +269,38 @@ func formatDroppedRuleMessage(unacceptedRules []int, err status.Error) string {
 	return fmt.Sprintf("Dropped Rule(s) %v: %s", unacceptedRules, status.Error2ConditionMsg(err))
 }
 
-func (t *Translator) processHTTPRouteRules(httpRoute *HTTPRouteContext, parentRef *RouteParentContext, resources *resource.Resources, xdsIR resource.XdsIRMap, pattern string) ([]*ir.HTTPRoute, []status.Error, []int) {
+// routeBackendRefDestination pairs one backendRef's already-computed DestinationSetting with the
+// merge-cluster key it's eligible to use, if any. backendClusterKey is nil when this backendRef
+// was never merge-eligible in the first place - ds is kept either way, so its content is available
+// whichever way routeDestinationForListener ultimately decides. Every route kind (HTTP, GRPC, TLS,
+// TCP, UDP) builds one of these per backendRef and hands the list to routeDestinationForListener.
+type routeBackendRefDestination struct {
+	ds                *ir.DestinationSetting
+	backendClusterKey *BackendClusterKey
+}
+
+// httpRouteWithBackendDestinations pairs one rule-match's ir.HTTPRoute with its rule's not-yet-resolved
+// routeBackendDestinations, deferring the final Settings/BackendClusterRefs split - and thus whether a
+// merge-eligible backend actually gets a shared cluster - to routeDestinationForListener, once a
+// specific listener is known. routeBackendDestinations is nil for a rule-match that already got a
+// DirectResponse/Redirect while processHTTPRouteRules/processGRPCRouteRules were building it;
+// route.Destination stays nil in that case too, exactly as it does today. routeRuleMetadata is
+// carried separately from route.Metadata (a distinct object, deliberately not the same pointer) so
+// that a later pass tagging route.Metadata.Policies with an applied policy doesn't also show up on
+// Destination.Metadata.
+type httpRouteWithBackendDestinations struct {
+	route                    *ir.HTTPRoute
+	routeBackendDestinations []routeBackendRefDestination
+	destName                 string
+	routeRuleMetadata        *ir.ResourceMetadata
+	routeRuleName            *gwapiv1.SectionName
+	statName                 *string
+}
+
+func (t *Translator) processHTTPRouteRules(httpRoute *HTTPRouteContext, parentRef *RouteParentContext, resources *resource.Resources, xdsIR resource.XdsIRMap, pattern string) ([]*httpRouteWithBackendDestinations, []status.Error, []int) {
 	var (
-		irRoutes       []*ir.HTTPRoute
-		errorCollector = &status.TypedErrorCollector{}
+		routesWithBackends []*httpRouteWithBackendDestinations
+		errorCollector     = &status.TypedErrorCollector{}
 	)
 	// process each HTTPRouteRule, generate a unique Xds IR HTTPRoute per match of the rule
 	unacceptedRules := sets.NewInt()
@@ -275,6 +308,13 @@ func (t *Translator) processHTTPRouteRules(httpRoute *HTTPRouteContext, parentRe
 		// process HTTP Route filters first, so that the filters can be applied to the IR route later
 		var processFilterError error
 		httpFiltersContext, errs := t.ProcessHTTPFilters(parentRef, httpRoute, rule.Filters, ruleIdx, resources, xdsIR)
+		ruleFilterRefs := make([]*gwapiv1.LocalObjectReference, 0, len(rule.Filters))
+		for _, f := range rule.Filters {
+			ruleFilterRefs = append(ruleFilterRefs, f.ExtensionRef)
+		}
+		if err := validateRuleLevelFilters(resources, httpRoute.GetNamespace(), ruleFilterRefs...); err != nil {
+			errs = append(errs, err)
+		}
 		if len(errs) > 0 {
 			for _, err := range errs {
 				errorCollector.Add(err)
@@ -308,8 +348,7 @@ func (t *Translator) processHTTPRouteRules(httpRoute *HTTPRouteContext, parentRe
 
 		var (
 			destName                 = irRouteDestinationName(httpRoute, ruleIdx)
-			unmergedSettings         = make([]*ir.DestinationSetting, 0, len(rule.BackendRefs))
-			mergedBackendClusterRefs []*ir.BackendClusterRef
+			routeBackendDestinations = make([]routeBackendRefDestination, 0, len(rule.BackendRefs))
 			backendWeights           = &ir.BackendWeights{}
 			backendRefNames          = make([]string, len(rule.BackendRefs))
 			backendCustomRefs        = make([]*ir.UnstructuredRef, 0, len(rule.BackendRefs))
@@ -324,7 +363,14 @@ func (t *Translator) processHTTPRouteRules(httpRoute *HTTPRouteContext, parentRe
 		var mergeUnsafeForRule bool
 		if t.isMergeBackendsEnabledForGateway(gatewayCtx) {
 			backendRefs := toBackendObjectReferences(rule.BackendRefs, func(r gwapiv1.HTTPBackendRef) gwapiv1.BackendObjectReference { return r.BackendObjectReference })
-			mergeUnsafeForRule = t.mergeIncompatibleForWeightedRule(gatewayCtx, httpRoute, parentRef, rule.Name, backendRefs, rule.SessionPersistence != nil)
+			var backendFilterRefs []*gwapiv1.LocalObjectReference
+			for _, ref := range rule.BackendRefs {
+				for _, f := range ref.Filters {
+					backendFilterRefs = append(backendFilterRefs, f.ExtensionRef)
+				}
+			}
+			backendPriority := hasBackendPriorityFilter(resources, httpRoute.GetNamespace(), backendFilterRefs...)
+			mergeUnsafeForRule = t.mergeIncompatibleForWeightedRule(httpRoute, backendRefs, rule.SessionPersistence != nil, backendPriority)
 		}
 
 		// process each backendRef, and calculate the destination settings for this rule
@@ -335,8 +381,18 @@ func (t *Translator) processHTTPRouteRules(httpRoute *HTTPRouteContext, parentRe
 				Filters:    rule.BackendRefs[i].Filters,
 			}
 
-			// ds will never be nil here because processDestination returns an empty DestinationSetting for invalid backendRefs.
-			ds, backendClusterRef, unstructuredRef, err := t.processBackendRef(destName, i, backendRefCtx, parentRef, httpRoute, resources, gatewayCtx, btpRoutingType, xdsIR, mergeUnsafeForRule)
+			// backendDest.ds will never be nil here because processDestination returns an empty DestinationSetting for invalid backendRefs.
+			backendDest, unstructuredRef, err := t.processBackendRef(destName, i, backendRefCtx, parentRef, httpRoute, resources, gatewayCtx, btpRoutingType, xdsIR, mergeUnsafeForRule)
+			// A backend without endpoints returns an error too, but it is still used.
+			if httpFiltersContext.GRPCJSONTranscoder != nil {
+				if grpcErr := useGRPCUpstream(backendDest.ds); grpcErr != nil {
+					err = grpcErr
+					// Like processDestination, an invalid backend has no endpoints and no merged cluster.
+					backendDest = routeBackendRefDestination{ds: &ir.DestinationSetting{Name: backendDest.ds.Name, Weight: backendDest.ds.Weight}}
+				} else if backendDest.backendClusterKey != nil {
+					backendDest.backendClusterKey.Protocol = backendDest.ds.Protocol
+				}
+			}
 			if err != nil {
 				// Gateway API conformance: When backendRef Service exists but has no endpoints,
 				// the ResolvedRefs condition should NOT be set to False.
@@ -351,34 +407,32 @@ func (t *Translator) processHTTPRouteRules(httpRoute *HTTPRouteContext, parentRe
 						fmt.Errorf("failed to process route rule %d backendRef %d: %w", ruleIdx, i, err),
 						err.Reason(),
 					))
-					ds.Invalid = true
+					backendDest.ds.Invalid = true
 					processDestinationError = err
 				}
 			}
 
+			// skip backendRefs with weight 0 as they do not affect the traffic distribution
+			if backendDest.ds.Weight != nil && *backendDest.ds.Weight == 0 {
+				continue
+			}
+
+			// only add the custom backend resource after the weight check, so a weight-0 custom
+			// backend never reaches the extension hooks: it has no cluster of its own, and its
+			// resource would otherwise be passed to the cluster of every other backendRef in the rule.
 			if unstructuredRef != nil {
 				backendCustomRefs = append(backendCustomRefs, unstructuredRef)
 			}
 
-			// skip backendRefs with weight 0 as they do not affect the traffic distribution
-			if ds.Weight != nil && *ds.Weight == 0 {
-				continue
-			}
-
 			// check if there is a dynamic resolver in the backendRefs
-			if ds.IsDynamicResolver {
+			if backendDest.ds.IsDynamicResolver {
 				hasDynamicResolver = true
 			}
 
 			backendRefNames[i] = fmt.Sprintf("%s/%s", backendNamespace, rule.BackendRefs[i].Name)
-			backendWeights.AddWeighted(ds, ds.Weight)
+			backendWeights.AddWeighted(backendDest.ds, backendDest.ds.Weight)
 
-			// merged backends are referenced from the shared registry; everything else stays inline
-			if shouldMerge := backendClusterRef != nil; shouldMerge {
-				mergedBackendClusterRefs = append(mergedBackendClusterRefs, backendClusterRef)
-			} else {
-				unmergedSettings = append(unmergedSettings, ds)
-			}
+			routeBackendDestinations = append(routeBackendDestinations, backendDest)
 		}
 
 		switch {
@@ -457,6 +511,12 @@ func (t *Translator) processHTTPRouteRules(httpRoute *HTTPRouteContext, parentRe
 				t.Logger.Info("setting 500 direct response in routes due to all valid destinations having 0 weight",
 					"routes", sets.List(routesWithDirectResponse))
 			}
+		// Host rewrite from path (PathRegex) is rejected for dynamic resolver routes: the upstream host is
+		// derived from request-controlled path text, which is not validated by the dynamic forward proxy
+		// loopback protection (that guard only inspects the rewrite header or :authority). Allowing it would
+		// let a crafted path resolve to a loopback address and bypass the SSRF protection.
+		case hasDynamicResolver && hasPathRegexHostRewrite(ruleRoutes):
+			t.rejectPathRegexHostRewriteWithDynamicResolver(ruleRoutes, ruleIdx, errorCollector)
 		// A route can only have one destination if this destination is a dynamic resolver, because the behavior of
 		// multiple destinations with one being a dynamic resolver just doesn't make sense.
 		case hasDynamicResolver && len(rule.BackendRefs) > 1:
@@ -482,42 +542,79 @@ func (t *Translator) processHTTPRouteRules(httpRoute *HTTPRouteContext, parentRe
 				t.Logger.Info("setting 500 direct response in routes due to dynamic resolver with multiple backendRefs",
 					"routes", sets.List(routesWithDirectResponse))
 			}
-		default:
-			for _, irRoute := range ruleRoutes {
-				// If the route already has a direct response or redirect configured, then it was from a filter so skip
-				// processing any destinations for this route.
-				if irRoute.DirectResponse != nil || irRoute.Redirect != nil {
-					continue
-				}
-				irRoute.Destination = &ir.RouteDestination{
-					Name:               destName,
-					Settings:           unmergedSettings,
-					BackendClusterRefs: mergedBackendClusterRefs,
-					Metadata:           routeRuleMetadata,
-				}
-			}
 		}
 
-		// finalize the IR routes for this rule
+		// finalize the IR routes for this rule, deferring the Settings/BackendClusterRefs split to
+		// routeDestinationForListener - it needs a specific listener to decide, which isn't known
+		// until processHTTPRouteParentRefListener's fan-out.
 		for _, irRoute := range ruleRoutes {
 			// add custom backend refs if any
 			if len(backendCustomRefs) > 0 {
 				irRoute.ExtensionRefs = append(irRoute.ExtensionRefs, backendCustomRefs...)
 			}
 
-			// set the stat name for this route
-			if irRoute.Destination != nil && pattern != "" {
-				irRoute.Destination.StatName = new(buildStatName(pattern, httpRoute, rule.Name, ruleIdx, backendRefNames))
+			routeWithBackends := &httpRouteWithBackendDestinations{route: irRoute}
+			if irRoute.DirectResponse == nil && irRoute.Redirect == nil {
+				routeWithBackends.routeBackendDestinations = routeBackendDestinations
+				routeWithBackends.destName = destName
+				routeWithBackends.routeRuleMetadata = routeRuleMetadata
+				routeWithBackends.routeRuleName = rule.Name
+				if pattern != "" {
+					routeWithBackends.statName = new(buildStatName(pattern, httpRoute, rule.Name, ruleIdx, backendRefNames))
+				}
 			}
+			routesWithBackends = append(routesWithBackends, routeWithBackends)
 		}
-
-		irRoutes = append(irRoutes, ruleRoutes...)
 	}
+
 	if errorCollector.Empty() {
-		return irRoutes, nil, nil
+		return routesWithBackends, nil, nil
 	}
 
-	return irRoutes, errorCollector.GetAllErrors(), unacceptedRules.List()
+	return routesWithBackends, errorCollector.GetAllErrors(), unacceptedRules.List()
+}
+
+// hasPathRegexHostRewrite reports whether any of the given IR routes rewrites the upstream host
+// from the request path via a regex substitution (urlRewrite.hostname.type: PathRegex).
+func hasPathRegexHostRewrite(routes []*ir.HTTPRoute) bool {
+	for _, irRoute := range routes {
+		if irRoute.URLRewrite != nil && irRoute.URLRewrite.Host != nil && irRoute.URLRewrite.Host.PathRegex != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// rejectPathRegexHostRewriteWithDynamicResolver fails the rule with a 500 direct response and an
+// UnsupportedValue route error. Both HTTPRoute and GRPCRoute can attach an HTTPRouteFilter that
+// rewrites the host from the path, so both need this guard.
+func (t *Translator) rejectPathRegexHostRewriteWithDynamicResolver(
+	ruleRoutes []*ir.HTTPRoute,
+	ruleIdx int,
+	errorCollector *status.TypedErrorCollector,
+) {
+	routesWithDirectResponse := sets.New[string]()
+	for _, irRoute := range ruleRoutes {
+		// If the route already has a direct response or redirect configured, then it was from a filter so skip
+		// the direct response from errors.
+		if irRoute.DirectResponse != nil || irRoute.Redirect != nil {
+			continue
+		}
+		irRoute.DirectResponse = &ir.CustomResponse{
+			StatusCode: new(uint32(500)),
+		}
+		routesWithDirectResponse.Insert(irRoute.Name)
+	}
+	errorCollector.Add(status.NewRouteStatusError(
+		fmt.Errorf(
+			"failed to process route rule %d: host rewrite from path (PathRegex) is not supported with a dynamic resolver backend",
+			ruleIdx),
+		gwapiv1.RouteReasonUnsupportedValue,
+	))
+	if len(routesWithDirectResponse) > 0 {
+		t.Logger.Info("setting 500 direct response in routes due to dynamic resolver with host rewrite from path",
+			"routes", sets.List(routesWithDirectResponse))
+	}
 }
 
 // resolveBTPRoutingType resolves the effective BTP RoutingType override (if any) for a route
@@ -552,36 +649,47 @@ func (t *Translator) resolveBTPRoutingType(
 	)
 }
 
-// hasRouteLevelClusterSettings reports whether a route-rule/route/listener-level BTP contributes
-// cluster-scoped settings for this rule.
-func (t *Translator) hasRouteLevelClusterSettings(
+// hasClusterSettingsBelowGateway reports whether listener - and, transitively, the
+// route-rule/route it's serving - has a BTP/CTP-sourced cluster-scoped setting defined below
+// Gateway scope, in either of two ways:
+//
+//   - BTP: a route-rule/route/listener-level BackendTrafficPolicy sets a cluster-scoped field, or
+//     a route-rule/route-level one targets the rule with MergeType unset - replacing the
+//     Gateway's settings instead of merging with them, even when it sets none of its own.
+//   - CTP: a ClientTrafficPolicy sets an HTTP1 override on listener itself (or the ListenerSet it
+//     belongs to).
+//
+// Both make cluster deduplication unsafe for this listener, though not for the same reason: the
+// BTP settings would wrongly apply to the other routes/listeners sharing the cluster, while the
+// CTP ones would be lost entirely, since a merged BackendCluster carries no HTTP1 settings.
+func (t *Translator) hasClusterSettingsBelowGateway(
 	gatewayCtx *GatewayContext,
 	routeCtx RouteContext,
-	parentRef *RouteParentContext,
+	listener *ListenerContext,
 	routeRuleName *gwapiv1.SectionName,
 ) bool {
 	if gatewayCtx == nil {
 		return false
 	}
-	return t.BTPClusterSettingsIndex.HasRouteLevelClusterSettings(
+	gatewayNN := types.NamespacedName{Namespace: gatewayCtx.GetNamespace(), Name: gatewayCtx.GetName()}
+	var listenerSetNN *types.NamespacedName
+	if listener.isFromListenerSet() {
+		listenerSetNN = &types.NamespacedName{
+			Namespace: listener.listenerSet.Namespace,
+			Name:      listener.listenerSet.Name,
+		}
+	}
+	if t.BTPClusterSettingsIndex.HasClusterSettingsBelowGateway(
 		routeCtx.GetRouteType(),
 		types.NamespacedName{Namespace: routeCtx.GetNamespace(), Name: routeCtx.GetName()},
-		types.NamespacedName{Namespace: gatewayCtx.GetNamespace(), Name: gatewayCtx.GetName()},
-		parentRef.SectionName,
+		gatewayNN,
+		&listener.Name,
+		listenerSetNN,
 		routeRuleName,
-	)
-}
-
-// hasListenerLevelClusterSettings reports whether the route rule's attached listener has a
-// ClientTrafficPolicy setting a cluster-affecting field.
-func (t *Translator) hasListenerLevelClusterSettings(gatewayCtx *GatewayContext, parentRef *RouteParentContext) bool {
-	if gatewayCtx == nil {
-		return false
+	) {
+		return true
 	}
-	return t.CTPClusterSettingsIndex.HasListenerLevelClusterSettings(
-		types.NamespacedName{Namespace: gatewayCtx.GetNamespace(), Name: gatewayCtx.GetName()},
-		parentRef.listeners,
-	)
+	return t.CTPClusterSettingsIndex.HasClusterSettingsBelowGateway(gatewayNN, listener)
 }
 
 // gatewayXdsIR resolves the *ir.Xds for gatewayCtx's gateway from xdsIR. Returns nil if
@@ -608,7 +716,8 @@ func (t *Translator) shouldMergeBackend(
 	}
 	// Cheapest check first: skip all the more expensive eligibility work below when merging is
 	// off for this Gateway.
-	if !t.isMergeBackendsEnabledForGateway(gatewayCtx) {
+	cfg := t.mergeBackendsConfigForGateway(gatewayCtx)
+	if cfg == nil {
 		return false
 	}
 	// Custom/extension-provided and dynamic-resolver backends can never safely share a cluster.
@@ -626,6 +735,10 @@ func (t *Translator) shouldMergeBackend(
 	if ds.Filters != nil {
 		return false
 	}
+	// The backend's target object must match the configured Selector, if any.
+	if cfg.Selector != nil && !t.mergeBackendsSelectorMatches(cfg.Selector, backendRef, backendNamespace) {
+		return false
+	}
 	// A rule whose effective RoutingType diverges from the gateway's baseline would leak that
 	// divergence into a cluster shared with rules that don't diverge.
 	if t.routingTypeDivergesForRule(gatewayCtx, btpRoutingType) {
@@ -635,13 +748,63 @@ func (t *Translator) shouldMergeBackend(
 	return true
 }
 
-// isMergeBackendsEnabledForGateway resolves MergeBackends for gatewayCtx, letting a Gateway-level
-// override (via gatewayCtx.envoyProxy) win over t.MergeBackends' GatewayClass/default value.
-func (t *Translator) isMergeBackendsEnabledForGateway(gatewayCtx *GatewayContext) bool {
+// mergeBackendsConfigForGateway resolves the effective MergeBackendsConfig for gatewayCtx,
+// preferring a Gateway-level override over the GatewayClass/default value. Returns nil when
+// disabled.
+func (t *Translator) mergeBackendsConfigForGateway(gatewayCtx *GatewayContext) *MergeBackendsConfig {
 	if gatewayCtx != nil && gatewayCtx.envoyProxy != nil && gatewayCtx.envoyProxy.Spec.MergeBackends != nil {
-		return true
+		cfg := gatewayCtx.envoyProxy.Spec.MergeBackends
+		return &MergeBackendsConfig{Selector: cfg.Selector}
 	}
 	return t.MergeBackends
+}
+
+// isMergeBackendsEnabledForGateway resolves whether MergeBackends is enabled for gatewayCtx.
+func (t *Translator) isMergeBackendsEnabledForGateway(gatewayCtx *GatewayContext) bool {
+	return t.mergeBackendsConfigForGateway(gatewayCtx) != nil
+}
+
+// mergeBackendsSelectorMatches reports whether backendRef's target object matches selector. An
+// unresolvable target or an unparsable selector does not match.
+func (t *Translator) mergeBackendsSelectorMatches(selector *metav1.LabelSelector, backendRef gwapiv1.BackendObjectReference, backendNamespace string) bool {
+	backendLabels, found := t.backendLabelsFor(backendRef, backendNamespace)
+	if !found {
+		return false
+	}
+	matches, err := labelsutil.SelectorMatch(selector, backendLabels)
+	if err != nil {
+		t.Logger.Error(err, "invalid mergeBackends selector, excluding backend from deduplication",
+			"backendRef", backendRef.Name, "namespace", backendNamespace)
+		return false
+	}
+	return matches
+}
+
+// backendLabelsFor returns the labels of the Service, ServiceImport, or Backend object backendRef
+// resolves to, and whether it was found.
+func (t *Translator) backendLabelsFor(backendRef gwapiv1.BackendObjectReference, backendNamespace string) (map[string]string, bool) {
+	switch KindDerefOr(backendRef.Kind, resource.KindService) {
+	case resource.KindServiceImport:
+		svcImport := t.GetServiceImport(backendNamespace, string(backendRef.Name))
+		if svcImport == nil {
+			return nil, false
+		}
+		return svcImport.Labels, true
+	case resource.KindService:
+		svc := t.GetService(backendNamespace, string(backendRef.Name))
+		if svc == nil {
+			return nil, false
+		}
+		return svc.Labels, true
+	case egv1a1.KindBackend:
+		backend := t.GetBackend(backendNamespace, string(backendRef.Name))
+		if backend == nil {
+			return nil, false
+		}
+		return backend.Labels, true
+	default:
+		return nil, false
+	}
 }
 
 // anyGatewayHasMergeBackendsEnabled reports whether MergeBackends is enabled for at least one of
@@ -660,14 +823,17 @@ func (t *Translator) anyGatewayHasMergeBackendsEnabled(gateways []*GatewayContex
 // cluster whose rule resolved it differently.
 func (t *Translator) routingTypeDivergesForRule(gatewayCtx *GatewayContext, btpRoutingType *egv1a1.RoutingType) bool {
 	gwNN := types.NamespacedName{Namespace: gatewayCtx.GetNamespace(), Name: gatewayCtx.GetName()}
-	baseline := t.IsServiceRouting(gatewayCtx.envoyProxy, t.BTPRoutingTypeIndex.LookupGatewayBTRoutingType(gwNN))
+	gatewayBaseline := t.BTPRoutingTypeIndex.LookupGatewayBTRoutingType(gwNN)
+	baseline := t.IsServiceRouting(gatewayCtx.envoyProxy, gatewayBaseline)
 	effective := t.IsServiceRouting(gatewayCtx.envoyProxy, btpRoutingType)
 	return baseline != effective
 }
 
-// processBackendRef processes backendRefContext into a DestinationSetting and, if it's eligible
-// for cluster deduplication, resolves the shared BackendClusterRef it belongs to (nil otherwise).
-// Callers that must never merge (e.g. mirror backends) pass mergeUnsafeForRule: true unconditionally.
+// processBackendRef processes backendRefContext into a routeBackendRefDestination: its ds is
+// always set, and its backendClusterKey is set too when it's eligible for cluster deduplication -
+// nil otherwise. The key is not registered into any BackendCluster yet - that's deferred to
+// routeDestinationForListener, once a specific listener is known to actually need it. Callers that
+// must never merge (e.g. mirror backends) pass mergeUnsafeForRule: true unconditionally.
 func (t *Translator) processBackendRef(
 	destName string,
 	backendIdx int,
@@ -679,37 +845,33 @@ func (t *Translator) processBackendRef(
 	btpRoutingType *egv1a1.RoutingType,
 	xdsIR resource.XdsIRMap,
 	mergeUnsafeForRule bool,
-) (ds *ir.DestinationSetting, backendClusterRef *ir.BackendClusterRef, unstructuredRef *ir.UnstructuredRef, err status.Error) {
-	ds, unstructuredRef, err = t.processDestination(irDestinationSettingName(destName, backendIdx), backendRefContext, parentRef, route, resources, gatewayCtx, btpRoutingType, xdsIR)
+) (backendDest routeBackendRefDestination, unstructuredRef *ir.UnstructuredRef, err status.Error) {
+	ds, unstructuredRef, err := t.processDestination(irDestinationSettingName(destName, backendIdx), backendRefContext, parentRef, route, resources, gatewayCtx, btpRoutingType, xdsIR)
 
 	backendRef := backendRefContext.GetBackendRef().BackendObjectReference
 	backendNamespace := NamespaceDerefOr(backendRef.Namespace, route.GetNamespace())
 
 	// An invalid backendRef never contributes traffic.
 	if err != nil {
-		return ds, nil, unstructuredRef, err
+		return routeBackendRefDestination{ds: ds}, unstructuredRef, err
 	}
 	// An explicitly zero-weight backendRef never contributes traffic either.
 	if ds.Weight != nil && *ds.Weight == 0 {
-		return ds, nil, unstructuredRef, err
+		return routeBackendRefDestination{ds: ds}, unstructuredRef, err
 	}
-	// Without a resolved gateway IR there's nowhere to register a shared BackendCluster.
-	if gwIR := t.gatewayXdsIR(gatewayCtx, xdsIR); gwIR == nil {
-		return ds, nil, unstructuredRef, err
+	// Without a resolved gateway IR there's nowhere to eventually register a shared BackendCluster.
+	if t.gatewayXdsIR(gatewayCtx, xdsIR) == nil {
+		return routeBackendRefDestination{ds: ds}, unstructuredRef, err
 	}
-	// None of the above is safe to register (or share) a merged BackendCluster for.
+	// None of the above is safe to share a merged BackendCluster for.
 	if !t.shouldMergeBackend(gatewayCtx, btpRoutingType, mergeUnsafeForRule, backendRef, backendNamespace, ds) {
-		return ds, nil, unstructuredRef, err
+		return routeBackendRefDestination{ds: ds}, unstructuredRef, err
 	}
 
-	key := backendClusterKey(backendRef, backendNamespace)
+	key := newBackendClusterKey(backendRef, backendNamespace)
 	key = t.backendClusterKeyForGateway(&key, gatewayCtx, ds.Protocol)
 
-	backendCluster := t.getOrCreateBackendCluster(t.gatewayXdsIR(gatewayCtx, xdsIR), &key, ds)
-	backendClusterRef = &ir.BackendClusterRef{Name: backendCluster.Name, Weight: ds.Weight}
-	ds.Name = backendCluster.Name
-
-	return ds, backendClusterRef, unstructuredRef, err
+	return routeBackendRefDestination{ds: ds, backendClusterKey: &key}, unstructuredRef, err
 }
 
 // toBackendObjectReferences projects a rule's route-kind-specific backendRefs (HTTPBackendRef,
@@ -722,8 +884,8 @@ func toBackendObjectReferences[T any](refs []T, get func(T) gwapiv1.BackendObjec
 	return out
 }
 
-// backendClusterKey builds the BackendClusterKey identifying a backendRef's target backend.
-func backendClusterKey(backendRef gwapiv1.BackendObjectReference, backendNamespace string) BackendClusterKey {
+// newBackendClusterKey builds the BackendClusterKey identifying a backendRef's target backend.
+func newBackendClusterKey(backendRef gwapiv1.BackendObjectReference, backendNamespace string) BackendClusterKey {
 	return BackendClusterKey{
 		Kind:      KindDerefOr(backendRef.Kind, resource.KindService),
 		Namespace: backendNamespace,
@@ -748,7 +910,7 @@ func distinctBackendObjectReferences(routeCtx RouteContext, refs []gwapiv1.Backe
 	out := make([]gwapiv1.BackendObjectReference, 0, len(refs))
 	for _, ref := range refs {
 		backendNamespace := NamespaceDerefOr(ref.Namespace, routeCtx.GetNamespace())
-		key := backendClusterKey(ref, backendNamespace)
+		key := newBackendClusterKey(ref, backendNamespace)
 		if _, ok := seen[key]; ok {
 			continue
 		}
@@ -786,25 +948,20 @@ func (t *Translator) isFallbackBackend(backendRef gwapiv1.BackendObjectReference
 }
 
 // mergeIncompatibleForWeightedRule reports whether a rule-level condition makes cluster
-// deduplication unsafe for any of this rule's backendRefs: route-level cluster settings, session
-// persistence, a fallback backend, or ConsistentHash load balancing. For HTTP/GRPC, whose
-// weighted-clusters route action can represent multiple distinct clusters in one rule.
+// deduplication unsafe for any of this rule's backendRefs: a backendPriority filter, session
+// persistence or a fallback backend. For HTTP/GRPC, whose weighted-clusters route action can
+// represent multiple distinct clusters in one rule, consistent hashing can still be configured
+// independently on each merged cluster.
 func (t *Translator) mergeIncompatibleForWeightedRule(
-	gatewayCtx *GatewayContext,
 	routeCtx RouteContext,
-	parentRef *RouteParentContext,
-	routeRuleName *gwapiv1.SectionName,
 	backendRefs []gwapiv1.BackendObjectReference,
 	sessionPersistent bool,
+	backendPriority bool,
 ) bool {
-	// A route-level BackendTrafficPolicy's ClusterSettings would incorrectly apply to a
-	// cluster shared with other routes if merged.
-	if t.hasRouteLevelClusterSettings(gatewayCtx, routeCtx, parentRef, routeRuleName) {
-		return true
-	}
-	// A listener-level ClientTrafficPolicy cluster-affecting setting would incorrectly apply to a
-	// cluster shared with routes under a different listener if merged.
-	if t.hasListenerLevelClusterSettings(gatewayCtx, parentRef) {
+	// A backendPriority filter sets the priority per backendRef, not per backend: priority
+	// failover needs the rule's backends in one cluster, and even a lone backendRef would leak
+	// its priority into a cluster shared with routes that reference the same backend.
+	if backendPriority {
 		return true
 	}
 	// A single backendRef has no multi-backend pool for the checks below to protect —
@@ -813,7 +970,7 @@ func (t *Translator) mergeIncompatibleForWeightedRule(
 		return false
 	}
 	// Delegate to the remaining multi-backendRef checks.
-	return t.weightedRuleBackendsMustBeInOneCluster(routeCtx, backendRefs, sessionPersistent, gatewayCtx)
+	return t.weightedRuleBackendsMustBeInOneCluster(routeCtx, backendRefs, sessionPersistent)
 }
 
 // mergeIncompatibleForSingleClusterRule reports whether a rule-level condition makes cluster
@@ -821,43 +978,24 @@ func (t *Translator) mergeIncompatibleForWeightedRule(
 // weighted-cluster mechanism at the listener layer, so a rule's backendRefs must always resolve
 // to a single cluster.
 func (t *Translator) mergeIncompatibleForSingleClusterRule(
-	gatewayCtx *GatewayContext,
-	routeCtx RouteContext,
-	parentRef *RouteParentContext,
-	routeRuleName *gwapiv1.SectionName,
 	backendRefs []gwapiv1.BackendObjectReference,
 ) bool {
 	// This route type has no weighted-cluster mechanism at the listener layer, so a rule's
 	// backendRefs must always resolve to a single cluster — letting them merge independently
-	// could split the rule across clusters the listener can't reference together. Cheapest
-	// check first: skip the index lookups below when this alone already disqualifies the rule.
-	if len(backendRefs) > 1 {
-		return true
-	}
-	// A route-level BackendTrafficPolicy's ClusterSettings would incorrectly apply to a
-	// cluster shared with other routes if merged.
-	if t.hasRouteLevelClusterSettings(gatewayCtx, routeCtx, parentRef, routeRuleName) {
-		return true
-	}
-	// A listener-level ClientTrafficPolicy cluster-affecting setting would incorrectly apply to a
-	// cluster shared with routes under a different listener if merged.
-	if t.hasListenerLevelClusterSettings(gatewayCtx, parentRef) {
-		return true
-	}
-	return false
+	// could split the rule across clusters the listener can't reference together.
+	return len(backendRefs) > 1
 }
 
 // weightedRuleBackendsMustBeInOneCluster reports whether a feature on this multi-backendRef
 // HTTP/GRPC rule needs all its backends kept in one Envoy cluster, so they can't be split into
 // per-identity clusters.
 //
-// Every feature whose behavior depends on the backends sharing one cluster — hash ring, priority
-// failover, session affinity — MUST be listed here.
+// Priority failover and session affinity require backends to share one cluster.
+// Consistent hashing supports separate weighted clusters.
 func (t *Translator) weightedRuleBackendsMustBeInOneCluster(
 	routeCtx RouteContext,
 	backendRefs []gwapiv1.BackendObjectReference,
 	sessionPersistent bool,
-	gatewayCtx *GatewayContext,
 ) bool {
 	// Session persistence needs all of a rule's backends in one cluster to track affinity.
 	if sessionPersistent {
@@ -868,10 +1006,6 @@ func (t *Translator) weightedRuleBackendsMustBeInOneCluster(
 		if t.isFallbackBackend(ref, NamespaceDerefOr(ref.Namespace, routeCtx.GetNamespace())) {
 			return true
 		}
-	}
-	// ConsistentHash needs the full combined backend pool, not per-identity split clusters.
-	if gatewayCtx != nil && t.BTPLoadBalancerIndex.IsConsistentHash(utils.NamespacedName(gatewayCtx.Gateway)) {
-		return true
 	}
 	return false
 }
@@ -911,6 +1045,47 @@ func (t *Translator) getOrCreateBackendCluster(
 	}
 
 	return backendCluster
+}
+
+// routeDestinationForListener builds the RouteDestination for one listener a route attaches to.
+// A merge-eligible routeBackendRefDestination uses its backendClusterKey's shared cluster, unless this specific
+// listener has its own ClusterSettings divergence, in which case it falls back to its own inline
+// ds instead. getOrCreateBackendCluster's registration is deferred to here, lazily, so a backend
+// that turns out divergent on every listener it attaches to never gets a merged cluster
+// registered at all.
+func (t *Translator) routeDestinationForListener(
+	gwIR *ir.Xds,
+	gatewayCtx *GatewayContext,
+	routeCtx RouteContext,
+	listener *ListenerContext,
+	routeRuleName *gwapiv1.SectionName,
+	destName string,
+	routeRuleMetadata *ir.ResourceMetadata,
+	statName *string,
+	routeBackendDestinations []routeBackendRefDestination,
+) *ir.RouteDestination {
+	hasClusterSettings := t.hasClusterSettingsBelowGateway(gatewayCtx, routeCtx, listener, routeRuleName)
+
+	destination := &ir.RouteDestination{
+		Name:     destName,
+		Metadata: routeRuleMetadata,
+		StatName: statName,
+	}
+	for _, bd := range routeBackendDestinations {
+		if bd.backendClusterKey == nil || hasClusterSettings {
+			destination.Settings = append(destination.Settings, bd.ds)
+			continue
+		}
+		backendCluster := t.getOrCreateBackendCluster(gwIR, bd.backendClusterKey, bd.ds)
+		// statName is only set when clusterStatName is configured. Its route operators can't be
+		// resolved for a cluster shared by several routes, so the merged cluster's stats are
+		// named after the backend instead: what %BACKEND_REFS% expands to for a single backendRef.
+		if statName != nil && backendCluster.StatName == nil {
+			backendCluster.StatName = new(irBackendClusterStatName(bd.backendClusterKey))
+		}
+		destination.BackendClusterRefs = append(destination.BackendClusterRefs, &ir.BackendClusterRef{Name: backendCluster.Name, Weight: bd.ds.Weight})
+	}
+	return destination
 }
 
 type routeMatchCombination struct {
@@ -1062,50 +1237,9 @@ func (t *Translator) processHTTPRouteRule(
 	rule *gwapiv1.HTTPRouteRule,
 	routeRuleMetadata *ir.ResourceMetadata,
 ) ([]*ir.HTTPRoute, status.Error) {
-	var sessionPersistence *ir.SessionPersistence
-	if rule.SessionPersistence != nil {
-		var sessionName string
-		if rule.SessionPersistence.SessionName == nil {
-			// SessionName is optional on the gateway-api, but envoy requires it
-			// so we generate the one here.
-
-			// We generate a unique session name per route.
-			// `/` isn't allowed in the header key, so we just replace it with `-`.
-			sessionName = strings.ReplaceAll(irRouteDestinationName(httpRoute, ruleIdx), "/", "-")
-		} else {
-			sessionName = *rule.SessionPersistence.SessionName
-		}
-
-		switch {
-		case rule.SessionPersistence.Type == nil || // Cookie-based session persistence is default.
-			*rule.SessionPersistence.Type == gwapiv1.CookieBasedSessionPersistence:
-			sessionPersistence = &ir.SessionPersistence{
-				Cookie: &ir.CookieBasedSessionPersistence{
-					Name: sessionName,
-				},
-			}
-			if rule.SessionPersistence.AbsoluteTimeout != nil &&
-				rule.SessionPersistence.CookieConfig != nil && rule.SessionPersistence.CookieConfig.LifetimeType != nil &&
-				*rule.SessionPersistence.CookieConfig.LifetimeType == gwapiv1.PermanentCookieLifetimeType {
-				ttl, err := time.ParseDuration(string(*rule.SessionPersistence.AbsoluteTimeout))
-				if err != nil {
-					return nil, status.NewRouteStatusError(err, gwapiv1.RouteReasonUnsupportedValue)
-				}
-				sessionPersistence.Cookie.TTL = ir.MetaV1DurationPtr(ttl)
-			}
-		case *rule.SessionPersistence.Type == gwapiv1.HeaderBasedSessionPersistence:
-			sessionPersistence = &ir.SessionPersistence{
-				Header: &ir.HeaderBasedSessionPersistence{
-					Name: sessionName,
-				},
-			}
-		default:
-			// Unknown session persistence type is specified.
-			return nil, status.NewRouteStatusError(
-				fmt.Errorf("unknown session persistence type %s", *rule.SessionPersistence.Type),
-				gwapiv1.RouteReasonUnsupportedValue,
-			)
-		}
+	sessionPersistence, err := translateSessionPersistence(rule.SessionPersistence, httpRoute, ruleIdx)
+	if err != nil {
+		return nil, err
 	}
 
 	filterMatches := []egv1a1.HTTPRouteMatchFilter(nil)
@@ -1276,6 +1410,9 @@ func applyHTTPFiltersContextToIRRoute(httpFiltersContext *HTTPFiltersContext, ir
 	if httpFiltersContext.CredentialInjection != nil {
 		irRoute.CredentialInjection = httpFiltersContext.CredentialInjection
 	}
+	if httpFiltersContext.GRPCJSONTranscoder != nil {
+		irRoute.GRPCJSONTranscoder = httpFiltersContext.GRPCJSONTranscoder
+	}
 	if len(httpFiltersContext.AddRequestHeaders) > 0 {
 		irRoute.AddRequestHeaders = httpFiltersContext.AddRequestHeaders
 	}
@@ -1301,12 +1438,12 @@ func applyHTTPFiltersContextToIRRoute(httpFiltersContext *HTTPFiltersContext, ir
 }
 
 func (t *Translator) processGRPCRouteParentRefs(grpcRoute *GRPCRouteContext, resources *resource.Resources, xdsIR resource.XdsIRMap) {
-	for _, parentRef := range grpcRoute.ParentRefs {
+	for _, parentRef := range GetManagedRouteParentContexts(grpcRoute) {
 
 		// Need to compute Route rules within the parentRef loop because
 		// any conditions that come out of it have to go on each RouteParentStatus,
 		// not on the Route as a whole.
-		routeRoutes, errs, unacceptedRules := t.processGRPCRouteRules(grpcRoute, parentRef, resources, xdsIR)
+		routesWithBackends, errs, unacceptedRules := t.processGRPCRouteRules(grpcRoute, parentRef, resources, xdsIR)
 		if len(errs) > 0 {
 			routeStatus := GetRouteStatus(grpcRoute)
 			// errs are already grouped by condition type in TypedErrorCollector
@@ -1376,7 +1513,7 @@ func (t *Translator) processGRPCRouteParentRefs(grpcRoute *GRPCRouteContext, res
 		if parentRef.HasCondition(grpcRoute, gwapiv1.RouteConditionAccepted, metav1.ConditionFalse) {
 			continue
 		}
-		hasHostnameIntersection := t.processHTTPRouteParentRefListener(grpcRoute, routeRoutes, parentRef, xdsIR)
+		hasHostnameIntersection, _ := t.processHTTPRouteParentRefListener(grpcRoute, routesWithBackends, parentRef, xdsIR)
 		if !hasHostnameIntersection {
 			routeStatus := GetRouteStatus(grpcRoute)
 			status.SetRouteStatusCondition(routeStatus,
@@ -1406,10 +1543,10 @@ func (t *Translator) processGRPCRouteParentRefs(grpcRoute *GRPCRouteContext, res
 	}
 }
 
-func (t *Translator) processGRPCRouteRules(grpcRoute *GRPCRouteContext, parentRef *RouteParentContext, resources *resource.Resources, xdsIR resource.XdsIRMap) ([]*ir.HTTPRoute, []status.Error, []int) {
+func (t *Translator) processGRPCRouteRules(grpcRoute *GRPCRouteContext, parentRef *RouteParentContext, resources *resource.Resources, xdsIR resource.XdsIRMap) ([]*httpRouteWithBackendDestinations, []status.Error, []int) {
 	var (
-		irRoutes       []*ir.HTTPRoute
-		errorCollector = &status.TypedErrorCollector{}
+		routesWithBackends []*httpRouteWithBackendDestinations
+		errorCollector     = &status.TypedErrorCollector{}
 	)
 	pattern := getStatPattern(grpcRoute, parentRef, t.GatewayControllerName)
 
@@ -1421,6 +1558,13 @@ func (t *Translator) processGRPCRouteRules(grpcRoute *GRPCRouteContext, parentRe
 		// process GRPC route filters first, so that the filters can be applied to the IR route later
 		var processFilterError error
 		httpFiltersContext, errs := t.ProcessGRPCFilters(parentRef, grpcRoute, rule.Filters, resources, xdsIR)
+		ruleFilterRefs := make([]*gwapiv1.LocalObjectReference, 0, len(rule.Filters))
+		for _, f := range rule.Filters {
+			ruleFilterRefs = append(ruleFilterRefs, f.ExtensionRef)
+		}
+		if err := validateRuleLevelFilters(resources, grpcRoute.GetNamespace(), ruleFilterRefs...); err != nil {
+			errs = append(errs, err)
+		}
 		if len(errs) > 0 {
 			for _, err := range errs {
 				errorCollector.Add(err)
@@ -1451,14 +1595,14 @@ func (t *Translator) processGRPCRouteRules(grpcRoute *GRPCRouteContext, parentRe
 		}
 
 		var (
-			destName                = irRouteDestinationName(grpcRoute, ruleIdx)
-			allDs                   = make([]*ir.DestinationSetting, 0, len(rule.BackendRefs))
-			backendClusterRefs      []*ir.BackendClusterRef
-			backendWeights          = &ir.BackendWeights{}
-			backendRefNames         = make([]string, len(rule.BackendRefs))
-			processDestinationError error
-			failedNoReadyEndpoints  bool
-			routeRuleMetadata       = buildResourceMetadata(grpcRoute, rule.Name)
+			destName                 = irRouteDestinationName(grpcRoute, ruleIdx)
+			routeBackendDestinations = make([]routeBackendRefDestination, 0, len(rule.BackendRefs))
+			backendWeights           = &ir.BackendWeights{}
+			backendRefNames          = make([]string, len(rule.BackendRefs))
+			processDestinationError  error
+			failedNoReadyEndpoints   bool
+			hasDynamicResolver       bool
+			routeRuleMetadata        = buildResourceMetadata(grpcRoute, rule.Name)
 		)
 
 		gatewayCtx := GetRouteParentContext(grpcRoute, *parentRef.ParentReference, t.GatewayControllerName).GetGateway()
@@ -1467,7 +1611,8 @@ func (t *Translator) processGRPCRouteRules(grpcRoute *GRPCRouteContext, parentRe
 		var mergeIncompatible bool
 		if t.isMergeBackendsEnabledForGateway(gatewayCtx) {
 			backendRefs := toBackendObjectReferences(rule.BackendRefs, func(r gwapiv1.GRPCBackendRef) gwapiv1.BackendObjectReference { return r.BackendObjectReference })
-			mergeIncompatible = t.mergeIncompatibleForWeightedRule(gatewayCtx, grpcRoute, parentRef, rule.Name, backendRefs, false)
+			// GRPCRoute backendRefs don't support ExtensionRef filters, so they can't set a backendPriority.
+			mergeIncompatible = t.mergeIncompatibleForWeightedRule(grpcRoute, backendRefs, rule.SessionPersistence != nil, false)
 		}
 
 		// process each backendRef, and calculate the destination settings for this rule
@@ -1477,8 +1622,8 @@ func (t *Translator) processGRPCRouteRules(grpcRoute *GRPCRouteContext, parentRe
 				BackendRef: &rule.BackendRefs[i].BackendRef,
 				Filters:    rule.BackendRefs[i].Filters,
 			}
-			// ds will never be nil here because processDestination returns an empty DestinationSetting for invalid backendRefs.
-			ds, backendClusterRef, _, err := t.processBackendRef(destName, i, backendRefCtx, parentRef, grpcRoute, resources, gatewayCtx, btpRoutingType, xdsIR, mergeIncompatible)
+			// backendDest.ds will never be nil here because processDestination returns an empty DestinationSetting for invalid backendRefs.
+			backendDest, _, err := t.processBackendRef(destName, i, backendRefCtx, parentRef, grpcRoute, resources, gatewayCtx, btpRoutingType, xdsIR, mergeIncompatible)
 			if err != nil {
 				// Gateway API conformance: When backendRef Service exists but has no endpoints,
 				// the ResolvedRefs condition should NOT be set to False.
@@ -1498,18 +1643,19 @@ func (t *Translator) processGRPCRouteRules(grpcRoute *GRPCRouteContext, parentRe
 			}
 
 			// skip backendRefs with weight 0 as they do not affect the traffic distribution
-			if ds.Weight != nil && *ds.Weight == 0 {
+			if backendDest.ds.Weight != nil && *backendDest.ds.Weight == 0 {
 				continue
 			}
 
-			backendRefNames[i] = fmt.Sprintf("%s/%s", backendNamespace, rule.BackendRefs[i].Name)
-			backendWeights.AddWeighted(ds, ds.Weight)
-
-			if backendClusterRef != nil {
-				backendClusterRefs = append(backendClusterRefs, backendClusterRef)
-			} else {
-				allDs = append(allDs, ds)
+			// check if there is a dynamic resolver in the backendRefs
+			if backendDest.ds.IsDynamicResolver {
+				hasDynamicResolver = true
 			}
+
+			backendRefNames[i] = fmt.Sprintf("%s/%s", backendNamespace, rule.BackendRefs[i].Name)
+			backendWeights.AddWeighted(backendDest.ds, backendDest.ds.Weight)
+
+			routeBackendDestinations = append(routeBackendDestinations, backendDest)
 		}
 
 		switch {
@@ -1591,41 +1737,39 @@ func (t *Translator) processGRPCRouteRules(grpcRoute *GRPCRouteContext, parentRe
 				t.Logger.Error(errors.New("all valid destinations have 0 weight"), "setting 500 direct response in routes due to all valid destinations having 0 weight",
 					"routes", sets.List(routesWithDirectResponse))
 			}
-		default:
-			for _, irRoute := range ruleRoutes {
-				// If the route already has a direct response or redirect configured, then it was from a filter so skip
-				// processing any destinations for this route.
-				if irRoute.DirectResponse != nil || irRoute.Redirect != nil {
-					continue
-				}
-				irRoute.Destination = &ir.RouteDestination{
-					Name:               destName,
-					Settings:           allDs,
-					BackendClusterRefs: backendClusterRefs,
-					Metadata:           routeRuleMetadata,
-				}
-			}
-
+		// Host rewrite from path (PathRegex) is rejected for dynamic resolver routes: the upstream host is
+		// derived from request-controlled path text, which is not validated by the dynamic forward proxy
+		// loopback protection (that guard only inspects the rewrite header or :authority). Allowing it would
+		// let a crafted path resolve to a loopback address and bypass the SSRF protection.
+		case hasDynamicResolver && hasPathRegexHostRewrite(ruleRoutes):
+			t.rejectPathRegexHostRewriteWithDynamicResolver(ruleRoutes, ruleIdx, errorCollector)
 		}
 
-		// finalize the IR routes for this rule
+		// finalize the IR routes for this rule, deferring the Settings/BackendClusterRefs split to
+		// routeDestinationForListener - it needs a specific listener to decide, which isn't known
+		// until processHTTPRouteParentRefListener's fan-out.
 		for _, irRoute := range ruleRoutes {
 			irRoute.IsHTTP2 = true
 
-			// set the stat name for this route
-			if irRoute.Destination != nil && pattern != "" {
-				irRoute.Destination.StatName = new(buildStatName(pattern, grpcRoute, rule.Name, ruleIdx, backendRefNames))
+			routeWithBackends := &httpRouteWithBackendDestinations{route: irRoute}
+			if irRoute.DirectResponse == nil && irRoute.Redirect == nil {
+				routeWithBackends.routeBackendDestinations = routeBackendDestinations
+				routeWithBackends.destName = destName
+				routeWithBackends.routeRuleMetadata = routeRuleMetadata
+				routeWithBackends.routeRuleName = rule.Name
+				if pattern != "" {
+					routeWithBackends.statName = new(buildStatName(pattern, grpcRoute, rule.Name, ruleIdx, backendRefNames))
+				}
 			}
+			routesWithBackends = append(routesWithBackends, routeWithBackends)
 		}
-
-		irRoutes = append(irRoutes, ruleRoutes...)
 	}
 
 	if errorCollector.Empty() {
-		return irRoutes, nil, nil
+		return routesWithBackends, nil, nil
 	}
 
-	return irRoutes, errorCollector.GetAllErrors(), unacceptedRules.List()
+	return routesWithBackends, errorCollector.GetAllErrors(), unacceptedRules.List()
 }
 
 // grpcRouteMatchCombination is a single gRPC route match ANDed with the cookie
@@ -1675,6 +1819,11 @@ func buildGRPCRouteMatchCombinations(ruleMatches []gwapiv1.GRPCRouteMatch, filte
 }
 
 func (t *Translator) processGRPCRouteRule(grpcRoute *GRPCRouteContext, ruleIdx int, httpFiltersContext *HTTPFiltersContext, rule *gwapiv1.GRPCRouteRule) ([]*ir.HTTPRoute, status.Error) {
+	sessionPersistence, err := translateSessionPersistence(rule.SessionPersistence, grpcRoute, ruleIdx)
+	if err != nil {
+		return nil, err
+	}
+
 	filterMatches := []egv1a1.HTTPRouteMatchFilter(nil)
 	if httpFiltersContext != nil {
 		filterMatches = httpFiltersContext.Matches
@@ -1690,7 +1839,8 @@ func (t *Translator) processGRPCRouteRule(grpcRoute *GRPCRouteContext, ruleIdx i
 	// If no matches are specified, the implementation MUST match every gRPC request.
 	if len(matches) == 0 {
 		irRoute := &ir.HTTPRoute{
-			Name: irRouteName(grpcRoute, ruleIdx, -1),
+			Name:               irRouteName(grpcRoute, ruleIdx, -1),
+			SessionPersistence: sessionPersistence,
 		}
 		irRoute.Metadata = buildResourceMetadata(grpcRoute, rule.Name)
 		applyHTTPFiltersContextToIRRoute(httpFiltersContext, irRoute)
@@ -1702,7 +1852,8 @@ func (t *Translator) processGRPCRouteRule(grpcRoute *GRPCRouteContext, ruleIdx i
 	// a unique Xds IR HTTPRoute per match.
 	for matchIdx, match := range matches {
 		irRoute := &ir.HTTPRoute{
-			Name: irRouteName(grpcRoute, ruleIdx, matchIdx),
+			Name:               irRouteName(grpcRoute, ruleIdx, matchIdx),
+			SessionPersistence: sessionPersistence,
 		}
 		irRoute.Metadata = buildResourceMetadata(grpcRoute, rule.Name)
 		for _, headerMatch := range match.Headers {
@@ -1756,6 +1907,85 @@ func (t *Translator) processGRPCRouteRule(grpcRoute *GRPCRouteContext, ruleIdx i
 	return ruleRoutes, nil
 }
 
+// translateSessionPersistence converts a gateway-api SessionPersistence into the IR
+// representation. It is shared by HTTPRoute and GRPCRoute rule processing.
+func translateSessionPersistence(sp *gwapiv1.SessionPersistence, route RouteContext, ruleIdx int) (*ir.SessionPersistence, status.Error) {
+	if sp == nil {
+		return nil, nil
+	}
+
+	switch {
+	case sp.Type == nil || // Cookie-based session persistence is default.
+		*sp.Type == gwapiv1.CookieBasedSessionPersistence:
+		// The session cookie is always issued with Path=/, as recommended by
+		// GEP-1619, so a path override would be silently ignored.
+		if sp.Cookie != nil && sp.Cookie.Path != nil && *sp.Cookie.Path != "/" {
+			return nil, status.NewRouteStatusError(
+				errors.New("cookie path override is not supported, the session cookie is always issued with Path=/"),
+				gwapiv1.RouteReasonUnsupportedValue,
+			)
+		}
+		var sessionName string
+		switch {
+		case sp.Cookie == nil || sp.Cookie.Name == nil:
+			// Cookie name is optional on the gateway-api, but envoy requires it
+			// so we generate the one here.
+
+			// We generate a unique session name per route.
+			// `/` isn't allowed in the header key, so we replace it with `-`. That
+			// replacement alone is ambiguous (e.g. a-b/c and a/b-c), so a short hash
+			// of the original name is appended to keep names collision-free.
+			destName := irRouteDestinationName(route, ruleIdx)
+			sum := sha256.Sum256([]byte(destName))
+			sessionName = strings.ReplaceAll(destName, "/", "-") + "-" + hex.EncodeToString(sum[:4])
+		case *sp.Cookie.Name == "":
+			// The CRD only bounds the maximum length, but envoy rejects an empty
+			// cookie or header name, which would fail the whole xDS update.
+			return nil, status.NewRouteStatusError(
+				errors.New("cookie name must not be empty"),
+				gwapiv1.RouteReasonUnsupportedValue,
+			)
+		default:
+			sessionName = string(*sp.Cookie.Name)
+		}
+		out := &ir.SessionPersistence{
+			Cookie: &ir.CookieBasedSessionPersistence{
+				Name: sessionName,
+			},
+		}
+		if sp.AbsoluteTimeout != nil &&
+			sp.Cookie != nil && sp.Cookie.LifetimeType != nil &&
+			*sp.Cookie.LifetimeType == gwapiv1.PermanentCookieLifetimeType {
+			ttl, err := time.ParseDuration(string(*sp.AbsoluteTimeout))
+			if err != nil {
+				return nil, status.NewRouteStatusError(err, gwapiv1.RouteReasonUnsupportedValue)
+			}
+			out.Cookie.TTL = ir.MetaV1DurationPtr(ttl)
+		}
+		return out, nil
+	case *sp.Type == gwapiv1.HeaderBasedSessionPersistence:
+		// header.name is Core-required by the CRD, but envoy rejects an empty
+		// header name, which would fail the whole xDS update.
+		if sp.Header == nil || sp.Header.Name == "" {
+			return nil, status.NewRouteStatusError(
+				errors.New("header name must not be empty"),
+				gwapiv1.RouteReasonUnsupportedValue,
+			)
+		}
+		return &ir.SessionPersistence{
+			Header: &ir.HeaderBasedSessionPersistence{
+				Name: string(sp.Header.Name),
+			},
+		}, nil
+	default:
+		// Unknown session persistence type is specified.
+		return nil, status.NewRouteStatusError(
+			fmt.Errorf("unknown session persistence type %s", *sp.Type),
+			gwapiv1.RouteReasonUnsupportedValue,
+		)
+	}
+}
+
 func (t *Translator) processGRPCRouteMethodExact(method *gwapiv1.GRPCMethodMatch, irRoute *ir.HTTPRoute) {
 	switch {
 	case method.Service != nil && method.Method != nil:
@@ -1792,29 +2022,35 @@ func (t *Translator) processGRPCRouteMethodRegularExpression(method *gwapiv1.GRP
 	}
 }
 
-func (t *Translator) processHTTPRouteParentRefListener(route RouteContext, routeRoutes []*ir.HTTPRoute, parentRef *RouteParentContext, xdsIR resource.XdsIRMap) bool {
+func (t *Translator) processHTTPRouteParentRefListener(route RouteContext, routesWithBackends []*httpRouteWithBackendDestinations, parentRef *RouteParentContext, xdsIR resource.XdsIRMap) (bool, []*ir.HTTPRoute) {
 	// need to check hostname intersection if there are listeners
 	hasHostnameIntersection := len(parentRef.listeners) == 0
+	var emittedRoutes []*ir.HTTPRoute
+
 	for _, listener := range parentRef.listeners {
+		if routeIntersectsListener(GetHostnames(route), listener) {
+			hasHostnameIntersection = true
+			listener.IncrementAttachedRoutes()
+		}
 		hosts := computeHosts(GetHostnames(route), listener)
 		if len(hosts) == 0 {
 			continue
 		}
-		hasHostnameIntersection = true
-		listener.IncrementAttachedRoutes()
 		if !listener.IsReady() {
 			continue
 		}
 
-		perHostRoutes := make([]*ir.HTTPRoute, 0, len(hosts)*len(routeRoutes))
+		gwIR := xdsIR[t.getIRKey(listener.gateway.Gateway)]
+
+		perHostRoutes := make([]*ir.HTTPRoute, 0, len(hosts)*len(routesWithBackends))
 		for _, host := range hosts {
-			for _, routeRoute := range routeRoutes {
+			for _, routeWithBackends := range routesWithBackends {
 				// Deep copy the route first to avoid modifying the original and
 				// affecting other listeners that may be attached to the same route.
 				// This is important when a route has multiple parent refs (listeners)
 				// with different ports, as the redirect port needs to be derived
 				// independently for each listener.
-				routeRoute := routeRoute.DeepCopy()
+				routeRoute := routeWithBackends.route.DeepCopy()
 				// If the redirect port is not set, the final redirect port must be derived.
 				if routeRoute.Redirect != nil && routeRoute.Redirect.Port == nil {
 					redirectPort := uint32(listener.Port)
@@ -1837,11 +2073,26 @@ func (t *Translator) processHTTPRouteParentRefListener(route RouteContext, route
 				underscoredHost := strings.ReplaceAll(host, ".", "_")
 				routeRoute.Name = fmt.Sprintf("%s/%s", routeRoute.Name, underscoredHost)
 				routeRoute.Hostname = host
+
+				if routeWithBackends.routeBackendDestinations != nil {
+					routeRoute.Destination = t.routeDestinationForListener(
+						gwIR,
+						listener.gateway,
+						route,
+						listener,
+						routeWithBackends.routeRuleName,
+						routeWithBackends.destName,
+						routeWithBackends.routeRuleMetadata,
+						routeWithBackends.statName,
+						routeWithBackends.routeBackendDestinations,
+					)
+				}
+
 				perHostRoutes = append(perHostRoutes, routeRoute)
 			}
 		}
-		irKey := t.getIRKey(listener.gateway.Gateway)
-		irListener := xdsIR[irKey].GetHTTPListener(irListenerName(listener))
+
+		irListener := gwIR.GetHTTPListener(irListenerName(listener))
 
 		if irListener != nil {
 			if route.GetRouteType() == resource.KindGRPCRoute {
@@ -1859,24 +2110,381 @@ func (t *Translator) processHTTPRouteParentRefListener(route RouteContext, route
 					irListener.GRPC.EnableGRPCStats = new(true)
 				}
 			}
+
 			irListener.Routes = append(irListener.Routes, perHostRoutes...)
+			emittedRoutes = append(emittedRoutes, perHostRoutes...)
 		}
 	}
 
-	return hasHostnameIntersection
+	return hasHostnameIntersection, emittedRoutes
 }
 
-func buildResourceMetadata(resource client.Object, sectionName *gwapiv1.SectionName) *ir.ResourceMetadata {
+// routeKey returns a "kind/namespace/name" key for a route resource.
+// Kind is included so HTTPRoute and GRPCRoute with the same namespace/name
+// do not collide in the route lookup.
+func routeKey(kind, namespace, name string) string {
+	return kind + "/" + namespace + "/" + name
+}
+
+// routeDisplayNameFromKey converts a routeKey ("Kind/namespace/name") into a
+// human-readable form ("Kind namespace/name") for user-facing status messages.
+func routeDisplayNameFromKey(key string) string {
+	kind, nsName, ok := strings.Cut(key, "/")
+	if !ok {
+		return key
+	}
+	return kind + " " + nsName
+}
+
+// overlapKey is a canonical representation of a route's match conditions.
+// Routes sharing the same overlapKey within a listener match the exact same
+// set of requests and are therefore considered overlapping.
+type overlapKey struct {
+	hostname string
+	path     string
+	headers  string
+	query    string
+	cookies  string
+}
+
+// checkRouteOverlaps detects overlapping route matches across all IR listeners
+// and sets a warning Overlap condition on the affected HTTPRoutes and GRPCRoutes.
+func (t *Translator) checkRouteOverlaps(httpRoutes []*HTTPRouteContext, grpcRoutes []*GRPCRouteContext, xdsIR resource.XdsIRMap) {
+	// overlaps tracks per IR listener the overlapping buckets each route
+	// belongs to. Key: IR listener name -> route key -> buckets (sets of route
+	// keys, including the route itself). Bucket sets are shared across their
+	// members rather than expanded into per-route conflict pairs, keeping
+	// storage linear in the number of routes.
+	type listenerOverlaps map[string][]map[string]struct{}
+	overlaps := make(map[string]listenerOverlaps)
+
+	for _, xds := range xdsIR {
+		for _, httpListener := range xds.HTTP {
+			// Bucket routes by their canonical overlap key. Any bucket with
+			// more than one distinct route contains overlapping routes.
+			buckets := make(map[overlapKey]map[string]struct{})
+			for _, r := range httpListener.Routes {
+				if r.Metadata == nil {
+					continue
+				}
+				rKey := routeKey(r.Metadata.Kind, r.Metadata.Namespace, r.Metadata.Name)
+				k := buildOverlapKey(r)
+				if buckets[k] == nil {
+					buckets[k] = make(map[string]struct{})
+				}
+				buckets[k][rKey] = struct{}{}
+			}
+			for _, routeKeys := range buckets {
+				if len(routeKeys) < 2 {
+					continue
+				}
+				if overlaps[httpListener.Name] == nil {
+					overlaps[httpListener.Name] = make(listenerOverlaps)
+				}
+				lo := overlaps[httpListener.Name]
+				for k := range routeKeys {
+					lo[k] = append(lo[k], routeKeys)
+				}
+			}
+		}
+	}
+
+	if len(overlaps) == 0 {
+		return
+	}
+
+	// Build a combined lookup from "kind/namespace/name" to RouteContext and its ParentRefs.
+	type routeInfo struct {
+		route      RouteContext
+		parentRefs map[gwapiv1.ParentReference]*RouteParentContext
+	}
+	routeByKey := make(map[string]*routeInfo, len(httpRoutes)+len(grpcRoutes))
+	for _, hr := range httpRoutes {
+		routeByKey[routeKey(string(hr.GetRouteType()), hr.GetNamespace(), hr.GetName())] = &routeInfo{route: hr, parentRefs: hr.ParentRefs}
+	}
+	for _, gr := range grpcRoutes {
+		routeByKey[routeKey(string(gr.GetRouteType()), gr.GetNamespace(), gr.GetName())] = &routeInfo{route: gr, parentRefs: gr.ParentRefs}
+	}
+
+	// Set the Overlap warning condition only on parentRefs whose listeners
+	// match an IR listener where the overlap was detected.
+	for rKey, info := range routeByKey {
+		routeStatus := GetRouteStatus(info.route)
+		// Collect all conflicts for this route across the parentRefs that have overlaps.
+		for _, parentRef := range info.parentRefs {
+			var conflicts map[string]struct{}
+			for _, listener := range parentRef.listeners {
+				lo, ok := overlaps[irListenerName(listener)]
+				if !ok {
+					continue
+				}
+				for _, bucket := range lo[rKey] {
+					if conflicts == nil {
+						conflicts = make(map[string]struct{}, len(bucket))
+					}
+					for c := range bucket {
+						if c == rKey {
+							continue
+						}
+						conflicts[c] = struct{}{}
+					}
+				}
+			}
+			if len(conflicts) == 0 {
+				continue
+			}
+
+			conflictNames := make([]string, 0, len(conflicts))
+			for name := range conflicts {
+				conflictNames = append(conflictNames, routeDisplayNameFromKey(name))
+			}
+			sort.Strings(conflictNames)
+
+			msg := fmt.Sprintf("Overlapping match conditions with route(s): %s", strings.Join(conflictNames, ", "))
+
+			status.SetRouteStatusCondition(routeStatus,
+				parentRef.routeParentStatusIdx,
+				info.route.GetGeneration(),
+				status.RouteConditionRouteRulesOverlap,
+				metav1.ConditionTrue,
+				status.RouteReasonRouteRulesOverlap,
+				msg,
+			)
+		}
+	}
+}
+
+// routeIdentity identifies a route resource without building a string key.
+type routeIdentity struct {
+	kind, namespace, name string
+}
+
+// checkIneffectiveBackendPriority sets a BackendPriorityIneffective condition on HTTPRoutes and
+// GRPCRoutes with a rule whose backends span several locality priorities (set by a
+// backendPriority filter or a fallback Backend) but are split into separate clusters. Envoy
+// only fails over between priorities within one cluster, so the priorities have no effect.
+func (t *Translator) checkIneffectiveBackendPriority(httpRoutes []*HTTPRouteContext, grpcRoutes []*GRPCRouteContext, xdsIR resource.XdsIRMap) {
+	// route -> IR listener name -> IR destination name -> reasons the rule is split.
+	// A rule shows up once per match and hostname, all sharing one destination.
+	type splitRules map[string][]string
+	ineffective := make(map[routeIdentity]map[string]splitRules)
+
+	for _, xds := range xdsIR {
+		for _, httpListener := range xds.HTTP {
+			for _, r := range httpListener.Routes {
+				if r.Metadata == nil || r.Destination == nil || r.DirectResponse != nil || r.Redirect != nil ||
+					!r.Destination.HasPriorityFailover() {
+					continue
+				}
+				reasons := r.ClusterPerSettingReasons()
+				if len(reasons) == 0 {
+					continue
+				}
+				id := routeIdentity{r.Metadata.Kind, r.Metadata.Namespace, r.Metadata.Name}
+				if ineffective[id] == nil {
+					ineffective[id] = make(map[string]splitRules)
+				}
+				if ineffective[id][httpListener.Name] == nil {
+					ineffective[id][httpListener.Name] = make(splitRules)
+				}
+				ineffective[id][httpListener.Name][r.Destination.Name] = reasons
+			}
+		}
+	}
+
+	if len(ineffective) == 0 {
+		return
+	}
+
+	report := func(route RouteContext) {
+		byListener, ok := ineffective[routeIdentity{string(route.GetRouteType()), route.GetNamespace(), route.GetName()}]
+		if !ok {
+			return
+		}
+		rulePrefix := irRoutePrefix(route) + "rule/"
+		routeStatus := GetRouteStatus(route)
+		for _, parentRef := range GetParentReferences(route) {
+			routeParent := route.GetRouteParentContext(parentRef)
+			if routeParent == nil {
+				continue
+			}
+			// Only report the rules split on the listeners this parentRef attaches to, since
+			// load balancer settings and backend merging can differ per Gateway.
+			rules := make(map[int][]string)
+			for _, listener := range routeParent.listeners {
+				for destName, reasons := range byListener[irListenerName(listener)] {
+					ruleIdx, err := strconv.Atoi(strings.TrimPrefix(destName, rulePrefix))
+					if err != nil {
+						continue
+					}
+					rules[ruleIdx] = reasons
+				}
+			}
+			if len(rules) == 0 {
+				continue
+			}
+
+			msgs := make([]string, 0, len(rules))
+			for _, ruleIdx := range slices.Sorted(maps.Keys(rules)) {
+				msgs = append(msgs, fmt.Sprintf(
+					"Backend priority has no effect on rule %d because its backends are split into separate clusters: %s.",
+					ruleIdx, strings.Join(rules[ruleIdx], ", ")))
+			}
+			status.SetRouteStatusCondition(routeStatus,
+				routeParent.routeParentStatusIdx,
+				route.GetGeneration(),
+				status.RouteConditionBackendPriorityIneffective,
+				metav1.ConditionTrue,
+				status.RouteReasonBackendPriorityIneffective,
+				strings.Join(msgs, " "),
+			)
+		}
+	}
+	for _, hr := range httpRoutes {
+		report(hr)
+	}
+	for _, gr := range grpcRoutes {
+		report(gr)
+	}
+}
+
+// buildOverlapKey returns a canonical key capturing a route's match conditions.
+// Two routes with the same overlapKey match the exact same set of requests.
+// Header names are normalized to lowercase since HTTP header names are
+// case-insensitive, and slice-valued matches (headers, query params, cookies)
+// are sorted so that ordering does not affect equality.
+func buildOverlapKey(r *ir.HTTPRoute) overlapKey {
+	k := overlapKey{
+		hostname: r.Hostname,
+		headers:  stringMatchSliceKey(r.HeaderMatches, true),
+		query:    stringMatchSliceKey(r.QueryParamMatches, false),
+		cookies:  stringMatchSliceKey(r.CookieMatches, false),
+	}
+	if r.Traffic.HasConnectUpgrade() {
+		// A CONNECT upgrade replaces the route's path matcher with Envoy's
+		// CONNECT matcher, so CONNECT routes match all CONNECT requests
+		// regardless of path and only ever overlap other CONNECT routes.
+		// The sentinel cannot collide with pathMatchKey output, which always
+		// contains NUL separators.
+		k.path = "CONNECT"
+	} else {
+		k.path = pathMatchKey(r.PathMatch)
+	}
+	return k
+}
+
+// pathMatchKey serializes route path matches the same way they are interpreted
+// by the xDS translator: no path match is equivalent to prefix "/", and
+// non-root prefixes have one trailing slash trimmed before translation.
+func pathMatchKey(s *ir.StringMatch) string {
+	if s == nil {
+		return stringMatchKey(&ir.StringMatch{Prefix: new("/")}, false)
+	}
+	if s.Prefix == nil || *s.Prefix == "/" {
+		return stringMatchKey(s, false)
+	}
+
+	normalized := s.DeepCopy()
+	normalized.Prefix = new(strings.TrimSuffix(*s.Prefix, "/"))
+	return stringMatchKey(normalized, false)
+}
+
+// stringMatchKey serializes a StringMatch into a canonical string.
+// When lowercaseName is true, the Name field is normalized to lowercase.
+func stringMatchKey(s *ir.StringMatch, lowercaseName bool) string {
+	if s == nil {
+		return ""
+	}
+	name := s.Name
+	if lowercaseName {
+		name = strings.ToLower(name)
+	}
+	var b strings.Builder
+	b.WriteString(name)
+	b.WriteByte('\x00')
+	if s.Exact != nil {
+		b.WriteByte('e')
+		b.WriteString(*s.Exact)
+	}
+	b.WriteByte('\x00')
+	if s.Prefix != nil {
+		b.WriteByte('p')
+		b.WriteString(*s.Prefix)
+	}
+	b.WriteByte('\x00')
+	if s.Suffix != nil {
+		b.WriteByte('s')
+		b.WriteString(*s.Suffix)
+	}
+	b.WriteByte('\x00')
+	if s.SafeRegex != nil {
+		b.WriteByte('r')
+		b.WriteString(*s.SafeRegex)
+	}
+	b.WriteByte('\x00')
+	if s.Distinct {
+		b.WriteByte('d')
+	}
+	b.WriteByte('\x00')
+	if s.Invert != nil && *s.Invert {
+		b.WriteByte('i')
+	}
+	return b.String()
+}
+
+// stringMatchSliceKey serializes a slice of StringMatch into a canonical string
+// that is independent of element order.
+func stringMatchSliceKey(s []*ir.StringMatch, lowercaseName bool) string {
+	if len(s) == 0 {
+		return ""
+	}
+	keys := make([]string, len(s))
+	for i, m := range s {
+		keys[i] = stringMatchKey(m, lowercaseName)
+	}
+	sort.Strings(keys)
+	return strings.Join(keys, "\x01")
+}
+
+func buildResourceMetadata(obj client.Object, sectionName *gwapiv1.SectionName) *ir.ResourceMetadata {
+	kind := obj.GetObjectKind().GroupVersionKind().Kind
+	if kind == "" {
+		// Typed objects fetched via controller-runtime clients have an empty
+		// TypeMeta; fall back to a type-based lookup so Kind stays reliable.
+		kind = kindForObject(obj)
+	}
 	metadata := &ir.ResourceMetadata{
-		Kind:        resource.GetObjectKind().GroupVersionKind().Kind,
-		Name:        resource.GetName(),
-		Namespace:   resource.GetNamespace(),
-		Annotations: ir.MapToSlice(filterEGPrefix(resource.GetAnnotations())),
+		Kind:        kind,
+		Name:        obj.GetName(),
+		Namespace:   obj.GetNamespace(),
+		Annotations: ir.MapToSlice(filterEGPrefix(obj.GetAnnotations())),
 	}
 	if sectionName != nil {
 		metadata.SectionName = string(*sectionName)
 	}
 	return metadata
+}
+
+// kindForObject returns the Kind string for a known Gateway API or Kubernetes
+// object type. Returns an empty string for unknown types.
+func kindForObject(obj client.Object) string {
+	// Route wrapper types (HTTPRouteContext, GRPCRouteContext, etc.) report
+	// their Kind via the RouteContext interface; the switch below matches the
+	// raw types only.
+	if r, ok := obj.(RouteContext); ok {
+		return string(r.GetRouteType())
+	}
+	switch obj.(type) {
+	case *gwapiv1.Gateway:
+		return resource.KindGateway
+	case *corev1.Service:
+		return resource.KindService
+	case *mcsapiv1a1.ServiceImport:
+		return resource.KindServiceImport
+	case *egv1a1.Backend:
+		return resource.KindBackend
+	}
+	return ""
 }
 
 func filterEGPrefix(in map[string]string) map[string]string {
@@ -1923,17 +2531,17 @@ func (t *Translator) ProcessTLSRoutes(tlsRoutes []*gwapiv1.TLSRoute, gateways []
 }
 
 func (t *Translator) processTLSRouteParentRefs(tlsRoute *TLSRouteContext, resources *resource.Resources, xdsIR resource.XdsIRMap) {
-	for _, parentRef := range tlsRoute.ParentRefs {
+	for _, parentRef := range GetManagedRouteParentContexts(tlsRoute) {
 
 		// Need to compute Route rules within the parentRef loop because
 		// any conditions that come out of it have to go on each RouteParentStatus,
 		// not on the Route as a whole.
 		var (
-			backendClusterRefs []*ir.BackendClusterRef
-			allDs              []*ir.DestinationSetting
-			resolveErrs        = &status.MultiStatusError{}
-			destName           = irRouteDestinationName(tlsRoute, -1 /*rule index*/)
-			routeRuleMetadata  = buildResourceMetadata(tlsRoute, nil)
+			routeBackendDestinations []routeBackendRefDestination
+			resolveErrs              = &status.MultiStatusError{}
+			noEndpointsErrs          = &status.MultiStatusError{}
+			destName                 = irRouteDestinationName(tlsRoute, -1 /*rule index*/)
+			routeRuleMetadata        = buildResourceMetadata(tlsRoute, nil)
 		)
 
 		gatewayCtx := GetRouteParentContext(tlsRoute, *parentRef.ParentReference, t.GatewayControllerName).GetGateway()
@@ -1949,32 +2557,34 @@ func (t *Translator) processTLSRouteParentRefs(tlsRoute *TLSRouteContext, resour
 			allRuleBackendRefs = distinctBackendObjectReferences(tlsRoute, allRuleBackendRefs)
 		}
 
+		var mergeIncompatible bool
+		if mergeBackendsEnabled {
+			mergeIncompatible = t.mergeIncompatibleForSingleClusterRule(allRuleBackendRefs)
+		}
+
 		// compute backends
 		for _, rule := range tlsRoute.Spec.Rules {
 			btpRoutingType := t.resolveBTPRoutingType(gatewayCtx, tlsRoute, parentRef, rule.Name)
 
-			var mergeIncompatible bool
-			if mergeBackendsEnabled {
-				mergeIncompatible = t.mergeIncompatibleForSingleClusterRule(gatewayCtx, tlsRoute, parentRef, rule.Name, allRuleBackendRefs)
-			}
-
 			for i := range rule.BackendRefs {
 				backendRefCtx := DirectBackendRef{BackendRef: &rule.BackendRefs[i]}
 
-				// ds will never be nil here because processDestination returns an empty DestinationSetting for invalid backendRefs.
-				ds, backendClusterRef, _, err := t.processBackendRef(destName, i, backendRefCtx, parentRef, tlsRoute, resources, gatewayCtx, btpRoutingType, xdsIR, mergeIncompatible)
+				// backendDest.ds will never be nil here because processDestination returns an empty DestinationSetting for invalid backendRefs.
+				backendDest, _, err := t.processBackendRef(destName, i, backendRefCtx, parentRef, tlsRoute, resources, gatewayCtx, btpRoutingType, xdsIR, mergeIncompatible)
 				if err != nil {
-					resolveErrs.Add(err)
+					// Gateway API conformance: When backendRef Service exists but has no endpoints,
+					// the ResolvedRefs condition should NOT be set to False.
+					if err.Reason() == status.RouteReasonEndpointsNotFound {
+						noEndpointsErrs.Add(err)
+					} else {
+						resolveErrs.Add(err)
+					}
 					continue
 				}
 
 				// skip backendRefs with weight 0 as they do not affect the traffic distribution
-				if ds.Weight != nil && *ds.Weight > 0 {
-					if backendClusterRef != nil {
-						backendClusterRefs = append(backendClusterRefs, backendClusterRef)
-					} else {
-						allDs = append(allDs, ds)
-					}
+				if backendDest.ds.Weight != nil && *backendDest.ds.Weight > 0 {
+					routeBackendDestinations = append(routeBackendDestinations, backendDest)
 				}
 			}
 
@@ -1987,24 +2597,23 @@ func (t *Translator) processTLSRouteParentRefs(tlsRoute *TLSRouteContext, resour
 
 		// A route can only have a single destination if that destination is a dynamic resolver,
 		// because combining a dynamic resolver with other backends doesn't make sense. A dynamic
-		// resolver is never merge-eligible, so it can only ever appear in allDs, never
-		// backendClusterRefs - but the count check must still cover both.
+		// resolver is never merge-eligible, so it can only ever appear with a nil backendClusterKey - but
+		// the count check must still cover every routeBackendRefDestination regardless of backendClusterKey.
 		hasDynamicResolver := false
-		for _, ds := range allDs {
-			if ds.IsDynamicResolver {
+		for _, bd := range routeBackendDestinations {
+			if bd.ds.IsDynamicResolver {
 				hasDynamicResolver = true
 				break
 			}
 		}
-		if hasDynamicResolver && len(allDs)+len(backendClusterRefs) > 1 {
+		if hasDynamicResolver && len(routeBackendDestinations) > 1 {
 			resolveErrs.Add(status.NewRouteStatusError(
 				errors.New("dynamic resolver is not supported for multiple backendRefs"),
 				status.RouteReasonInvalidBackendRef,
 			))
 			// Drop the destinations so neither a dynamic forward proxy cluster nor a regular
 			// cluster is produced from an invalid combination of backends.
-			allDs = nil
-			backendClusterRefs = nil
+			routeBackendDestinations = nil
 		}
 
 		routeStatus := GetRouteStatus(tlsRoute)
@@ -2026,16 +2635,27 @@ func (t *Translator) processTLSRouteParentRefs(tlsRoute *TLSRouteContext, resour
 				"Resolved all the Object references for the Route",
 			)
 		}
+		if !noEndpointsErrs.Empty() {
+			status.SetRouteStatusCondition(routeStatus,
+				parentRef.routeParentStatusIdx,
+				tlsRoute.GetGeneration(),
+				status.RouteConditionBackendsAvailable,
+				metav1.ConditionFalse,
+				noEndpointsErrs.Reason(),
+				noEndpointsErrs.Error())
+		}
 
 		// need to check hostname intersection if there are listeners
 		hasHostnameIntersection := len(parentRef.listeners) == 0
 		for _, listener := range parentRef.listeners {
+			if routeIntersectsListener(GetHostnames(tlsRoute), listener) {
+				hasHostnameIntersection = true
+				listener.IncrementAttachedRoutes()
+			}
 			hosts := computeHosts(GetHostnames(tlsRoute), listener)
 			if len(hosts) == 0 {
 				continue
 			}
-			hasHostnameIntersection = true
-			listener.IncrementAttachedRoutes()
 			if !listener.IsReady() {
 				continue
 			}
@@ -2082,12 +2702,21 @@ func (t *Translator) processTLSRouteParentRefs(tlsRoute *TLSRouteContext, resour
 				irRoute := &ir.TCPRoute{
 					Name: irTCPRouteName(tlsRoute),
 					TLS:  tlsConfig,
-					Destination: &ir.RouteDestination{
-						Name:               destName,
-						Settings:           allDs,
-						BackendClusterRefs: backendClusterRefs,
-						Metadata:           routeRuleMetadata,
-					},
+					// routeRuleName is always nil for TLS: its route metadata never carries a
+					// rule-scoped section name, so a rule-scoped BTP/CTP setting can never apply
+					// to it - there's no rule-scope divergence to protect against. Route- and
+					// listener-scope divergence still resolve correctly with nil.
+					Destination: t.routeDestinationForListener(
+						gwXdsIR,
+						gatewayCtx,
+						tlsRoute,
+						listener,
+						nil,
+						destName,
+						routeRuleMetadata,
+						nil,
+						routeBackendDestinations,
+					),
 					Metadata: routeRuleMetadata,
 				}
 				irListener.Routes = append(irListener.Routes, irRoute)
@@ -2156,7 +2785,7 @@ func (t *Translator) ProcessUDPRoutes(udpRoutes []*gwapiv1.UDPRoute, gateways []
 }
 
 func (t *Translator) processUDPRouteParentRefs(udpRoute *UDPRouteContext, resources *resource.Resources, xdsIR resource.XdsIRMap) {
-	for _, parentRef := range udpRoute.ParentRefs {
+	for _, parentRef := range GetManagedRouteParentContexts(udpRoute) {
 		// compute backends
 		if len(udpRoute.Spec.Rules) != 1 {
 			routeStatus := GetRouteStatus(udpRoute)
@@ -2176,11 +2805,11 @@ func (t *Translator) processUDPRouteParentRefs(udpRoute *UDPRouteContext, resour
 		// not on the Route as a whole.
 		// udpRoute must have a single rule, so Spec.Rules[0] is always safe to index below.
 		var (
-			backendClusterRefs []*ir.BackendClusterRef
-			allDs              []*ir.DestinationSetting
-			resolveErrs        = &status.MultiStatusError{}
-			destName           = irRouteDestinationName(udpRoute, -1 /*rule index*/)
-			routeRuleMetadata  = buildResourceMetadata(udpRoute, udpRoute.Spec.Rules[0].Name)
+			routeBackendDestinations []routeBackendRefDestination
+			resolveErrs              = &status.MultiStatusError{}
+			noEndpointsErrs          = &status.MultiStatusError{}
+			destName                 = irRouteDestinationName(udpRoute, -1 /*rule index*/)
+			routeRuleMetadata        = buildResourceMetadata(udpRoute, udpRoute.Spec.Rules[0].Name)
 		)
 
 		gatewayCtx := GetRouteParentContext(udpRoute, *parentRef.ParentReference, t.GatewayControllerName).GetGateway()
@@ -2189,26 +2818,28 @@ func (t *Translator) processUDPRouteParentRefs(udpRoute *UDPRouteContext, resour
 		var mergeIncompatible bool
 		if t.isMergeBackendsEnabledForGateway(gatewayCtx) {
 			backendRefs := toBackendObjectReferences(udpRoute.Spec.Rules[0].BackendRefs, func(r gwapiv1.BackendRef) gwapiv1.BackendObjectReference { return r.BackendObjectReference })
-			mergeIncompatible = t.mergeIncompatibleForSingleClusterRule(gatewayCtx, udpRoute, parentRef, udpRoute.Spec.Rules[0].Name, backendRefs)
+			mergeIncompatible = t.mergeIncompatibleForSingleClusterRule(backendRefs)
 		}
 
 		for i := range udpRoute.Spec.Rules[0].BackendRefs {
 			backendRefCtx := DirectBackendRef{BackendRef: &udpRoute.Spec.Rules[0].BackendRefs[i]}
 
-			// ds will never be nil here because processDestination returns an empty DestinationSetting for invalid backendRefs.
-			ds, backendClusterRef, _, err := t.processBackendRef(destName, i, backendRefCtx, parentRef, udpRoute, resources, gatewayCtx, btpRoutingType, xdsIR, mergeIncompatible)
+			// backendDest.ds will never be nil here because processDestination returns an empty DestinationSetting for invalid backendRefs.
+			backendDest, _, err := t.processBackendRef(destName, i, backendRefCtx, parentRef, udpRoute, resources, gatewayCtx, btpRoutingType, xdsIR, mergeIncompatible)
 			if err != nil {
-				resolveErrs.Add(err)
+				// Gateway API conformance: When backendRef Service exists but has no endpoints,
+				// the ResolvedRefs condition should NOT be set to False.
+				if err.Reason() == status.RouteReasonEndpointsNotFound {
+					noEndpointsErrs.Add(err)
+				} else {
+					resolveErrs.Add(err)
+				}
 				continue
 			}
 
 			// skip backendRefs with weight 0 as they do not affect the traffic distribution
-			if ds.Weight != nil && *ds.Weight > 0 {
-				if backendClusterRef != nil {
-					backendClusterRefs = append(backendClusterRefs, backendClusterRef)
-				} else {
-					allDs = append(allDs, ds)
-				}
+			if backendDest.ds.Weight != nil && *backendDest.ds.Weight > 0 {
+				routeBackendDestinations = append(routeBackendDestinations, backendDest)
 			}
 		}
 
@@ -2230,6 +2861,15 @@ func (t *Translator) processUDPRouteParentRefs(udpRoute *UDPRouteContext, resour
 				gwapiv1.RouteReasonResolvedRefs,
 				"Resolved all the Object references for the Route",
 			)
+		}
+		if !noEndpointsErrs.Empty() {
+			status.SetRouteStatusCondition(routeStatus,
+				parentRef.routeParentStatusIdx,
+				udpRoute.GetGeneration(),
+				status.RouteConditionBackendsAvailable,
+				metav1.ConditionFalse,
+				noEndpointsErrs.Reason(),
+				noEndpointsErrs.Error())
 		}
 
 		// Skip parent refs that did not accept the route
@@ -2253,16 +2893,20 @@ func (t *Translator) processUDPRouteParentRefs(udpRoute *UDPRouteContext, resour
 			// Only the oldest route is attached to the listener, and the listener's AttachedRoutes count must reflect this.
 			// https://github.com/kubernetes-sigs/gateway-api/blob/cf34ac933d068c6008598cce945819ce9cee16be/conformance/tests/udproute-multiple-routes-attachment.go#L107
 			if irListener != nil && irListener.Route == nil {
-				irRoute := &ir.UDPRoute{
+				irListener.Route = &ir.UDPRoute{
 					Name: irUDPRouteName(udpRoute),
-					Destination: &ir.RouteDestination{
-						Name:               destName,
-						Settings:           allDs,
-						BackendClusterRefs: backendClusterRefs,
-						Metadata:           routeRuleMetadata,
-					},
+					Destination: t.routeDestinationForListener(
+						gwXdsIR,
+						gatewayCtx,
+						udpRoute,
+						listener,
+						udpRoute.Spec.Rules[0].Name,
+						destName,
+						routeRuleMetadata,
+						nil,
+						routeBackendDestinations,
+					),
 				}
-				irListener.Route = irRoute
 			}
 		}
 
@@ -2323,7 +2967,7 @@ func (t *Translator) ProcessTCPRoutes(tcpRoutes []*gwapiv1.TCPRoute, gateways []
 }
 
 func (t *Translator) processTCPRouteParentRefs(tcpRoute *TCPRouteContext, resources *resource.Resources, xdsIR resource.XdsIRMap) {
-	for _, parentRef := range tcpRoute.ParentRefs {
+	for _, parentRef := range GetManagedRouteParentContexts(tcpRoute) {
 		// compute backends
 		if len(tcpRoute.Spec.Rules) != 1 {
 			routeStatus := GetRouteStatus(tcpRoute)
@@ -2342,11 +2986,11 @@ func (t *Translator) processTCPRouteParentRefs(tcpRoute *TCPRouteContext, resour
 		// any conditions that come out of it have to go on each RouteParentStatus,
 		// not on the Route as a whole.
 		var (
-			backendClusterRefs []*ir.BackendClusterRef
-			allDs              []*ir.DestinationSetting
-			resolveErrs        = &status.MultiStatusError{}
-			destName           = irRouteDestinationName(tcpRoute, -1 /*rule index*/)
-			routeRuleMetadata  = buildResourceMetadata(tcpRoute, tcpRoute.Spec.Rules[0].Name)
+			routeBackendDestinations []routeBackendRefDestination
+			resolveErrs              = &status.MultiStatusError{}
+			noEndpointsErrs          = &status.MultiStatusError{}
+			destName                 = irRouteDestinationName(tcpRoute, -1 /*rule index*/)
+			routeRuleMetadata        = buildResourceMetadata(tcpRoute, tcpRoute.Spec.Rules[0].Name)
 		)
 
 		gatewayCtx := GetRouteParentContext(tcpRoute, *parentRef.ParentReference, t.GatewayControllerName).GetGateway()
@@ -2355,25 +2999,27 @@ func (t *Translator) processTCPRouteParentRefs(tcpRoute *TCPRouteContext, resour
 		var mergeIncompatible bool
 		if t.isMergeBackendsEnabledForGateway(gatewayCtx) {
 			backendRefs := toBackendObjectReferences(tcpRoute.Spec.Rules[0].BackendRefs, func(r gwapiv1.BackendRef) gwapiv1.BackendObjectReference { return r.BackendObjectReference })
-			mergeIncompatible = t.mergeIncompatibleForSingleClusterRule(gatewayCtx, tcpRoute, parentRef, tcpRoute.Spec.Rules[0].Name, backendRefs)
+			mergeIncompatible = t.mergeIncompatibleForSingleClusterRule(backendRefs)
 		}
 
 		for i := range tcpRoute.Spec.Rules[0].BackendRefs {
 			backendRefCtx := DirectBackendRef{BackendRef: &tcpRoute.Spec.Rules[0].BackendRefs[i]}
-			ds, backendClusterRef, _, err := t.processBackendRef(destName, i, backendRefCtx, parentRef, tcpRoute, resources, gatewayCtx, btpRoutingType, xdsIR, mergeIncompatible)
+			backendDest, _, err := t.processBackendRef(destName, i, backendRefCtx, parentRef, tcpRoute, resources, gatewayCtx, btpRoutingType, xdsIR, mergeIncompatible)
 			// skip adding the route and provide the reason via route status.
 			if err != nil {
-				resolveErrs.Add(err)
+				// Gateway API conformance: When backendRef Service exists but has no endpoints,
+				// the ResolvedRefs condition should NOT be set to False.
+				if err.Reason() == status.RouteReasonEndpointsNotFound {
+					noEndpointsErrs.Add(err)
+				} else {
+					resolveErrs.Add(err)
+				}
 				continue
 			}
 
 			// skip backendRefs with weight 0 as they do not affect the traffic distribution
-			if ds.Weight != nil && *ds.Weight > 0 {
-				if backendClusterRef != nil {
-					backendClusterRefs = append(backendClusterRefs, backendClusterRef)
-				} else {
-					allDs = append(allDs, ds)
-				}
+			if backendDest.ds.Weight != nil && *backendDest.ds.Weight > 0 {
+				routeBackendDestinations = append(routeBackendDestinations, backendDest)
 			}
 		}
 
@@ -2395,6 +3041,15 @@ func (t *Translator) processTCPRouteParentRefs(tcpRoute *TCPRouteContext, resour
 				gwapiv1.RouteReasonResolvedRefs,
 				"Resolved all the Object references for the Route",
 			)
+		}
+		if !noEndpointsErrs.Empty() {
+			status.SetRouteStatusCondition(routeStatus,
+				parentRef.routeParentStatusIdx,
+				tcpRoute.GetGeneration(),
+				status.RouteConditionBackendsAvailable,
+				metav1.ConditionFalse,
+				noEndpointsErrs.Reason(),
+				noEndpointsErrs.Error())
 		}
 
 		// Skip parent refs that did not accept the route
@@ -2419,12 +3074,17 @@ func (t *Translator) processTCPRouteParentRefs(tcpRoute *TCPRouteContext, resour
 			if irListener != nil && len(irListener.Routes) == 0 {
 				irRoute := &ir.TCPRoute{
 					Name: irTCPRouteName(tcpRoute),
-					Destination: &ir.RouteDestination{
-						Name:               destName,
-						Settings:           allDs,
-						BackendClusterRefs: backendClusterRefs,
-						Metadata:           routeRuleMetadata,
-					},
+					Destination: t.routeDestinationForListener(
+						gwXdsIR,
+						gatewayCtx,
+						tcpRoute,
+						listener,
+						tcpRoute.Spec.Rules[0].Name,
+						destName,
+						routeRuleMetadata,
+						nil,
+						routeBackendDestinations,
+					),
 					Metadata: buildResourceMetadata(tcpRoute, nil),
 				}
 
@@ -2479,7 +3139,7 @@ func (t *Translator) processDestination(name string, backendRefContext BackendRe
 ) (ds *ir.DestinationSetting, unstructuredRef *ir.UnstructuredRef, err status.Error) {
 	var (
 		routeType  = route.GetRouteType()
-		weight     = (uint32(ptr.Deref(backendRefContext.GetBackendRef().Weight, int32(1))))
+		weight     = uint32(ptr.Deref(backendRefContext.GetBackendRef().Weight, int32(1)))
 		backendRef = backendRefContext.GetBackendRef()
 	)
 
@@ -2491,7 +3151,11 @@ func (t *Translator) processDestination(name string, backendRefContext BackendRe
 	}
 
 	backendNamespace := NamespaceDerefOr(backendRef.Namespace, route.GetNamespace())
-	if !t.isCustomBackendResource(backendRef.Group, KindDerefOr(backendRef.Kind, resource.KindService)) {
+	backendKind := KindDerefOr(backendRef.Kind, resource.KindService)
+	// Extension backend resources are matched by group and kind, so they must be dispatched to the
+	// extension even when their kind collides with a built-in one (e.g. custom.example.io/Service).
+	isCustomBackend := t.isCustomBackendResource(backendRef.Group, backendKind)
+	if !isCustomBackend {
 		err = t.validateBackendRef(backendRefContext, route, resources, backendNamespace, routeType)
 		{
 			// Empty DS means the backend is invalid and an error to fail the associated route.
@@ -2519,6 +3183,10 @@ func (t *Translator) processDestination(name string, backendRefContext BackendRe
 	protocol := inspectAppProtocolByRouteKind(routeType)
 
 	// Process BackendTLSPolicy first to ensure status is set.
+	var gwIR *ir.Xds
+	if gatewayCtx != nil {
+		gwIR = xdsIR[t.getIRKey(gatewayCtx.Gateway)]
+	}
 	tls, tlsErr := t.applyBackendTLSSetting(
 		backendRef.BackendObjectReference,
 		backendNamespace,
@@ -2530,20 +3198,42 @@ func (t *Translator) processDestination(name string, backendRefContext BackendRe
 			SectionName: parentRef.SectionName,
 			Port:        parentRef.Port,
 		},
-		resources,
 		gatewayCtx,
+		gwIR,
 	)
 	if tlsErr != nil {
 		return emptyDS, nil, status.NewRouteStatusError(tlsErr, status.RouteReasonInvalidBackendTLS)
 	}
 
-	switch KindDerefOr(backendRef.Kind, resource.KindService) {
-	case resource.KindServiceImport:
+	switch {
+	case isCustomBackend:
+		// Handle custom backend resources defined in extension manager
+		// Add the custom backend resource to ExtensionRefFilters so it can be processed by the extension system
+		unstructuredRef = t.processBackendExtensions(backendRef.BackendObjectReference, backendNamespace, resources, gwIR, gatewayCtx)
+
+		// Check if the custom backend resource was found
+		if unstructuredRef == nil {
+			return emptyDS, nil, status.NewRouteStatusError(
+				fmt.Errorf("custom backend %s %s/%s not found",
+					backendKind,
+					backendNamespace,
+					backendRef.Name),
+				gwapiv1.RouteReasonBackendNotFound,
+			).WithType(gwapiv1.RouteConditionResolvedRefs)
+		}
+
+		return &ir.DestinationSetting{
+			Name:             name,
+			Weight:           &weight,
+			IsCustomBackend:  true,
+			CustomBackendRef: unstructuredRef,
+		}, unstructuredRef, nil
+	case backendKind == resource.KindServiceImport:
 		ds, err = t.processServiceImportDestinationSetting(name, backendRef.BackendObjectReference, backendNamespace, protocol, envoyProxy, btpRoutingType)
 		if err != nil {
 			return emptyDS, nil, err
 		}
-	case resource.KindService:
+	case backendKind == resource.KindService:
 		ds, err = t.processServiceDestinationSetting(name, backendRef.BackendObjectReference, backendNamespace, protocol, envoyProxy, btpRoutingType)
 		if err != nil {
 			return emptyDS, nil, err
@@ -2551,39 +3241,26 @@ func (t *Translator) processDestination(name string, backendRefContext BackendRe
 		svc := t.GetService(backendNamespace, string(backendRef.Name))
 		ds.IPFamily = getServiceIPFamily(svc)
 		ds.PreferLocal = processPreferLocalZone(svc)
-	case egv1a1.KindBackend:
-		ds = t.processBackendDestinationSetting(name, backendRef.BackendObjectReference, backendNamespace, protocol)
-	default:
-		// Handle custom backend resources defined in extension manager
-		if t.isCustomBackendResource(backendRef.Group, KindDerefOr(backendRef.Kind, resource.KindService)) {
-			// Add the custom backend resource to ExtensionRefFilters so it can be processed by the extension system
-			unstructuredRef = t.processBackendExtensions(backendRef.BackendObjectReference, backendNamespace, resources)
-
-			// Check if the custom backend resource was found
-			if unstructuredRef == nil {
-				return emptyDS, nil, status.NewRouteStatusError(
-					fmt.Errorf("custom backend %s %s/%s not found",
-						KindDerefOr(backendRef.Kind, resource.KindService),
-						backendNamespace,
-						backendRef.Name),
-					gwapiv1.RouteReasonBackendNotFound,
-				).WithType(gwapiv1.RouteConditionResolvedRefs)
-			}
-
-			return &ir.DestinationSetting{
-				Name:            name,
-				Weight:          &weight,
-				IsCustomBackend: true,
-			}, unstructuredRef, nil
+	case backendKind == egv1a1.KindBackend:
+		ds, err = t.processBackendDestinationSetting(name, backendRef.BackendObjectReference, backendNamespace, protocol, envoyProxy, btpRoutingType)
+		if err != nil {
+			return emptyDS, nil, err
 		}
 	}
 
 	ds.TLS = tls
 
-	var filtersErr error
-	ds.Filters, filtersErr = t.processDestinationFilters(routeType, backendRefContext, parentRef, route, resources, xdsIR)
+	var (
+		backendPriority *uint32
+		filtersErr      error
+	)
+	ds.Filters, backendPriority, filtersErr = t.processDestinationFilters(routeType, backendRefContext, parentRef, route, resources, xdsIR)
 	if filtersErr != nil {
 		return emptyDS, nil, status.NewRouteStatusError(filtersErr, status.RouteReasonInvalidBackendFilters)
+	}
+	// A backendPriority filter overrides the priority derived from the Backend's fallback field.
+	if backendPriority != nil {
+		ds.Priority = backendPriority
 	}
 
 	if err := validateDestinationSettings(ds, t.IsServiceRouting(envoyProxy, btpRoutingType), backendRef.Kind); err != nil {
@@ -2643,10 +3320,18 @@ func (t *Translator) processServiceImportDestinationSetting(
 	var (
 		endpoints []*ir.DestinationEndpoint
 		addrType  *ir.DestinationAddressType
+		source    *ir.EndpointSource
 		protocol  = defaultProtocol
 	)
 
 	serviceImport := t.GetServiceImport(backendNamespace, string(backendRef.Name))
+	// validateBackendRef normally rejects a missing ServiceImport, but it is skipped for
+	// group/kinds allowlisted as extension backends, so check again before dereferencing.
+	if serviceImport == nil {
+		return nil, status.NewRouteStatusError(
+			fmt.Errorf("service import %s/%s not found", backendNamespace, backendRef.Name),
+			gwapiv1.RouteReasonBackendNotFound)
+	}
 	var servicePort mcsapiv1a1.ServicePort
 	for _, port := range serviceImport.Spec.Ports {
 		if port.Port == *backendRef.Port {
@@ -2668,8 +3353,8 @@ func (t *Translator) processServiceImportDestinationSetting(
 	// Route to endpoints by default, or if service routing is enabled but ServiceImport is headless
 	useEndpointRouting := !t.IsServiceRouting(envoyProxy, btpRoutingType) || isHeadless
 	if useEndpointRouting {
-		endpointSlices := t.GetEndpointSlicesForBackend(backendNamespace, string(backendRef.Name), resource.KindServiceImport)
-		endpoints, addrType = getIREndpointsFromEndpointSlices(endpointSlices, servicePort.Name, getServicePortProtocol(servicePort.Protocol))
+		endpoints, addrType, source = t.serviceEndpoints(serviceImport, resource.KindServiceImport,
+			servicePort.Name, getServicePortProtocol(servicePort.Protocol))
 		if len(endpoints) == 0 {
 			return nil, status.NewRouteStatusError(
 				fmt.Errorf("no ready endpoints for the related ServiceImport %s/%s", backendNamespace, backendRef.Name),
@@ -2689,6 +3374,7 @@ func (t *Translator) processServiceImportDestinationSetting(
 		Protocol:           protocol,
 		ForceHTTP1Upstream: forceHTTP1Upstream,
 		Endpoints:          endpoints,
+		EndpointSource:     source,
 		AddressType:        addrType,
 		Metadata:           buildResourceMetadata(serviceImport, new(gwapiv1.SectionName(strconv.Itoa(int(*backendRef.Port))))),
 	}, nil
@@ -2705,10 +3391,19 @@ func (t *Translator) processServiceDestinationSetting(
 	var (
 		endpoints []*ir.DestinationEndpoint
 		addrType  *ir.DestinationAddressType
+		source    *ir.EndpointSource
 	)
 	protocol := defaultProtocol
 
 	service := t.GetService(backendNamespace, string(backendRef.Name))
+	// validateBackendRef normally rejects a missing Service, but it is skipped for group/kinds
+	// allowlisted as extension backends (e.g. a Service kind in a non-core group), so check
+	// again before dereferencing.
+	if service == nil {
+		return nil, status.NewRouteStatusError(
+			fmt.Errorf("service %s/%s not found", backendNamespace, string(backendRef.Name)),
+			gwapiv1.RouteReasonBackendNotFound)
+	}
 	// ExternalName Services have no ClusterIP and no EndpointSlices, so they cannot be
 	// translated into a valid backend.
 	// Backend with FQDN endpoint should be used instead of ExternalName Service to route to external services.
@@ -2740,8 +3435,8 @@ func (t *Translator) processServiceDestinationSetting(
 	// Route to endpoints by default, or if service routing is enabled but service is headless
 	useEndpointRouting := !t.IsServiceRouting(envoyProxy, btpRoutingType) || isHeadless
 	if useEndpointRouting {
-		endpointSlices := t.GetEndpointSlicesForBackend(backendNamespace, string(backendRef.Name), KindDerefOr(backendRef.Kind, resource.KindService))
-		endpoints, addrType = getIREndpointsFromEndpointSlices(endpointSlices, servicePort.Name, getServicePortProtocol(servicePort.Protocol))
+		endpoints, addrType, source = t.serviceEndpoints(service, resource.KindService,
+			servicePort.Name, getServicePortProtocol(servicePort.Protocol))
 		if len(endpoints) == 0 {
 			return nil, status.NewRouteStatusError(
 				fmt.Errorf("no ready endpoints for the related Service %s/%s", backendNamespace, backendRef.Name),
@@ -2759,6 +3454,7 @@ func (t *Translator) processServiceDestinationSetting(
 		Protocol:           protocol,
 		ForceHTTP1Upstream: forceHTTP1Upstream,
 		Endpoints:          endpoints,
+		EndpointSource:     source,
 		AddressType:        addrType,
 		PreferLocal:        processPreferLocalZone(service),
 		Metadata:           buildResourceMetadata(service, new(gwapiv1.SectionName(strconv.Itoa(int(*backendRef.Port))))),
@@ -2814,14 +3510,15 @@ func processPreferLocalZone(svc *corev1.Service) *ir.PreferLocalZone {
 	return nil
 }
 
-func (t *Translator) processDestinationFilters(routeType gwapiv1.Kind, backendRefContext BackendRefContext, parentRef *RouteParentContext, route RouteContext, resources *resource.Resources, xdsIR resource.XdsIRMap) (*ir.DestinationFilters, error) {
+// processDestinationFilters translates a backendRef's filters into its DestinationFilters and
+// the locality priority set by a backendPriority filter, if any.
+func (t *Translator) processDestinationFilters(routeType gwapiv1.Kind, backendRefContext BackendRefContext, parentRef *RouteParentContext, route RouteContext, resources *resource.Resources, xdsIR resource.XdsIRMap) (*ir.DestinationFilters, *uint32, error) {
 	backendFilters := getBackendFilters(routeType, backendRefContext)
 	if backendFilters == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	var httpFiltersContext *HTTPFiltersContext
-	var destFilters ir.DestinationFilters
 
 	var errs []status.Error
 	switch filters := backendFilters.(type) {
@@ -2835,32 +3532,52 @@ func (t *Translator) processDestinationFilters(routeType gwapiv1.Kind, backendRe
 		for _, e := range errs {
 			err = errors.Join(err, e)
 		}
-		return nil, err
+		return nil, nil, err
 	}
-	applyHTTPFiltersContextToDestinationFilters(httpFiltersContext, &destFilters)
+	if httpFiltersContext.GRPCJSONTranscoder != nil {
+		return nil, nil, errors.New("grpcJSONTranscoder is not supported in the filters of a backendRef")
+	}
 
-	return &destFilters, nil
+	destFilters := buildDestinationFilters(httpFiltersContext)
+	if destFilters == nil {
+		// Any non-nil DestinationFilters puts each backendRef of the rule in its own cluster, which
+		// would defeat priority failover. Leave it nil when the filters only set a priority.
+		if httpFiltersContext.BackendPriority != nil {
+			return nil, httpFiltersContext.BackendPriority, nil
+		}
+		destFilters = &ir.DestinationFilters{}
+	}
+	return destFilters, httpFiltersContext.BackendPriority, nil
 }
 
-func applyHTTPFiltersContextToDestinationFilters(httpFiltersContext *HTTPFiltersContext, destFilters *ir.DestinationFilters) {
+func buildDestinationFilters(httpFiltersContext *HTTPFiltersContext) *ir.DestinationFilters {
+	var destFilters *ir.DestinationFilters
+	filters := func() *ir.DestinationFilters {
+		if destFilters == nil {
+			destFilters = &ir.DestinationFilters{}
+		}
+		return destFilters
+	}
+
 	if len(httpFiltersContext.AddRequestHeaders) > 0 {
-		destFilters.AddRequestHeaders = httpFiltersContext.AddRequestHeaders
+		filters().AddRequestHeaders = httpFiltersContext.AddRequestHeaders
 	}
 	if len(httpFiltersContext.RemoveRequestHeaders) > 0 {
-		destFilters.RemoveRequestHeaders = httpFiltersContext.RemoveRequestHeaders
+		filters().RemoveRequestHeaders = httpFiltersContext.RemoveRequestHeaders
 	}
 	if len(httpFiltersContext.AddResponseHeaders) > 0 {
-		destFilters.AddResponseHeaders = httpFiltersContext.AddResponseHeaders
+		filters().AddResponseHeaders = httpFiltersContext.AddResponseHeaders
 	}
 	if len(httpFiltersContext.RemoveResponseHeaders) > 0 {
-		destFilters.RemoveResponseHeaders = httpFiltersContext.RemoveResponseHeaders
+		filters().RemoveResponseHeaders = httpFiltersContext.RemoveResponseHeaders
 	}
 	if httpFiltersContext.CredentialInjection != nil {
-		destFilters.CredentialInjection = httpFiltersContext.CredentialInjection
+		filters().CredentialInjection = httpFiltersContext.CredentialInjection
 	}
 	if httpFiltersContext.URLRewrite != nil {
-		destFilters.URLRewrite = httpFiltersContext.URLRewrite
+		filters().URLRewrite = httpFiltersContext.URLRewrite
 	}
+	return destFilters
 }
 
 func inspectAppProtocolByRouteKind(kind gwapiv1.Kind) ir.AppProtocol {
@@ -2885,7 +3602,7 @@ func inspectAppProtocolByRouteKind(kind gwapiv1.Kind) ir.AppProtocol {
 }
 
 // processAllowedListenersForParentRefs finds out if the route attaches to one of our Gateways' listeners or the attached
-// XListenerSet's listeners, and if so, gets the list of listeners that allow it to attach for each parentRef.
+// ListenerSet's listeners, and if so, gets the list of listeners that allow it to attach for each parentRef.
 func (t *Translator) processAllowedListenersForParentRefs(
 	routeContext RouteContext,
 	gateways []*GatewayContext,
@@ -2954,73 +3671,26 @@ func (t *Translator) processAllowedListenersForParentRefs(
 	return relevantRoute
 }
 
-func getIREndpointsFromEndpointSlices(endpointSlices []*discoveryv1.EndpointSlice, portName string, portProtocol corev1.Protocol) ([]*ir.DestinationEndpoint, *ir.DestinationAddressType) {
-	var (
-		dstEndpoints []*ir.DestinationEndpoint
-		dstAddrType  *ir.DestinationAddressType
-	)
-
-	addrTypeMap := make(map[ir.DestinationAddressType]int)
-	for _, endpointSlice := range endpointSlices {
-		if endpointSlice.AddressType == discoveryv1.AddressTypeFQDN {
-			addrTypeMap[ir.FQDN]++
-		} else {
-			addrTypeMap[ir.IP]++
-		}
-		endpoints := getIREndpointsFromEndpointSlice(endpointSlice, portName, portProtocol)
-		dstEndpoints = append(dstEndpoints, endpoints...)
+// TODO(robin): Always populate Resources.BackendEndpoints, including when the fast
+// path is disabled, and use them for full translation. Remove Resources.EndpointSlices
+// once its remaining consumers use the captured backend endpoints: https://github.com/envoyproxy/gateway/issues/10712
+func (t *Translator) serviceEndpoints(backend client.Object, kind, portName string, protocol corev1.Protocol) ([]*ir.DestinationEndpoint, *ir.DestinationAddressType, *ir.EndpointSource) {
+	// With the fast path enabled, use the provider's captured endpoints and revision
+	// together so the publisher can compare them with fast updates.
+	if backendEndpoints := t.BackendEndpointsByKey[ir.ServiceKey{Kind: kind, Namespace: backend.GetNamespace(), Name: backend.GetName()}]; backendEndpoints != nil {
+		return backendEndpoints.ForPort(portName, protocol)
 	}
-
-	for addrTypeState, addrTypeCounts := range addrTypeMap {
-		if addrTypeCounts == len(endpointSlices) {
-			dstAddrType = new(addrTypeState)
-			break
-		}
-	}
-
-	if len(addrTypeMap) > 0 && dstAddrType == nil {
-		dstAddrType = new(ir.MIXED)
-	}
-
-	return dstEndpoints, dstAddrType
-}
-
-func getIREndpointsFromEndpointSlice(endpointSlice *discoveryv1.EndpointSlice, portName string, portProtocol corev1.Protocol) []*ir.DestinationEndpoint {
-	var endpoints []*ir.DestinationEndpoint
-	for _, endpoint := range endpointSlice.Endpoints {
-		for _, endpointPort := range endpointSlice.Ports {
-			// Check if the endpoint port matches the service port
-			if *endpointPort.Name != portName || *endpointPort.Protocol != portProtocol {
-				continue
-			}
-			conditions := endpoint.Conditions
-
-			// Unknown Serving/Terminating (nil) should fall-back to Ready, see https://pkg.go.dev/k8s.io/api/discovery/v1#EndpointConditions
-			// So drain the endpoint if:
-			// 1. Both `Terminating` and `Serving` are != null, and either `Terminating=true` or `Serving=false`
-			// 2. Or `Ready=false`
-			var draining bool
-			if conditions.Serving != nil && conditions.Terminating != nil {
-				draining = *conditions.Terminating || !*conditions.Serving
-			} else {
-				draining = conditions.Ready != nil && !*conditions.Ready
-			}
-
-			for _, address := range endpoint.Addresses {
-				ep := ir.NewDestEndpoint(nil, address, uint32(*endpointPort.Port), draining, endpoint.Zone)
-				endpoints = append(endpoints, ep)
-			}
-
-		}
-	}
-
-	return endpoints
+	// When no matching backend endpoints are available, derive endpoints from
+	// Resources.EndpointSlices without attaching a revision for fast updates.
+	slices := t.GetEndpointSlicesForBackend(backend.GetNamespace(), backend.GetName(), kind)
+	endpoints, addressType := endpoint.FromSlices(slices, portName, protocol)
+	return endpoints, addressType, nil
 }
 
 // isCustomBackendResource checks if the given group and kind match any of the configured custom backend resources
 func (t *Translator) isCustomBackendResource(group *gwapiv1.Group, kind string) bool {
 	groupStr := GroupDerefOr(group, "")
-	for _, gk := range t.ExtensionGroupKinds {
+	for _, gk := range t.ExtensionBackendGroupKinds {
 		if gk.Group == groupStr && gk.Kind == kind {
 			return true
 		}
@@ -3034,23 +3704,15 @@ func (t *Translator) processBackendExtensions(
 	backendRef gwapiv1.BackendObjectReference,
 	backendNamespace string,
 	resources *resource.Resources,
+	gwIR *ir.Xds,
+	gatewayCtx *GatewayContext,
 ) *ir.UnstructuredRef { // This list of resources will be empty unless an extension is loaded (and introduces resources)
-	for _, res := range resources.ExtensionRefFilters {
-		if res.GetKind() == string(*backendRef.Kind) && res.GetName() == string(backendRef.Name) && res.GetNamespace() == backendNamespace {
-			apiVers := res.GetAPIVersion()
-			// To get only the group we cut off the version.
-			// This could be a one liner but just to be safe we check that the APIVersion is properly formatted
-			idx := strings.IndexByte(apiVers, '/')
-			if idx != -1 {
-				group := apiVers[:idx]
-				if group == string(*backendRef.Group) {
-					res := res // Capture loop variable
-					return &ir.UnstructuredRef{Object: &res}
-				}
-			}
-		}
+	// Resources with a malformed apiVersion have no group to match, so they are skipped.
+	res, _ := t.getExtensionRef(resources, GroupDerefOr(backendRef.Group, ""), KindDerefOr(backendRef.Kind, ""), backendNamespace, string(backendRef.Name))
+	if res == nil {
+		return nil
 	}
-	return nil
+	return t.getOrCreateExtensionResource(gwIR, gatewayCtx, res)
 }
 
 func (t *Translator) getTargetBackendReference(
@@ -3116,30 +3778,59 @@ func (t *Translator) processBackendDestinationSetting(
 	backendRef gwapiv1.BackendObjectReference,
 	backendNamespace string,
 	defaultProtocol ir.AppProtocol,
-) *ir.DestinationSetting {
-	var dstAddrType *ir.DestinationAddressType
-	protocol := defaultProtocol
-	forceHTTP1Upstream := false
-
-	addrTypeMap := make(map[ir.DestinationAddressType]int)
+	envoyProxy *egv1a1.EnvoyProxy,
+	btpRoutingType *egv1a1.RoutingType,
+) (*ir.DestinationSetting, status.Error) {
 	backend := t.GetBackend(backendNamespace, string(backendRef.Name))
-	for _, ap := range backend.Spec.AppProtocols {
-		protocol = resolveBackendProtocol(string(ap), protocol)
-		// For WebSocket backends, force HTTP/1.1 upstream to ensure Envoy can establish a successful connection,
-		// as WebSocket over HTTP/2 is not widely supported by upstreams and can lead to connection failures.
-		forceHTTP1Upstream = forceHTTP1Upstream || shouldForceHTTP1Upstream(protocol, (*string)(&ap))
-	}
+	protocol, forceHTTP1Upstream := resolveBackendAppProtocols(backend, defaultProtocol)
 
-	ds := &ir.DestinationSetting{Name: name}
+	var ds *ir.DestinationSetting
+	if isKubernetesServiceBackend(backend) {
+		// The endpoints come from the Service, the same way a Service backendRef gets them.
+		svcDS, err := t.processServiceDestinationSetting(name, kubernetesServiceBackendRef(backend), backend.Namespace,
+			defaultProtocol, envoyProxy, btpRoutingType)
+		if err != nil {
+			return nil, err
+		}
+		ds = svcDS
+		ds.IPFamily = getServiceIPFamily(t.GetService(backend.Namespace, string(backend.Spec.KubernetesService.Name)))
+		// The Backend appProtocols take precedence over the appProtocol of the Service port.
+		if len(backend.Spec.AppProtocols) > 0 {
+			ds.Protocol = protocol
+			ds.ForceHTTP1Upstream = forceHTTP1Upstream
+		}
+	} else {
+		ds = &ir.DestinationSetting{Name: name}
 
-	// There is only one backend if it is a dynamic resolver
-	if backend.Spec.Type != nil && *backend.Spec.Type == egv1a1.BackendTypeDynamicResolver {
-		ds.IsDynamicResolver = true
+		// There is only one backend if it is a dynamic resolver
+		if backend.Spec.Type != nil && *backend.Spec.Type == egv1a1.BackendTypeDynamicResolver {
+			ds.IsDynamicResolver = true
+			ds.Protocol = protocol
+			ds.ForceHTTP1Upstream = forceHTTP1Upstream
+			ds.Metadata = buildResourceMetadata(backend, nil)
+			return ds, nil
+		}
+
+		ds.Endpoints, ds.AddressType = backendEndpoints(backend)
 		ds.Protocol = protocol
 		ds.ForceHTTP1Upstream = forceHTTP1Upstream
-		return ds
 	}
 
+	if ptr.Deref(backend.Spec.Fallback, false) {
+		// set only the secondary priority, the backend defaults to a primary priority if unset.
+		ds.Priority = new(uint32(1))
+	}
+
+	ds.Metadata = buildResourceMetadata(backend, nil)
+
+	return ds, nil
+}
+
+// backendEndpoints converts the endpoints of a Backend that lists them into IR endpoints,
+// and returns the address type shared by all of them, or MIXED or STATIC when they differ.
+func backendEndpoints(backend *egv1a1.Backend) ([]*ir.DestinationEndpoint, *ir.DestinationAddressType) {
+	var dstAddrType *ir.DestinationAddressType
+	addrTypeMap := make(map[ir.DestinationAddressType]int)
 	dstEndpoints := make([]*ir.DestinationEndpoint, 0, len(backend.Spec.Endpoints))
 
 	for _, bep := range backend.Spec.Endpoints {
@@ -3173,25 +3864,31 @@ func (t *Translator) processBackendDestinationSetting(
 		}
 	}
 
+	// more than 1 type of addr
 	if len(addrTypeMap) > 0 && dstAddrType == nil {
-		dstAddrType = new(ir.MIXED)
-	}
-
-	ds.Endpoints = dstEndpoints
-	ds.AddressType = dstAddrType
-	ds.Protocol = protocol
-	ds.ForceHTTP1Upstream = forceHTTP1Upstream
-
-	if backend.Spec.Fallback != nil {
-		// set only the secondary priority, the backend defaults to a primary priority if unset.
-		if ptr.Deref(backend.Spec.Fallback, false) {
-			ds.Priority = new(uint32(1))
+		// if one of the types is FQDN, the other is UDS/IP, so mixed endpoints
+		if _, hasFQDN := addrTypeMap[ir.FQDN]; hasFQDN {
+			dstAddrType = new(ir.MIXED)
+		} else { // otherwise
+			dstAddrType = new(ir.STATIC)
 		}
 	}
 
-	ds.Metadata = buildResourceMetadata(backend, nil)
+	return dstEndpoints, dstAddrType
+}
 
-	return ds
+// resolveBackendAppProtocols returns the upstream protocol and whether to force HTTP/1.1
+// from the appProtocols of a Backend, starting from the route's default protocol.
+func resolveBackendAppProtocols(backend *egv1a1.Backend, defaultProtocol ir.AppProtocol) (ir.AppProtocol, bool) {
+	protocol := defaultProtocol
+	forceHTTP1Upstream := false
+	for _, ap := range backend.Spec.AppProtocols {
+		protocol = resolveBackendProtocol(string(ap), protocol)
+		// For WebSocket backends, force HTTP/1.1 upstream to ensure Envoy can establish a successful connection,
+		// as WebSocket over HTTP/2 is not widely supported by upstreams and can lead to connection failures.
+		forceHTTP1Upstream = forceHTTP1Upstream || shouldForceHTTP1Upstream(protocol, (*string)(&ap))
+	}
+	return protocol, forceHTTP1Upstream
 }
 
 // resolveBackendProtocol computes the upstream ir.AppProtocol for a backend from the

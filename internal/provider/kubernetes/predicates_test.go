@@ -12,14 +12,17 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	certificatesv1b1 "k8s.io/api/certificates/v1beta1"
+	certificatesv1 "k8s.io/api/certificates/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	fakeclient "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
+	mcsapiv1a1 "sigs.k8s.io/mcs-api/pkg/apis/v1alpha1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/envoygateway"
@@ -64,6 +67,69 @@ func TestGatewayClassHasMatchingController(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			res := r.hasMatchingController(tc.gc)
 			require.Equal(t, tc.expect, res)
+		})
+	}
+}
+
+func TestUnstructuredCommonPredicates(t *testing.T) {
+	base := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "example.com/v1",
+		"kind":       "ExtensionResource",
+		"metadata": map[string]any{
+			"name":      "resource",
+			"namespace": "default",
+		},
+	}}
+
+	testCases := []struct {
+		name   string
+		mutate func(*unstructured.Unstructured)
+		expect bool
+	}{
+		{
+			name: "generation changed",
+			mutate: func(obj *unstructured.Unstructured) {
+				obj.SetGeneration(1)
+			},
+			expect: true,
+		},
+		{
+			name: "labels changed",
+			mutate: func(obj *unstructured.Unstructured) {
+				obj.SetLabels(map[string]string{"environment": "test"})
+			},
+			expect: true,
+		},
+		{
+			name: "annotations changed",
+			mutate: func(obj *unstructured.Unstructured) {
+				obj.SetAnnotations(map[string]string{"example.com/config": "updated"})
+			},
+			expect: true,
+		},
+		{
+			name: "status changed only",
+			mutate: func(obj *unstructured.Unstructured) {
+				obj.Object["status"] = map[string]any{"state": "ready"}
+			},
+			expect: false,
+		},
+	}
+
+	predicates := commonPredicates[*unstructured.Unstructured]()
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			updated := base.DeepCopy()
+			tc.mutate(updated)
+
+			matched := false
+			for _, p := range predicates {
+				matched = matched || p.Update(event.TypedUpdateEvent[*unstructured.Unstructured]{
+					ObjectOld: base,
+					ObjectNew: updated,
+				})
+			}
+			require.Equal(t, tc.expect, matched)
 		})
 	}
 }
@@ -204,6 +270,72 @@ func TestValidateGatewayForReconcile(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			res := r.validateGatewayForReconcile(tc.gateway)
 			require.Equal(t, tc.expect, res)
+		})
+	}
+}
+
+func TestControlledGatewayPredicate(t *testing.T) {
+	const (
+		controlledClass      = "controlled"
+		otherControlledClass = "other-controlled"
+		foreignClass         = "foreign"
+		otherForeignClass    = "other-foreign"
+	)
+
+	r := gatewayAPIReconciler{
+		classController: egv1a1.GatewayControllerName,
+		log:             logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
+		client: fakeclient.NewClientBuilder().WithScheme(envoygateway.GetScheme()).WithObjects(
+			test.GetGatewayClass(controlledClass, egv1a1.GatewayControllerName, nil),
+			test.GetGatewayClass(otherControlledClass, egv1a1.GatewayControllerName, nil),
+			test.GetGatewayClass(foreignClass, "example.com/foreign", nil),
+			test.GetGatewayClass(otherForeignClass, "example.com/foreign", nil),
+		).Build(),
+	}
+	p := r.controlledGatewayPredicate()
+
+	gateway := func(class string) *gwapiv1.Gateway {
+		return test.GetGateway(types.NamespacedName{Namespace: "default", Name: "gw"}, class, 8080)
+	}
+
+	// An update must be seen when either the old or the new class is controlled by
+	// this controller, otherwise a Gateway moved away from it is never cleaned up.
+	updateCases := []struct {
+		name     string
+		oldClass string
+		newClass string
+		expect   bool
+	}{
+		{name: "stays on a controlled class", oldClass: controlledClass, newClass: controlledClass, expect: true},
+		{name: "moves between controlled classes", oldClass: controlledClass, newClass: otherControlledClass, expect: true},
+		{name: "moves from a foreign class to a controlled class", oldClass: foreignClass, newClass: controlledClass, expect: true},
+		{name: "moves from a controlled class to a foreign class", oldClass: controlledClass, newClass: foreignClass, expect: true},
+		{name: "moves from a controlled class to a missing class", oldClass: controlledClass, newClass: "missing", expect: true},
+		{name: "stays on a foreign class", oldClass: foreignClass, newClass: foreignClass, expect: false},
+		{name: "moves between foreign classes", oldClass: foreignClass, newClass: otherForeignClass, expect: false},
+	}
+	for _, tc := range updateCases {
+		t.Run("update "+tc.name, func(t *testing.T) {
+			got := p.Update(event.TypedUpdateEvent[*gwapiv1.Gateway]{
+				ObjectOld: gateway(tc.oldClass),
+				ObjectNew: gateway(tc.newClass),
+			})
+			require.Equal(t, tc.expect, got)
+		})
+	}
+
+	// The other event types only carry one object, which must belong to this controller.
+	for _, tc := range []struct {
+		class  string
+		expect bool
+	}{
+		{class: controlledClass, expect: true},
+		{class: foreignClass, expect: false},
+	} {
+		t.Run("single-object events for class "+tc.class, func(t *testing.T) {
+			require.Equal(t, tc.expect, p.Create(event.TypedCreateEvent[*gwapiv1.Gateway]{Object: gateway(tc.class)}))
+			require.Equal(t, tc.expect, p.Delete(event.TypedDeleteEvent[*gwapiv1.Gateway]{Object: gateway(tc.class)}))
+			require.Equal(t, tc.expect, p.Generic(event.TypedGenericEvent[*gwapiv1.Gateway]{Object: gateway(tc.class)}))
 		})
 	}
 }
@@ -350,11 +482,50 @@ func TestEnvoyServiceForGatewayIncludesControllerNamespace(t *testing.T) {
 // predicate function.
 func TestValidateConfigMapForReconcile(t *testing.T) {
 	testCases := []struct {
-		name      string
-		configs   []client.Object
-		configMap client.Object
-		expect    bool
+		name string
+		// btlsCRDAbsent simulates a cluster whose Gateway API CRD bundle doesn't
+		// include BackendTLSPolicy, e.g. OpenShift's Ingress-Operator-managed set.
+		btlsCRDAbsent bool
+		configs       []client.Object
+		configMap     client.Object
+		expect        bool
 	}{
+		{
+			name: "references Gateway spec.tls frontend default CA config map",
+			configs: []client.Object{
+				test.GetGatewayClass("test-gc", egv1a1.GatewayControllerName, nil),
+				getGatewayWithTLS("test-gc", frontendCATLSConfig(gwapiv1.ObjectReference{
+					Kind: resource.KindConfigMap,
+					Name: "ca-cm",
+				})),
+			},
+			configMap: test.GetConfigMap(types.NamespacedName{Namespace: "default", Name: "ca-cm"}, nil, nil),
+			expect:    true,
+		},
+		{
+			name: "references Gateway spec.tls frontend per-port CA config map",
+			configs: []client.Object{
+				test.GetGatewayClass("test-gc", egv1a1.GatewayControllerName, nil),
+				getGatewayWithTLS("test-gc", perPortFrontendCATLSConfig(gwapiv1.ObjectReference{
+					Kind: resource.KindConfigMap,
+					Name: "ca-cm",
+				})),
+			},
+			configMap: test.GetConfigMap(types.NamespacedName{Namespace: "default", Name: "ca-cm"}, nil, nil),
+			expect:    true,
+		},
+		{
+			name: "references Gateway spec.tls frontend CA config map of unmanaged gateway class",
+			configs: []client.Object{
+				test.GetGatewayClass("test-gc", "not.configured/controller", nil),
+				getGatewayWithTLS("test-gc", frontendCATLSConfig(gwapiv1.ObjectReference{
+					Kind: resource.KindConfigMap,
+					Name: "ca-cm",
+				})),
+			},
+			configMap: test.GetConfigMap(types.NamespacedName{Namespace: "default", Name: "ca-cm"}, nil, nil),
+			expect:    false,
+		},
 		{
 			name: "references Backend TLS config map",
 			configs: []client.Object{
@@ -482,6 +653,53 @@ func TestValidateConfigMapForReconcile(t *testing.T) {
 			configMap: test.GetConfigMap(types.NamespacedName{Name: "context-extensions-cm", Namespace: "test"}, nil, nil),
 			expect:    true,
 		},
+		{
+			name: "references BackendTLSPolicy CA config map",
+			configs: []client.Object{
+				&gwapiv1.BackendTLSPolicy{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "btls",
+						Namespace: "default",
+					},
+					Spec: gwapiv1.BackendTLSPolicySpec{
+						Validation: gwapiv1.BackendTLSPolicyValidation{
+							CACertificateRefs: []gwapiv1.LocalObjectReference{
+								{
+									Kind: gwapiv1.Kind(resource.KindConfigMap),
+									Name: gwapiv1.ObjectName("btls-ca"),
+								},
+							},
+						},
+					},
+				},
+			},
+			configMap: test.GetConfigMap(types.NamespacedName{Namespace: "default", Name: "btls-ca"}, make(map[string]string), make(map[string]string)),
+			expect:    true,
+		},
+		{
+			name:          "references BackendTLSPolicy CA config map but BackendTLSPolicy CRD is absent",
+			btlsCRDAbsent: true,
+			configs: []client.Object{
+				&gwapiv1.BackendTLSPolicy{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "btls",
+						Namespace: "default",
+					},
+					Spec: gwapiv1.BackendTLSPolicySpec{
+						Validation: gwapiv1.BackendTLSPolicyValidation{
+							CACertificateRefs: []gwapiv1.LocalObjectReference{
+								{
+									Kind: gwapiv1.Kind(resource.KindConfigMap),
+									Name: gwapiv1.ObjectName("btls-ca"),
+								},
+							},
+						},
+					},
+				},
+			},
+			configMap: test.GetConfigMap(types.NamespacedName{Namespace: "default", Name: "btls-ca"}, make(map[string]string), make(map[string]string)),
+			expect:    false,
+		},
 	}
 
 	// Create the reconciler.
@@ -503,9 +721,11 @@ func TestValidateConfigMapForReconcile(t *testing.T) {
 	}
 
 	for _, tc := range testCases {
+		r.btlsCRDExists = !tc.btlsCRDAbsent
 		r.client = fakeclient.NewClientBuilder().
 			WithScheme(envoygateway.GetScheme()).
 			WithObjects(tc.configs...).
+			WithIndex(&gwapiv1.Gateway{}, configMapGatewayIndex, configMapGatewayIndexFunc).
 			WithIndex(&gwapiv1.BackendTLSPolicy{}, configMapBtlsIndex, configMapBtlsIndexFunc).
 			WithIndex(&egv1a1.Backend{}, configMapBackendIndex, configMapBackendIndexFunc).
 			WithIndex(&egv1a1.EnvoyExtensionPolicy{}, configMapEepIndex, configMapEepIndexFunc).
@@ -556,6 +776,42 @@ func TestValidateBackendTrafficPolicyForReconcileWithRedirectResponseOverride(t 
 
 // TestValidateSecretForReconcile tests the validateSecretForReconcile
 // predicate function.
+// getGatewayWithTLS returns a Gateway in the default namespace with the given spec.tls.
+func getGatewayWithTLS(gwclass string, tls *gwapiv1.GatewayTLSConfig) *gwapiv1.Gateway {
+	gw := test.GetGateway(types.NamespacedName{Namespace: "default", Name: "gateway-tls"}, gwclass, 8443)
+	gw.Spec.TLS = tls
+	return gw
+}
+
+func frontendCATLSConfig(refs ...gwapiv1.ObjectReference) *gwapiv1.GatewayTLSConfig {
+	return &gwapiv1.GatewayTLSConfig{
+		Frontend: &gwapiv1.FrontendTLSConfig{
+			Default: gwapiv1.TLSConfig{
+				Validation: &gwapiv1.FrontendTLSValidation{
+					CACertificateRefs: refs,
+				},
+			},
+		},
+	}
+}
+
+func perPortFrontendCATLSConfig(refs ...gwapiv1.ObjectReference) *gwapiv1.GatewayTLSConfig {
+	return &gwapiv1.GatewayTLSConfig{
+		Frontend: &gwapiv1.FrontendTLSConfig{
+			PerPort: []gwapiv1.TLSPortConfig{
+				{
+					Port: 8443,
+					TLS: gwapiv1.TLSConfig{
+						Validation: &gwapiv1.FrontendTLSValidation{
+							CACertificateRefs: refs,
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
 func TestValidateSecretForReconcile(t *testing.T) {
 	mtlsEnabledEnvoyProxyConfig := &egv1a1.EnvoyProxy{
 		ObjectMeta: metav1.ObjectMeta{
@@ -639,6 +895,60 @@ func TestValidateSecretForReconcile(t *testing.T) {
 			},
 			secret: test.GetSecret(types.NamespacedName{Name: "secret"}),
 			expect: false,
+		},
+		{
+			name: "references gateway spec.tls backend client certificate",
+			configs: []client.Object{
+				test.GetGatewayClass("test-gc", egv1a1.GatewayControllerName, nil),
+				getGatewayWithTLS("test-gc", &gwapiv1.GatewayTLSConfig{
+					Backend: &gwapiv1.GatewayBackendTLS{
+						ClientCertificateRef: &gwapiv1.SecretObjectReference{
+							Name: "client-cert",
+						},
+					},
+				}),
+			},
+			secret: test.GetSecret(types.NamespacedName{Namespace: "default", Name: "client-cert"}),
+			expect: true,
+		},
+		{
+			name: "references gateway spec.tls backend client certificate of unmanaged gateway class",
+			configs: []client.Object{
+				test.GetGatewayClass("test-gc", "not.configured/controller", nil),
+				getGatewayWithTLS("test-gc", &gwapiv1.GatewayTLSConfig{
+					Backend: &gwapiv1.GatewayBackendTLS{
+						ClientCertificateRef: &gwapiv1.SecretObjectReference{
+							Name: "client-cert",
+						},
+					},
+				}),
+			},
+			secret: test.GetSecret(types.NamespacedName{Namespace: "default", Name: "client-cert"}),
+			expect: false,
+		},
+		{
+			name: "references gateway spec.tls frontend default CA certificate",
+			configs: []client.Object{
+				test.GetGatewayClass("test-gc", egv1a1.GatewayControllerName, nil),
+				getGatewayWithTLS("test-gc", frontendCATLSConfig(gwapiv1.ObjectReference{
+					Kind: resource.KindSecret,
+					Name: "ca-secret",
+				})),
+			},
+			secret: test.GetSecret(types.NamespacedName{Namespace: "default", Name: "ca-secret"}),
+			expect: true,
+		},
+		{
+			name: "references gateway spec.tls frontend per-port CA certificate",
+			configs: []client.Object{
+				test.GetGatewayClass("test-gc", egv1a1.GatewayControllerName, nil),
+				getGatewayWithTLS("test-gc", perPortFrontendCATLSConfig(gwapiv1.ObjectReference{
+					Kind: resource.KindSecret,
+					Name: "ca-secret",
+				})),
+			},
+			secret: test.GetSecret(types.NamespacedName{Namespace: "default", Name: "ca-secret"}),
+			expect: true,
 		},
 		{
 			name: "references SecurityPolicy OIDC",
@@ -796,7 +1106,7 @@ func TestValidateSecretForReconcile(t *testing.T) {
 							{
 								Name:   new("wasm-filter"),
 								RootID: new("my_root_id"),
-								Code: egv1a1.WasmCodeSource{
+								Code: &egv1a1.WasmCodeSource{
 									Type: egv1a1.ImageWasmCodeSourceType,
 									Image: &egv1a1.ImageWasmCodeSource{
 										URL: "https://example.com/testwasm:v1.0.0",
@@ -910,19 +1220,186 @@ func TestValidateSecretForReconcile(t *testing.T) {
 			secret: test.GetSecret(types.NamespacedName{Namespace: "default", Name: "unrelated-secret"}),
 			expect: false,
 		},
+		{
+			name: "references ListenerSet TLS certificate",
+			configs: []client.Object{
+				test.GetGatewayClass("test-gc", egv1a1.GatewayControllerName, nil),
+				test.GetGateway(types.NamespacedName{Namespace: "default", Name: "parent-gw"}, "test-gc", 8080),
+				func() *gwapiv1.ListenerSet {
+					ls := test.GetListenerSet(
+						types.NamespacedName{Namespace: "default", Name: "tls-ls"},
+						types.NamespacedName{Namespace: "default", Name: "parent-gw"},
+						443,
+					)
+					secretKind := gwapiv1.Kind(resource.KindSecret)
+					mode := gwapiv1.TLSModeTerminate
+					ls.Spec.Listeners[0].Protocol = gwapiv1.HTTPSProtocolType
+					ls.Spec.Listeners[0].TLS = &gwapiv1.ListenerTLSConfig{
+						Mode: &mode,
+						CertificateRefs: []gwapiv1.SecretObjectReference{{
+							Kind: &secretKind,
+							Name: "ls-tls-secret",
+						}},
+					}
+					return ls
+				}(),
+			},
+			secret: test.GetSecret(types.NamespacedName{Namespace: "default", Name: "ls-tls-secret"}),
+			expect: true,
+		},
+		{
+			name: "ListenerSet exists but secret is unrelated",
+			configs: []client.Object{
+				test.GetGatewayClass("test-gc", egv1a1.GatewayControllerName, nil),
+				test.GetGateway(types.NamespacedName{Namespace: "default", Name: "parent-gw"}, "test-gc", 8080),
+				func() *gwapiv1.ListenerSet {
+					ls := test.GetListenerSet(
+						types.NamespacedName{Namespace: "default", Name: "tls-ls"},
+						types.NamespacedName{Namespace: "default", Name: "parent-gw"},
+						443,
+					)
+					secretKind := gwapiv1.Kind(resource.KindSecret)
+					mode := gwapiv1.TLSModeTerminate
+					ls.Spec.Listeners[0].Protocol = gwapiv1.HTTPSProtocolType
+					ls.Spec.Listeners[0].TLS = &gwapiv1.ListenerTLSConfig{
+						Mode: &mode,
+						CertificateRefs: []gwapiv1.SecretObjectReference{{
+							Kind: &secretKind,
+							Name: "ls-tls-secret",
+						}},
+					}
+					return ls
+				}(),
+			},
+			secret: test.GetSecret(types.NamespacedName{Namespace: "default", Name: "unrelated-secret"}),
+			expect: false,
+		},
+		{
+			name: "ListenerSet references secret but parent gateway has invalid controller",
+			configs: []client.Object{
+				test.GetGatewayClass("test-gc", "not.configured/controller", nil),
+				test.GetGateway(types.NamespacedName{Namespace: "default", Name: "parent-gw"}, "test-gc", 8080),
+				func() *gwapiv1.ListenerSet {
+					ls := test.GetListenerSet(
+						types.NamespacedName{Namespace: "default", Name: "tls-ls"},
+						types.NamespacedName{Namespace: "default", Name: "parent-gw"},
+						443,
+					)
+					secretKind := gwapiv1.Kind(resource.KindSecret)
+					mode := gwapiv1.TLSModeTerminate
+					ls.Spec.Listeners[0].Protocol = gwapiv1.HTTPSProtocolType
+					ls.Spec.Listeners[0].TLS = &gwapiv1.ListenerTLSConfig{
+						Mode: &mode,
+						CertificateRefs: []gwapiv1.SecretObjectReference{{
+							Kind: &secretKind,
+							Name: "ls-tls-secret",
+						}},
+					}
+					return ls
+				}(),
+			},
+			secret: test.GetSecret(types.NamespacedName{Namespace: "default", Name: "ls-tls-secret"}),
+			expect: false,
+		},
+		{
+			// One unmanaged parent must not hide another ListenerSet whose parent is managed.
+			name: "mixed ListenerSet parents: one invalid controller, one managed",
+			configs: []client.Object{
+				test.GetGatewayClass("test-gc", egv1a1.GatewayControllerName, nil),
+				test.GetGatewayClass("other-gc", "not.configured/controller", nil),
+				test.GetGateway(types.NamespacedName{Namespace: "default", Name: "good-gw"}, "test-gc", 8080),
+				test.GetGateway(types.NamespacedName{Namespace: "default", Name: "bad-gw"}, "other-gc", 8080),
+				func() *gwapiv1.ListenerSet {
+					ls := test.GetListenerSet(
+						types.NamespacedName{Namespace: "default", Name: "bad-ls"},
+						types.NamespacedName{Namespace: "default", Name: "bad-gw"},
+						443,
+					)
+					secretKind := gwapiv1.Kind(resource.KindSecret)
+					mode := gwapiv1.TLSModeTerminate
+					ls.Spec.Listeners[0].Protocol = gwapiv1.HTTPSProtocolType
+					ls.Spec.Listeners[0].TLS = &gwapiv1.ListenerTLSConfig{
+						Mode: &mode,
+						CertificateRefs: []gwapiv1.SecretObjectReference{{
+							Kind: &secretKind,
+							Name: "shared-ls-tls",
+						}},
+					}
+					return ls
+				}(),
+				func() *gwapiv1.ListenerSet {
+					ls := test.GetListenerSet(
+						types.NamespacedName{Namespace: "default", Name: "good-ls"},
+						types.NamespacedName{Namespace: "default", Name: "good-gw"},
+						443,
+					)
+					secretKind := gwapiv1.Kind(resource.KindSecret)
+					mode := gwapiv1.TLSModeTerminate
+					ls.Spec.Listeners[0].Protocol = gwapiv1.HTTPSProtocolType
+					ls.Spec.Listeners[0].TLS = &gwapiv1.ListenerTLSConfig{
+						Mode: &mode,
+						CertificateRefs: []gwapiv1.SecretObjectReference{{
+							Kind: &secretKind,
+							Name: "shared-ls-tls",
+						}},
+					}
+					return ls
+				}(),
+			},
+			secret: test.GetSecret(types.NamespacedName{Namespace: "default", Name: "shared-ls-tls"}),
+			expect: true,
+		},
+		{
+			name: "mixed Gateways referencing secret: one invalid controller, one managed",
+			configs: []client.Object{
+				test.GetGatewayClass("test-gc", egv1a1.GatewayControllerName, nil),
+				test.GetGatewayClass("other-gc", "not.configured/controller", nil),
+				func() *gwapiv1.Gateway {
+					gw := test.GetGateway(types.NamespacedName{Namespace: "default", Name: "bad-gw"}, "other-gc", 443)
+					secretKind := gwapiv1.Kind(resource.KindSecret)
+					mode := gwapiv1.TLSModeTerminate
+					gw.Spec.Listeners[0].Protocol = gwapiv1.HTTPSProtocolType
+					gw.Spec.Listeners[0].TLS = &gwapiv1.ListenerTLSConfig{
+						Mode: &mode,
+						CertificateRefs: []gwapiv1.SecretObjectReference{{
+							Kind: &secretKind,
+							Name: "shared-gw-tls",
+						}},
+					}
+					return gw
+				}(),
+				func() *gwapiv1.Gateway {
+					gw := test.GetGateway(types.NamespacedName{Namespace: "default", Name: "good-gw"}, "test-gc", 443)
+					secretKind := gwapiv1.Kind(resource.KindSecret)
+					mode := gwapiv1.TLSModeTerminate
+					gw.Spec.Listeners[0].Protocol = gwapiv1.HTTPSProtocolType
+					gw.Spec.Listeners[0].TLS = &gwapiv1.ListenerTLSConfig{
+						Mode: &mode,
+						CertificateRefs: []gwapiv1.SecretObjectReference{{
+							Kind: &secretKind,
+							Name: "shared-gw-tls",
+						}},
+					}
+					return gw
+				}(),
+			},
+			secret: test.GetSecret(types.NamespacedName{Namespace: "default", Name: "shared-gw-tls"}),
+			expect: true,
+		},
 	}
 
 	// Create the reconciler.
 	logger := logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo)
 
 	r := gatewayAPIReconciler{
-		classController:  egv1a1.GatewayControllerName,
-		log:              logger,
-		backendCRDExists: true,
-		spCRDExists:      true,
-		epCRDExists:      true,
-		eepCRDExists:     true,
-		hrfCRDExists:     true,
+		classController:      egv1a1.GatewayControllerName,
+		log:                  logger,
+		backendCRDExists:     true,
+		spCRDExists:          true,
+		epCRDExists:          true,
+		eepCRDExists:         true,
+		hrfCRDExists:         true,
+		listenerSetCRDExists: true,
 		envoyGateway: &egv1a1.EnvoyGateway{
 			EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{
 				ExtensionAPIs: &egv1a1.ExtensionAPISettings{
@@ -937,6 +1414,7 @@ func TestValidateSecretForReconcile(t *testing.T) {
 			WithScheme(envoygateway.GetScheme()).
 			WithObjects(tc.configs...).
 			WithIndex(&gwapiv1.Gateway{}, secretGatewayIndex, secretGatewayIndexFunc).
+			WithIndex(&gwapiv1.ListenerSet{}, secretListenerSetIndex, secretListenerSetIndexFunc).
 			WithIndex(&egv1a1.SecurityPolicy{}, secretSecurityPolicyIndex, secretSecurityPolicyIndexFunc).
 			WithIndex(&egv1a1.EnvoyProxy{}, secretEnvoyProxyIndex, secretEnvoyProxyIndexFunc).
 			WithIndex(&egv1a1.EnvoyExtensionPolicy{}, secretEnvoyExtensionPolicyIndex, secretEnvoyExtensionPolicyIndexFunc).
@@ -957,11 +1435,17 @@ func TestValidateEndpointSliceForReconcile(t *testing.T) {
 	sampleGateway := test.GetGateway(types.NamespacedName{Namespace: "default", Name: "scheduled-status-test"}, "test-gc", 8080)
 	sampleServiceBackendRef := test.GetServiceBackendRef(types.NamespacedName{Name: "service"}, 80)
 	sampleServiceImportBackendRef := test.GetServiceImportBackendRef(types.NamespacedName{Name: "imported-service"}, 80)
+	// MCS implementations such as Cilium ClusterMesh label a ServiceImport's
+	// EndpointSlices with both the derived Service and the ServiceImport name.
+	dualLabelledEndpointSlice := test.GetEndpointSlice(types.NamespacedName{Name: "endpointslice"}, "derived-service", false)
+	dualLabelledEndpointSlice.Labels[mcsapiv1a1.LabelServiceName] = "imported-service"
 
 	testCases := []struct {
 		name          string
 		configs       []client.Object
 		endpointSlice client.Object
+		namespace     string
+		envoyGateway  *egv1a1.EnvoyGateway
 		expect        bool
 	}{
 		{
@@ -1001,6 +1485,26 @@ func TestValidateEndpointSliceForReconcile(t *testing.T) {
 				test.GetHTTPRoute(types.NamespacedName{Name: "httproute-test"}, "scheduled-status-test", sampleServiceImportBackendRef, ""),
 			},
 			endpointSlice: test.GetEndpointSlice(types.NamespacedName{Name: "endpointslice"}, "imported-service", true),
+			expect:        true,
+		},
+		{
+			name: "endpointslice labelled with both names, route references the Service",
+			configs: []client.Object{
+				sampleGatewayClass,
+				sampleGateway,
+				test.GetHTTPRoute(types.NamespacedName{Name: "httproute-test"}, "scheduled-status-test", test.GetServiceBackendRef(types.NamespacedName{Name: "derived-service"}, 80), ""),
+			},
+			endpointSlice: dualLabelledEndpointSlice,
+			expect:        true,
+		},
+		{
+			name: "endpointslice labelled with both names, route references the ServiceImport",
+			configs: []client.Object{
+				sampleGatewayClass,
+				sampleGateway,
+				test.GetHTTPRoute(types.NamespacedName{Name: "httproute-test"}, "scheduled-status-test", sampleServiceImportBackendRef, ""),
+			},
+			endpointSlice: dualLabelledEndpointSlice,
 			expect:        true,
 		},
 		{
@@ -1049,6 +1553,29 @@ func TestValidateEndpointSliceForReconcile(t *testing.T) {
 			endpointSlice: test.GetEndpointSlice(types.NamespacedName{Name: "endpointslice"}, "mirror-service", false),
 			expect:        true,
 		},
+		{
+			name:         "rate limit service endpointslice with global rate limit enabled",
+			namespace:    "envoy-gateway-system",
+			envoyGateway: &egv1a1.EnvoyGateway{EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{RateLimit: &egv1a1.RateLimit{}}},
+			endpointSlice: test.GetEndpointSlice(
+				types.NamespacedName{Namespace: "envoy-gateway-system", Name: "envoy-ratelimit-abcde"}, rateLimitServiceName, false),
+			expect: true,
+		},
+		{
+			name:      "rate limit service endpointslice but global rate limit disabled",
+			namespace: "envoy-gateway-system",
+			endpointSlice: test.GetEndpointSlice(
+				types.NamespacedName{Namespace: "envoy-gateway-system", Name: "envoy-ratelimit-abcde"}, rateLimitServiceName, false),
+			expect: false,
+		},
+		{
+			name:         "endpointslice for an unrelated service named envoy-ratelimit in another namespace",
+			namespace:    "envoy-gateway-system",
+			envoyGateway: &egv1a1.EnvoyGateway{EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{RateLimit: &egv1a1.RateLimit{}}},
+			endpointSlice: test.GetEndpointSlice(
+				types.NamespacedName{Namespace: "other-namespace", Name: "envoy-ratelimit-abcde"}, rateLimitServiceName, false),
+			expect: false,
+		},
 	}
 
 	// Create the reconciler.
@@ -1060,6 +1587,8 @@ func TestValidateEndpointSliceForReconcile(t *testing.T) {
 	}
 
 	for _, tc := range testCases {
+		r.namespace = tc.namespace
+		r.envoyGateway = tc.envoyGateway
 		r.client = fakeclient.NewClientBuilder().
 			WithScheme(envoygateway.GetScheme()).
 			WithObjects(tc.configs...).
@@ -1078,6 +1607,241 @@ func TestValidateEndpointSliceForReconcile(t *testing.T) {
 
 // TestValidateServiceForReconcile tests the validateServiceForReconcile
 // predicate function.
+func TestValidateServiceImportForReconcile(t *testing.T) {
+	backendRef := test.GetServiceImportBackendRef(types.NamespacedName{Name: "resolver"}, 8080)
+	policy := &egv1a1.EnvoyExtensionPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "extension", Namespace: "default"},
+		Spec: egv1a1.EnvoyExtensionPolicySpec{Backends: []egv1a1.ExtensionBackend{
+			{Name: "resolver", BackendRef: backendRef},
+		}},
+	}
+	remotePolicy := policy.DeepCopy()
+	remotePolicy.Spec.Backends[0].BackendRef.Namespace = new(gwapiv1.Namespace("other"))
+	route := test.GetHTTPRoute(types.NamespacedName{Name: "app", Namespace: "default"}, "gateway", backendRef, "")
+	securityPolicy := &egv1a1.SecurityPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "ext-auth", Namespace: "default"},
+		Spec: egv1a1.SecurityPolicySpec{ExtAuth: &egv1a1.ExtAuth{
+			GRPC: &egv1a1.GRPCExtAuthService{BackendCluster: egv1a1.BackendCluster{
+				BackendRefs: []egv1a1.BackendRef{{BackendObjectReference: backendRef}},
+			}},
+		}},
+	}
+
+	testCases := []struct {
+		name         string
+		namespace    string
+		configs      []client.Object
+		eepCRDExists bool
+		spCRDExists  bool
+		expect       bool
+	}{
+		{
+			name: "extension backend in the policy namespace", namespace: "default",
+			configs: []client.Object{policy}, eepCRDExists: true, expect: true,
+		},
+		{
+			name: "extension backend in another namespace", namespace: "other",
+			configs: []client.Object{remotePolicy}, eepCRDExists: true, expect: true,
+		},
+		{
+			name: "same name in an unrelated namespace", namespace: "other",
+			configs: []client.Object{policy}, eepCRDExists: true,
+		},
+		{
+			name: "extension policy CRD absent", namespace: "default",
+			configs: []client.Object{policy},
+		},
+		{
+			name: "route backend without an extension policy", namespace: "default",
+			configs: []client.Object{route}, expect: true,
+		},
+		{
+			name: "security policy ExtAuth backend", namespace: "default",
+			configs: []client.Object{securityPolicy}, spCRDExists: true, expect: true,
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := gatewayAPIReconciler{
+				log:          logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
+				eepCRDExists: tc.eepCRDExists,
+				spCRDExists:  tc.spCRDExists,
+				client: fakeclient.NewClientBuilder().
+					WithScheme(envoygateway.GetScheme()).
+					WithObjects(tc.configs...).
+					WithIndex(&gwapiv1.HTTPRoute{}, backendHTTPRouteIndex, backendHTTPRouteIndexFunc).
+					WithIndex(&egv1a1.EnvoyExtensionPolicy{}, backendEnvoyExtensionPolicyIndex, backendEnvoyExtensionPolicyIndexFunc).
+					WithIndex(&egv1a1.SecurityPolicy{}, backendSecurityPolicyIndex, backendSecurityPolicyIndexFunc).
+					Build(),
+			}
+			serviceImport := &mcsapiv1a1.ServiceImport{
+				ObjectMeta: metav1.ObjectMeta{Name: "resolver", Namespace: tc.namespace},
+			}
+			require.Equal(t, tc.expect, r.validateServiceImportForReconcile(serviceImport))
+		})
+	}
+}
+
+func TestValidateBackendForReconcileEnvoyProxyTelemetry(t *testing.T) {
+	backendRefs := func(name string) egv1a1.BackendCluster {
+		return egv1a1.BackendCluster{BackendRefs: []egv1a1.BackendRef{{
+			BackendObjectReference: gwapiv1.BackendObjectReference{
+				Group: new(gwapiv1.Group(egv1a1.GroupName)),
+				Kind:  new(gwapiv1.Kind(egv1a1.KindBackend)),
+				Name:  gwapiv1.ObjectName(name),
+				Port:  new(gwapiv1.PortNumber(4317)),
+			},
+		}}}
+	}
+	envoyProxy := &egv1a1.EnvoyProxy{
+		ObjectMeta: metav1.ObjectMeta{Name: "telemetry", Namespace: "default"},
+		Spec: egv1a1.EnvoyProxySpec{
+			Telemetry: &egv1a1.ProxyTelemetry{
+				AccessLog: &egv1a1.ProxyAccessLog{
+					Settings: []egv1a1.ProxyAccessLogSetting{{
+						Sinks: []egv1a1.ProxyAccessLogSink{{
+							Type:          egv1a1.ProxyAccessLogSinkTypeOpenTelemetry,
+							OpenTelemetry: &egv1a1.OpenTelemetryEnvoyProxyAccessLog{BackendCluster: backendRefs("accesslog-collector")},
+						}},
+					}},
+				},
+				Metrics: &egv1a1.ProxyMetrics{
+					Sinks: []egv1a1.ProxyMetricSink{{
+						Type:          egv1a1.MetricSinkTypeOpenTelemetry,
+						OpenTelemetry: &egv1a1.ProxyOpenTelemetrySink{BackendCluster: backendRefs("metrics-collector")},
+					}},
+				},
+				Tracing: &egv1a1.ProxyTracing{
+					Provider: egv1a1.TracingProvider{
+						Type:           egv1a1.TracingProviderTypeOpenTelemetry,
+						BackendCluster: backendRefs("tracing-collector"),
+					},
+				},
+			},
+		},
+	}
+
+	r := gatewayAPIReconciler{
+		log:         logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
+		epCRDExists: true,
+		client: fakeclient.NewClientBuilder().
+			WithScheme(envoygateway.GetScheme()).
+			WithObjects(envoyProxy).
+			WithIndex(&gwapiv1.HTTPRoute{}, backendHTTPRouteIndex, backendHTTPRouteIndexFunc).
+			WithIndex(&egv1a1.EnvoyProxy{}, backendEnvoyProxyTelemetryIndex, backendEnvoyProxyTelemetryIndexFunc).
+			Build(),
+	}
+
+	for _, name := range []string{"accesslog-collector", "metrics-collector", "tracing-collector"} {
+		t.Run(name, func(t *testing.T) {
+			backend := &egv1a1.Backend{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}}
+			require.True(t, r.validateBackendForReconcile(backend))
+		})
+	}
+}
+
+func TestValidateBackendForReconcileDefaultEnvoyProxyTelemetry(t *testing.T) {
+	backendRef := func(namespace *gwapiv1.Namespace, name string) egv1a1.BackendCluster {
+		return egv1a1.BackendCluster{BackendRefs: []egv1a1.BackendRef{{
+			BackendObjectReference: gwapiv1.BackendObjectReference{
+				Name:      gwapiv1.ObjectName(name),
+				Namespace: namespace,
+				Port:      new(gwapiv1.PortNumber(4317)),
+			},
+		}}}
+	}
+	// The default spec isn't an EnvoyProxy in the cluster, so the EnvoyProxy index doesn't cover it.
+	defaultSpec := &egv1a1.EnvoyProxySpec{
+		Telemetry: &egv1a1.ProxyTelemetry{
+			AccessLog: &egv1a1.ProxyAccessLog{
+				Settings: []egv1a1.ProxyAccessLogSetting{{
+					Sinks: []egv1a1.ProxyAccessLogSink{{
+						Type:          egv1a1.ProxyAccessLogSinkTypeOpenTelemetry,
+						OpenTelemetry: &egv1a1.OpenTelemetryEnvoyProxyAccessLog{BackendCluster: backendRef(gatewayapi.NamespacePtr("monitoring"), "accesslog-collector")},
+					}},
+				}},
+			},
+			Metrics: &egv1a1.ProxyMetrics{
+				Sinks: []egv1a1.ProxyMetricSink{{
+					Type:          egv1a1.MetricSinkTypeOpenTelemetry,
+					OpenTelemetry: &egv1a1.ProxyOpenTelemetrySink{BackendCluster: backendRef(gatewayapi.NamespacePtr("monitoring"), "metrics-collector")},
+				}},
+			},
+			// A backendRef without a namespace resolves to the namespace of the EnvoyProxy
+			// it's merged into.
+			Tracing: &egv1a1.ProxyTracing{
+				Provider: egv1a1.TracingProvider{
+					Type:           egv1a1.TracingProviderTypeOpenTelemetry,
+					BackendCluster: backendRef(nil, "tracing-collector"),
+				},
+			},
+		},
+	}
+
+	testCases := []struct {
+		name        string
+		defaultSpec *egv1a1.EnvoyProxySpec
+		svc         types.NamespacedName
+		expect      bool
+	}{
+		{
+			name:        "access log backendRef",
+			defaultSpec: defaultSpec,
+			svc:         types.NamespacedName{Namespace: "monitoring", Name: "accesslog-collector"},
+			expect:      true,
+		},
+		{
+			name:        "metrics backendRef",
+			defaultSpec: defaultSpec,
+			svc:         types.NamespacedName{Namespace: "monitoring", Name: "metrics-collector"},
+			expect:      true,
+		},
+		{
+			name:        "backendRef in another namespace",
+			defaultSpec: defaultSpec,
+			svc:         types.NamespacedName{Namespace: "default", Name: "accesslog-collector"},
+			expect:      false,
+		},
+		{
+			name:        "backendRef without a namespace",
+			defaultSpec: defaultSpec,
+			svc:         types.NamespacedName{Namespace: "tenant", Name: "tracing-collector"},
+			expect:      true,
+		},
+		{
+			name:        "unreferenced backend",
+			defaultSpec: defaultSpec,
+			svc:         types.NamespacedName{Namespace: "monitoring", Name: "other"},
+			expect:      false,
+		},
+		{
+			name:   "no default spec",
+			svc:    types.NamespacedName{Namespace: "monitoring", Name: "accesslog-collector"},
+			expect: false,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := gatewayAPIReconciler{
+				log:         logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
+				epCRDExists: true,
+				envoyGateway: &egv1a1.EnvoyGateway{
+					EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{EnvoyProxy: tc.defaultSpec},
+				},
+				client: fakeclient.NewClientBuilder().
+					WithScheme(envoygateway.GetScheme()).
+					WithIndex(&gwapiv1.HTTPRoute{}, backendHTTPRouteIndex, backendHTTPRouteIndexFunc).
+					WithIndex(&egv1a1.EnvoyProxy{}, backendEnvoyProxyTelemetryIndex, backendEnvoyProxyTelemetryIndexFunc).
+					Build(),
+			}
+
+			backend := &egv1a1.Backend{ObjectMeta: metav1.ObjectMeta{Namespace: tc.svc.Namespace, Name: tc.svc.Name}}
+			require.Equal(t, tc.expect, r.validateBackendForReconcile(backend))
+		})
+	}
+}
+
 func TestValidateServiceForReconcile(t *testing.T) {
 	sampleGateway := test.GetGateway(types.NamespacedName{Namespace: "default", Name: "scheduled-status-test"}, "test-gc", 8080)
 	mergeGatewaysConfig := test.GetEnvoyProxy(types.NamespacedName{Namespace: "default", Name: "merge-gateways-config"}, true)
@@ -1162,6 +1926,8 @@ func TestValidateServiceForReconcile(t *testing.T) {
 		tlsRouteCRDAbsent  bool
 		configs            []client.Object
 		service            client.Object
+		namespace          string
+		envoyGateway       *egv1a1.EnvoyGateway
 		expect             bool
 	}{
 		{
@@ -1402,6 +2168,123 @@ func TestValidateServiceForReconcile(t *testing.T) {
 			expect:  true,
 		},
 		{
+			name: "service referenced by SecurityPolicy OIDC provider",
+			configs: []client.Object{
+				&egv1a1.SecurityPolicy{
+					ObjectMeta: metav1.ObjectMeta{
+						Name: "oidc",
+					},
+					Spec: egv1a1.SecurityPolicySpec{
+						PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+							TargetRef: &gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Kind: "Gateway",
+									Name: "scheduled-status-test",
+								},
+							},
+						},
+						OIDC: &egv1a1.OIDC{
+							Provider: egv1a1.OIDCProvider{
+								BackendCluster: egv1a1.BackendCluster{
+									BackendRefs: []egv1a1.BackendRef{
+										{
+											BackendObjectReference: gwapiv1.BackendObjectReference{
+												Name:      "oidc-provider-service",
+												Namespace: new(gwapiv1.Namespace("idp")),
+											},
+										},
+									},
+								},
+								Issuer: "https://idp.example.com",
+							},
+						},
+					},
+				},
+			},
+			service: test.GetService(types.NamespacedName{Name: "oidc-provider-service", Namespace: "idp"}, nil, nil),
+			expect:  true,
+		},
+		{
+			name: "service referenced by the second backendRef of a SecurityPolicy ExtAuth HTTP service",
+			configs: []client.Object{
+				&egv1a1.SecurityPolicy{
+					ObjectMeta: metav1.ObjectMeta{
+						Name: "ext-auth-http-multi",
+					},
+					Spec: egv1a1.SecurityPolicySpec{
+						PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+							TargetRef: &gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Kind: "Gateway",
+									Name: "scheduled-status-test",
+								},
+							},
+						},
+						ExtAuth: &egv1a1.ExtAuth{
+							HTTP: &egv1a1.HTTPExtAuthService{
+								BackendCluster: egv1a1.BackendCluster{
+									BackendRefs: []egv1a1.BackendRef{
+										{
+											BackendObjectReference: gwapiv1.BackendObjectReference{
+												Name: "ext-auth-http-service-a",
+											},
+										},
+										{
+											BackendObjectReference: gwapiv1.BackendObjectReference{
+												Name: "ext-auth-http-service-b",
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			service: test.GetService(types.NamespacedName{Name: "ext-auth-http-service-b"}, nil, nil),
+			expect:  true,
+		},
+		{
+			name: "service referenced by the second backendRef of a SecurityPolicy ExtAuth GRPC service",
+			configs: []client.Object{
+				&egv1a1.SecurityPolicy{
+					ObjectMeta: metav1.ObjectMeta{
+						Name: "ext-auth-grpc-multi",
+					},
+					Spec: egv1a1.SecurityPolicySpec{
+						PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+							TargetRef: &gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Kind: "Gateway",
+									Name: "scheduled-status-test",
+								},
+							},
+						},
+						ExtAuth: &egv1a1.ExtAuth{
+							GRPC: &egv1a1.GRPCExtAuthService{
+								BackendCluster: egv1a1.BackendCluster{
+									BackendRefs: []egv1a1.BackendRef{
+										{
+											BackendObjectReference: gwapiv1.BackendObjectReference{
+												Name: "ext-auth-grpc-service-a",
+											},
+										},
+										{
+											BackendObjectReference: gwapiv1.BackendObjectReference{
+												Name: "ext-auth-grpc-service-b",
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			service: test.GetService(types.NamespacedName{Name: "ext-auth-grpc-service-b"}, nil, nil),
+			expect:  true,
+		},
+		{
 			name: "service referenced by EnvoyExtensionPolicy ExtPrc GRPC service",
 			configs: []client.Object{
 				&egv1a1.EnvoyExtensionPolicy{
@@ -1506,6 +2389,26 @@ func TestValidateServiceForReconcile(t *testing.T) {
 			}, nil),
 			expect: false,
 		},
+		{
+			name:         "rate limit service in controller namespace with global rate limit enabled",
+			namespace:    "envoy-gateway-system",
+			envoyGateway: &egv1a1.EnvoyGateway{EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{RateLimit: &egv1a1.RateLimit{}}},
+			service:      test.GetService(types.NamespacedName{Namespace: "envoy-gateway-system", Name: rateLimitServiceName}, nil, nil),
+			expect:       true,
+		},
+		{
+			name:      "rate limit service in controller namespace but global rate limit disabled",
+			namespace: "envoy-gateway-system",
+			service:   test.GetService(types.NamespacedName{Namespace: "envoy-gateway-system", Name: rateLimitServiceName}, nil, nil),
+			expect:    false,
+		},
+		{
+			name:         "unrelated service named envoy-ratelimit in a different namespace",
+			namespace:    "envoy-gateway-system",
+			envoyGateway: &egv1a1.EnvoyGateway{EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{RateLimit: &egv1a1.RateLimit{}}},
+			service:      test.GetService(types.NamespacedName{Namespace: "other-namespace", Name: rateLimitServiceName}, nil, nil),
+			expect:       false,
+		},
 	}
 
 	// Create the reconciler.
@@ -1526,6 +2429,8 @@ func TestValidateServiceForReconcile(t *testing.T) {
 	for _, tc := range testCases {
 		r.grpcRouteCRDExists = !tc.grpcRouteCRDAbsent
 		r.tlsRouteCRDExists = !tc.tlsRouteCRDAbsent
+		r.namespace = tc.namespace
+		r.envoyGateway = tc.envoyGateway
 		r.client = fakeclient.NewClientBuilder().
 			WithScheme(envoygateway.GetScheme()).
 			WithObjects(tc.configs...).
@@ -1874,6 +2779,18 @@ func TestValidateHTTPRouteFilerForReconcile(t *testing.T) {
 	sampleService := test.GetService(types.NamespacedName{Name: "service"}, nil, nil)
 	sampleServiceBackendRef := test.GetServiceBackendRef(types.NamespacedName{Name: "service"}, 80)
 	sampleHTTPRouteFilter := test.GetHTTPRouteFilter(types.NamespacedName{Name: "httproutefilter"})
+	// A route that references the filter only from a backendRef, with no rule-level filters.
+	backendRefFilterRoute := test.GetHTTPRoute(types.NamespacedName{Name: "httproute-backendref-filter"}, "scheduled-status-test", sampleServiceBackendRef, "")
+	backendRefFilterRoute.Spec.Rules[0].BackendRefs[0].Filters = []gwapiv1.HTTPRouteFilter{
+		{
+			Type: gwapiv1.HTTPRouteFilterExtensionRef,
+			ExtensionRef: &gwapiv1.LocalObjectReference{
+				Group: egv1a1.GroupName,
+				Kind:  egv1a1.KindHTTPRouteFilter,
+				Name:  "httproutefilter",
+			},
+		},
+	}
 
 	testCases := []struct {
 		name string
@@ -1903,6 +2820,18 @@ func TestValidateHTTPRouteFilerForReconcile(t *testing.T) {
 				sampleService,
 				sampleHTTPRouteFilter,
 				test.GetHTTPRoute(types.NamespacedName{Name: "httproute-test"}, "scheduled-status-test", sampleServiceBackendRef, "httproutefilter"),
+			},
+			httpRouteFilter: sampleHTTPRouteFilter,
+			expect:          true,
+		},
+		{
+			name: "httproutefilter referenced only by a backendRef of route",
+			configs: []client.Object{
+				sampleGWC,
+				sampleGateway,
+				sampleService,
+				sampleHTTPRouteFilter,
+				backendRefFilterRoute,
 			},
 			httpRouteFilter: sampleHTTPRouteFilter,
 			expect:          true,
@@ -2009,10 +2938,13 @@ func TestValidateClusterTrustBundleForReconcile(t *testing.T) {
 		})
 
 	testCases := []struct {
-		name    string
-		configs []client.Object
-		ctb     *certificatesv1b1.ClusterTrustBundle
-		expect  bool
+		name string
+		// btlsCRDAbsent simulates a cluster whose Gateway API CRD bundle doesn't
+		// include BackendTLSPolicy, e.g. OpenShift's Ingress-Operator-managed set.
+		btlsCRDAbsent bool
+		configs       []client.Object
+		ctb           *certificatesv1.ClusterTrustBundle
+		expect        bool
 	}{
 		{
 			name: "referenced by Backend",
@@ -2035,11 +2967,35 @@ func TestValidateClusterTrustBundleForReconcile(t *testing.T) {
 			expect: true,
 		},
 		{
+			name:          "referenced by BackendTLSPolicy but BackendTLSPolicy CRD is absent",
+			btlsCRDAbsent: true,
+			configs: []client.Object{
+				gc,
+				gtw,
+				btp,
+			},
+			ctb:    ctb,
+			expect: false,
+		},
+		{
 			name: "referenced by ClientTrafficPolicy",
 			configs: []client.Object{
 				gc,
 				gtw,
 				ctp,
+			},
+			ctb:    ctb,
+			expect: true,
+		},
+		{
+			name: "referenced by Gateway spec.tls frontend",
+			configs: []client.Object{
+				gc,
+				getGatewayWithTLS(gc.Name, frontendCATLSConfig(gwapiv1.ObjectReference{
+					Group: "certificates.k8s.io",
+					Kind:  resource.KindClusterTrustBundle,
+					Name:  gwapiv1.ObjectName(ctb.Name),
+				})),
 			},
 			ctb:    ctb,
 			expect: true,
@@ -2062,6 +3018,7 @@ func TestValidateClusterTrustBundleForReconcile(t *testing.T) {
 		classController:  egv1a1.GatewayControllerName,
 		log:              logger,
 		backendCRDExists: true,
+		btlsCRDExists:    true,
 		ctpCRDExists:     true,
 		envoyGateway: &egv1a1.EnvoyGateway{
 			EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{
@@ -2073,9 +3030,11 @@ func TestValidateClusterTrustBundleForReconcile(t *testing.T) {
 	}
 
 	for _, tc := range testCases {
+		r.btlsCRDExists = !tc.btlsCRDAbsent
 		r.client = fakeclient.NewClientBuilder().
 			WithScheme(envoygateway.GetScheme()).
 			WithObjects(tc.configs...).
+			WithIndex(&gwapiv1.Gateway{}, clusterTrustBundleGatewayIndex, clusterTrustBundleGatewayIndexFunc).
 			WithIndex(&egv1a1.Backend{}, clusterTrustBundleBackendIndex, clusterTrustBundleBackendIndexFunc).
 			WithIndex(&gwapiv1.BackendTLSPolicy{}, clusterTrustBundleBtlsIndex, clusterTrustBundleBtlsIndexFunc).
 			WithIndex(&egv1a1.ClientTrafficPolicy{}, clusterTrustBundleCtpIndex, clusterTrustBundleCtpIndexFunc).

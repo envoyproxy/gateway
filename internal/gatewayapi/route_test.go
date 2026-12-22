@@ -16,8 +16,10 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
+	mcsapiv1a1 "sigs.k8s.io/mcs-api/pkg/apis/v1alpha1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/endpoint"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/status"
 	"github.com/envoyproxy/gateway/internal/ir"
@@ -293,11 +295,38 @@ func TestGetIREndpointsFromEndpointSlices(t *testing.T) {
 			},
 			expectedAddrType: ir.IP,
 		},
+		{
+			name: "Keep not-serving but ready endpoints and drain terminating ones",
+			endpointSlices: []*discoveryv1.EndpointSlice{
+				{
+					ObjectMeta:  metav1.ObjectMeta{Name: "slice1"},
+					AddressType: discoveryv1.AddressTypeIPv4,
+					Endpoints: []discoveryv1.Endpoint{
+						{Addresses: []string{"192.0.2.1"}, Conditions: discoveryv1.EndpointConditions{
+							Ready: new(true), Serving: new(false), Terminating: new(false),
+						}},
+						{Addresses: []string{"192.0.2.2"}, Conditions: discoveryv1.EndpointConditions{
+							Ready: new(true), Serving: new(true), Terminating: new(true),
+						}},
+					},
+					Ports: []discoveryv1.EndpointPort{
+						{Name: new("http"), Port: new(int32(80)), Protocol: new(corev1.ProtocolTCP)},
+					},
+				},
+			},
+			portName:     "http",
+			portProtocol: corev1.ProtocolTCP,
+			expectedEndpoints: []*ir.DestinationEndpoint{
+				{Host: "192.0.2.1", Port: 80, Draining: false},
+				{Host: "192.0.2.2", Port: 80, Draining: true},
+			},
+			expectedAddrType: ir.IP,
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			endpoints, addrType := getIREndpointsFromEndpointSlices(tt.endpointSlices, tt.portName, tt.portProtocol)
+			endpoints, addrType := endpoint.FromSlices(tt.endpointSlices, tt.portName, tt.portProtocol)
 
 			fmt.Printf("Test case: %s\n", tt.name)
 			fmt.Printf("Number of endpoints: %d\n", len(endpoints))
@@ -537,14 +566,14 @@ func TestIsServiceHeadless(t *testing.T) {
 }
 
 // TestBackendClusterKeyConstruction covers the key-building logic now inlined in processBackendRef
-// (backendClusterKey + backendClusterKeyForGateway). Eligibility itself is covered separately and
+// (newBackendClusterKey + backendClusterKeyForGateway). Eligibility itself is covered separately and
 // exhaustively by TestShouldMergeBackend.
 func TestBackendClusterKeyConstruction(t *testing.T) {
 	serviceBackendRef := gwapiv1.BackendObjectReference{Name: "service-1", Port: PortNumPtr(8080)}
 	tr := &Translator{}
 
 	t.Run("resolves to the backend's own identity", func(t *testing.T) {
-		key := backendClusterKey(serviceBackendRef, "default")
+		key := newBackendClusterKey(serviceBackendRef, "default")
 		require.Equal(t, "Service", key.Kind)
 		require.Equal(t, "service-1", key.Name)
 	})
@@ -553,7 +582,7 @@ func TestBackendClusterKeyConstruction(t *testing.T) {
 		gwCtx1 := &GatewayContext{Gateway: &gwapiv1.Gateway{ObjectMeta: metav1.ObjectMeta{Namespace: "envoy-gateway", Name: "gateway-1"}}}
 		gwCtx2 := &GatewayContext{Gateway: &gwapiv1.Gateway{ObjectMeta: metav1.ObjectMeta{Namespace: "envoy-gateway", Name: "gateway-2"}}}
 
-		baseKey := backendClusterKey(serviceBackendRef, "default")
+		baseKey := newBackendClusterKey(serviceBackendRef, "default")
 		key1 := tr.backendClusterKeyForGateway(&baseKey, gwCtx1, ir.HTTP)
 		key2 := tr.backendClusterKeyForGateway(&baseKey, gwCtx2, ir.HTTP)
 
@@ -562,7 +591,7 @@ func TestBackendClusterKeyConstruction(t *testing.T) {
 
 	t.Run("HTTPRoute and GRPCRoute targeting the same backend never collide", func(t *testing.T) {
 		gwCtx := &GatewayContext{Gateway: &gwapiv1.Gateway{}}
-		baseKey := backendClusterKey(serviceBackendRef, "default")
+		baseKey := newBackendClusterKey(serviceBackendRef, "default")
 		key1 := tr.backendClusterKeyForGateway(&baseKey, gwCtx, ir.HTTP)
 		key2 := tr.backendClusterKeyForGateway(&baseKey, gwCtx, ir.GRPC)
 
@@ -591,12 +620,15 @@ func TestShouldMergeBackend(t *testing.T) {
 	tests := []struct {
 		name              string
 		mergeEnabled      bool
+		mergeSelector     *metav1.LabelSelector
 		gatewayEnvoyProxy *egv1a1.EnvoyProxy
 		gatewayBaselineRT *egv1a1.RoutingType
 		effectiveRT       *egv1a1.RoutingType
 		mergeIncompatible bool
 		backendRef        gwapiv1.BackendObjectReference
 		backend           *egv1a1.Backend
+		service           *corev1.Service
+		serviceImport     *mcsapiv1a1.ServiceImport
 		filters           *ir.DestinationFilters
 		want              bool
 	}{
@@ -665,6 +697,94 @@ func TestShouldMergeBackend(t *testing.T) {
 			filters:      &ir.DestinationFilters{AddRequestHeaders: []ir.AddHeader{{Name: "x-foo", Value: []string{"bar"}}}},
 			want:         false,
 		},
+		{
+			name:         "nil default-level selector: matches everything",
+			mergeEnabled: true,
+			backendRef:   serviceBackendRef,
+			want:         true,
+		},
+		{
+			name:          "default-level selector matches the Service's labels: merges",
+			mergeEnabled:  true,
+			mergeSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"tier": "dedup"}},
+			backendRef:    serviceBackendRef,
+			service: &corev1.Service{
+				ObjectMeta: metav1.ObjectMeta{Name: "service-1", Namespace: "default", Labels: map[string]string{"tier": "dedup"}},
+			},
+			want: true,
+		},
+		{
+			name:          "default-level selector does not match the Service's labels: excluded",
+			mergeEnabled:  true,
+			mergeSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"tier": "dedup"}},
+			backendRef:    serviceBackendRef,
+			service: &corev1.Service{
+				ObjectMeta: metav1.ObjectMeta{Name: "service-1", Namespace: "default", Labels: map[string]string{"tier": "other"}},
+			},
+			want: false,
+		},
+		{
+			name:          "selector configured but target Service not found: excluded (fail-closed)",
+			mergeEnabled:  true,
+			mergeSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"tier": "dedup"}},
+			backendRef:    serviceBackendRef,
+			want:          false,
+		},
+		{
+			name:         "selector fails to parse (In operator with no values): excluded (fail-closed)",
+			mergeEnabled: true,
+			mergeSelector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
+				{Key: "tier", Operator: metav1.LabelSelectorOpIn, Values: nil},
+			}},
+			backendRef: serviceBackendRef,
+			service: &corev1.Service{
+				ObjectMeta: metav1.ObjectMeta{Name: "service-1", Namespace: "default", Labels: map[string]string{"tier": "dedup"}},
+			},
+			want: false,
+		},
+		{
+			name:          "selector matches a Backend CR's labels, not just Service",
+			mergeEnabled:  true,
+			mergeSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"tier": "dedup"}},
+			backendRef:    dynamicResolverBackendRef,
+			backend: &egv1a1.Backend{
+				ObjectMeta: metav1.ObjectMeta{Name: "be-dynamic", Namespace: "default", Labels: map[string]string{"tier": "dedup"}},
+				// deliberately NOT a dynamic-resolver type here, so isMergeableBackendKind doesn't
+				// exclude it first and this case actually exercises the selector path; reuse
+				// dynamicResolverBackendRef only for its Kind=Backend, with a plain Spec.
+				Spec: egv1a1.BackendSpec{},
+			},
+			want: true,
+		},
+		{
+			name:          "selector matches a ServiceImport's labels",
+			mergeEnabled:  true,
+			mergeSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"tier": "dedup"}},
+			backendRef: gwapiv1.BackendObjectReference{
+				Group: GroupPtr(mcsapiv1a1.GroupName),
+				Kind:  KindPtr(resource.KindServiceImport),
+				Name:  "service-import-1",
+			},
+			serviceImport: &mcsapiv1a1.ServiceImport{
+				ObjectMeta: metav1.ObjectMeta{Name: "service-import-1", Namespace: "default", Labels: map[string]string{"tier": "dedup"}},
+			},
+			want: true,
+		},
+		{
+			name:          "Gateway-level EnvoyProxy selector overrides the default-level selector entirely",
+			mergeEnabled:  true,
+			mergeSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"tier": "dedup"}},
+			gatewayEnvoyProxy: &egv1a1.EnvoyProxy{
+				Spec: egv1a1.EnvoyProxySpec{MergeBackends: &egv1a1.MergeBackendsConfig{
+					Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"tier": "other"}},
+				}},
+			},
+			backendRef: serviceBackendRef,
+			service: &corev1.Service{
+				ObjectMeta: metav1.ObjectMeta{Name: "service-1", Namespace: "default", Labels: map[string]string{"tier": "dedup"}},
+			},
+			want: false, // matches the DEFAULT-level selector's labels, not the Gateway-level override's — must be excluded, proving the override, not the default, was actually applied
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -672,15 +792,29 @@ func TestShouldMergeBackend(t *testing.T) {
 			if tc.backend != nil {
 				backendMap[types.NamespacedName{Namespace: tc.backend.Namespace, Name: tc.backend.Name}] = tc.backend
 			}
+			serviceMap := map[types.NamespacedName]*corev1.Service{}
+			if tc.service != nil {
+				serviceMap[types.NamespacedName{Namespace: tc.service.Namespace, Name: tc.service.Name}] = tc.service
+			}
+			serviceImportMap := map[types.NamespacedName]*mcsapiv1a1.ServiceImport{}
+			if tc.serviceImport != nil {
+				serviceImportMap[types.NamespacedName{Namespace: tc.serviceImport.Namespace, Name: tc.serviceImport.Name}] = tc.serviceImport
+			}
+			var mergeBackends *MergeBackendsConfig
+			if tc.mergeEnabled {
+				mergeBackends = &MergeBackendsConfig{Selector: tc.mergeSelector}
+			}
 			tr := &Translator{
-				MergeBackends: tc.mergeEnabled,
+				MergeBackends: mergeBackends,
 				TranslatorContext: &TranslatorContext{
-					BackendMap: backendMap,
-					BTPRoutingTypeIndex: &BTPRoutingTypeIndex{
-						gatewayLevel: map[btpRoutingKey]*egv1a1.RoutingType{
-							{Kind: "Gateway", Namespace: gwNN.Namespace, Name: gwNN.Name}: tc.gatewayBaselineRT,
-						},
-					},
+					BackendMap:       backendMap,
+					ServiceMap:       serviceMap,
+					ServiceImportMap: serviceImportMap,
+					BTPRoutingTypeIndex: func() *BTPRoutingTypeIndex {
+						idx := newBTPRoutingTypeIndex()
+						idx.setGatewayLevel(gwNN, tc.gatewayBaselineRT)
+						return idx
+					}(),
 				},
 			}
 			testGwCtx := gwCtx
@@ -745,7 +879,7 @@ func TestIsMergeableBackendKind(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			tr := &Translator{ExtensionGroupKinds: tc.extensionGroupKinds}
+			tr := &Translator{ExtensionBackendGroupKinds: tc.extensionGroupKinds}
 			backendMap := map[types.NamespacedName]*egv1a1.Backend{}
 			if tc.backend != nil {
 				backendMap[types.NamespacedName{Namespace: tc.backend.Namespace, Name: tc.backend.Name}] = tc.backend
@@ -823,43 +957,30 @@ func TestMergeIncompatibleForWeightedRule(t *testing.T) {
 	serviceRef2 := gwapiv1.BackendObjectReference{Name: "service-2"}
 
 	route := &HTTPRouteContext{HTTPRoute: &gwapiv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "route-1"}}}
-	gatewayCtx := &GatewayContext{Gateway: &gwapiv1.Gateway{ObjectMeta: metav1.ObjectMeta{Namespace: "envoy-gateway", Name: "gateway-1"}}}
-	parentRef := &RouteParentContext{ParentReference: &gwapiv1.ParentReference{}}
-
-	// consistentHashIdx forces IsConsistentHash to return true for gatewayCtx's gateway.
-	consistentHashIdx := &BTPLoadBalancerIndex{
-		gatewayLevel: map[types.NamespacedName]bool{
-			{Namespace: "envoy-gateway", Name: "gateway-1"}: true,
-		},
-	}
-
-	// clusterSettingsIdx forces HasRouteLevelClusterSettings to return true for route's own target.
-	clusterSettingsIdx := &BTPClusterSettingsIndex{
-		routeLevel: map[btpRoutingKey]bool{
-			{Kind: "HTTPRoute", Namespace: "default", Name: "route-1"}: true,
-		},
-	}
 
 	tests := []struct {
-		name               string
-		backendRefs        []gwapiv1.BackendObjectReference
-		clusterSettingsIdx *BTPClusterSettingsIndex
-		sessionPersistent  bool
-		gatewayCtx         *GatewayContext
-		lbIndex            *BTPLoadBalancerIndex
-		want               bool
+		name              string
+		backendRefs       []gwapiv1.BackendObjectReference
+		sessionPersistent bool
+		backendPriority   bool
+		want              bool
 	}{
 		{
-			name:               "route-level cluster settings short-circuits regardless of backendRefs",
-			backendRefs:        []gwapiv1.BackendObjectReference{serviceRef1},
-			clusterSettingsIdx: clusterSettingsIdx,
-			gatewayCtx:         gatewayCtx,
-			want:               true,
-		},
-		{
-			name:        "single backendRef is always compatible",
+			name:        "single fallback backendRef is compatible",
 			backendRefs: []gwapiv1.BackendObjectReference{fallbackRef},
 			want:        false,
+		},
+		{
+			name:            "single backendRef with a backendPriority filter",
+			backendRefs:     []gwapiv1.BackendObjectReference{serviceRef1},
+			backendPriority: true,
+			want:            true,
+		},
+		{
+			name:            "multiple backendRefs with a backendPriority filter",
+			backendRefs:     []gwapiv1.BackendObjectReference{serviceRef1, serviceRef2},
+			backendPriority: true,
+			want:            true,
 		},
 		{
 			name:              "multiple backendRefs with session persistence",
@@ -873,34 +994,17 @@ func TestMergeIncompatibleForWeightedRule(t *testing.T) {
 			want:        true,
 		},
 		{
-			name:        "multiple plain backendRefs with ConsistentHash",
-			backendRefs: []gwapiv1.BackendObjectReference{serviceRef1, serviceRef2},
-			gatewayCtx:  gatewayCtx,
-			lbIndex:     consistentHashIdx,
-			want:        true,
-		},
-		{
-			name:        "multiple plain backendRefs with ConsistentHash but nil gatewayCtx",
-			backendRefs: []gwapiv1.BackendObjectReference{serviceRef1, serviceRef2},
-			gatewayCtx:  nil,
-			lbIndex:     consistentHashIdx,
-			want:        false,
-		},
-		{
 			name:        "multiple plain backendRefs, no incompatibility",
 			backendRefs: []gwapiv1.BackendObjectReference{serviceRef1, serviceRef2},
-			gatewayCtx:  gatewayCtx,
 			want:        false,
 		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			tr := &Translator{TranslatorContext: &TranslatorContext{
-				BackendMap:              map[types.NamespacedName]*egv1a1.Backend{{Namespace: "default", Name: "be-fallback"}: fallbackBackend},
-				BTPLoadBalancerIndex:    tc.lbIndex,
-				BTPClusterSettingsIndex: tc.clusterSettingsIdx,
+				BackendMap: map[types.NamespacedName]*egv1a1.Backend{{Namespace: "default", Name: "be-fallback"}: fallbackBackend},
 			}}
-			got := tr.mergeIncompatibleForWeightedRule(tc.gatewayCtx, route, parentRef, nil, tc.backendRefs, tc.sessionPersistent)
+			got := tr.mergeIncompatibleForWeightedRule(route, tc.backendRefs, tc.sessionPersistent, tc.backendPriority)
 			require.Equal(t, tc.want, got)
 		})
 	}
@@ -929,5 +1033,91 @@ func TestGetOrCreateBackendCluster(t *testing.T) {
 		require.Same(t, first, second)
 		require.Equal(t, first.Name, second.Setting.Name)
 		require.Len(t, gwIR.BackendClusters, 1)
+	})
+}
+
+func TestTranslateSessionPersistenceDefaultName(t *testing.T) {
+	httpRoute := func(ns, name string) RouteContext {
+		return &HTTPRouteContext{HTTPRoute: &gwapiv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}}
+	}
+	grpcRoute := func(ns, name string) RouteContext {
+		return &GRPCRouteContext{GRPCRoute: &gwapiv1.GRPCRoute{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}}
+	}
+	cookieName := func(t *testing.T, route RouteContext, ruleIdx int) string {
+		t.Helper()
+		sp, err := translateSessionPersistence(&gwapiv1.SessionPersistence{}, route, ruleIdx)
+		require.Nil(t, err)
+		require.NotNil(t, sp.Cookie)
+		return sp.Cookie.Name
+	}
+
+	t.Run("readable prefix with hash suffix", func(t *testing.T) {
+		require.Regexp(t, `^httproute-default-route-1-rule-0-[0-9a-f]{8}$`, cookieName(t, httpRoute("default", "route-1"), 0))
+	})
+
+	t.Run("deterministic", func(t *testing.T) {
+		require.Equal(t, "grpcroute-default-route-1-rule-0-5f436ad0", cookieName(t, grpcRoute("default", "route-1"), 0))
+	})
+
+	t.Run("namespace/name pairs that flatten identically do not collide", func(t *testing.T) {
+		require.NotEqual(t, cookieName(t, httpRoute("a-b", "c"), 0), cookieName(t, httpRoute("a", "b-c"), 0))
+		require.NotEqual(t, cookieName(t, grpcRoute("a-b", "c"), 0), cookieName(t, grpcRoute("a", "b-c"), 0))
+	})
+
+	t.Run("distinct per rule and route kind", func(t *testing.T) {
+		require.NotEqual(t, cookieName(t, httpRoute("default", "route-1"), 0), cookieName(t, httpRoute("default", "route-1"), 1))
+		require.NotEqual(t, cookieName(t, httpRoute("default", "route-1"), 0), cookieName(t, grpcRoute("default", "route-1"), 0))
+	})
+
+	t.Run("explicit cookie name is used verbatim", func(t *testing.T) {
+		name := gwapiv1.CookieName("my-session")
+		sp, err := translateSessionPersistence(&gwapiv1.SessionPersistence{Cookie: &gwapiv1.CookieConfig{Name: &name}}, httpRoute("default", "route-1"), 0)
+		require.Nil(t, err)
+		require.Equal(t, "my-session", sp.Cookie.Name)
+	})
+
+	t.Run("empty explicit cookie name is rejected", func(t *testing.T) {
+		name := gwapiv1.CookieName("")
+		sp, err := translateSessionPersistence(&gwapiv1.SessionPersistence{Cookie: &gwapiv1.CookieConfig{Name: &name}}, httpRoute("default", "route-1"), 0)
+		require.Nil(t, sp)
+		require.NotNil(t, err)
+		require.Equal(t, gwapiv1.RouteReasonUnsupportedValue, err.Reason())
+	})
+
+	t.Run("empty header name is rejected", func(t *testing.T) {
+		sp, err := translateSessionPersistence(&gwapiv1.SessionPersistence{
+			Type:   new(gwapiv1.HeaderBasedSessionPersistence),
+			Header: &gwapiv1.HeaderConfig{Name: gwapiv1.HeaderName("")},
+		}, httpRoute("default", "route-1"), 0)
+		require.Nil(t, sp)
+		require.NotNil(t, err)
+		require.Equal(t, gwapiv1.RouteReasonUnsupportedValue, err.Reason())
+	})
+
+	t.Run("explicit header name is used verbatim", func(t *testing.T) {
+		sp, err := translateSessionPersistence(&gwapiv1.SessionPersistence{
+			Type:   new(gwapiv1.HeaderBasedSessionPersistence),
+			Header: &gwapiv1.HeaderConfig{Name: gwapiv1.HeaderName("x-session")},
+		}, httpRoute("default", "route-1"), 0)
+		require.Nil(t, err)
+		require.Equal(t, "x-session", sp.Header.Name)
+	})
+
+	t.Run("cookie path override is rejected", func(t *testing.T) {
+		path := new("/foo")
+		sp, err := translateSessionPersistence(&gwapiv1.SessionPersistence{
+			Cookie: &gwapiv1.CookieConfig{Name: new(gwapiv1.CookieName("my-session")), Path: path},
+		}, httpRoute("default", "route-1"), 0)
+		require.Nil(t, sp)
+		require.NotNil(t, err)
+		require.Equal(t, gwapiv1.RouteReasonUnsupportedValue, err.Reason())
+	})
+
+	t.Run("default cookie path is accepted", func(t *testing.T) {
+		sp, err := translateSessionPersistence(&gwapiv1.SessionPersistence{
+			Cookie: &gwapiv1.CookieConfig{Name: new(gwapiv1.CookieName("my-session")), Path: new("/")},
+		}, httpRoute("default", "route-1"), 0)
+		require.Nil(t, err)
+		require.Equal(t, "my-session", sp.Cookie.Name)
 	})
 }

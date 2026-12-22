@@ -2,13 +2,12 @@
 title = "ReferenceGrant"
 +++
 
+The `ReferenceGrant` resource is GA and has been part of the
+Standard Channel since `v0.6.0`. For more information on release
+channels, refer to our [versioning guide](https://gateway-api.sigs.k8s.io/docs/concepts/versioning/).
 
-    The `ReferenceGrant` resource is Beta and part of the
-    Standard Channel since `v0.6.0`. For more information on release
-    channels, refer to our [versioning guide](https://gateway-api.sigs.k8s.io/docs/concepts/versioning/).
-
-    This resource was originally named "ReferencePolicy". It was renamed
-    to "ReferenceGrant" to avoid any confusion with policy attachment.
+This resource was originally named "ReferencePolicy". It was renamed
+to "ReferenceGrant" to avoid any confusion with policy attachment.
 
 A ReferenceGrant can be used to enable cross namespace references within
 Gateway API. In particular, Routes may forward traffic to backends in other
@@ -96,7 +95,7 @@ While the API is simplistic in nature, it comes with a few notable decisions:
    other. This makes it impossible for them to conflict with each other.
 
 Please see the [API
-Specification](https://gateway-api.sigs.k8s.io/reference/api-spec/main/spec/#referencegrant)
+Specification](https://gateway-api.sigs.k8s.io/reference/api-spec/1.7/spec/#referencegrant)
 for more details on how specific ReferenceGrant fields are interpreted.
 
 ## Implementation Guidelines

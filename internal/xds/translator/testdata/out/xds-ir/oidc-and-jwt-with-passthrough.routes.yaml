@@ -15,7 +15,7 @@
       typedPerFilterConfig:
         envoy.filters.http.jwt_authn:
           '@type': type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.PerRouteConfig
-          requirementName: example1-or-example2-or-example3-or-example4_f1dce4fcb58e4627
+          requirementName: default/policy
         envoy.filters.http.oauth2:
           '@type': type.googleapis.com/envoy.extensions.filters.http.oauth2.v3.OAuth2PerRoute
           config:
@@ -23,10 +23,16 @@
             - openid
             authType: BASIC_AUTH
             authorizationEndpoint: https://oauth.foo.com/oauth2/v2/auth
+            cookieConfigs:
+              codeVerifierCookieConfig:
+                path: /oauth2/callback
+              oauthNonceCookieConfig:
+                path: /oauth2/callback
             credentials:
               clientId: client.oauth.foo.com
               cookieNames:
                 bearerToken: AccessToken-b0a1b740
+                codeVerifier: CodeVerifier-b0a1b740
                 idToken: IdToken-b0a1b740
                 oauthExpires: OauthExpires-b0a1b740
                 oauthHmac: OauthHMAC-b0a1b740

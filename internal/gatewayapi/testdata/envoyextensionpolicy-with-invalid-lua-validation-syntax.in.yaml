@@ -1,3 +1,15 @@
+gatewayClass:
+  apiVersion: gateway.networking.k8s.io/v1
+  kind: GatewayClass
+  metadata:
+    name: envoy-gateway-class
+  spec:
+    controllerName: gateway.envoyproxy.io/gatewayclass-controller
+    parametersRef:
+      group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      name: test
+      namespace: envoy-gateway-system
 envoyProxyForGatewayClass:
   apiVersion: gateway.envoyproxy.io/v1alpha1
   kind: EnvoyProxy
@@ -56,7 +68,7 @@ httpRoutes:
     rules:
     - matches:
       - path:
-          value: "/foo"
+          value: "/bar"
       backendRefs:
       - name: service-1
         port: 8080
@@ -67,8 +79,8 @@ envoyextensionpolicies:
     namespace: default
     name: policy-for-http-route
   spec:
-    targetRef:
-      group: gateway.networking.k8s.io
+    targetRefs:
+    - group: gateway.networking.k8s.io
       kind: HTTPRoute
       name: httproute-1
     lua:
@@ -98,8 +110,8 @@ envoyextensionpolicies:
     namespace: default
     name: policy-for-http-route-2
   spec:
-    targetRef:
-      group: gateway.networking.k8s.io
+    targetRefs:
+    - group: gateway.networking.k8s.io
       kind: HTTPRoute
       name: httproute-2
     lua:

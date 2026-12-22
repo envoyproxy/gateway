@@ -21,6 +21,7 @@ import (
 	gwapiv1b1 "sigs.k8s.io/gateway-api/apis/v1beta1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/apihelpers"
 	"github.com/envoyproxy/gateway/internal/crypto"
 	"github.com/envoyproxy/gateway/internal/envoygateway"
 	"github.com/envoyproxy/gateway/internal/envoygateway/config"
@@ -52,26 +53,32 @@ func NewOfflineGatewayAPIController(
 		extGVKs                []schema.GroupVersionKind
 		extServerPoliciesGVKs  []schema.GroupVersionKind
 		extBackendPoliciesGVKs []schema.GroupVersionKind
+		extSecretGVKs          []schema.GroupVersionKind
 	)
 
-	if cfg.EnvoyGateway.ExtensionManager != nil {
-		for _, rsrc := range cfg.EnvoyGateway.ExtensionManager.Resources {
+	extensionManagers := apihelpers.GetExtensionManagers(&cfg.EnvoyGateway.EnvoyGatewaySpec)
+	for i := range extensionManagers {
+		em := &extensionManagers[i]
+		for _, rsrc := range em.Resources {
 			gvk := schema.GroupVersionKind(rsrc)
 			extGVKs = append(extGVKs, gvk)
 		}
-		for _, rsrc := range cfg.EnvoyGateway.ExtensionManager.PolicyResources {
+		for _, rsrc := range em.PolicyResources {
 			gvk := schema.GroupVersionKind(rsrc)
 			extServerPoliciesGVKs = append(extServerPoliciesGVKs, gvk)
-
 		}
-		for _, rsrc := range cfg.EnvoyGateway.ExtensionManager.BackendResources {
+		for _, rsrc := range em.BackendResources {
 			gvk := schema.GroupVersionKind(rsrc)
 			extBackendPoliciesGVKs = append(extBackendPoliciesGVKs, gvk)
 		}
+		for _, rsrc := range em.SecretResources {
+			gvk := schema.GroupVersionKind(rsrc)
+			extSecretGVKs = append(extSecretGVKs, gvk)
+		}
 	}
-	allExtensions := slices.Concat(extGVKs, extServerPoliciesGVKs, extBackendPoliciesGVKs)
+	allExtensions := slices.Concat(extGVKs, extServerPoliciesGVKs, extBackendPoliciesGVKs, extSecretGVKs)
 
-	cli := newOfflineGatewayAPIClient(allExtensions, cfg.EnvoyGateway.RuntimeFlags.IsEnabled(egv1a1.EndpointSliceIndex))
+	cli := newOfflineGatewayAPIClient(allExtensions, apihelpers.IsRuntimeFlagEnabled(cfg.EnvoyGateway.RuntimeFlags, egv1a1.EndpointSliceIndex))
 
 	// Seed the fake client with the secrets that the CertGen job would create
 	// in Kubernetes mode. This prevents spurious errors during reconciliation
@@ -85,6 +92,16 @@ func NewOfflineGatewayAPIController(
 		if err := cli.Create(ctx, &secrets[i]); err != nil {
 			return nil, fmt.Errorf("failed to seed secret %s: %w", secrets[i].Name, err)
 		}
+	}
+
+	// In offline mode, assume all extension backend CRDs are available.
+	extBackendCRDExists := make(map[schema.GroupVersionKind]bool)
+	for _, gvk := range extBackendPoliciesGVKs {
+		extBackendCRDExists[gvk] = true
+	}
+	extSecretCRDExists := make(map[schema.GroupVersionKind]bool)
+	for _, gvk := range extSecretGVKs {
+		extSecretCRDExists[gvk] = true
 	}
 
 	r := &gatewayAPIReconciler{
@@ -102,6 +119,10 @@ func NewOfflineGatewayAPIController(
 		extServerPolicies: extServerPoliciesGVKs,
 		extBackendGVKs:    extBackendPoliciesGVKs,
 		// We assume all CRDs are available in offline mode.
+		extBackendCRDExists:    extBackendCRDExists,
+		extSecretGVKs:          extSecretGVKs,
+		extSecretCRDExists:     extSecretCRDExists,
+		btlsCRDExists:          true,
 		btpCRDExists:           true,
 		ctpCRDExists:           true,
 		eepCRDExists:           true,
@@ -125,7 +146,7 @@ func NewOfflineGatewayAPIController(
 	r.subscribeToResources(ctx)
 
 	if su != nil {
-		r.updateStatusFromSubscriptions(ctx, cfg.EnvoyGateway.ExtensionManager != nil)
+		r.updateStatusFromSubscriptions(ctx, len(extensionManagers) > 0)
 	}
 
 	return &OfflineGatewayAPIReconciler{
@@ -162,7 +183,10 @@ func newOfflineGatewayAPIClient(extensionPolicies []schema.GroupVersionKind, ena
 		WithScheme(scheme).
 		WithIndex(&gwapiv1.Gateway{}, classGatewayIndex, gatewayIndexFunc).
 		WithIndex(&gwapiv1.Gateway{}, secretGatewayIndex, secretGatewayIndexFunc).
+		WithIndex(&gwapiv1.Gateway{}, configMapGatewayIndex, configMapGatewayIndexFunc).
+		WithIndex(&gwapiv1.Gateway{}, clusterTrustBundleGatewayIndex, clusterTrustBundleGatewayIndexFunc).
 		WithIndex(&gwapiv1.ListenerSet{}, gatewayListenerSetIndex, gatewayListenerSetIndexFunc).
+		WithIndex(&gwapiv1.ListenerSet{}, secretListenerSetIndex, secretListenerSetIndexFunc).
 		WithIndex(&gwapiv1.HTTPRoute{}, gatewayHTTPRouteIndex, gatewayHTTPRouteIndexFunc).
 		WithIndex(&gwapiv1.HTTPRoute{}, backendHTTPRouteIndex, backendHTTPRouteIndexFunc).
 		WithIndex(&gwapiv1.HTTPRoute{}, listenerSetHTTPRouteIndex, listenerSetHTTPRouteIndexFunc).
@@ -207,6 +231,6 @@ func newOfflineGatewayAPIClient(extensionPolicies []schema.GroupVersionKind, ena
 		WithIndex(&egv1a1.Backend{}, clusterTrustBundleBackendIndex, clusterTrustBundleBackendIndexFunc).
 		WithIndex(&egv1a1.HTTPRouteFilter{}, configMapHTTPRouteFilterIndex, configMapRouteFilterIndexFunc).
 		WithIndex(&egv1a1.HTTPRouteFilter{}, secretHTTPRouteFilterIndex, secretRouteFilterIndexFunc).
-		WithIndex(&gwapiv1b1.ReferenceGrant{}, targetRefGrantRouteIndex, getReferenceGrantIndexerFunc).
+		WithIndex(&gwapiv1b1.ReferenceGrant{}, refGrantFromNamespaceToKindIndex, getReferenceGrantIndexerFunc).
 		Build()
 }

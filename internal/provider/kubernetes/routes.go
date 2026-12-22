@@ -16,7 +16,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
-	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/gatewayapi"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
 	"github.com/envoyproxy/gateway/internal/utils"
@@ -98,6 +97,32 @@ func (r *gatewayAPIReconciler) processTLSRoutes(ctx context.Context, gatewayName
 			tlsRoute := &tlsRouteList.Items[i]
 			r.processTLSRoute(ctx, tlsRoute, resourceMap, resourceTree)
 		}
+	}
+
+	return nil
+}
+
+// populateExtensionResources collects extension ref filters and custom backend resources
+// managed by extensions into resourceMap. These resources are cluster-wide and not scoped to a specific Gateway,
+// so this must be called once per reconcile rather than once per Gateway.
+func (r *gatewayAPIReconciler) populateExtensionResources(ctx context.Context, resourceMap *resourceMappings) error {
+	extensionRefFilters, err := r.getExtensionRefFilters(ctx)
+	if err != nil {
+		return err
+	}
+	for i := range extensionRefFilters {
+		filter := extensionRefFilters[i]
+		resourceMap.extensionRefFilters[utils.GetNamespacedNameWithGroupKind(&filter)] = filter
+	}
+
+	// Collect custom backend resources managed by extensions
+	extensionBackendResources, err := r.getExtensionBackendResources(ctx)
+	if err != nil {
+		return err
+	}
+	for i := range extensionBackendResources {
+		backend := extensionBackendResources[i]
+		resourceMap.extensionRefFilters[utils.GetNamespacedNameWithGroupKind(&backend)] = backend
 	}
 
 	return nil
@@ -226,8 +251,7 @@ func (r *gatewayAPIReconciler) processGRPCRouteFilter(
 		},
 	}
 
-	if string(filter.ExtensionRef.Group) == egv1a1.GroupName &&
-		string(filter.ExtensionRef.Kind) == egv1a1.KindHTTPRouteFilter {
+	if gatewayapi.IsHTTPRouteFilterRef(filter.ExtensionRef) {
 		return r.loadHTTPRouteFilter(ctx, key, resourceMap, resourceTree)
 	}
 
@@ -248,25 +272,6 @@ func (r *gatewayAPIReconciler) processHTTPRoutes(ctx context.Context, gatewayNam
 	resourceMap *resourceMappings, resourceTree *resource.Resources,
 ) error {
 	httpRouteList := &gwapiv1.HTTPRouteList{}
-
-	extensionRefFilters, err := r.getExtensionRefFilters(ctx)
-	if err != nil {
-		return err
-	}
-	for i := range extensionRefFilters {
-		filter := extensionRefFilters[i]
-		resourceMap.extensionRefFilters[utils.GetNamespacedNameWithGroupKind(&filter)] = filter
-	}
-
-	// Collect custom backend resources managed by extensions
-	extensionBackendResources, err := r.getExtensionBackendResources(ctx)
-	if err != nil {
-		return err
-	}
-	for i := range extensionBackendResources {
-		backend := extensionBackendResources[i]
-		resourceMap.extensionRefFilters[utils.GetNamespacedNameWithGroupKind(&backend)] = backend
-	}
 
 	// Process HTTPRoutes attached to the gateway
 	if err := r.client.List(ctx, httpRouteList, &client.ListOptions{
@@ -423,21 +428,18 @@ func (r *gatewayAPIReconciler) processHTTPRouteFilter(
 			},
 		}
 
-		switch string(filter.ExtensionRef.Kind) {
-		case egv1a1.KindHTTPRouteFilter:
-			if err := r.loadHTTPRouteFilter(ctx, key, resourceMap, resourceTree); err != nil {
-				return err
-			}
-		default:
-			extRefFilter, ok := resourceMap.extensionRefFilters[key]
-			if !ok {
-				return fmt.Errorf("filter not found: %s", filter.ExtensionRef.Name)
-			}
+		if gatewayapi.IsHTTPRouteFilterRef(filter.ExtensionRef) {
+			return r.loadHTTPRouteFilter(ctx, key, resourceMap, resourceTree)
+		}
 
-			if !resourceMap.allAssociatedHTTPRouteExtensionFilters.Has(key) {
-				resourceMap.allAssociatedHTTPRouteExtensionFilters.Insert(key)
-				resourceTree.ExtensionRefFilters = append(resourceTree.ExtensionRefFilters, extRefFilter)
-			}
+		extRefFilter, ok := resourceMap.extensionRefFilters[key]
+		if !ok {
+			return fmt.Errorf("filter not found: %s", filter.ExtensionRef.Name)
+		}
+
+		if !resourceMap.allAssociatedHTTPRouteExtensionFilters.Has(key) {
+			resourceMap.allAssociatedHTTPRouteExtensionFilters.Insert(key)
+			resourceTree.ExtensionRefFilters = append(resourceTree.ExtensionRefFilters, extRefFilter)
 		}
 	}
 	return nil

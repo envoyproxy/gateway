@@ -71,6 +71,26 @@ type ClientTimeout struct {
 	//
 	// +optional
 	HTTP *HTTPClientTimeout `json:"http,omitempty"`
+
+	// Timeout settings for UDP listeners. These do not apply to HTTP/3 (QUIC)
+	// traffic on HTTPS listeners.
+	//
+	// +optional
+	UDP *UDPClientTimeout `json:"udp,omitempty"`
+}
+
+// UDPClientTimeout configures sessions on listeners whose protocol is UDP.
+// It has no effect on other listeners, including HTTP/3 (QUIC) on HTTPS listeners.
+type UDPClientTimeout struct {
+	// IdleTimeout for a UDP session. Idle time is defined as a period in which
+	// there are no datagrams sent or received on either the upstream or
+	// downstream side of the session. When the timeout fires, the session is
+	// removed and its upstream socket is released.
+	// Default: 1 minute.
+	//
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="idleTimeout must be greater than 0"
+	IdleTimeout *gwapiv1.Duration `json:"idleTimeout,omitempty"`
 }
 
 // TCPClientTimeout only provides timeout configuration on the listener whose protocol is TCP or TLS.
@@ -81,6 +101,21 @@ type TCPClientTimeout struct {
 	//
 	// +optional
 	IdleTimeout *gwapiv1.Duration `json:"idleTimeout,omitempty"`
+
+	// TLSHandshakeTimeout for a TCP connection. The maximum time to complete transport level connection negotiation
+	// (e.g. the TLS handshake) after a connection is accepted.
+	// If this expires before the transport reports connection establishment, the connection is summarily closed.
+	//
+	// +optional
+	TLSHandshakeTimeout *gwapiv1.Duration `json:"tlsHandshakeTimeout,omitempty"`
+
+	// ConnectionInspectionTimeout is the maximum time to wait for initial inspection
+	// (TLS / SNI and protocol detection, or HTTP protocol parsing) of an incoming connection on the listener socket.
+	// If exceeded, the connection is dropped.
+	// Default: 15 seconds.
+	//
+	// +optional
+	ConnectionInspectionTimeout *gwapiv1.Duration `json:"connectionInspectionTimeout,omitempty"`
 }
 
 type HTTPClientTimeout struct {
@@ -89,6 +124,14 @@ type HTTPClientTimeout struct {
 	//
 	// +optional
 	RequestReceivedTimeout *gwapiv1.Duration `json:"requestReceivedTimeout,omitempty"`
+
+	// RequestHeadersReceivedTimeout is the duration envoy waits for the request headers to arrive.
+	// The timer is activated when the first byte of the headers is received,
+	// and is disarmed when the last byte of the headers has been received.
+	// If not specified or set to 0, this timeout is disabled.
+	//
+	// +optional
+	RequestHeadersReceivedTimeout *gwapiv1.Duration `json:"requestHeadersReceivedTimeout,omitempty"`
 
 	// IdleTimeout for an HTTP connection. Idle time is defined as a period in which there are no active requests in the connection.
 	// Default: 1 hour.

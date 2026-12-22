@@ -39,6 +39,14 @@ When enabling Extension Server, additional security measures should be taken by 
 * Using K8s [RBAC][] to restrict access to the Envoy Gateway Configuration as well as the Extension Server deployment.
 * Disabling envoy extensions which are not needed with envoy [command line options][].
 * Implementing Kubernetes [network policies][] that restrict traffic from the proxy pod only to relevant targets.
+
+Resources registered under `secretResources` are created by users, who may be less trusted than the
+Extension Server. The `Secret` hook resolves such a resource to a secret that Envoy loads, so the
+Extension Server decides which secret a user's resource gives access to. Envoy Gateway only checks that
+the reference is to a registered kind, is permitted by a ReferenceGrant, and exists, and it ignores a
+resolution to a secret it provides to Envoy itself (for example, the xDS client certificate). It cannot
+check any other secret name or SDS server. The Extension Server must make sure a resource only resolves
+to secrets its owner is allowed to use, and must not pass a user-supplied secret name through unchecked.
   {{% /alert %}}
 
 ## Extension Hooks Overview
@@ -49,10 +57,11 @@ Envoy Gateway provides several extension hooks that are called at different stag
 
 | Hook Type | Hook Method Name | Purpose | Resources Modified | Execution Context |
 |-----------|------------------|---------|-------------------|-------------------|
-| `Route` | `PostRouteModifyHook` | Modify individual routes | Single `envoy.config.route.v3.Route` | Per-route, only for routes with extension filters |
+| `Route` | `PostRouteModifyHook` | Modify individual routes | Single `envoy.config.route.v3.Route` | Per-route, only for routes with extension filters or extension server policies targeting them |
 | `Cluster` | `PostClusterModifyHook` | Modify clusters for custom backends | Single `envoy.config.cluster.v3.Cluster` | Per-cluster, only for custom backend clusters |
-| `VirtualHost` | `PostVirtualHostModifyHook` | Modify virtual hosts and add custom routes | Single `envoy.config.route.v3.VirtualHost` | Per-virtual-host |
+| `VirtualHost` | `PostVirtualHostModifyHook` | Modify virtual hosts and add custom routes | Single `envoy.config.route.v3.VirtualHost` | Per-virtual-host; receives extension server policies targeting the listener that owns the virtual host |
 | `HTTPListener` | `PostHTTPListenerModifyHook` | Modify HTTP listeners | Single `envoy.config.listener.v3.Listener` | Per-listener |
+| `Secret` | `ResolveSecretHook` | Resolve listener certificates that reference a kind registered under `secretResources` | Single `envoy.extensions.transport_sockets.tls.v3.SdsSecretConfig` | Per-certificate, only for certificates referencing a registered kind |
 | `Translation` | `PostTranslateModifyHook` | Global modification of all xDS resources | All clusters, secrets, listeners, and routes | Once per translation cycle |
 
 ### Hook Execution Order
@@ -60,7 +69,8 @@ Envoy Gateway provides several extension hooks that are called at different stag
 The hooks are executed in the following order during xDS translation:
 
 1. **Route Processing Phase**
-   - `Route` hook (`PostRouteModifyHook`): Called for each route that has extension filters attached
+   - `Secret` hook (`ResolveSecretHook`): Called for each certificate of a listener that references a kind registered under `secretResources`, before the listener's routes are processed
+   - `Route` hook (`PostRouteModifyHook`): Called for each route that has extension filters attached or extension server policies targettig the route
    - `Cluster` hook (`PostClusterModifyHook`): Called for each cluster generated from custom backend references
 
 2. **Virtual Host Processing Phase**
@@ -76,22 +86,26 @@ The hooks are executed in the following order during xDS translation:
 
 #### Route Hook (`PostRouteModifyHook`)
 
-- **When called**: After each individual route is generated from an HTTPRoute with extension filters
-- **Input**: Single route, hostnames, and extension resources from the HTTPRoute
+- **When called**: After each individual route is generated from an HTTPRoute or GRPCRoute that has extension filters attached or has extension server policies targeting it (or one of its rules)
+- **Input**: Single route, hostnames, the extension resources from the HTTPRoute or GRPCRoute, and the extension server policies targeting the route or its matching rule
 - **Output**: Modified route
 - **Use cases**: Add route-specific filters, modify route configuration, add typed per-filter config
 
 #### Cluster Hook (`PostClusterModifyHook`)
 
-- **When called**: During cluster generation for custom backend references only
-- **Input**: Single cluster and extension resources from the backend reference
+- **When called**: Once for each custom backendRef with a non-zero weight. Each custom backendRef gets its own
+  cluster. Clusters for Service, ServiceImport or Backend backendRefs in the same rule don't call the hook.
+- **Input**: Single cluster, and in `PostClusterContext.backend_extension_resources` the custom backend resource
+  for that cluster, plus any resources from the route's `extensionRef` filters
 - **Output**: Modified cluster
 - **Use cases**: Configure custom backend clusters, add health checks, modify load balancing
+
+See [How custom backends are translated](#how-custom-backends-are-translated) for how these clusters are routed.
 
 #### VirtualHost Hook (`PostVirtualHostModifyHook`)
 
 - **When called**: After all routes for a virtual host are processed
-- **Input**: Complete virtual host with all its routes
+- **Input**: Complete virtual host with all its routes, plus extension server policies targeting the listener that owns this virtual host
 - **Output**: Modified virtual host (can add/remove/modify routes)
 - **Use cases**: Add virtual host-level configuration, inject additional routes
 
@@ -102,12 +116,171 @@ The hooks are executed in the following order during xDS translation:
 - **Output**: Modified listener
 - **Use cases**: Add listener filters, modify listener configuration, add authentication
 
+#### Secret Hook (`ResolveSecretHook`)
+
+- **When called**: For each listener certificate that references a kind registered under `secretResources`
+- **Input**: The referenced resource (`secret_resource`), and the name and namespace of the data plane the listener
+  is translated for (`proxy`)
+- **Output**: How Envoy obtains the secret (`sds_secret_config`), or a failure reason when it cannot be resolved
+  yet (`failure_reason`, `failure_message`). `sds_secret_config` must have a name. Its `sds_config` may be left
+  unset when the data plane resolves the name itself. A response with neither is treated as unresolved.
+- **Use cases**: Serve listener certificates held by an external provider, without storing the key in a Kubernetes Secret
+- **Unresolved certificates**: A certificate that is not resolved is left out of the listener. If none of a
+  listener's certificates are resolved, Envoy closes the connections for the listener's hostnames, rather than
+  letting another listener on the same port, such as one with a wildcard hostname, handle them. HTTP/3 traffic
+  for the listener is not served.
+- **Errors**: A hook error fails translation even when `failOpen` is set, so Envoy keeps its last good
+  configuration. Report a certificate that cannot be served yet with a failure reason, not an error.
+
 #### Translation Hook (`PostTranslateModifyHook`)
 
 - **When called**: After all individual resources are generated and processed
-- **Input**: All clusters, secrets, listeners, and routes, plus extension policies
+- **Input**: All clusters, secrets, listeners, and routes, plus extension policies targeting Gateways (or, with
+  `mergeGateways` enabled, the GatewayClass)
 - **Output**: Complete set of modified resources
 - **Use cases**: Global resource injection, cross-resource modifications, cleanup operations
+
+### Targeting Resources with Extension Server Policies
+
+Extension server policies (the custom resources registered via `extensionManager.policyResources`) attach to
+Envoy Gateway resources through their `targetRefs`/`targetRef` (with an optional `sectionName`) or through
+`targetSelectors`. The target determines which hooks receive the policy:
+
+| `targetRef` kind | `sectionName` | Attaches to | Delivered to hook(s) |
+|------------------|---------------|-------------|----------------------|
+| `Gateway`        | _(unset)_     | The whole Gateway | `PostVirtualHostModifyHook` (once for each listener's virtual host), `PostHTTPListenerModifyHook`, `PostTranslateModifyHook` |
+| `Gateway`        | Listener name | A single Listener | `PostVirtualHostModifyHook` (virtual host of that listener only), `PostHTTPListenerModifyHook`, `PostTranslateModifyHook` |
+| `GatewayClass`   | _(unset)_     | Every listener of every Gateway in the class (requires `mergeGateways`) | `PostVirtualHostModifyHook` (once for each listener's virtual host), `PostHTTPListenerModifyHook`, `PostTranslateModifyHook` |
+| `ListenerSet`    | _(unset)_     | Every listener of the ListenerSet | `PostVirtualHostModifyHook` (once for each listener's virtual host), `PostHTTPListenerModifyHook`, `PostTranslateModifyHook` (of the parent Gateway) |
+| `ListenerSet`    | Listener name | A single Listener of the ListenerSet | `PostVirtualHostModifyHook` (virtual host of that listener only), `PostHTTPListenerModifyHook`, `PostTranslateModifyHook` (of the parent Gateway) |
+| `HTTPRoute` / `GRPCRoute` | _(unset)_ | All rules of the route | `PostRouteModifyHook` (every route generated from the HTTPRoute/GRPCRoute) |
+| `HTTPRoute` / `GRPCRoute` | Rule name (`sectionName`) | A single route rule | `PostRouteModifyHook` (routes generated from that rule only) |
+
+#### Targeting a GatewayClass
+
+A policy can target a `GatewayClass` only when [`mergeGateways`][merge-gateways] is enabled for that class. With
+merged Gateways, every Gateway of the class shares one Envoy fleet and one xDS translation, so a class-level policy
+has a single, well-defined place to attach:
+
+- It is attached to every listener (HTTP, TCP and UDP) of every Gateway in the class, including listeners contributed
+  by ListenerSets, and is therefore delivered to `PostVirtualHostModifyHook` (once per listener's virtual host) and
+  `PostHTTPListenerModifyHook` for each of those listeners.
+- It is delivered once to `PostTranslateModifyHook` for the merged translation of the class.
+- `sectionName` is not supported on a `GatewayClass` target. To select a single listener, target the `Gateway` with
+  `sectionName` instead.
+
+```yaml
+apiVersion: example.extensions.io/v1alpha1
+kind: ListenerContextExample
+metadata:
+  name: class-wide-policy
+  namespace: default
+spec:
+  targetRefs:
+  - group: gateway.networking.k8s.io
+    kind: GatewayClass
+    name: eg                # a GatewayClass whose EnvoyProxy sets mergeGateways: true
+```
+
+A `GatewayClass` can also be selected through `targetSelectors` by matching its labels. Because a GatewayClass is
+cluster-scoped, the selector's `namespaces` field and ReferenceGrants do not apply to it.
+
+#### Targeting a ListenerSet
+
+A policy can target a [`ListenerSet`][listenerset], or a single listener of it through `sectionName`. The policy is
+attached only to the ListenerSet's own listeners, and status is reported against the `ListenerSet` rather than its
+parent Gateway. A `Gateway` target without `sectionName` already covers the listeners contributed by its
+ListenerSets, while a `Gateway` target with `sectionName` only matches the Gateway's own listeners.
+
+```yaml
+apiVersion: example.extensions.io/v1alpha1
+kind: ListenerContextExample
+metadata:
+  name: listenerset-policy
+  namespace: default
+spec:
+  targetRefs:
+  - group: gateway.networking.k8s.io
+    kind: ListenerSet
+    name: team-a-listeners
+    sectionName: https     # optional, selects a single listener of the ListenerSet
+```
+
+**Important**: Policies targeting a `GatewayClass`, a `Gateway`, a `ListenerSet`, and policies targeting an `HTTPRoute` or `GRPCRoute` are evaluated independently. Envoy Gateway does not merge, override, or resolve conflicts between them. For example, a policy attached to an `HTTPRoute` does not override a policy of the same kind attached to its `Gateway`. Any merging, overriding, or conflict resolution behavior must be implemented by the Extension Server.
+
+#### Cross-namespace attachment
+
+Direct `targetRefs` / `targetRef` to a namespaced target (`Gateway`, `ListenerSet`, `HTTPRoute`, `GRPCRoute`) are always resolved
+in the **policy's own namespace**, they cannot reference a target in another namespace. A `GatewayClass` is
+cluster-scoped, so a policy in any namespace can target it directly without a ReferenceGrant. To attach a policy across namespaces, use `targetSelectors`, which can select a whole
+`Gateway`, `ListenerSet` or `HTTPRoute`/`GRPCRoute` in another namespace:
+
+```yaml
+apiVersion: example.extensions.io/v1alpha1
+kind: RouteContextExample
+metadata:
+  name: cross-ns-policy
+  namespace: policy-ns
+spec:
+  targetSelectors:
+  - group: gateway.networking.k8s.io
+    kind: HTTPRoute
+    namespaces:
+      from: All          # or Selector / Same
+    matchLabels:
+      team: blue
+```
+
+A cross-namespace selection is only honored when a [ReferenceGrant][] in the **target's** namespace permits it.
+The grant's `from` must match the policy's group, kind and namespace, and its `to` must match the target's group
+and kind (optionally a specific `name`):
+
+```yaml
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: allow-extension-policy
+  namespace: route-ns          # the namespace of the targeted HTTPRoute
+spec:
+  from:
+  - group: example.extensions.io
+    kind: RouteContextExample
+    namespace: policy-ns        # the namespace of the policy
+  to:
+  - group: gateway.networking.k8s.io
+    kind: HTTPRoute
+```
+
+If no matching `ReferenceGrant` exists, the cross-namespace target is not selected: the policy does not attach, is
+not delivered to any hook, and no ancestor status is written. When the policy and target are in the same namespace,
+no `ReferenceGrant` is required.
+
+`sectionName` targeting (a route rule or a listener) is only available through `targetRefs`/`targetRef`, so it is
+always same-namespace.
+
+#### Status reporting
+
+Envoy Gateway records the outcome of attachment in the policy's `status.ancestors` conditions. The ancestor is the
+Gateway the target resolves to, the `ListenerSet` itself for a `ListenerSet` target, or the `GatewayClass` itself for
+a `GatewayClass` target:
+
+- **Attached**: the policy is delivered to the relevant hook(s) and an `Accepted: True` condition (reason
+  `Accepted`) is set.
+- **`sectionName` not found**: when a policy specifies a `sectionName` (route rule or listener) that does not exist
+  on the targeted resource, the policy does not attach and is not delivered to any hook; an `Accepted: False`
+  condition with reason `TargetNotFound` is set.
+- **Unsupported route kind**: targeting `TCPRoute`, `UDPRoute`, or `TLSRoute` is not currently supported. The policy
+  does not attach and an `Accepted: False` condition with reason `Invalid` is set.
+- **GatewayClass without `mergeGateways`**: the policy does not attach and an `Accepted: False` condition with
+  reason `Invalid` is set on the `GatewayClass` ancestor.
+- **GatewayClass with `sectionName`**: the policy does not attach and an `Accepted: False` condition with reason
+  `Invalid` is set; target a `Gateway` with `sectionName` instead.
+- **GatewayClass with no listeners**: when `mergeGateways` is enabled but the class currently has no Gateways (or
+  none of them have listeners), the policy does not attach and an `Accepted: False` condition with reason
+  `TargetNotFound` is set.
+- **Target not found**: when the referenced `Gateway` / `ListenerSet` / route does not exist (or the Gateway, or the
+  parent Gateway of the ListenerSet, was not accepted), the
+  policy is skipped silently and no condition is written, since the target may be created (or become accepted) later.
 
 ### Configuration
 
@@ -123,6 +296,7 @@ extensionManager:
         - HTTPListener   # Enable HTTP listener modification hook
         - Cluster        # Enable cluster modification hook
         - Translation    # Enable global translation hook
+        - Secret         # Enable secret resolution hook (requires secretResources)
       # Configure which resources to include in PostTranslateModifyHook
       # Default: true for clusters and secrets (for backward compatibility)
       # Default: false for listeners and routes (for backward compatibility)
@@ -132,6 +306,107 @@ extensionManager:
         route:
           includeAll: true
 ```
+
+To use the `Secret` hook, register the kinds that Gateway or ListenerSet listeners may reference in
+`tls.certificateRefs` under `secretResources`:
+
+```yaml
+extensionManager:
+  secretResources:
+    - group: example.io
+      version: v1alpha1
+      kind: ExampleCertificate
+  hooks:
+    xdsTranslator:
+      post:
+        - Secret
+```
+
+#### Custom backend resources
+
+`extensionManager.backendResources` registers resource kinds that HTTPRoute `backendRefs` can
+reference as custom backends (for example an S3 bucket or a Lambda function). Envoy Gateway hands
+these backendRefs to the extension, which configures their clusters with the `Cluster` hook.
+
+Custom backends are supported only in HTTPRoute and GRPCRoute `backendRefs`. TCPRoute, UDPRoute and
+TLSRoute `backendRefs` and policy `backendRefs`, such as those in ExtAuth, ExtProc or telemetry
+sinks, accept only Service, ServiceImport and Backend.
+
+The backend kinds Envoy Gateway resolves itself can't be registered, and Envoy Gateway fails to
+start if `backendResources` lists any of them:
+
+| Group                   | Kind            |
+|-------------------------|-----------------|
+| `""` (core)             | `Service`       |
+| `multicluster.x-k8s.io` | `ServiceImport` |
+| `gateway.envoyproxy.io` | `Backend`       |
+
+Custom backends are matched by group and kind, so registering one of these wouldn't add a new
+backend type: it would hand every backendRef of that kind in the cluster to the extension. Those
+backendRefs would then skip Envoy Gateway's own validation and endpoint resolution, and the
+extension would have to build working clusters for all of them. To change how Envoy Gateway
+connects to these backends, use the xDS translator hooks (such as the `Cluster` or `Translation`
+hook) on the clusters it generates instead.
+
+A custom resource that happens to share a built-in kind name in its own group, such as
+`custom.example.io/Service`, is allowed and is always handed to the extension.
+
+##### How custom backends are translated
+
+Envoy Gateway treats a custom backendRef like any other backendRef in the rule:
+
+- Each backendRef in the rule gets its own cluster, whether it is a custom backend, a Service, a
+  ServiceImport or a Backend.
+- A rule with more than one backendRef routes with Envoy `weighted_clusters`, using the backendRef
+  weights. A rule with a single backendRef routes to that cluster directly.
+- The `Cluster` hook is called once for each custom backend cluster. `backend_extension_resources`
+  holds the custom backend resource for that cluster only, plus any resources from the route's
+  `extensionRef` filters.
+- A custom backendRef with weight 0 gets no cluster and is not passed to the extension.
+
+For example, this rule sends 75% of the traffic to `pool-a` and 25% to `pool-b`. Envoy Gateway
+generates two clusters and calls the `Cluster` hook twice, once with `pool-a` and once with `pool-b`:
+
+```yaml
+rules:
+- backendRefs:
+  - group: inference.networking.x-k8s.io
+    kind: InferencePool
+    name: pool-a
+    weight: 3
+  - group: inference.networking.x-k8s.io
+    kind: InferencePool
+    name: pool-b
+    weight: 1
+```
+
+##### Migrating extensions that expect one cluster per rule
+
+{{% alert title="Breaking change" color="warning" %}}
+Earlier releases generated a single cluster for each rule with custom backends and called the
+`Cluster` hook once, with every custom backend resource in the rule. The backendRef weights were
+ignored, and a rule that mixed a Service or Backend with a custom backend sent all its traffic to
+one side.
+{{% /alert %}}
+
+Check your extension against these cases:
+
+- **The extension reads one custom backend resource per hook call.** No change is needed. The hook
+  now receives that resource on its own cluster.
+- **The extension loops over `backend_extension_resources` and configures one cluster for all of
+  them.** Configure the cluster from the single custom backend resource it receives. Resources from
+  the route's `extensionRef` filters are still included, so check the kind of each resource rather
+  than assuming every entry is a backend.
+- **The extension split the merged cluster itself**, for example by building its own weighted
+  clusters or endpoints from several backend resources. Remove that logic. Envoy Gateway now
+  creates one cluster per backendRef and routes between them with the backendRef weights.
+- **The extension needs to see several backends together**, for example to load balance across
+  them with its own logic, or to fail over between them. Define a custom resource that lists those
+  backends, register its kind in `backendResources`, and reference it from the rule as a single
+  backendRef. Envoy Gateway then generates one cluster for it and calls the `Cluster` hook with
+  that resource, which holds every backend the extension needs. If the extension instead needs to
+  change how Envoy Gateway's clusters are combined, use the `Translation` hook
+  (`PostTranslateModifyHook`), which receives all clusters and routes at once.
 
 This task sets up an example extension server that adds the Envoy Proxy Basic Authentication
 HTTP filter to all the listeners generated by Envoy Gateway. The example extension server
@@ -295,18 +570,51 @@ A few nuances apply when multiple extension managers are configured:
   declared. Each server sees the output of the previous one, so mutations
   compose.
 * **Resource isolation.** Each server only receives the extension resources
-  whose GVK it declares under `resources`, `policyResources`, or
-  `backendResources`. In the example above a `FooFilter` is sent to `ext-a`
+  whose GVK it declares under `resources`, `policyResources`,
+  `backendResources`, or `secretResources`. In the example above a `FooFilter` is sent to `ext-a`
   but not to `ext-b`.
+* **The `Secret` hook does not chain.** Only the server that declares the
+  referenced kind under `secretResources` is called.
 * **`failOpen` is per server.** Setting `failOpen: true` on a server causes
   Envoy Gateway to skip that server in the chain when its hook returns an
   error (or when its gRPC connection cannot be established), while still
-  invoking the remaining servers.
+  invoking the remaining servers. Set `service.timeout` so that calls to an
+  unreachable server return an error instead of blocking translation (see
+  [Call timeout](#call-timeout)).
 * **Unique `name` required.** Every entry in `extensionManagers` must have a
   distinct `name`. Names surface in error messages as
   `extension "<name>": <error>`.
 * **Mutually exclusive with the singular form.** `extensionManager` and
   `extensionManagers` cannot both be set.
+
+### Call timeout
+
+By default, hook calls have no deadline. If the extension server is
+unreachable, a call waits for the connection to become ready, which blocks
+xDS translation until the server comes back. Because no error is returned,
+`failOpen` never takes effect.
+
+Set `service.timeout` to bound each hook call. The timeout covers the time
+spent waiting for the connection and any retries. When it is exceeded, the
+call fails with `DEADLINE_EXCEEDED`, and Envoy Gateway either skips the server
+(`failOpen: true`) or fails translation (`failOpen: false`).
+
+```yaml
+extensionManager:
+  failOpen: true
+  hooks:
+    xdsTranslator:
+      post:
+      - HTTPListener
+  service:
+    fqdn:
+      hostname: extension-server.envoy-gateway-system.svc.cluster.local
+      port: 5005
+    timeout: 5s
+```
+
+Choose a timeout longer than your extension server's slowest expected
+response, including retries.
 
 ## Testing
 
@@ -327,14 +635,14 @@ $ curl -v --header "Host: www.example.com" "http://${GATEWAY_HOST}/example"
 > Host: www.example.com
 > User-Agent: curl/7.81.0
 > Accept: */*
-> 
+>
 * Mark bundle as not supporting multiuse
 < HTTP/1.1 401 Unauthorized
 < www-authenticate: Basic realm="http://www.example.com/example"
 < content-length: 58
 < content-type: text/plain
 < date: Mon, 08 Jul 2024 10:53:11 GMT
-< 
+<
 ...
 User authentication failed. Missing username and password.
 ...
@@ -343,7 +651,7 @@ User authentication failed. Missing username and password.
 Add a new Username/Password combination using the example extension server's CRD:
 
 ```shell
-kubectl apply -f - << EOF 
+kubectl apply -f - << EOF
 apiVersion: example.extensions.io/v1alpha1
 kind: ListenerContextExample
 metadata:
@@ -368,14 +676,14 @@ $ curl -v http://${GATEWAY_HOST}/example  -H "Host: www.example.com"   --user 'u
 > Authorization: Basic dXNlcm5hbWU6cEBzc3cwcmQ=
 > User-Agent: curl/7.81.0
 > Accept: */*
-> 
+>
 * Mark bundle as not supporting multiuse
 < HTTP/1.1 200 OK
 < content-type: application/json
 < x-content-type-options: nosniff
 < date: Mon, 08 Jul 2024 10:56:17 GMT
 < content-length: 559
-< 
+<
 ...
  "headers": {
   "Authorization": [
@@ -395,3 +703,6 @@ $ curl -v http://${GATEWAY_HOST}/example  -H "Host: www.example.com"   --user 'u
 [command line options]: ../operations/customize-envoyproxy/#customize-envoyproxy-command-line-options
 [network policies]: https://kubernetes.io/docs/concepts/services-networking/network-policies/
 [SecurityPolicy]: /latest/api/extension_types/#securitypolicy
+[ReferenceGrant]: https://gateway-api.sigs.k8s.io/reference/api-spec/main/spec/#referencegrant
+[merge-gateways]: ../operations/deployment-mode/#merged-gateways-deployment
+[listenerset]: https://gateway-api.sigs.k8s.io/reference/api-spec/main/spec/#listenerset

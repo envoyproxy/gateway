@@ -35,8 +35,14 @@ type EnvoyProxy struct {
 }
 
 // EnvoyProxySpec defines the desired state of EnvoyProxy.
+// +kubebuilder:validation:XValidation:rule="!has(self.luaValidation) || !has(self.lua)",message="only one of luaValidation or lua may be set"
 // +kubebuilder:validation:XValidation:message="mergeGateways and mergeBackends cannot both be enabled",rule="!(has(self.mergeGateways) && self.mergeGateways && has(self.mergeBackends))"
 type EnvoyProxySpec struct {
+	// XDS configures the xDS resources generated for this proxy.
+	//
+	// +optional
+	XDS *ProxyXDS `json:"xds,omitempty"`
+
 	// Provider defines the desired resource provider and provider-specific configuration.
 	// If unspecified, the "Kubernetes" resource provider is used with default configuration
 	// parameters.
@@ -100,6 +106,12 @@ type EnvoyProxySpec struct {
 	// rule. This reduces xDS size, active health-check traffic, and stats cardinality, and
 	// improves upstream connection pooling.
 	//
+	// Only a route's own backendRefs (HTTPRoute, GRPCRoute, TLSRoute, TCPRoute, UDPRoute) are
+	// considered. A backend used any other way, such as a RequestMirror filter or an external
+	// service of a SecurityPolicy or EnvoyExtensionPolicy, is never merged. A BackendTrafficPolicy
+	// that targets a backend only reports status for Gateways where the backend is used as a route
+	// backendRef.
+	//
 	// Disabled when unset; specifying this field at all (even without further configuration)
 	// enables it. Mutually exclusive with MergeGateways.
 	//
@@ -160,6 +172,8 @@ type EnvoyProxySpec struct {
 	//
 	// - envoy.filters.http.grpc_web
 	//
+	// - envoy.filters.http.grpc_json_transcoder
+	//
 	// - envoy.filters.http.grpc_stats
 	//
 	// - envoy.filters.http.credential_injector
@@ -167,6 +181,8 @@ type EnvoyProxySpec struct {
 	// - envoy.filters.http.compressor
 	//
 	// - envoy.filters.http.dynamic_forward_proxy
+	//
+	// - envoy.filters.http.alternate_protocols_cache
 	//
 	// - envoy.filters.http.router
 	//
@@ -186,7 +202,7 @@ type EnvoyProxySpec struct {
 	// - It defaults to IPv4 only.
 	// - IPv6 and dual-stack environments are not supported in this default configuration.
 	// Note: To enable IPv6 or dual-stack functionality, explicit configuration is required.
-	// +kubebuilder:validation:Enum=IPv4;IPv6;DualStack
+	// +kubebuilder:validation:Enum=IPv4;IPv6;DualStack;PreferDualStack
 	// +optional
 	IPFamily *IPFamily `json:"ipFamily,omitempty"`
 
@@ -200,8 +216,18 @@ type EnvoyProxySpec struct {
 
 	// LuaValidation determines strictness of the Lua script validation for Lua EnvoyExtensionPolicies
 	// Default: Strict
+	//
+	// Deprecated: Use Lua.ValidationType instead. This field will be removed in a future release.
 	// +optional
 	LuaValidation *LuaValidation `json:"luaValidation,omitempty"`
+
+	// Lua configures how Lua scripts from EnvoyExtensionPolicy resources are
+	// validated in the gateway controller. It selects the validation mode and, for the Strict
+	// mode, defines the filesystem paths and environment variables the scripts are permitted to
+	// access during validation.
+	//
+	// +optional
+	Lua *LuaValidationConfig `json:"lua,omitempty"`
 
 	// DynamicModules defines the set of dynamic modules that are allowed to be
 	// used by EnvoyExtensionPolicy resources and dynamic module load balancer
@@ -218,6 +244,22 @@ type EnvoyProxySpec struct {
 	// +optional
 	DynamicModules []DynamicModuleEntry `json:"dynamicModules,omitempty"`
 
+	// WasmModules defines the set of Wasm modules that are allowed to be used by
+	// EnvoyExtensionPolicy resources. Each entry registers a module by a logical
+	// name and a source (currently Local path).
+	//
+	// When EnvoyExtensionPolicy.wasm[].code is omitted, wasm[].name is looked up
+	// in this list.
+	//
+	// The EnvoyProxy owner is responsible for ensuring Local modules are available
+	// on the proxy container's filesystem (e.g., via init containers, custom images,
+	// or shared volumes). EnvoyExtensionPolicy never carries a raw filesystem path.
+	// +kubebuilder:validation:MaxItems=16
+	// +listType=map
+	// +listMapKey=name
+	// +optional
+	WasmModules []WasmModuleEntry `json:"wasmModules,omitempty"`
+
 	// GeoIP defines shared GeoIP provider configuration for this EnvoyProxy fleet.
 	//
 	// +optional
@@ -226,16 +268,56 @@ type EnvoyProxySpec struct {
 	// MergeType controls how this EnvoyProxy merges with less specific configurations
 	// in the hierarchy (EnvoyGateway defaults < GatewayClass < Gateway).
 	// If unset, this EnvoyProxy completely replaces less specific settings.
+	// When merging, if this EnvoyProxy sets envoyDeployment or envoyDaemonSet and a less
+	// specific configuration sets the other, the less specific workload is converted to
+	// the selected kind: its container, pod and name settings are kept, and settings that
+	// only apply to the previous kind (including its patch, and envoyHpa when switching
+	// to envoyDaemonSet) are dropped.
 	// Note: this field has no effect when set in EnvoyGateway's default EnvoyProxySpec.
 	// +kubebuilder:validation:Enum=Replace;StrategicMerge;JSONMerge
 	// +optional
 	MergeType *MergeType `json:"mergeType,omitempty"`
 }
 
+// ProxyXDS configures xDS resources generated for an EnvoyProxy.
+type ProxyXDS struct {
+	// Metadata configures the metadata included in xDS resources.
+	// +optional
+	Metadata *ProxyXDSMetadata `json:"metadata,omitempty"`
+}
+
+// ProxyXDSMetadata configures metadata included in xDS resources.
+type ProxyXDSMetadata struct {
+	// Endpoint configures metadata included on individual load balancing endpoints.
+	// +optional
+	Endpoint *ProxyXDSEndpointMetadata `json:"endpoint,omitempty"`
+}
+
+// ProxyXDSEndpointMetadata configures xDS metadata for upstream endpoints.
+type ProxyXDSEndpointMetadata struct {
+	// Pod configures Pod metadata for Pod-backed upstream endpoints.
+	// Enabling this increases the size of xDS endpoint resources.
+	// When omitted, Pod metadata is disabled.
+	// +optional
+	Pod *PodMetadataConfig `json:"pod,omitempty"`
+}
+
+// PodMetadataConfig configures the metadata included from the backing Pod.
+// An empty configuration includes the Pod name and namespace.
+type PodMetadataConfig struct{}
+
 // MergeBackendsConfig configures backend cluster deduplication (MergeBackends). Its mere
 // presence on EnvoyProxySpec enables it; a backendRef is only merged into a shared cluster when
 // safe to do so, otherwise it falls back to a dedicated per-route cluster.
-type MergeBackendsConfig struct{}
+type MergeBackendsConfig struct {
+	// Selector restricts cluster deduplication to backends whose target Service, ServiceImport,
+	// or Backend resource matches this label selector. When unset, every otherwise-eligible
+	// backend is merged. Use this to opt individual backends into deduplication gradually
+	// instead of enabling it for every backend at once.
+	//
+	// +optional
+	Selector *metav1.LabelSelector `json:"selector,omitempty"`
+}
 
 // EnvoyProxyGeoIP defines shared GeoIP provider settings for EnvoyProxy.
 type EnvoyProxyGeoIP struct {
@@ -269,6 +351,68 @@ const (
 	LuaValidationDisabled LuaValidation = "Disabled"
 )
 
+// LuaValidationConfig configures how Lua scripts from EnvoyExtensionPolicy resources are validated
+// in the gateway controller.
+//
+// +union
+// +kubebuilder:validation:XValidation:rule="!has(self.strictValidation) || !has(self.validationType) || self.validationType == 'Strict'",message="strictValidation can only be set when validationType is Strict"
+type LuaValidationConfig struct {
+	// ValidationType determines the strictness of the Lua script validation.
+	// Default: Strict
+	//
+	// +unionDiscriminator
+	// +kubebuilder:default=Strict
+	// +optional
+	ValidationType *LuaValidation `json:"validationType,omitempty"`
+
+	// StrictValidation configures the security sandbox that the Strict validation mode executes Lua
+	// scripts in, defining the filesystem paths and environment variables the scripts are permitted
+	// to access during validation.
+	//
+	// It has no effect for the InsecureSyntax or Disabled modes, which do not execute the security
+	// sandbox.
+	//
+	// +optional
+	StrictValidation *StrictValidation `json:"strictValidation,omitempty"`
+}
+
+// StrictValidation defines the configuration that Strict Lua validation runs with.
+//
+// This configuration only applies to the Strict validation mode; it has no effect on the
+// InsecureSyntax and Disabled modes.
+type StrictValidation struct {
+	// AllowedPaths is the list of filesystem path prefixes that Lua scripts are permitted to
+	// access during validation (via io.open, io.input, io.output, io.lines, os.remove, os.rename).
+	// A path is allowed when it equals an entry or is contained within an entry's subtree
+	// (e.g. "/tmp" allows "/tmp/file.txt"). Paths are normalized (separators collapsed, made
+	// absolute) before matching, and any "." or ".." traversal segment is always rejected.
+	// When empty, all filesystem access is denied. Blank or whitespace-only entries are rejected,
+	// as they would otherwise match every path and disable the sandbox. The filesystem root ("/")
+	// is likewise rejected, as it would allow access to the entire filesystem and defeat the sandbox.
+	// Note that a built-in set of sensitive paths is always denied, even if they are added to the
+	// allowed paths here: /etc, /proc, /sys, /certs, /var/run/secrets, and /run/secrets.
+	//
+	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=4096
+	// +kubebuilder:validation:XValidation:rule="self.all(p, p.trim() != '')",message="allowedPaths entries must not be blank or whitespace-only"
+	// +kubebuilder:validation:XValidation:rule="self.all(p, !p.matches('^/+$'))",message="allowedPaths entries must not be the filesystem root"
+	// +optional
+	AllowedPaths []string `json:"allowedPaths,omitempty"`
+
+	// AllowedEnvVars is the list of environment variable names that Lua scripts are permitted to
+	// access during validation (via os.getenv, os.setenv). Matching is exact and case-sensitive.
+	// When empty, access to all environment variables is denied. Blank or whitespace-only entries
+	// are rejected.
+	//
+	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=256
+	// +kubebuilder:validation:XValidation:rule="self.all(e, e.trim() != '')",message="allowedEnvVars entries must not be blank or whitespace-only"
+	// +optional
+	AllowedEnvVars []string `json:"allowedEnvVars,omitempty"`
+}
+
 // RoutingType defines the type of routing of this Envoy proxy.
 type RoutingType string
 
@@ -284,7 +428,11 @@ type BackendTLSConfig struct {
 	// ClientCertificateRef defines the reference to a Kubernetes Secret that contains
 	// the client certificate and private key for Envoy to use when connecting to
 	// backend services and external services, such as ExtAuth, ALS, OpenTelemetry, etc.
-	// This secret should be located within the same namespace as the Envoy proxy resource that references it.
+	// The Secret must be in the same namespace as the EnvoyProxy or Backend resource
+	// that references it.
+	// Cross-namespace references are not supported, even with a ReferenceGrant.
+	// The ReferenceGrant requirement in the namespace field's description is inherited
+	// from the Gateway API SecretObjectReference type and does not apply to this field.
 	// +optional
 	ClientCertificateRef *gwapiv1.SecretObjectReference `json:"clientCertificateRef,omitempty"`
 	TLSSettings          `json:",inline"`
@@ -307,8 +455,13 @@ type FilterPosition struct {
 }
 
 // EnvoyFilter defines the type of Envoy HTTP filter.
-// +kubebuilder:validation:Enum=envoy.filters.http.custom_response;envoy.filters.http.health_check;envoy.filters.http.fault;envoy.filters.http.cors;envoy.filters.http.header_mutation;envoy.filters.http.ext_authz;envoy.filters.http.api_key_auth;envoy.filters.http.basic_auth;envoy.filters.http.oauth2;envoy.filters.http.jwt_authn;envoy.filters.http.stateful_session;envoy.filters.http.buffer;envoy.filters.http.lua;envoy.filters.http.ext_proc;envoy.filters.http.wasm;envoy.filters.http.dynamic_modules;envoy.filters.http.geoip;envoy.filters.http.rbac;envoy.filters.http.local_ratelimit;envoy.filters.http.ratelimit;envoy.filters.http.bandwidth_limit;envoy.filters.http.grpc_web;envoy.filters.http.grpc_stats;envoy.filters.http.credential_injector;envoy.filters.http.compressor;envoy.filters.http.dynamic_forward_proxy
+// +kubebuilder:validation:Enum=envoy.filters.http.custom_response;envoy.filters.http.health_check;envoy.filters.http.fault;envoy.filters.http.cors;envoy.filters.http.csrf;envoy.filters.http.header_mutation;envoy.filters.http.ext_authz;envoy.filters.http.api_key_auth;envoy.filters.http.basic_auth;envoy.filters.http.oauth2;envoy.filters.http.jwt_authn;envoy.filters.http.stateful_session;envoy.filters.http.buffer;envoy.filters.http.lua;envoy.filters.http.ext_proc;envoy.filters.http.wasm;envoy.filters.http.dynamic_modules;envoy.filters.http.geoip;envoy.filters.http.rbac;envoy.filters.http.local_ratelimit;envoy.filters.http.ratelimit;envoy.filters.http.bandwidth_limit;envoy.filters.http.grpc_web;envoy.filters.http.grpc_json_transcoder;envoy.filters.http.grpc_stats;envoy.filters.http.credential_injector;envoy.filters.http.compressor;envoy.filters.http.dynamic_forward_proxy;envoy.filters.http.alternate_protocols_cache
 type EnvoyFilter string
+
+// String returns the string representation of the EnvoyFilter type.
+func (f EnvoyFilter) String() string {
+	return string(f)
+}
 
 const (
 	// EnvoyFilterCustomResponse defines the Envoy HTTP custom response filter.
@@ -322,6 +475,9 @@ const (
 
 	// EnvoyFilterCORS defines the Envoy HTTP CORS filter.
 	EnvoyFilterCORS EnvoyFilter = "envoy.filters.http.cors"
+
+	// EnvoyFilterCSRF defines the Envoy HTTP CSRF filter.
+	EnvoyFilterCSRF EnvoyFilter = "envoy.filters.http.csrf"
 
 	// EnvoyFilterHeaderMutation defines the Envoy HTTP header mutation filter
 	EnvoyFilterHeaderMutation EnvoyFilter = "envoy.filters.http.header_mutation"
@@ -378,6 +534,9 @@ const (
 	// EnvoyFilterGRPCWeb defines the Envoy HTTP gRPC-web filter.
 	EnvoyFilterGRPCWeb EnvoyFilter = "envoy.filters.http.grpc_web"
 
+	// EnvoyFilterGRPCJSONTranscoder defines the Envoy HTTP gRPC-JSON transcoder filter.
+	EnvoyFilterGRPCJSONTranscoder EnvoyFilter = "envoy.filters.http.grpc_json_transcoder"
+
 	// EnvoyFilterGRPCStats defines the Envoy HTTP gRPC stats filter.
 	EnvoyFilterGRPCStats EnvoyFilter = "envoy.filters.http.grpc_stats"
 
@@ -389,6 +548,9 @@ const (
 
 	// EnvoyFilterDynamicForwardProxy defines the Envoy HTTP dynamic forward proxy filter.
 	EnvoyFilterDynamicForwardProxy EnvoyFilter = "envoy.filters.http.dynamic_forward_proxy"
+
+	// EnvoyFilterAlternateProtocolsCache defines the Envoy HTTP alternate protocols cache filter.
+	EnvoyFilterAlternateProtocolsCache EnvoyFilter = "envoy.filters.http.alternate_protocols_cache"
 
 	// EnvoyFilterRouter defines the Envoy HTTP router filter.
 	EnvoyFilterRouter EnvoyFilter = "envoy.filters.http.router"
@@ -428,6 +590,10 @@ type ProxyTelemetry struct {
 	// RequestID configures Envoy request ID behavior.
 	// +optional
 	RequestID *RequestIDSettings `json:"requestID,omitempty"`
+
+	// HealthCheckLog defines health check event logging for xRoute-backed clusters.
+	// +optional
+	HealthCheckLog *ProxyHealthCheckLog `json:"healthCheckLog,omitempty"`
 }
 
 // EnvoyProxyProviderType defines the types of providers supported by Envoy Proxy.
@@ -508,6 +674,11 @@ type EnvoyProxyProvider struct {
 
 // ShutdownConfig defines configuration for graceful envoy shutdown process.
 type ShutdownConfig struct {
+	// HealthCheckFailureDelay defines the delay before failing health checks during the graceful drain process.
+	// If unspecified, defaults to 0 seconds.
+	//
+	// +optional
+	HealthCheckFailureDelay *gwapiv1.Duration `json:"healthCheckFailureDelay,omitempty"`
 	// DrainTimeout defines the graceful drain timeout. This should be less than the pod's terminationGracePeriodSeconds.
 	// If unspecified, defaults to 60 seconds.
 	//
@@ -518,7 +689,28 @@ type ShutdownConfig struct {
 	//
 	// +optional
 	MinDrainDuration *gwapiv1.Duration `json:"minDrainDuration,omitempty"`
+	// DrainStrategy defines how Envoy drains HTTP connections during the graceful drain process.
+	// TCP and UDP proxy connections are not drained by either strategy.
+	// If unspecified, defaults to "Immediate".
+	//
+	// Switching to or from "Gradual" changes the listener configuration, which makes the running
+	// Envoy proxies replace their listeners and drain the existing connections.
+	//
+	// +optional
+	DrainStrategy *DrainStrategy `json:"drainStrategy,omitempty"`
 }
+
+// DrainStrategy defines the strategy Envoy uses to drain listener connections.
+//
+// +kubebuilder:validation:Enum=Gradual;Immediate
+type DrainStrategy string
+
+const (
+	// DrainStrategyGradual drains HTTP connections progressively within the drain timeout.
+	DrainStrategyGradual DrainStrategy = "Gradual"
+	// DrainStrategyImmediate drains all HTTP connections once the drain process starts.
+	DrainStrategyImmediate DrainStrategy = "Immediate"
+)
 
 // +kubebuilder:validation:XValidation:rule="((has(self.envoyDeployment) && !has(self.envoyDaemonSet)) || (!has(self.envoyDeployment) && has(self.envoyDaemonSet))) || (!has(self.envoyDeployment) && !has(self.envoyDaemonSet))",message="only one of envoyDeployment or envoyDaemonSet can be specified"
 // +kubebuilder:validation:XValidation:rule="((has(self.envoyHpa) && !has(self.envoyDaemonSet)) || (!has(self.envoyHpa) && has(self.envoyDaemonSet))) || (!has(self.envoyHpa) && !has(self.envoyDaemonSet))",message="cannot use envoyHpa if envoyDaemonSet is used"
@@ -697,6 +889,8 @@ type EnvoyProxyConditionType string
 
 const (
 	EnvoyProxyConditionAccepted EnvoyProxyConditionType = "Accepted"
+
+	EnvoyProxyConditionWarning EnvoyProxyConditionType = "Warning"
 )
 
 type EnvoyProxyConditionReason string
@@ -705,6 +899,21 @@ const (
 	EnvoyProxyReasonAccepted EnvoyProxyConditionReason = "Accepted"
 
 	EnvoyProxyReasonInvalidParameters EnvoyProxyConditionReason = "InvalidParameters"
+
+	EnvoyProxyReasonDeprecatedField EnvoyProxyConditionReason = "DeprecatedField"
+
+	// EnvoyProxyReasonPatchDisabled indicates that one or more Kubernetes resource
+	// `patch` fields configured on this EnvoyProxy were ignored because patching is
+	// disabled in the EnvoyGateway configuration.
+	EnvoyProxyReasonPatchDisabled EnvoyProxyConditionReason = "PatchDisabled"
+
+	// EnvoyProxyReasonInvalidField indicates that one or more fields configured on this
+	// EnvoyProxy are invalid and were ignored, while the rest of the EnvoyProxy is applied.
+	EnvoyProxyReasonInvalidField EnvoyProxyConditionReason = "InvalidField"
+
+	// EnvoyProxyReasonMultipleWarnings is used with the "Warning" condition when the EnvoyProxy
+	// has warnings with different reasons; the condition message lists all of them.
+	EnvoyProxyReasonMultipleWarnings EnvoyProxyConditionReason = "Warnings"
 )
 
 // +kubebuilder:object:root=true
@@ -729,6 +938,9 @@ const (
 	// When set to DualStack, Envoy proxy will listen on both IPv4 and IPv6 addresses
 	// for incoming client traffic, enabling support for both IP protocol versions.
 	DualStack IPFamily = "DualStack"
+	// PreferDualStack defines the dual-stack family, degrading to the single family
+	// the cluster provides instead of failing when the cluster is not dual-stack.
+	PreferDualStack IPFamily = "PreferDualStack"
 )
 
 func init() {

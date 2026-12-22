@@ -12,10 +12,12 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/telepresenceio/watchable"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
-	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/apihelpers"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
 	"github.com/envoyproxy/gateway/internal/logging"
 	"github.com/envoyproxy/gateway/internal/message"
@@ -27,12 +29,39 @@ func TestHandleSubscriptionAlreadyClosed(t *testing.T) {
 
 	var calls int
 	message.HandleSubscription(
-		logging.NewLogger(t.Output(), egv1a1.DefaultEnvoyGatewayLogging()),
+		logging.NewLogger(t.Output(), apihelpers.DefaultEnvoyGatewayLogging()),
 		message.Metadata{Runner: "demo", Message: "demo"},
 		ch,
 		func(_ message.Update[string, any], _ chan error) { calls++ },
 	)
 	require.Equal(t, 0, calls)
+}
+
+func TestRecordQueueWaitKeepsProcessingAsSibling(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	tracer := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder)).Tracer("test")
+	ctx, parent := tracer.Start(t.Context(), "parent")
+
+	processingCtx, startOpts := message.RecordQueueWait(ctx, tracer, "runner", time.Now().Add(-time.Second))
+	_, processing := tracer.Start(processingCtx, "processing", startOpts...)
+	processing.End()
+	parent.End()
+
+	spans := recorder.Ended()
+	require.Len(t, spans, 3)
+	byName := map[string]sdktrace.ReadOnlySpan{}
+	for _, span := range spans {
+		byName[span.Name()] = span
+	}
+
+	waitSpan := byName["WatchableQueue.Wait"]
+	processingSpan := byName["processing"]
+	require.NotNil(t, waitSpan)
+	require.NotNil(t, processingSpan)
+	require.Equal(t, parent.SpanContext().SpanID(), waitSpan.Parent().SpanID())
+	require.Equal(t, parent.SpanContext().SpanID(), processingSpan.Parent().SpanID())
+	require.Len(t, processingSpan.Links(), 1)
+	require.Equal(t, waitSpan.SpanContext(), processingSpan.Links()[0].SpanContext)
 }
 
 func TestPanicInSubscriptionHandler(t *testing.T) {
@@ -53,7 +82,7 @@ func TestPanicInSubscriptionHandler(t *testing.T) {
 
 	numCalls := 0
 	message.HandleSubscription(
-		logging.NewLogger(t.Output(), egv1a1.DefaultEnvoyGatewayLogging()),
+		logging.NewLogger(t.Output(), apihelpers.DefaultEnvoyGatewayLogging()),
 		message.Metadata{Runner: "demo", Message: "demo"},
 		m.Subscribe(context.Background()),
 		func(update message.Update[string, any], _ chan error) {
@@ -82,7 +111,7 @@ func TestHandleSubscriptionAlreadyInitialized(t *testing.T) {
 	var storeCalls int
 	var deleteCalls int
 	message.HandleSubscription(
-		logging.NewLogger(t.Output(), egv1a1.DefaultEnvoyGatewayLogging()),
+		logging.NewLogger(t.Output(), apihelpers.DefaultEnvoyGatewayLogging()),
 		message.Metadata{Runner: "demo", Message: "demo"},
 		m.Subscribe(context.Background()),
 		func(update message.Update[string, any], _ chan error) {
@@ -96,6 +125,25 @@ func TestHandleSubscriptionAlreadyInitialized(t *testing.T) {
 	)
 	require.LessOrEqual(t, storeCalls, 2) // updates can be coalesced
 	require.Equal(t, 1, deleteCalls)
+}
+
+func TestHandleSubscriptionMarksInitialState(t *testing.T) {
+	var m watchable.Map[string, *resource.ControllerResourcesContext]
+	m.Store("replayed", &resource.ControllerResourcesContext{StoredAt: time.Now()})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	message.HandleSubscription(
+		logging.NewLogger(t.Output(), apihelpers.DefaultEnvoyGatewayLogging()),
+		message.Metadata{Runner: "demo", Message: "demo"},
+		m.Subscribe(ctx),
+		func(update message.Update[string, *resource.ControllerResourcesContext], _ chan error) {
+			require.Equal(t, "replayed", update.Key)
+			require.True(t, update.Initial)
+			require.False(t, update.Value.StoredAtTime().IsZero())
+			cancel()
+		},
+	)
 }
 
 func TestControllerResourceUpdate(t *testing.T) {
@@ -274,7 +322,7 @@ func TestControllerResourceUpdate(t *testing.T) {
 
 			updates := 0
 			message.HandleSubscription(
-				logging.NewLogger(t.Output(), egv1a1.DefaultEnvoyGatewayLogging()),
+				logging.NewLogger(t.Output(), apihelpers.DefaultEnvoyGatewayLogging()),
 				message.Metadata{Runner: "demo", Message: "demo"}, snapshotC, func(u message.Update[string, *resource.ControllerResourcesContext], _ chan error) {
 					cancel()
 					if u.Key == "test" {

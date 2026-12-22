@@ -33,8 +33,8 @@ Think of it as a traffic controller between your gateway and backend services. I
 
 BackendTrafficPolicy can be attached to Gateway API resources using two targeting mechanisms:
 
-1. **Direct Reference (`targetRefs`)**: Explicitly reference specific resources by name and kind.
-2. **Label Selection (`targetSelectors`)**: Match resources based on their labels (see [targetSelectors API reference](../../api/extension_types#targetselectors))
+1. **Direct Reference (`targetRefs`)**: Each entry must specify the API `group`, `kind`, and `name` of the target resource.
+2. **Label Selection (`targetSelectors`)**: Match resources based on their labels (see [targetSelectors API reference](../../api/extension_types#targetselector))
 
 ```yaml
 # Direct reference targeting
@@ -44,7 +44,8 @@ metadata:
   name: direct-policy
 spec:
   targetRefs:
-    - kind: HTTPRoute
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
       name: my-route
   circuitBreaker:
     maxConnections: 50
@@ -62,8 +63,10 @@ spec:
         app: payment-service
   rateLimit:
     local:
-      requests: 10
-      unit: Second
+      rules:
+        - limit:
+            requests: 10
+            unit: Second
 ```
 
 The policy applies to all resources that match either targeting method. You can target various Gateway API resource types including
@@ -107,7 +110,8 @@ metadata:
   name: gateway-policy
 spec:
   targetRefs:
-    - kind: Gateway
+    - group: gateway.networking.k8s.io
+      kind: Gateway
       name: my-gateway
   circuitBreaker:
     maxConnections: 100
@@ -120,7 +124,8 @@ metadata:
   name: route-policy
 spec:
   targetRefs:
-    - kind: HTTPRoute
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
       name: my-route
   circuitBreaker:
     maxConnections: 50
@@ -144,7 +149,8 @@ metadata:
   creationTimestamp: "2023-01-01T10:00:00Z"
 spec:
   targetRefs:
-    - kind: HTTPRoute
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
       name: my-route
   circuitBreaker:
     maxConnections: 30
@@ -158,7 +164,8 @@ metadata:
   creationTimestamp: "2023-01-01T11:00:00Z"
 spec:
   targetRefs:
-    - kind: HTTPRoute
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
       name: my-route
   circuitBreaker:
     maxConnections: 40
@@ -243,6 +250,16 @@ In this example, the route-level policy merges with the gateway-level policy, re
 - The `mergeType` field can only be set on policies targeting xRoute resources (like HTTPRoute), not parent resources (like Gateway or ListenerSet)
 - When `mergeType` is unset, no merging occurs - only the most specific policy takes effect
 - The merged configuration combines both policies, enabling layered protection strategies
+
+## Upstream Protocol Selection
+
+Envoy Gateway chooses the HTTP protocol it uses towards a backend from the backend and the route, not from the `http2` field of `BackendTrafficPolicy`. A backend uses HTTP/2 when one of the following applies:
+
+- The Kubernetes Service port sets `appProtocol: kubernetes.io/h2c`, or a `Backend` resource lists `gateway.envoyproxy.io/h2c` in `appProtocols`. This applies to `HTTPRoute` backends.
+- The route is a `GRPCRoute`, whose backends are treated as gRPC. An `HTTPRoute` backend whose `appProtocol` is `grpc` is treated as gRPC as well.
+- `useClientProtocol` is set to `true`, which makes Envoy send requests to the backend with the same HTTP protocol the client used. This overrides the protocol indicated by the backend. It covers HTTP/1 and HTTP/2 clients: a client that connects over HTTP/3 is not forwarded over HTTP/3, and `useClientProtocol` cannot be used together with `http3`.
+
+The `http2` field only tunes the HTTP/2 settings, such as the initial window sizes, for connections that already use HTTP/2. It does not turn HTTP/2 on. This lets a Gateway-level policy set sensible defaults for application owners who later opt in to HTTP/2 through one of the options above.
 
 ## Related Resources
 

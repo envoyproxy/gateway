@@ -26,8 +26,8 @@ envoyExtensionPolicies:
             return envoy.lua.ResponseStatus.Continue
         end
       type: Inline
-    targetRef:
-      group: gateway.networking.k8s.io
+    targetRefs:
+    - group: gateway.networking.k8s.io
       kind: HTTPRoute
       name: httproute-1
   status:
@@ -44,11 +44,6 @@ envoyExtensionPolicies:
         reason: Accepted
         status: "True"
         type: Accepted
-      - lastTransitionTime: null
-        message: spec.targetRef is deprecated, use spec.targetRefs instead
-        reason: DeprecatedField
-        status: "True"
-        type: Warning
       controllerName: gateway.envoyproxy.io/gatewayclass-controller
 - apiVersion: gateway.envoyproxy.io/v1alpha1
   kind: EnvoyExtensionPolicy
@@ -65,8 +60,8 @@ envoyExtensionPolicies:
           end
         end
       type: Inline
-    targetRef:
-      group: gateway.networking.k8s.io
+    targetRefs:
+    - group: gateway.networking.k8s.io
       kind: HTTPRoute
       name: httproute-2
   status:
@@ -85,12 +80,52 @@ envoyExtensionPolicies:
         reason: Invalid
         status: "False"
         type: Accepted
+      controllerName: gateway.envoyproxy.io/gatewayclass-controller
+envoyProxyForGatewayClass:
+  apiVersion: gateway.envoyproxy.io/v1alpha1
+  kind: EnvoyProxy
+  metadata:
+    name: test
+    namespace: envoy-gateway-system
+  spec:
+    logging: {}
+    luaValidation: InsecureSyntax
+  status:
+    ancestors:
+    - ancestorRef:
+        group: gateway.networking.k8s.io
+        kind: GatewayClass
+        name: envoy-gateway-class
+      conditions:
       - lastTransitionTime: null
-        message: spec.targetRef is deprecated, use spec.targetRefs instead
+        message: EnvoyProxy has been accepted.
+        reason: Accepted
+        status: "True"
+        type: Accepted
+      - lastTransitionTime: null
+        message: spec.luaValidation is deprecated, use spec.lua.validationType instead
         reason: DeprecatedField
         status: "True"
         type: Warning
-      controllerName: gateway.envoyproxy.io/gatewayclass-controller
+gatewayClass:
+  apiVersion: gateway.networking.k8s.io/v1
+  kind: GatewayClass
+  metadata:
+    name: envoy-gateway-class
+  spec:
+    controllerName: gateway.envoyproxy.io/gatewayclass-controller
+    parametersRef:
+      group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      name: test
+      namespace: envoy-gateway-system
+  status:
+    conditions:
+    - lastTransitionTime: null
+      message: Valid GatewayClass
+      reason: Accepted
+      status: "True"
+      type: Accepted
 gateways:
 - apiVersion: gateway.networking.k8s.io/v1
   kind: Gateway
@@ -187,7 +222,7 @@ httpRoutes:
         port: 8080
       matches:
       - path:
-          value: /foo
+          value: /bar
   status:
     parents:
     - conditions:
@@ -218,7 +253,24 @@ infraIR:
         spec:
           logging: {}
           luaValidation: InsecureSyntax
-        status: {}
+        status:
+          ancestors:
+          - ancestorRef:
+              group: gateway.networking.k8s.io
+              kind: GatewayClass
+              name: envoy-gateway-class
+            conditions:
+            - lastTransitionTime: null
+              message: EnvoyProxy has been accepted.
+              reason: Accepted
+              status: "True"
+              type: Accepted
+            - lastTransitionTime: null
+              message: spec.luaValidation is deprecated, use spec.lua.validationType
+                instead
+              reason: DeprecatedField
+              status: "True"
+              type: Warning
       listeners:
       - name: envoy-gateway/gateway-1/http
         ports:
@@ -351,6 +403,7 @@ xdsIR:
             weight: 1
         directResponse:
           statusCode: 500
+        envoyExtensions: {}
         hostname: www.example.com
         isHTTP2: false
         metadata:
@@ -361,7 +414,7 @@ xdsIR:
         pathMatch:
           distinct: false
           name: ""
-          prefix: /foo
+          prefix: /bar
     readyListener:
       address: 0.0.0.0
       ipFamily: IPv4

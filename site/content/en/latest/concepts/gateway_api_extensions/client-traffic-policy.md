@@ -41,10 +41,10 @@ Think of `ClientTrafficPolicy` as a set of rules for your Gateway's entry points
 
 ClientTrafficPolicy can be attached to Gateway API resources using two targeting mechanisms:
 
-1. **Direct Reference (`targetRefs`)**: Explicitly reference specific resources by name and kind. Supported kinds are:
+1. **Direct Reference (`targetRefs`)**: Each entry must specify the API `group`, `kind`, and `name` of the target resource. Supported kinds are:
    - `Gateway` — apply the policy to all listeners on the Gateway (or a specific listener via `sectionName`)
    - `ListenerSet` — apply the policy to all listeners in the ListenerSet (or a specific listener via `sectionName`)
-2. **Label Selection (`targetSelectors`)**: Match resources based on their labels (see [targetSelectors API reference](../../api/extension_types#targetselectors)). Both `Gateway` and `ListenerSet` kinds are supported.
+2. **Label Selection (`targetSelectors`)**: Match resources based on their labels (see [targetSelectors API reference](../../api/extension_types#targetselector)). Both `Gateway` and `ListenerSet` kinds are supported.
 
 The policy applies to all resources that match either targeting method.
 
@@ -78,7 +78,8 @@ metadata:
   creationTimestamp: "2023-01-01T10:00:00Z"
 spec:
   targetRefs:
-    - kind: Gateway
+    - group: gateway.networking.k8s.io
+      kind: Gateway
       name: my-gateway
       sectionName: https-listener
   timeout:
@@ -94,7 +95,8 @@ metadata:
   creationTimestamp: "2023-01-01T11:00:00Z"
 spec:
   targetRefs:
-    - kind: Gateway
+    - group: gateway.networking.k8s.io
+      kind: Gateway
       name: my-gateway
       sectionName: https-listener
   timeout:
@@ -114,7 +116,8 @@ metadata:
   name: listener-specific-policy
 spec:
   targetRefs:
-    - kind: Gateway
+    - group: gateway.networking.k8s.io
+      kind: Gateway
       name: my-gateway
       sectionName: https-listener  # Targets specific listener
   timeout:
@@ -129,7 +132,8 @@ metadata:
   name: gateway-wide-policy
 spec:
   targetRefs:
-    - kind: Gateway
+    - group: gateway.networking.k8s.io
+      kind: Gateway
       name: my-gateway  # Targets all listeners
   timeout:
     http:
@@ -181,7 +185,8 @@ metadata:
   name: gateway-wide-policy
 spec:
   targetRefs:
-    - kind: Gateway
+    - group: gateway.networking.k8s.io
+      kind: Gateway
       name: my-gateway
   timeout:
     http:

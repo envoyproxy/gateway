@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"testing"
 
+	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	routev3 "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
 	xdstype "github.com/envoyproxy/go-control-plane/envoy/type/v3"
 	"github.com/stretchr/testify/require"
@@ -16,6 +17,7 @@ import (
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/ir"
+	"github.com/envoyproxy/gateway/internal/xds/utils/fractionalpercent"
 )
 
 func TestBuildRouteTracingSampling(t *testing.T) {
@@ -90,7 +92,9 @@ func TestBuildHashPolicy(t *testing.T) {
 			name: "Nil ConsistentHash in LoadBalancer",
 			httpRoute: &ir.HTTPRoute{
 				Traffic: &ir.TrafficFeatures{
-					LoadBalancer: &ir.LoadBalancer{},
+					ClusterTrafficFeatures: ir.ClusterTrafficFeatures{
+						LoadBalancer: &ir.LoadBalancer{},
+					},
 				},
 			},
 			want: nil,
@@ -99,7 +103,9 @@ func TestBuildHashPolicy(t *testing.T) {
 			name: "ConsistentHash with nil SourceIP and Header",
 			httpRoute: &ir.HTTPRoute{
 				Traffic: &ir.TrafficFeatures{
-					LoadBalancer: &ir.LoadBalancer{ConsistentHash: &ir.ConsistentHash{}},
+					ClusterTrafficFeatures: ir.ClusterTrafficFeatures{
+						LoadBalancer: &ir.LoadBalancer{ConsistentHash: &ir.ConsistentHash{}},
+					},
 				},
 			},
 			want: nil,
@@ -108,7 +114,9 @@ func TestBuildHashPolicy(t *testing.T) {
 			name: "ConsistentHash with SourceIP set to false",
 			httpRoute: &ir.HTTPRoute{
 				Traffic: &ir.TrafficFeatures{
-					LoadBalancer: &ir.LoadBalancer{ConsistentHash: &ir.ConsistentHash{SourceIP: new(false)}},
+					ClusterTrafficFeatures: ir.ClusterTrafficFeatures{
+						LoadBalancer: &ir.LoadBalancer{ConsistentHash: &ir.ConsistentHash{SourceIP: new(false)}},
+					},
 				},
 			},
 			want: nil,
@@ -117,7 +125,9 @@ func TestBuildHashPolicy(t *testing.T) {
 			name: "ConsistentHash with SourceIP set to true",
 			httpRoute: &ir.HTTPRoute{
 				Traffic: &ir.TrafficFeatures{
-					LoadBalancer: &ir.LoadBalancer{ConsistentHash: &ir.ConsistentHash{SourceIP: new(true)}},
+					ClusterTrafficFeatures: ir.ClusterTrafficFeatures{
+						LoadBalancer: &ir.LoadBalancer{ConsistentHash: &ir.ConsistentHash{SourceIP: new(true)}},
+					},
 				},
 			},
 			want: []*routev3.RouteAction_HashPolicy{
@@ -134,7 +144,9 @@ func TestBuildHashPolicy(t *testing.T) {
 			name: "ConsistentHash with Header",
 			httpRoute: &ir.HTTPRoute{
 				Traffic: &ir.TrafficFeatures{
-					LoadBalancer: &ir.LoadBalancer{ConsistentHash: &ir.ConsistentHash{Headers: []*egv1a1.Header{{Name: "name"}}}},
+					ClusterTrafficFeatures: ir.ClusterTrafficFeatures{
+						LoadBalancer: &ir.LoadBalancer{ConsistentHash: &ir.ConsistentHash{Headers: []*egv1a1.Header{{Name: "name"}}}},
+					},
 				},
 			},
 			want: []*routev3.RouteAction_HashPolicy{
@@ -151,11 +163,13 @@ func TestBuildHashPolicy(t *testing.T) {
 			name: "ConsistentHash with multiple Headers",
 			httpRoute: &ir.HTTPRoute{
 				Traffic: &ir.TrafficFeatures{
-					LoadBalancer: &ir.LoadBalancer{ConsistentHash: &ir.ConsistentHash{Headers: []*egv1a1.Header{
-						{Name: "name"},
-						{Name: "bazz"},
-						{Name: "buzz"},
-					}}},
+					ClusterTrafficFeatures: ir.ClusterTrafficFeatures{
+						LoadBalancer: &ir.LoadBalancer{ConsistentHash: &ir.ConsistentHash{Headers: []*egv1a1.Header{
+							{Name: "name"},
+							{Name: "bazz"},
+							{Name: "buzz"},
+						}}},
+					},
 				},
 			},
 			want: []*routev3.RouteAction_HashPolicy{
@@ -186,11 +200,13 @@ func TestBuildHashPolicy(t *testing.T) {
 			name: "ConsistentHash with multiple QueryParams",
 			httpRoute: &ir.HTTPRoute{
 				Traffic: &ir.TrafficFeatures{
-					LoadBalancer: &ir.LoadBalancer{ConsistentHash: &ir.ConsistentHash{QueryParams: []*egv1a1.QueryParam{
-						{Name: "name"},
-						{Name: "bazz"},
-						{Name: "buzz"},
-					}}},
+					ClusterTrafficFeatures: ir.ClusterTrafficFeatures{
+						LoadBalancer: &ir.LoadBalancer{ConsistentHash: &ir.ConsistentHash{QueryParams: []*egv1a1.QueryParam{
+							{Name: "name"},
+							{Name: "bazz"},
+							{Name: "buzz"},
+						}}},
+					},
 				},
 			},
 			want: []*routev3.RouteAction_HashPolicy{
@@ -360,6 +376,172 @@ func TestBuildXdsURLRewriteAction_AppendXForwardedHost(t *testing.T) {
 			if got.AppendXForwardedHost != tt.wantAppendXForwardedHost {
 				t.Errorf("AppendXForwardedHost = %v, want %v", got.AppendXForwardedHost, tt.wantAppendXForwardedHost)
 			}
+		})
+	}
+}
+
+func TestBuildXdsURLRewriteAction_PathRegexHostRewrite(t *testing.T) {
+	baseRoute := &ir.HTTPRoute{
+		Name: "test-route",
+		Destination: &ir.RouteDestination{
+			Name: "test-dest",
+			Settings: []*ir.DestinationSetting{
+				{
+					Endpoints: []*ir.DestinationEndpoint{
+						{Host: "1.2.3.4", Port: 8080},
+					},
+				},
+			},
+		},
+	}
+
+	tests := []struct {
+		name                     string
+		appendXForwardedHost     *bool
+		wantAppendXForwardedHost bool
+	}{
+		{
+			name:                     "nil defaults to true",
+			appendXForwardedHost:     nil,
+			wantAppendXForwardedHost: true,
+		},
+		{
+			name:                     "explicit false",
+			appendXForwardedHost:     new(false),
+			wantAppendXForwardedHost: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			urlRewrite := &ir.URLRewrite{
+				Host: &ir.HTTPHostModifier{
+					PathRegex: &ir.RegexMatchReplace{
+						Pattern:      "^/node/([0-9]+)/api.*",
+						Substitution: "backend-\\1.service.namespace.svc.cluster.local",
+					},
+				},
+				AppendXForwardedHost: tt.appendXForwardedHost,
+			}
+			got := buildXdsURLRewriteAction(baseRoute, urlRewrite, nil, nil)
+			if got.AppendXForwardedHost != tt.wantAppendXForwardedHost {
+				t.Errorf("AppendXForwardedHost = %v, want %v", got.AppendXForwardedHost, tt.wantAppendXForwardedHost)
+			}
+			if got.GetHostRewritePathRegex().GetPattern().GetRegex() != "^/node/([0-9]+)/api.*" {
+				t.Errorf("HostRewritePathRegex pattern = %v, want %v", got.GetHostRewritePathRegex().GetPattern().GetRegex(), "^/node/([0-9]+)/api.*")
+			}
+			if got.GetHostRewritePathRegex().GetSubstitution() != "backend-\\1.service.namespace.svc.cluster.local" {
+				t.Errorf("HostRewritePathRegex substitution = %v, want %v", got.GetHostRewritePathRegex().GetSubstitution(), "backend-\\1.service.namespace.svc.cluster.local")
+			}
+		})
+	}
+}
+
+func TestBuildXdsRequestMirrorPolicies(t *testing.T) {
+	tests := []struct {
+		name           string
+		mirrorPolicies []*ir.MirrorPolicy
+		expected       []*routev3.RouteAction_RequestMirrorPolicy
+	}{
+		{
+			name: "mirror policy without host rewrite",
+			mirrorPolicies: []*ir.MirrorPolicy{
+				{
+					Destination: &ir.RouteDestination{
+						Name: "mirror-cluster-1",
+					},
+					Percentage: new(float32(100)),
+				},
+			},
+			expected: []*routev3.RouteAction_RequestMirrorPolicy{
+				{
+					Cluster:                       "mirror-cluster-1",
+					DisableShadowHostSuffixAppend: true,
+					RuntimeFraction: &corev3.RuntimeFractionalPercent{
+						DefaultValue: fractionalpercent.FromFloat32(100),
+					},
+				},
+			},
+		},
+		{
+			name: "mirror policy with host rewrite literal",
+			mirrorPolicies: []*ir.MirrorPolicy{
+				{
+					Destination: &ir.RouteDestination{
+						Name: "mirror-cluster-2",
+					},
+					HostRewrite: new("mirror.example.internal"),
+				},
+			},
+			expected: []*routev3.RouteAction_RequestMirrorPolicy{
+				{
+					Cluster:            "mirror-cluster-2",
+					HostRewriteLiteral: "mirror.example.internal",
+					RuntimeFraction: &corev3.RuntimeFractionalPercent{
+						DefaultValue: fractionalpercent.FromIn32(100),
+					},
+				},
+			},
+		},
+		{
+			name: "mirror policy with percentage and host rewrite",
+			mirrorPolicies: []*ir.MirrorPolicy{
+				{
+					Destination: &ir.RouteDestination{
+						Name: "mirror-cluster-3",
+					},
+					Percentage:  new(float32(50)),
+					HostRewrite: new("mirror.example.internal"),
+				},
+			},
+			expected: []*routev3.RouteAction_RequestMirrorPolicy{
+				{
+					Cluster:            "mirror-cluster-3",
+					HostRewriteLiteral: "mirror.example.internal",
+					RuntimeFraction: &corev3.RuntimeFractionalPercent{
+						DefaultValue: fractionalpercent.FromFloat32(50),
+					},
+				},
+			},
+		},
+		{
+			name: "multiple mirror policies with mixed host rewrites",
+			mirrorPolicies: []*ir.MirrorPolicy{
+				{
+					Destination: &ir.RouteDestination{
+						Name: "mirror-cluster-with-rewrite",
+					},
+					HostRewrite: new("rewritten.example.com"),
+				},
+				{
+					Destination: &ir.RouteDestination{
+						Name: "mirror-cluster-without-rewrite",
+					},
+				},
+			},
+			expected: []*routev3.RouteAction_RequestMirrorPolicy{
+				{
+					Cluster:            "mirror-cluster-with-rewrite",
+					HostRewriteLiteral: "rewritten.example.com",
+					RuntimeFraction: &corev3.RuntimeFractionalPercent{
+						DefaultValue: fractionalpercent.FromIn32(100),
+					},
+				},
+				{
+					Cluster:                       "mirror-cluster-without-rewrite",
+					DisableShadowHostSuffixAppend: true,
+					RuntimeFraction: &corev3.RuntimeFractionalPercent{
+						DefaultValue: fractionalpercent.FromIn32(100),
+					},
+				},
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			actual := buildXdsRequestMirrorPolicies(tc.mirrorPolicies)
+			require.Equal(t, tc.expected, actual)
 		})
 	}
 }

@@ -109,13 +109,18 @@ securityPolicies:
         name: client1-secret
       cookieNames:
         accessToken: CustomAccessTokenCookie
+        codeVerifier: CustomCodeVerifierCookie
         idToken: CustomIdTokenCookie
+        oauthExpires: CustomOauthExpiresCookie
+        oauthHmac: CustomOauthHMACCookie
+        oauthNonce: CustomOauthNonceCookie
+        refreshToken: CustomRefreshTokenCookie
       logoutPath: /bar/logout
       provider:
         issuer: https://accounts.google.com
       redirectURL: https://www.example.com/bar/oauth2/callback
-    targetRef:
-      group: gateway.networking.k8s.io
+    targetRefs:
+    - group: gateway.networking.k8s.io
       kind: Gateway
       name: gateway-1
   status:
@@ -131,11 +136,6 @@ securityPolicies:
         reason: Accepted
         status: "True"
         type: Accepted
-      - lastTransitionTime: null
-        message: spec.targetRef is deprecated, use spec.targetRefs instead
-        reason: DeprecatedField
-        status: "True"
-        type: Warning
       controllerName: gateway.envoyproxy.io/gatewayclass-controller
 xdsIR:
   envoy-gateway/gateway-1:
@@ -215,7 +215,12 @@ xdsIR:
             clientSecret: '[redacted]'
             cookieNameOverrides:
               accessToken: CustomAccessTokenCookie
+              codeVerifier: CustomCodeVerifierCookie
               idToken: CustomIdTokenCookie
+              oauthExpires: CustomOauthExpiresCookie
+              oauthHmac: CustomOauthHMACCookie
+              oauthNonce: CustomOauthNonceCookie
+              refreshToken: CustomRefreshTokenCookie
             cookieSuffix: b0a1b740
             hmacSecret: '[redacted]'
             logoutPath: /bar/logout
@@ -228,6 +233,7 @@ xdsIR:
             refreshToken: true
             scopes:
             - openid
+            tokenCookieChunking: true
     readyListener:
       address: 0.0.0.0
       ipFamily: IPv4

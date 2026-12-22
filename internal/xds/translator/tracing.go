@@ -88,12 +88,17 @@ func buildHCMTracing(tracing *ir.Tracing) (*hcm.HttpConnectionManager_Tracing, e
 		providerName = envoyZipkin
 
 		providerConfig = func() (*anypb.Any, error) {
+			traceContextOption := tracecfg.ZipkinConfig_USE_B3
+			if ptr.Deref(tracing.Provider.Zipkin.TraceContextMode, "") == egv1a1.ZipkinTraceContextModeUseB3WithW3CPropagation {
+				traceContextOption = tracecfg.ZipkinConfig_USE_B3_WITH_W3C_PROPAGATION
+			}
 			config := &tracecfg.ZipkinConfig{
 				CollectorCluster:         tracing.Destination.Name,
 				CollectorEndpoint:        "/api/v2/spans",
 				TraceId_128Bit:           ptr.Deref(tracing.Provider.Zipkin.Enable128BitTraceID, false),
 				SharedSpanContext:        wrapperspb.Bool(!ptr.Deref(tracing.Provider.Zipkin.DisableSharedSpanContext, false)),
 				CollectorEndpointVersion: tracecfg.ZipkinConfig_HTTP_JSON,
+				TraceContextOption:       traceContextOption,
 			}
 
 			return proto.ToAnyWithValidation(config)
@@ -157,21 +162,22 @@ func buildTracingOperation(span *egv1a1.TracingSpanName) (string, string) {
 	return span.Client, span.Server
 }
 
-func processClusterForTracing(tCtx *types.ResourceVersionTable, tracing *ir.Tracing, metrics *ir.Metrics) error {
+func processClusterForTracing(tCtx *types.ResourceVersionTable, tracing *ir.Tracing, metrics *ir.Metrics, healthCheckLog *ir.ProxyHealthCheckLog) error {
 	if tracing == nil {
 		return nil
 	}
 
 	args := &xdsClusterArgs{
-		name:         tracing.Destination.Name,
-		settings:     tracing.Destination.Settings,
-		tSocket:      nil,
-		endpointType: buildEndpointType(tracing.Destination.Settings),
-		metrics:      metrics,
-		metadata:     tracing.Destination.Metadata,
+		name:           tracing.Destination.Name,
+		settings:       tracing.Destination.Settings,
+		tSocket:        nil,
+		endpointType:   buildEndpointType(tracing.Destination.Settings),
+		metrics:        metrics,
+		metadata:       tracing.Destination.Metadata,
+		healthCheckLog: healthCheckLog,
 	}
 
-	applyTraffic(args, tracing.Traffic)
+	applyTraffic(args, tracing.Traffic.ClusterFeatures())
 
 	return addXdsCluster(tCtx, args)
 }

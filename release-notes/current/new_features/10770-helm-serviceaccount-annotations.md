@@ -1,0 +1,1 @@
+Added `serviceAccount.annotations` to the gateway-helm chart to set annotations on the `envoy-gateway` ServiceAccount, for example to bind it to a cloud workload identity (Azure Workload Identity, EKS IRSA, GKE Workload Identity).

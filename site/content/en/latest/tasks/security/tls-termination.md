@@ -165,7 +165,7 @@ spec:
     spec:
       serviceAccountName: backend-2
       containers:
-        - image: registry.k8s.io/gateway-api/echo-basic:v1.5.1
+        - image: registry.k8s.io/gateway-api/conformance/echo-basic:v0.1.0
           imagePullPolicy: IfNotPresent
           name: backend-2
           ports:
@@ -250,6 +250,177 @@ curl -v -HHost:backend-2.example.com --resolve "backend-2.example.com:443:${GATE
 ```
 
 The echo response includes the serving pod's name (`POD_NAME`), so each request lands on a different backend Service even though they share one listener.
+
+## SDS Certificate References
+
+Besides inline `kubernetes.io/tls` Secrets, a listener's `tls.certificateRefs` can reference a Secret of type `gateway.envoyproxy.io/sds`. Rather than embedding a certificate and key directly, this Secret tells Envoy to fetch the certificate at runtime from an external Secret Discovery Service (SDS) server, identified by two keys: `url` (the scheme-qualified SDS server Unix domain socket URL) and `secretName` (the resource name Envoy requests from that server):
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: sds-cert
+type: gateway.envoyproxy.io/sds
+stringData:
+  url: unix:///var/run/secrets/workload-spiffe-uds/socket
+  secretName: default
+```
+
+The server in `examples/sds-test-server` is an E2E fixture, not a production SDS implementation.
+
+A listener references it the same way it references any other certificate Secret:
+
+```yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: eg
+spec:
+  gatewayClassName: eg
+  listeners:
+    - name: tls
+      protocol: TLS
+      port: 443
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - kind: Secret
+            name: sds-cert
+```
+
+This feature is disabled by default. Add `enableSDSSecretRef` under `extensionApis` in the `EnvoyGateway` configuration stored in the `envoy-gateway-config` ConfigMap:
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: envoy-gateway-config
+  namespace: envoy-gateway-system
+data:
+  envoy-gateway.yaml: |
+    apiVersion: gateway.envoyproxy.io/v1alpha1
+    kind: EnvoyGateway
+    gateway:
+      controllerName: gateway.envoyproxy.io/gatewayclass-controller
+    provider:
+      type: Kubernetes
+    extensionApis:
+      enableSDSSecretRef: true
+```
+
+Preserve any other settings already present in `envoy-gateway.yaml`, then apply the ConfigMap and restart Envoy Gateway:
+
+```shell
+kubectl apply -f envoy-gateway-config.yaml
+kubectl rollout restart deployment/envoy-gateway -n envoy-gateway-system
+kubectl rollout status deployment/envoy-gateway -n envoy-gateway-system
+```
+
+The SDS Unix domain socket must also be mounted into the Envoy Proxy pod at the path specified by `url`. For example, the following `EnvoyProxy` mounts a socket directory provided on every Kubernetes node:
+
+```yaml
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: sds-socket
+  namespace: envoy-gateway-system
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyDeployment:
+        patch:
+          type: StrategicMerge
+          value:
+            spec:
+              template:
+                spec:
+                  volumes:
+                    - name: sds-socket
+                      hostPath:
+                        path: /var/run/secrets/workload-spiffe-uds
+                        type: Directory
+                  containers:
+                    - name: envoy
+                      volumeMounts:
+                        - name: sds-socket
+                          mountPath: /var/run/secrets/workload-spiffe-uds
+```
+
+Attach the `EnvoyProxy` to the `GatewayClass` used by the Gateway:
+
+```shell
+kubectl apply -f envoyproxy-sds.yaml
+kubectl patch gatewayclass eg --type=merge --patch '{"spec":{"parametersRef":{"group":"gateway.envoyproxy.io","kind":"EnvoyProxy","name":"sds-socket","namespace":"envoy-gateway-system"}}}'
+```
+
+Replace the `hostPath` with the directory used by the SDS provider. The directory must exist on every node that can run an Envoy Proxy pod. The Envoy process must have permission to connect to the socket. If the `GatewayClass` already references an `EnvoyProxy`, add the volume and mount to that resource instead of replacing `parametersRef`. Enabling SDS Secret references does not add the socket or change the proxy deployment automatically.
+
+Kubernetes authorization and ReferenceGrant control access to the Secret containing the SDS connection details. The SDS server separately authorizes the `secretName` requested by Envoy using the proxy's SDS identity. Only enable SDS Secret references when users who can create or reference these Secrets are trusted to request the SDS resources available to that identity. Use separate Envoy Proxy deployments or SDS identities for mutually untrusted tenants.
+
+Envoy waits for SDS-backed listener certificates before activating the listener. Envoy Gateway combines HTTPS listeners on the same address and port into one Envoy listener, so an unavailable SDS server or resource can delay activation or reset connections for every listener sharing that address and port.
+
+To prevent HTTP/2 connection coalescing across HTTPS listeners that share a port, Envoy Gateway normally compares certificate DNS/SAN names and defaults listeners with overlapping certificates to HTTP/1.1 unless ALPN is explicitly configured. Because SDS-backed certificates are opaque to Envoy Gateway, an SDS-backed listener defaults to HTTP/1.1 when multiple valid HTTPS listeners share its port. A same-port listener using an inline TLS Secret also defaults to HTTP/1.1 when one of its known certificate DNS/SAN names overlaps the SDS listener's configured hostname. If the SDS listener omits `hostname` and therefore matches all hostnames, every valid same-port HTTPS listener defaults to HTTP/1.1. A standalone SDS-backed listener retains HTTP/2.
+
+Affected listeners report the Envoy Gateway condition `gateway.envoyproxy.io/TLSCertificateNamesUnknown=True` with reason `SDSCertificateOpaque`. Configure ALPN explicitly with ClientTrafficPolicy to override the default.
+
+### Connecting to an External SDS Server
+
+The `url` above points at a Unix domain socket served by a process running alongside Envoy in the same pod. To fetch secrets from an SDS server reachable over the network instead, set `url` to `http://<host>:<port>` or `https://<host>:<port>`. Envoy Gateway builds and owns the Envoy cluster for this address itself, the same way it does for the Unix domain socket case:
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: sds-cert
+type: gateway.envoyproxy.io/sds
+stringData:
+  url: http://external-sds.example.com:8234
+  secretName: default
+```
+
+An `http` URL never secures the connection to the SDS server: any `tlsSettings` supplied alongside it is ignored.
+
+To secure the connection with TLS, use an `https` URL and add a `tlsSettings` field containing a JSON object with filesystem paths to the client certificate, private key, and CA certificate Envoy uses to authenticate the connection:
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: sds-cert
+type: gateway.envoyproxy.io/sds
+stringData:
+  url: https://external-sds.example.com:8234
+  secretName: default
+  tlsSettings: |
+    {
+      "certificatePath": "/certs/sds/tls.crt",
+      "privateKeyPath": "/certs/sds/tls.key",
+      "caCertificatePath": "/certs/sds-ca/ca.crt"
+    }
+```
+
+An `https` URL without a `tlsSettings` field falls back to a plaintext connection, the same as `http`, and Envoy Gateway logs an error noting the downgrade.
+
+These are paths to raw certificate/key files mounted into the Envoy Proxy pod, not the certificate bytes themselves: mount them the same way the socket directory is mounted for a Unix domain socket SDS server (an EnvoyProxy pod patch), or any other certificate file. This material can't be sourced from SDS itself, since that would make establishing the SDS connection depend on the SDS connection.
+
+Envoy Gateway delivers this material to Envoy as secrets over Envoy's existing xDS connection back to Envoy Gateway, referencing the raw `certificatePath`/`privateKeyPath`/`caCertificatePath` files directly — no separate generated descriptor file or extra volume mount is needed. Envoy reads and watches those raw files itself, so it picks up rotations the same way it does for any other file-sourced certificate.
+
+Envoy also verifies the SDS server's certificate hostname: it sends the address's hostname as the TLS ClientHello SNI and checks it against the certificate's DNS SAN. If `url` uses an IP address instead of a hostname, or the certificate's SAN doesn't match the address, add `sni` to `tlsSettings` to set the hostname explicitly:
+
+```yaml
+  tlsSettings: |
+    {
+      "certificatePath": "/certs/sds/tls.crt",
+      "privateKeyPath": "/certs/sds/tls.key",
+      "caCertificatePath": "/certs/sds-ca/ca.crt",
+      "sni": "external-sds.example.com"
+    }
+```
+
+A CA certificate and a client certificate can share the same external SDS server: create separate Secrets with the same `http(s)://` URL but different `secretName` values, one referenced from `caCertificateRefs` and the other from `clientCertificateRef`. `processSDSClusters` deduplicates by URL, so Envoy Gateway resolves both references against the single cluster.
+
+Secrets sharing a URL like this must agree on `tlsSettings`, since both references secure the same underlying connection. If they don't, Envoy Gateway doesn't fail translation: it keeps the `tlsSettings` of whichever Secret was created first (ties broken by namespace, then name) and ignores the rest, the same oldest-wins precedence Envoy Gateway already applies when other Gateway API resources conflict.
 
 [TCPRoute]: https://gateway-api.sigs.k8s.io/reference/api-spec/main/spec/#tcproute
 [TLSRoute]: https://gateway-api.sigs.k8s.io/reference/api-spec/main/spec/#tlsroute

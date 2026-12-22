@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -23,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/utils/ptr"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 	"sigs.k8s.io/yaml"
 
@@ -47,6 +49,11 @@ var (
 	ErrTCPRouteSNIsEmpty                        = errors.New("field SNIs must be specified with at least a single server name entry")
 	ErrTLSCertEmpty                             = errors.New("field certificate must be specified")
 	ErrTLSPrivateKey                            = errors.New("field PrivateKey must be specified")
+	ErrTLSSDSSecretNameEmpty                    = errors.New("field SDS SecretName must be specified")
+	ErrTLSSDSSchemeEmpty                        = errors.New("field SDS Scheme must be specified")
+	ErrTLSSDSAddressEmpty                       = errors.New("field SDS Address must be specified")
+	ErrTLSCertificateMultipleSources            = errors.New("only one of SDS, ExtensionRef or inline certificate fields may be specified")
+	ErrTLSExtensionRefEmpty                     = errors.New("field ExtensionRef Object or Name must be specified")
 	ErrRouteNameEmpty                           = errors.New("field Name must be specified")
 	ErrHTTPRouteHostnameEmpty                   = errors.New("field Hostname must be specified")
 	ErrDestinationNameEmpty                     = errors.New("field Name must be specified")
@@ -63,7 +70,8 @@ var (
 	ErrHTTPPathModifierDoubleReplace            = errors.New("redirect filter cannot have a path modifier that supplies more than one of fullPathReplace, prefixMatchReplace and regexMatchReplace")
 	ErrHTTPPathModifierNoReplace                = errors.New("redirect filter cannot have a path modifier that does not supply either fullPathReplace, prefixMatchReplace or regexMatchReplace")
 	ErrHTTPPathRegexModifierNoSetting           = errors.New("redirect filter cannot have a path modifier that does not supply either fullPathReplace, prefixMatchReplace or regexMatchReplace")
-	ErrHTTPHostModifierDoubleReplace            = errors.New("redirect filter cannot have a host modifier that supplies more than one of Hostname, Header and Backend")
+	ErrHTTPHostModifierDoubleReplace            = errors.New("url rewrite filter cannot have a host modifier that supplies more than one of Name, Header, Backend and PathRegex")
+	ErrHTTPHostModifierEmptyPathRegex           = errors.New("host modifier with a PathRegex must supply both a Pattern and a Substitution")
 	ErrAddHeaderEmptyName                       = errors.New("header modifier filter cannot configure a header without a name to be added")
 	ErrAddHeaderDuplicate                       = errors.New("header modifier filter attempts to add the same header more than once (case insensitive)")
 	ErrRemoveHeaderDuplicate                    = errors.New("header modifier filter attempts to remove the same header more than once (case insensitive)")
@@ -79,6 +87,7 @@ var (
 	ErrHCHTTPExpectedStatusesInvalid            = errors.New("field HTTPHealthChecker.ExpectedStatuses should be specified")
 	ErrHealthCheckOverridesPortInvalid          = errors.New("field HealthCheckOverrides.Port must be between 1 and 65535")
 	ErrHealthCheckPayloadInvalid                = errors.New("one of Text, Binary fields must be set in payload")
+	ErrUDPHealthCheckerPayloadMissing           = errors.New("both send and receive payloads must be set for the UDP health checker")
 	ErrHTTPStatusInvalid                        = errors.New("HTTPStatus should be in [200,600)")
 	ErrOutlierDetectionBaseEjectionTimeInvalid  = errors.New("field OutlierDetection.BaseEjectionTime must be specified")
 	ErrOutlierDetectionIntervalInvalid          = errors.New("field OutlierDetection.Interval must be specified")
@@ -88,6 +97,7 @@ var (
 	ErrCredentialInjectionCredentialEmpty       = errors.New("field CredentialInjection.Credential must be specified")
 	ErrBackendClusterMergedDynamicResolver      = errors.New("a BackendCluster must not be a dynamic resolver")
 	ErrBackendClusterRefNotFound                = errors.New("field BackendClusterRefs references a BackendCluster name that does not exist")
+	ErrExtensionBackendRefNotFound              = errors.New("field Backends references an ExtensionBackend name that does not exist")
 
 	redacted = []byte("[redacted]")
 )
@@ -168,6 +178,10 @@ type Xds struct {
 	Tracing *Tracing `json:"tracing,omitempty" yaml:"tracing,omitempty"`
 	// Metrics configuration for the gateway.
 	Metrics *Metrics `json:"metrics,omitempty" yaml:"metrics,omitempty"`
+	// HealthCheckLog holds gateway-level HC event logging config.
+	HealthCheckLog *ProxyHealthCheckLog `json:"healthCheckLog,omitempty" yaml:"healthCheckLog,omitempty"`
+	// DrainStrategy is the drain strategy configured in the EnvoyProxy shutdown settings.
+	DrainStrategy egv1a1.DrainStrategy `json:"drainStrategy,omitempty" yaml:"drainStrategy,omitempty"`
 	// HTTP listeners exposed by the gateway.
 	HTTP []*HTTPListener `json:"http,omitempty" yaml:"http,omitempty"`
 	// TCP Listeners exposed by the gateway.
@@ -185,6 +199,27 @@ type Xds struct {
 	// BackendClusters holds every distinct merged BackendCluster for this gateway - the single
 	// source of truth for a cluster's Settings/Metadata.
 	BackendClusters []*BackendCluster `json:"backendClusters,omitempty" yaml:"backendClusters,omitempty"`
+	// ExtensionBackends holds callout destinations once per generated cluster name.
+	// Routes reference these definitions through EnvoyExtensionFeatures.Backends.
+	ExtensionBackends []*ExtensionBackend `json:"extensionBackends,omitempty" yaml:"extensionBackends,omitempty"`
+	// ExtensionResources holds extension-introduced resources deduplicated into a single shared
+	// entry, keyed by their Name. Other IR fields reference these via UnstructuredRef.Name instead
+	// of embedding Object.
+	//
+	// +optional
+	ExtensionResources []*UnstructuredRef `json:"extensionResources,omitempty" yaml:"extensionResources,omitempty"`
+
+	// CACertificates holds upstream CA bundles deduplicated by content, so policies trusting
+	// the same CA share one entry whichever Secret or ConfigMap they read it from.
+	//
+	// +optional
+	CACertificates []*CACertificateEntry `json:"caCertificates,omitempty" yaml:"caCertificates,omitempty"`
+
+	// ClientCertificates holds upstream client certificates once per Secret, keyed by Name.
+	// A destination's TLS.ClientCertificates entry that has only a Name refers to one of these.
+	//
+	// +optional
+	ClientCertificates []*TLSCertificate `json:"clientCertificates,omitempty" yaml:"clientCertificates,omitempty"`
 }
 
 // Validate the fields within the Xds structure.
@@ -212,6 +247,35 @@ func (x *Xds) Validate() error {
 	}
 	if err := x.validateBackendClusterRefs(); err != nil {
 		errs = errors.Join(errs, err)
+	}
+	if err := x.validateExtensionBackends(); err != nil {
+		errs = errors.Join(errs, err)
+	}
+	return errs
+}
+
+// Routes store backend names instead of definitions. Check that the names resolve
+// before publishing the IR, so missing definitions cannot reach extension callouts.
+func (x *Xds) validateExtensionBackends() error {
+	names := make(map[string]struct{}, len(x.ExtensionBackends))
+	var errs error
+	for _, backend := range x.ExtensionBackends {
+		names[backend.Name] = struct{}{}
+		if err := backend.Validate(); err != nil {
+			errs = errors.Join(errs, err)
+		}
+	}
+	for _, listener := range x.HTTP {
+		for _, route := range listener.Routes {
+			if route.EnvoyExtensions == nil {
+				continue
+			}
+			for alias, name := range route.EnvoyExtensions.Backends {
+				if _, ok := names[name]; !ok {
+					errs = errors.Join(errs, fmt.Errorf("%w: route %s alias %s: %s", ErrExtensionBackendRefNotFound, route.Name, alias, name))
+				}
+			}
+		}
 	}
 	return errs
 }
@@ -355,7 +419,8 @@ type HTTPListener struct {
 	Hostnames []string `json:"hostnames" yaml:"hostnames"`
 	// Tls configuration. If omitted, the gateway will expose a plain text HTTP server.
 	TLS *TLSConfig `json:"tls,omitempty" yaml:"tls,omitempty"`
-	// TLSOverlaps indicates if the listener's certificate SANs overlap with another listener's certificate SANs.
+	// TLSOverlaps indicates that another listener on the same port either has overlapping certificate SANs or uses an
+	// SDS-backed certificate whose SANs cannot be inspected.
 	// HTTP/2 should be disabled if this is true to avoid the HTTP/2 Connection Coalescing issue (see https://gateway-api.sigs.k8s.io/geps/gep-3567/)
 	// We use a standalone field to avoid messing with the ClientTrafficPolicy ALPN config.
 	TLSOverlaps bool `json:"tlsOverlaps,omitempty" yaml:"tlsOverlaps,omitempty"`
@@ -485,7 +550,8 @@ const (
 type TLSConfig struct {
 	// Certificates contains the set of certificates associated with this listener
 	Certificates []TLSCertificate `json:"certificates,omitempty" yaml:"certificates,omitempty"`
-	// ClientCertificates contains the set of certificates used for mtls as client side certificates
+	// ClientCertificates contains the set of certificates used for mtls as client side certificates.
+	// On an upstream destination an entry with only a Name refers to Xds.ClientCertificates.
 	ClientCertificates []TLSCertificate `json:"clientCertificates,omitempty" yaml:"clientCertificates,omitempty"`
 	// CACertificate to verify the client
 	CACertificate *TLSCACertificate `json:"caCertificate,omitempty" yaml:"caCertificate,omitempty"`
@@ -536,6 +602,10 @@ type TLSCertificate struct {
 	Name string `json:"name" yaml:"name"`
 	// SDS holds the configuration for a Secret Discovery Service (SDS) server.
 	SDS *SDSConfig `json:"sds,omitempty" yaml:"sds,omitempty"`
+	// ExtensionRef holds the custom resource this certificate was resolved from, for a
+	// kind registered in ExtensionManager.SecretResources. How Envoy obtains the
+	// certificate is decided by the extension server via the Secret hook.
+	ExtensionRef *UnstructuredRef `json:"extensionRef,omitempty" yaml:"extensionRef,omitempty"`
 	// Certificate can be either a client or server certificate.
 	Certificate []byte `json:"certificate,omitempty" yaml:"certificate,omitempty"`
 	// PrivateKey for the server.
@@ -553,9 +623,47 @@ type SDSConfig struct {
 	Scheme string `json:"scheme" yaml:"scheme"`
 	// Address is the host and port of the SDS server
 	Address string `json:"address" yaml:"address"`
+	// TLS holds the TLS settings Envoy Gateway uses to establish its own connection to an
+	// external SDS server reachable over the network. Nil when the SDS server is reached over
+	// a Unix domain socket in the same pod, or does not require TLS.
+	TLS *SDSTLSSettings `json:"tls,omitempty" yaml:"tls,omitempty"`
 
-	// TODO: support additional SDS configuration options
-	// such as TLS settings for the SDS server, or authentication credentials if needed.
+	// createdAt, refNamespace and refName record the provenance of the Secret this config was
+	// parsed from. They're unexported (and so excluded from JSON/YAML and don't affect equality
+	// in tests built from literals) and exist solely to resolve conflicting tlsSettings when two
+	// SDS references collapse onto the same URL: see CollectSDSReferences.
+	createdAt    metav1.Time
+	refNamespace string
+	refName      string
+}
+
+// SDSTLSSettings holds filesystem paths to the certificate material Envoy uses to connect to
+// an external SDS server. These are paths, not the certificate bytes themselves: the files must
+// be mounted into the Envoy Proxy pod (e.g. via EnvoyProxy's pod patch, the same way the socket
+// directory is mounted for a Unix domain socket SDS server). The material can't be sourced from
+// SDS itself, since that would make establishing the SDS connection depend on the SDS connection.
+// +k8s:deepcopy-gen=true
+// TODO: support the Secret itself carrying the certificate/key material inline (as Secret data
+// bytes) as an alternative to these filesystem paths, delivered to Envoy as inline bytes rather
+// than a mounted file.
+type SDSTLSSettings struct {
+	// CertificatePath is the path to the client certificate Envoy presents to the SDS server.
+	CertificatePath string `json:"certificatePath,omitempty" yaml:"certificatePath,omitempty"`
+	// PrivateKeyPath is the path to the private key for CertificatePath.
+	PrivateKeyPath string `json:"privateKeyPath,omitempty" yaml:"privateKeyPath,omitempty"`
+	// CACertificatePath is the path to the CA certificate used to validate the SDS server's certificate.
+	CACertificatePath string `json:"caCertificatePath,omitempty" yaml:"caCertificatePath,omitempty"`
+	// SNI overrides the hostname used for the TLS ClientHello SNI, and, when SubjectAltNames is
+	// unset, the hostname verified against the SDS server's presented certificate. Defaults to the
+	// hostname in the SDS server's address. Set this when the address is an IP literal, or
+	// otherwise differs from the hostname the server's certificate is issued for.
+	SNI string `json:"sni,omitempty" yaml:"sni,omitempty"`
+	// SubjectAltNames overrides the set of names verified against the SDS server's presented
+	// certificate's Subject Alternative Names. Defaults to a single entry equal to SNI. Each entry
+	// is matched as a DNS SAN, or as an IP address SAN if it parses as one, so this can validate a
+	// certificate's IP SAN, or a certificate presenting multiple valid names (e.g. several SDS
+	// replicas behind one address, each with its own SAN).
+	SubjectAltNames []string `json:"subjectAltNames,omitempty" yaml:"subjectAltNames,omitempty"`
 }
 
 func (s *SDSConfig) GetURL() string {
@@ -566,26 +674,89 @@ func (s *SDSConfig) GetURL() string {
 	return fmt.Sprintf("%s://%s", s.Scheme, s.Address)
 }
 
-func NewSDSConfig(s *corev1.Secret) (*SDSConfig, error) {
+// Equal reports whether s and other represent the same SDS configuration. It ignores the
+// unexported provenance fields (createdAt, refNamespace, refName), which exist only to break
+// ties between SDS references that conflict on tlsSettings (see CollectSDSReferences) and aren't
+// part of the configuration's observable shape. go-cmp calls this automatically wherever an
+// *SDSConfig is compared, which also sidesteps its default panic on unexported struct fields.
+func (s *SDSConfig) Equal(other *SDSConfig) bool {
+	if s == nil || other == nil {
+		return s == other
+	}
+	return s.SecretName == other.SecretName &&
+		s.Scheme == other.Scheme &&
+		s.Address == other.Address &&
+		SDSTLSSettingsEqual(s.TLS, other.TLS)
+}
+
+// olderThan reports whether the Secret s was parsed from precedes the one other was parsed from,
+// breaking ties by namespace then name for a deterministic result. This is the same oldest-first
+// precedence Envoy Gateway already applies when multiple Gateway API resources conflict (e.g.
+// BuildBackendTLSPolicyIndex), applied here to resolve two SDS references that collapse onto the
+// same URL/cluster but disagree on tlsSettings.
+func (s *SDSConfig) olderThan(other *SDSConfig) bool {
+	if !s.createdAt.Equal(&other.createdAt) {
+		return s.createdAt.Before(&other.createdAt)
+	}
+	if s.refNamespace != other.refNamespace {
+		return s.refNamespace < other.refNamespace
+	}
+	return s.refName < other.refName
+}
+
+// NewSDSConfig parses an SDS reference Secret into an SDSConfig. downgradedFromHTTPS reports
+// whether an https:// URL was downgraded to http:// because the secret carried no tlsSettings to
+// secure that connection; callers that have access to a logger should log this, since it silently
+// changes how Envoy Gateway talks to the external SDS server.
+func NewSDSConfig(s *corev1.Secret) (cfg *SDSConfig, downgradedFromHTTPS bool, err error) {
 	sdsSecretName, hasSecretName := s.Data["secretName"]
 	sdsURLBytes, hasURL := s.Data["url"]
-	// TODO: support more sds options if needed.
 	if !hasSecretName || len(sdsSecretName) == 0 {
-		return nil, fmt.Errorf("no secretName found in SDS reference secret %s/%s", s.Namespace, s.Name)
+		return nil, false, fmt.Errorf("no secretName found in SDS reference secret %s/%s", s.Namespace, s.Name)
 	}
 	if !hasURL || len(sdsURLBytes) == 0 {
-		return nil, fmt.Errorf("no url found in SDS reference secret %s/%s", s.Namespace, s.Name)
+		return nil, false, fmt.Errorf("no url found in SDS reference secret %s/%s", s.Namespace, s.Name)
 	}
 	scheme, hostAndPort, err := netutil.ParseURL(string(sdsURLBytes)) // validate the URL format
 	if err != nil {
-		return nil, fmt.Errorf("invalid URL in SDS reference secret %s/%s: %w", s.Namespace, s.Name, err)
+		return nil, false, fmt.Errorf("invalid URL in SDS reference secret %s/%s: %w", s.Namespace, s.Name, err)
 	}
 
-	return &SDSConfig{
-		SecretName: string(sdsSecretName),
-		Scheme:     scheme,
-		Address:    hostAndPort,
-	}, nil
+	cfg = &SDSConfig{
+		SecretName:   string(sdsSecretName),
+		Scheme:       scheme,
+		Address:      hostAndPort,
+		createdAt:    s.CreationTimestamp,
+		refNamespace: s.Namespace,
+		refName:      s.Name,
+	}
+
+	tlsSettingsBytes, hasTLSSettings := s.Data["tlsSettings"]
+	hasTLSSettings = hasTLSSettings && len(tlsSettingsBytes) > 0
+
+	if scheme == "https" && !hasTLSSettings {
+		// No tlsSettings to secure the connection: fall back to http rather than connecting over
+		// TLS with no certificate material.
+		cfg.Scheme = "http"
+		return cfg, true, nil
+	}
+
+	// tlsSettings only secures a network-reachable https SDS server's connection: an http server
+	// is unencrypted regardless, and a unix domain socket isn't a TLS connection at all, so any
+	// tlsSettings on either is ignored rather than installing a TLS transport socket that would
+	// break the plaintext Workload API/SDS socket.
+	if hasTLSSettings && scheme == "https" {
+		var tls SDSTLSSettings
+		if err := json.Unmarshal(tlsSettingsBytes, &tls); err != nil {
+			return nil, false, fmt.Errorf("invalid tlsSettings in SDS reference secret %s/%s: %w", s.Namespace, s.Name, err)
+		}
+		if (tls.CertificatePath == "") != (tls.PrivateKeyPath == "") {
+			return nil, false, fmt.Errorf("tlsSettings in SDS reference secret %s/%s must set both certificatePath and privateKeyPath, or neither", s.Namespace, s.Name)
+		}
+		cfg.TLS = &tls
+	}
+
+	return cfg, false, nil
 }
 
 // TLSCrl holds a single CRL's details
@@ -604,10 +775,24 @@ type TLSCrl struct {
 type TLSCACertificate struct {
 	// Name of the Secret object.
 	Name string `json:"name,omitempty" yaml:"name,omitempty"`
-	// Certificate content.
+	// Digest names the Xds.CACertificates entry holding this reference's bytes. Empty when
+	// Certificate is carried inline instead, which happens where no gateway IR is in scope
+	// to register against.
+	Digest string `json:"digest,omitempty" yaml:"digest,omitempty"`
+	// Certificate content. Empty when the bytes live in Xds.CACertificates under Digest.
 	Certificate []byte `json:"certificate,omitempty" yaml:"certificate,omitempty"`
 	// SDS holds the configuration for a Secret Discovery Service (SDS) server.
 	SDS *SDSConfig `json:"sds,omitempty" yaml:"sds,omitempty"`
+}
+
+// CACertificateEntry is one CA bundle in Xds.CACertificates, shared by every
+// TLSCACertificate whose Digest matches.
+// +k8s:deepcopy-gen=true
+type CACertificateEntry struct {
+	// Digest content-addresses Certificate, and is what references join on.
+	Digest string `json:"digest" yaml:"digest"`
+	// Certificate content.
+	Certificate []byte `json:"certificate,omitempty" yaml:"certificate,omitempty"`
 }
 
 // SubjectAltName holds the subject alternative name for the certificate
@@ -626,6 +811,33 @@ type SubjectAltName struct {
 
 func (t *TLSCertificate) Validate() error {
 	var errs error
+	if t.SDS != nil && t.ExtensionRef != nil {
+		return errors.Join(errs, ErrTLSCertificateMultipleSources)
+	}
+	if t.ExtensionRef != nil {
+		if len(t.Certificate) > 0 || len(t.PrivateKey) > 0 || len(t.OCSPStaple) > 0 {
+			errs = errors.Join(errs, ErrTLSCertificateMultipleSources)
+		}
+		if t.ExtensionRef.Object == nil && t.ExtensionRef.Name == "" {
+			errs = errors.Join(errs, ErrTLSExtensionRefEmpty)
+		}
+		return errs
+	}
+	if t.SDS != nil {
+		if len(t.Certificate) > 0 || len(t.PrivateKey) > 0 || len(t.OCSPStaple) > 0 {
+			errs = errors.Join(errs, ErrTLSCertificateMultipleSources)
+		}
+		if t.SDS.SecretName == "" {
+			errs = errors.Join(errs, ErrTLSSDSSecretNameEmpty)
+		}
+		if t.SDS.Scheme == "" {
+			errs = errors.Join(errs, ErrTLSSDSSchemeEmpty)
+		}
+		if t.SDS.Address == "" {
+			errs = errors.Join(errs, ErrTLSSDSAddressEmpty)
+		}
+		return errs
+	}
 	if len(t.Certificate) == 0 {
 		errs = errors.Join(errs, ErrTLSCertEmpty)
 	}
@@ -682,6 +894,20 @@ type ProxyProtocolSettings struct {
 	// If set to false, the listener will reject requests without a Proxy Protocol header.
 	// If not set, the default behavior is to reject requests without a Proxy Protocol header.
 	Optional bool `json:"optional,omitempty" yaml:"optional,omitempty"`
+	// ForwardProtoConfig infers the x-forwarded-proto header from the PROXY protocol
+	// destination port. Only takes effect when PROXY protocol is enabled.
+	// +optional
+	ForwardProto *ForwardProtoConfig `json:"forwardProtoConfig,omitempty" yaml:"forwardProtoConfig,omitempty"`
+}
+
+// ForwardProtoConfig holds configuration for inferring the x-forwarded-proto header
+// from the PROXY protocol destination port.
+// +k8s:deepcopy-gen=true
+type ForwardProtoConfig struct {
+	// HTTPSDestinationPorts are the destination ports treated as HTTPS.
+	HTTPSDestinationPorts []uint32 `json:"httpsDestinationPorts,omitempty" yaml:"httpsDestinationPorts,omitempty"`
+	// HTTPDestinationPorts are the destination ports treated as HTTP.
+	HTTPDestinationPorts []uint32 `json:"httpDestinationPorts,omitempty" yaml:"httpDestinationPorts,omitempty"`
 }
 
 type WithUnderscoresAction egv1a1.WithUnderscoresAction
@@ -792,6 +1018,13 @@ type HTTP2KeepaliveSettings struct {
 	IdleInterval *metav1.Duration `json:"idleInterval,omitempty" yaml:"idleInterval,omitempty"`
 }
 
+// BackendHTTP3Settings provides HTTP/3 configuration for clusters.
+// +k8s:deepcopy-gen=true
+type BackendHTTP3Settings struct {
+	// Mode determines when HTTP/3 is used to reach the backend: "Auto" or "Always".
+	Mode string `json:"mode" yaml:"mode"`
+}
+
 // GRPCSettings provides gRPC configuration on the listener.
 // +k8s:deepcopy-gen=true
 type GRPCSettings struct {
@@ -826,10 +1059,17 @@ type ResponseOverrideRule struct {
 }
 
 // CustomResponseMatch defines the configuration for matching a user response to return a custom one.
+// When more than one of statusCodes, requestHeaders and responseHeaders is specified, all of them must match.
 // +k8s:deepcopy-gen=true
 type CustomResponseMatch struct {
 	// Status code to match on. The match evaluates to true if any of the matches are successful.
-	StatusCodes []StatusCodeMatch `json:"statusCodes"`
+	StatusCodes []StatusCodeMatch `json:"statusCodes,omitempty"`
+
+	// Request headers to match on. The match evaluates to true if all matches are successful.
+	RequestHeaders []StringMatch `json:"requestHeaders,omitempty"`
+
+	// Response headers to match on. The match evaluates to true if all matches are successful.
+	ResponseHeaders []StringMatch `json:"responseHeaders,omitempty"`
 }
 
 // StatusCodeMatch defines the configuration for matching a status code.
@@ -920,6 +1160,11 @@ type HeaderSettings struct {
 	// https://www.envoyproxy.io/docs/envoy/latest/api-v3/extensions/filters/http/ratelimit/v3/rate_limit.proto#extensions-filters-http-ratelimit-v3-ratelimit
 	DisableRateLimitHeaders bool `json:"disableRateLimitHeaders,omitempty" yaml:"disableRateLimitHeaders,omitempty"`
 
+	// DisableRetryAfterHeader controls if a "Retry-After" header is added to rate-limited 429 responses.
+	// The default is to emit this header.
+	// https://www.envoyproxy.io/docs/envoy/latest/api-v3/extensions/filters/http/ratelimit/v3/rate_limit.proto#extensions-filters-http-ratelimit-v3-ratelimit
+	DisableRetryAfterHeader bool `json:"disableRetryAfterHeader,omitempty" yaml:"disableRetryAfterHeader,omitempty"`
+
 	// Configure Envoy proxy how to handle the x-forwarded-client-cert (XFCC) HTTP header.
 	// refer to https://www.envoyproxy.io/docs/envoy/latest/api-v3/extensions/filters/network/http_connection_manager/v3/http_connection_manager.proto#envoy-v3-api-enum-extensions-filters-network-http-connection-manager-v3-httpconnectionmanager-forwardclientcertdetails
 	XForwardedClientCert *XForwardedClientCert `json:"xForwardedClientCert,omitempty" yaml:"xForwardedClientCert,omitempty"`
@@ -934,23 +1179,17 @@ type HeaderSettings struct {
 	// (An "edge request" refers to a request from an external client to the Envoy entrypoint.)
 	RequestID *RequestIDAction `json:"requestID,omitempty" yaml:"requestID,omitempty"`
 
-	// EarlyAddRequestHeaders defines headers that would be added before envoy request processing.
-	EarlyAddRequestHeaders []AddHeader `json:"earlyAddRequestHeaders,omitempty" yaml:"earlyAddRequestHeaders,omitempty"`
+	// EarlyRequestHeaderMutations defines an ordered list of header mutations applied before envoy
+	// request processing (routing, tracing and built-in header manipulation).
+	EarlyRequestHeaderMutations []HeaderMutation `json:"earlyRequestHeaderMutations,omitempty" yaml:"earlyRequestHeaderMutations,omitempty"`
 
-	// EarlyRemoveRequestHeaders defines headers that would be removed before envoy request processing.
-	EarlyRemoveRequestHeaders []string `json:"earlyRemoveRequestHeaders,omitempty" yaml:"earlyRemoveRequestHeaders,omitempty"`
+	// LateResponseHeaderMutations defines an ordered list of header mutations applied after envoy
+	// response processing.
+	LateResponseHeaderMutations []HeaderMutation `json:"lateResponseHeaderMutations,omitempty" yaml:"lateResponseHeaderMutations,omitempty"`
 
-	// EarlyRemoveRequestHeadersOnMatch defines header name matchers that would remove headers before envoy request processing.
-	EarlyRemoveRequestHeadersOnMatch []*StringMatch `json:"earlyRemoveRequestHeadersOnMatch,omitempty" yaml:"earlyRemoveRequestHeadersOnMatch,omitempty"`
-
-	// LateAddResponseHeaders defines headers that would be added after envoy response processing.
-	LateAddResponseHeaders []AddHeader `json:"lateAddResponseHeaders,omitempty" yaml:"earlyAddRequestHeaders,omitempty"`
-
-	// LateRemoveResponseHeaders defines headers that would be removed after envoy response processing.
-	LateRemoveResponseHeaders []string `json:"lateRemoveResponseHeaders,omitempty" yaml:"earlyRemoveRequestHeaders,omitempty"`
-
-	// LateRemoveResponseHeadersOnMatch defines header name matchers that would remove headers after envoy response processing.
-	LateRemoveResponseHeadersOnMatch []*StringMatch `json:"lateRemoveResponseHeadersOnMatch,omitempty" yaml:"lateRemoveResponseHeadersOnMatch,omitempty"`
+	// MaxRequestHeadersKB defines the maximum request headers size in KiB allowed for incoming connections.
+	// Maps to the Envoy `max_request_headers_kb` HTTP connection manager setting.
+	MaxRequestHeadersKB *uint32 `json:"maxRequestHeadersKB,omitempty" yaml:"maxRequestHeadersKB,omitempty"`
 }
 
 // ClientTimeout sets the timeout configuration for downstream connections
@@ -961,6 +1200,17 @@ type ClientTimeout struct {
 
 	// Timeout settings for HTTP.
 	HTTP *HTTPClientTimeout `json:"http,omitempty" yaml:"http,omitempty"`
+
+	// Timeout settings for UDP.
+	UDP *UDPClientTimeout `json:"udp,omitempty" yaml:"udp,omitempty"`
+}
+
+// UDPClientTimeout set the configuration for client UDP sessions.
+// +k8s:deepcopy-gen=true
+type UDPClientTimeout struct {
+	// IdleTimeout for a UDP session. Idle time is defined as a period in which there are no
+	// datagrams sent or received on either the upstream or downstream side of the session.
+	IdleTimeout *metav1.Duration `json:"idleTimeout,omitempty" yaml:"idleTimeout,omitempty"`
 }
 
 // TCPClientTimeout set the configuration for client TCP (not HTTP).
@@ -969,6 +1219,14 @@ type TCPClientTimeout struct {
 	// IdleTimeout for a TCP connection. Idle time is defined as a period in which there are no
 	// bytes sent or received on either the upstream or downstream connection.
 	IdleTimeout *metav1.Duration `json:"idleTimeout,omitempty" yaml:"idleTimeout,omitempty"`
+	// TLSHandshakeTimeout for a TCP connection. The maximum time to complete transport level connection negotiation
+	// (e.g. the TLS handshake) after a connection is accepted.
+	// If this expires before the transport reports connection establishment, the connection is summarily closed.
+	TLSHandshakeTimeout *metav1.Duration `json:"tlsHandshakeTimeout,omitempty" yaml:"tlsHandshakeTimeout,omitempty"`
+	// ConnectionInspectionTimeout is the maximum time to wait for initial inspection
+	// (TLS / SNI and protocol detection, or HTTP protocol parsing) of an incoming connection.
+	// If exceeded, the connection is dropped.
+	ConnectionInspectionTimeout *metav1.Duration `json:"connectionInspectionTimeout,omitempty" yaml:"connectionInspectionTimeout,omitempty"`
 }
 
 // HTTPClientTimeout set the configuration for client HTTP.
@@ -977,6 +1235,10 @@ type HTTPClientTimeout struct {
 	// The duration envoy waits for the complete request reception. This timer starts upon request
 	// initiation and stops when either the last byte of the request is sent upstream or when the response begins.
 	RequestReceivedTimeout *metav1.Duration `json:"requestReceivedTimeout,omitempty" yaml:"requestReceivedTimeout,omitempty"`
+	// RequestHeadersReceivedTimeout is the duration envoy waits for the request headers to arrive.
+	// The timer is activated when the first byte of the headers is received,
+	// and is disarmed when the last byte of the headers has been received.
+	RequestHeadersReceivedTimeout *metav1.Duration `json:"requestHeadersReceivedTimeout,omitempty" yaml:"requestHeadersReceivedTimeout,omitempty"`
 	// IdleTimeout for an HTTP connection. Idle time is defined as a period in which there are no active requests in the connection.
 	IdleTimeout *metav1.Duration `json:"idleTimeout,omitempty" yaml:"idleTimeout,omitempty"`
 	// The stream idle timeout for connections managed by the connection manager.
@@ -1026,8 +1288,14 @@ type HTTPRoute struct {
 	URLRewrite *URLRewrite `json:"urlRewrite,omitempty" yaml:"urlRewrite,omitempty"`
 	// Credentials to be injected into the request.
 	CredentialInjection *CredentialInjection `json:"credentialInjection,omitempty" yaml:"credentialInjection,omitempty"`
+	// GRPCJSONTranscoder defines the gRPC-JSON transcoding configuration for this route.
+	GRPCJSONTranscoder *GRPCJSONTranscoder `json:"grpcJSONTranscoder,omitempty" yaml:"grpcJSONTranscoder,omitempty"`
 	// ExtensionRefs holds unstructured resources that were introduced by an extension and used on the HTTPRoute as extensionRef filters or on the backendRef as a dynamic backend
 	ExtensionRefs []*UnstructuredRef `json:"extensionRefs,omitempty" yaml:"extensionRefs,omitempty"`
+	// ExtensionServerPolicies holds unstructured resources that were introduced by an extension and
+	// target this route: either the whole HTTPRoute/GRPCRoute (targetRef without sectionName) or one
+	// of its rules (targetRef with a sectionName matching the rule).
+	ExtensionServerPolicies []*UnstructuredRef `json:"extensionServerPolicies,omitempty" yaml:"extensionServerPolicies,omitempty"`
 	// Traffic holds the features associated with BackendTrafficPolicy
 	Traffic *TrafficFeatures `json:"traffic,omitempty" yaml:"traffic,omitempty"`
 	// Security holds the features associated with SecurityPolicy
@@ -1063,17 +1331,24 @@ func (h *HTTPRoute) GetRetry() *Retry {
 }
 
 func (h *HTTPRoute) NeedsClusterPerSetting() bool {
+	return len(h.ClusterPerSettingReasons()) > 0
+}
+
+// ClusterPerSettingReasons returns why each of HTTPRoute's destination settings needs its own cluster,
+// or nil when they can share one.
+func (h *HTTPRoute) ClusterPerSettingReasons() []string {
+	var reasons []string
 	if h.Traffic != nil &&
 		h.Traffic.LoadBalancer != nil &&
 		(h.Traffic.LoadBalancer.PreferLocal != nil || len(h.Traffic.LoadBalancer.WeightedZones) > 0) {
-		return true
+		reasons = append(reasons, "the load balancer uses preferLocal or weightedZones")
 	}
 	// When the destination has both valid and invalid backend weights, we use weighted clusters to distribute between
 	// valid backends and the `invalid-backend-cluster` for 500/503 responses according to their configured weights.
-	if h.Destination.ToBackendWeights().Invalid > 0 || h.Destination.ToBackendWeights().NoEndpoints > 0 {
-		return true
+	if weights := h.Destination.ToBackendWeights(); weights.Invalid > 0 || weights.NoEndpoints > 0 {
+		reasons = append(reasons, "some backendRefs are invalid or have no endpoints")
 	}
-	return h.Destination.NeedsClusterPerSetting()
+	return append(reasons, h.Destination.ClusterPerSettingReasons()...)
 }
 
 // IsDynamicResolverRoute reports whether h's destination is a dynamic resolver.
@@ -1132,41 +1407,68 @@ type Compression struct {
 	ChooseFirst bool `json:"chooseFirst,omitempty" yaml:"chooseFirst,omitempty"`
 	// MinContentLength defines the minimum response size in bytes to apply compression.
 	MinContentLength *uint32 `json:"minContentLength,omitempty" yaml:"minContentLength,omitempty"`
+	// Gzip holds the custom settings for the Gzip compressor library.
+	// It is only set when Type is Gzip and at least one setting is specified.
+	Gzip *egv1a1.GzipCompressor `json:"gzip,omitempty" yaml:"gzip,omitempty"`
+	// Brotli holds the custom settings for the Brotli compressor library.
+	// It is only set when Type is Brotli and at least one setting is specified.
+	Brotli *egv1a1.BrotliCompressor `json:"brotli,omitempty" yaml:"brotli,omitempty"`
+	// Zstd holds the custom settings for the Zstd compressor library.
+	// It is only set when Type is Zstd and at least one setting is specified.
+	Zstd *egv1a1.ZstdCompressor `json:"zstd,omitempty" yaml:"zstd,omitempty"`
 }
 
-// TrafficFeatures holds the information associated with the Backend Traffic Policy.
+// ClusterTrafficFeatures holds the TrafficFeatures fields that translate to Envoy cluster (CDS)
+// configuration. Route- and HCM-scoped features live on TrafficFeatures instead.
 // +k8s:deepcopy-gen=true
-type TrafficFeatures struct {
-	// RateLimit defines the more specific match conditions as well as limits for ratelimiting
-	// the requests on this route.
-	RateLimit *RateLimit `json:"rateLimit,omitempty" yaml:"rateLimit,omitempty"`
-	// BandwidthLimit defines bandwidth limiting for the backend.
-	BandwidthLimit *BandwidthLimit `json:"bandwidthLimit,omitempty" yaml:"bandwidthLimit,omitempty"`
+type ClusterTrafficFeatures struct {
 	// load balancer policy to use when routing to the backend endpoints.
 	LoadBalancer *LoadBalancer `json:"loadBalancer,omitempty" yaml:"loadBalancer,omitempty"`
 	// Proxy Protocol Settings
 	ProxyProtocol *ProxyProtocol `json:"proxyProtocol,omitempty" yaml:"proxyProtocol,omitempty"`
 	// HealthCheck defines the configuration for health checking on the upstream.
 	HealthCheck *HealthCheck `json:"healthCheck,omitempty" yaml:"healthCheck,omitempty"`
-	// FaultInjection defines the schema for injecting faults into HTTP requests.
-	FaultInjection *FaultInjection `json:"faultInjection,omitempty" yaml:"faultInjection,omitempty"`
 	// AdmissionControl defines the schema for admission control based on success rate.
 	AdmissionControl *AdmissionControl `json:"admissionControl,omitempty" yaml:"admissionControl,omitempty"`
 	// Circuit Breaker Settings
 	CircuitBreaker *CircuitBreaker `json:"circuitBreaker,omitempty" yaml:"circuitBreaker,omitempty"`
-	// Request and connection timeout settings
+	// Request and connection timeout settings. Holds the full Timeout rather than ClusterTimeout
+	// because TrafficFeatures inlines this struct, and its route and filter paths read the
+	// route-scoped members through the promoted field. Cluster translation takes
+	// Timeout.ClusterOnly(), which is what keeps those members out of CDS.
 	Timeout *Timeout `json:"timeout,omitempty" yaml:"timeout,omitempty"`
 	// TcpKeepalive settings associated with the upstream client connection.
 	TCPKeepalive *TCPKeepalive `json:"tcpKeepalive,omitempty" yaml:"tcpKeepalive,omitempty"`
-	// Retry settings
-	Retry *Retry `json:"retry,omitempty" yaml:"retry,omitempty"`
 	// settings of upstream connection
 	BackendConnection *BackendConnection `json:"backendConnection,omitempty" yaml:"backendConnection,omitempty"`
 	// HTTP2 provides HTTP/2 configuration for clusters
 	// +optional
 	HTTP2 *HTTP2Settings `json:"http2,omitempty" yaml:"http2,omitempty"`
+	// HTTP3 provides HTTP/3 configuration for clusters
+	// +optional
+	HTTP3 *BackendHTTP3Settings `json:"http3,omitempty" yaml:"http3,omitempty"`
+	// HTTP1 provides HTTP/1 upstream protocol configuration for clusters
+	// +optional
+	HTTP1 *HTTP1Settings `json:"http1,omitempty" yaml:"http1,omitempty"`
 	// DNS is used to configure how DNS resolution is handled by the Envoy Proxy cluster
 	DNS *DNS `json:"dns,omitempty" yaml:"dns,omitempty"`
+}
+
+// TrafficFeatures holds the information associated with the Backend Traffic Policy.
+// +k8s:deepcopy-gen=true
+type TrafficFeatures struct {
+	// ClusterTrafficFeatures holds the cluster (CDS) scoped fields. Inlined, so serialization and
+	// promoted field access (e.g. tf.CircuitBreaker) are unchanged.
+	ClusterTrafficFeatures `json:",inline" yaml:",inline"`
+	// RateLimit defines the more specific match conditions as well as limits for ratelimiting
+	// the requests on this route.
+	RateLimit *RateLimit `json:"rateLimit,omitempty" yaml:"rateLimit,omitempty"`
+	// BandwidthLimit defines bandwidth limiting for the backend.
+	BandwidthLimit *BandwidthLimit `json:"bandwidthLimit,omitempty" yaml:"bandwidthLimit,omitempty"`
+	// FaultInjection defines the schema for injecting faults into HTTP requests.
+	FaultInjection *FaultInjection `json:"faultInjection,omitempty" yaml:"faultInjection,omitempty"`
+	// Retry settings
+	Retry *Retry `json:"retry,omitempty" yaml:"retry,omitempty"`
 	// ResponseOverride defines the schema for overriding the response.
 	ResponseOverride *ResponseOverride `json:"responseOverride,omitempty" yaml:"responseOverride,omitempty"`
 	// Compression settings for HTTP Response
@@ -1177,6 +1479,18 @@ type TrafficFeatures struct {
 	Telemetry *BackendTelemetry `json:"telemetry,omitempty" yaml:"telemetry,omitempty"`
 	// RequestBuffer defines the schema for enabling buffered requests
 	RequestBuffer *RequestBuffer `json:"requestBuffer,omitempty" yaml:"requestBuffer,omitempty"`
+	// RequestBodyBufferLimit is the maximum number of bytes Envoy may buffer for an individual request body.
+	RequestBodyBufferLimit *uint64 `json:"requestBodyBufferLimit,omitempty" yaml:"requestBodyBufferLimit,omitempty"`
+}
+
+// ClusterFeatures returns the cluster-scoped subset of these traffic features, or nil if there are
+// none. Nil-safe, so callers holding a possibly-nil *TrafficFeatures can pass the result straight
+// to the cluster translation path.
+func (b *TrafficFeatures) ClusterFeatures() *ClusterTrafficFeatures {
+	if b == nil {
+		return nil
+	}
+	return &b.ClusterTrafficFeatures
 }
 
 // BackendTelemetry defines the telemetry configuration for the backend.
@@ -1216,6 +1530,19 @@ type ConnectConfig struct {
 	Terminate bool `json:"terminate" yaml:"terminate"`
 }
 
+// HasConnectUpgrade returns true if the HTTP CONNECT upgrade is enabled.
+func (b *TrafficFeatures) HasConnectUpgrade() bool {
+	if b == nil {
+		return false
+	}
+	for _, protocol := range b.HTTPUpgrade {
+		if strings.EqualFold(protocol.Type, "CONNECT") {
+			return true
+		}
+	}
+	return false
+}
+
 func (b *TrafficFeatures) Validate() error {
 	var errs error
 
@@ -1238,6 +1565,8 @@ func (b *TrafficFeatures) Validate() error {
 type SecurityFeatures struct {
 	// CORS policy for the route.
 	CORS *CORS `json:"cors,omitempty" yaml:"cors,omitempty"`
+	// CSRF policy for the route.
+	CSRF *CSRF `json:"csrf,omitempty" yaml:"csrf,omitempty"`
 	// JWT defines the schema for authenticating HTTP requests using JSON Web Tokens (JWT).
 	JWT *JWT `json:"jwt,omitempty" yaml:"jwt,omitempty"`
 	// OIDC defines the schema for authenticating HTTP requests using OpenID Connect (OIDC).
@@ -1255,6 +1584,8 @@ type SecurityFeatures struct {
 // EnvoyExtensionFeatures holds the information associated with the Envoy Extension Policy.
 // +k8s:deepcopy-gen=true
 type EnvoyExtensionFeatures struct {
+	// Backends maps extension aliases to cluster names in Xds.ExtensionBackends.
+	Backends map[string]string `json:"backends,omitempty" yaml:"backends,omitempty"`
 	// External Processing extensions
 	ExtProcs []ExtProc `json:"extProcs,omitempty" yaml:"extProcs,omitempty"`
 	// Wasm extensions
@@ -1265,12 +1596,29 @@ type EnvoyExtensionFeatures struct {
 	DynamicModules []DynamicModule `json:"dynamicModules,omitempty" yaml:"dynamicModules,omitempty"`
 }
 
+// ExtensionBackend holds a callout destination and its cluster settings.
+// +k8s:deepcopy-gen=true
+type ExtensionBackend struct {
+	RouteDestination `json:",inline" yaml:",inline"`
+	Traffic          *TrafficFeatures `json:"traffic,omitempty" yaml:"traffic,omitempty"`
+}
+
 // UnstructuredRef holds unstructured data for an arbitrary k8s resource introduced by an extension
 // Envoy Gateway does not need to know about the resource types in order to store and pass the data for these objects
 // to an extension.
 //
 // +k8s:deepcopy-gen=true
 type UnstructuredRef struct {
+	// Name uniquely identifies this resource within a single Xds.ExtensionResources registry, in
+	// which case Object is nil here and must be looked up by Name. It is derived from the
+	// resource's GroupVersionKind and namespaced name as "<group>/<kind>/<namespace>/<name>",
+	// lowercasing only the group and kind, e.g. "foo.example.io/bar/default/my-bar". When Group
+	// is empty, the leading segment is omitted: "<kind>/<namespace>/<name>". Empty when Object is
+	// embedded directly instead (no gateway scope was available to dedup against).
+	//
+	// +optional
+	Name string `json:"name,omitempty" yaml:"name,omitempty"`
+
 	Object *unstructured.Unstructured `json:"object,omitempty" yaml:"object,omitempty"`
 }
 
@@ -1304,6 +1652,17 @@ type CORS struct {
 	AllowCredentials bool `json:"allowCredentials,omitempty" yaml:"allowCredentials,omitempty"`
 }
 
+// CSRF holds the Cross-Site Request Forgery (CSRF) policy for the route.
+//
+// +k8s:deepcopy-gen=true
+type CSRF struct {
+	// ShadowFraction is the fraction of requests evaluated in shadow/dry-run mode.
+	// The remaining requests are enforced. nil means 0%, i.e. everything is enforced.
+	ShadowFraction *gwapiv1.Fraction `json:"shadowFraction,omitempty" yaml:"shadowFraction,omitempty"`
+	// AdditionalOrigins specifies additional origins that are allowed.
+	AdditionalOrigins []*StringMatch `json:"additionalOrigins,omitempty" yaml:"additionalOrigins,omitempty"`
+}
+
 // JWT defines the schema for authenticating HTTP requests using
 // JSON Web Tokens (JWT).
 //
@@ -1318,6 +1677,10 @@ type JWT struct {
 
 	// Providers defines a list of JSON Web Token (JWT) authentication providers.
 	Providers []JWTProvider `json:"providers,omitempty" yaml:"providers,omitempty"`
+
+	// Name is a unique name for this JWT configuration. The xds translator uses
+	// it as the jwt_authn requirement name, so JWTs that share a name must be equal.
+	Name string `json:"name,omitempty" yaml:"name,omitempty"`
 }
 
 // JWTProvider defines the schema for the JWT Provider.
@@ -1425,6 +1788,10 @@ type OIDC struct {
 	// The path to log a user out, clearing their credential cookies.
 	LogoutPath string `json:"logoutPath,omitempty"`
 
+	// PostLogoutRedirect configures the `post_logout_redirect_uri` parameter sent to the OIDC
+	// Provider's end session endpoint. If nil, Envoy's default is used.
+	PostLogoutRedirect *egv1a1.OIDCPostLogoutRedirect `json:"postLogoutRedirect,omitempty"`
+
 	// ForwardAccessToken indicates whether the Envoy should forward the access token
 	// via the Authorization header Bearer scheme to the upstream.
 	ForwardAccessToken bool `json:"forwardAccessToken,omitempty"`
@@ -1446,10 +1813,15 @@ type OIDC struct {
 	// CSRFTokenTTL configures the lifetime of the csrf token Envoy stores in the cookie.
 	CSRFTokenTTL *metav1.Duration `json:"csrfTokenTTL,omitempty"`
 
+	// CodeVerifierTTL configures the lifetime of the PKCE code verifier Envoy stores in the cookie.
+	CodeVerifierTTL *metav1.Duration `json:"codeVerifierTTL,omitempty"`
+
 	// CookieSuffix will be added to the name of the cookies set by the oauth filter.
 	// Adding a suffix avoids multiple oauth filters from overwriting each other's cookies.
 	// These cookies are set by the oauth filter, including: AccessToken,
-	// OauthHMAC, OauthExpires, IdToken, and RefreshToken.
+	// OauthHMAC, OauthExpires, IdToken, RefreshToken, OauthNonce and CodeVerifier.
+	// It defaults to a digest of the policy identity, and can be pinned by the user
+	// through the OIDC cookieNames.suffix field.
 	CookieSuffix string `json:"cookieSuffix,omitempty"`
 
 	// CookieNameOverrides can optionally override the generated name of the cookies set by the oauth filter.
@@ -1462,6 +1834,10 @@ type OIDC struct {
 	// If a specific cookie is not configured, it will use the default xds value of disabled.
 	// +optional
 	CookieConfig *egv1a1.OIDCCookieConfig `json:"cookieConfig,omitempty"`
+
+	// TokenCookieChunking splits a token too large for one cookie across several cookies,
+	// within Envoy's default limits.
+	TokenCookieChunking bool `json:"tokenCookieChunking,omitempty"`
 
 	// Skips OIDC authentication when the request contains any header that will be extracted by the JWT
 	// filter, normally "Authorization: Bearer ...". This is typically used for non-browser clients that
@@ -1656,6 +2032,10 @@ type BodyToExtAuth struct {
 	// reaches the number set in this field.
 	// Note that this setting will have precedence over failOpen mode.
 	MaxRequestBytes uint32 `json:"maxRequestBytes"`
+
+	// PackAsBytes sends the request body to the external authorization service as raw bytes.
+	// Only supported for gRPC external authorization services.
+	PackAsBytes bool `json:"packAsBytes,omitempty"`
 }
 
 // ContextExtension is analogous to http_request.headers, however these
@@ -1884,6 +2264,9 @@ type MirrorPolicy struct {
 	// When absent, all the traffic (100%) will be mirrored.
 	// Values are in the range of [0.0, 100.0].
 	Percentage *float32 `json:"percentage,omitempty" yaml:"percentage,omitempty"`
+	// HostRewrite defines the host/authority header override for the mirrored traffic.
+	// When set, the Host header of the mirrored request is rewritten to this value.
+	HostRewrite *string `json:"hostRewrite,omitempty" yaml:"hostRewrite,omitempty"`
 }
 
 // Validate the fields within the HTTPRoute structure
@@ -1948,7 +2331,7 @@ func (h *HTTPRoute) Validate() error {
 		}
 	}
 	if len(h.AddRequestHeaders) > 0 {
-		occurred := sets.NewString()
+		occurred := sets.New[string]()
 		for _, header := range h.AddRequestHeaders {
 			if err := header.Validate(); err != nil {
 				errs = errors.Join(errs, err)
@@ -1961,7 +2344,7 @@ func (h *HTTPRoute) Validate() error {
 		}
 	}
 	if len(h.RemoveRequestHeaders) > 0 {
-		occurred := sets.NewString()
+		occurred := sets.New[string]()
 		for _, header := range h.RemoveRequestHeaders {
 			if occurred.Has(header) {
 				errs = errors.Join(errs, ErrRemoveHeaderDuplicate)
@@ -1971,7 +2354,7 @@ func (h *HTTPRoute) Validate() error {
 		}
 	}
 	if len(h.AddResponseHeaders) > 0 {
-		occurred := sets.NewString()
+		occurred := sets.New[string]()
 		for _, header := range h.AddResponseHeaders {
 			if err := header.Validate(); err != nil {
 				errs = errors.Join(errs, err)
@@ -1984,7 +2367,7 @@ func (h *HTTPRoute) Validate() error {
 		}
 	}
 	if len(h.RemoveResponseHeaders) > 0 {
-		occurred := sets.NewString()
+		occurred := sets.New[string]()
 		for _, header := range h.RemoveResponseHeaders {
 			if occurred.Has(header) {
 				errs = errors.Join(errs, ErrRemoveHeaderDuplicate)
@@ -2010,8 +2393,9 @@ type RouteDestination struct {
 	// reused
 	Name     string  `json:"name" yaml:"name"`
 	StatName *string `json:"statName,omitempty" yaml:"statName,omitempty"`
-	// Settings holds this destination's own, non-merged backends. Never shared with another
-	// route.
+	// Settings holds this destination's own, non-merged backends. Setting objects may
+	// be shared across matches and listeners of the same rule; consumers must not
+	// mutate them.
 	Settings []*DestinationSetting `json:"settings,omitempty" yaml:"settings,omitempty"`
 	// BackendClusterRefs holds references to backend clusters for this route rule. The
 	// referenced BackendCluster's data lives exclusively in the owning Xds's Backends registry,
@@ -2050,14 +2434,51 @@ func (r *RouteDestination) Validate() error {
 }
 
 func (r *RouteDestination) NeedsClusterPerSetting() bool {
-	return r.HasMixedEndpoints() ||
-		r.HasFiltersInSettings() ||
-		(len(r.Settings) > 1 && r.HasPreferLocalZone()) ||
-		r.HasMixedUpstreamProtocolRequirements() ||
-		r.HasMixedAutoSNISettings()
+	return len(r.ClusterPerSettingReasons()) > 0
+}
+
+// ClusterPerSettingReasons returns why each of RouteDestination's settings needs its own cluster, or nil when
+// they can share one.
+func (r *RouteDestination) ClusterPerSettingReasons() []string {
+	var reasons []string
+	if r.HasMixedEndpoints() {
+		reasons = append(reasons, "FQDN endpoints are mixed with IP or UDS endpoints")
+	}
+	if r.HasFiltersInSettings() {
+		reasons = append(reasons, "backendRefs have filters other than backendPriority")
+	}
+	if len(r.Settings) > 1 && r.HasPreferLocalZone() {
+		reasons = append(reasons, "backends use preferLocal")
+	}
+	if r.HasCustomBackend() {
+		reasons = append(reasons, "backendRefs have custom backend kind")
+	}
+	if r.HasMixedUpstreamProtocolRequirements() {
+		reasons = append(reasons, "backends require different upstream protocols")
+	}
+	if r.HasMixedAutoSNISettings() {
+		reasons = append(reasons, "only some backends use autoSNI from the endpoint hostname")
+	}
+	return reasons
+}
+
+// HasPriorityFailover reports whether RouteDestination's usable settings span more than one locality priority,
+// i.e. traffic is expected to fail over between them.
+func (r *RouteDestination) HasPriorityFailover() bool {
+	priorities := sets.New[uint32]()
+	for _, s := range r.Settings {
+		if s == nil || s.Invalid || (s.Weight != nil && *s.Weight == 0) ||
+			(len(s.Endpoints) == 0 && !s.IsDynamicResolver && !s.IsCustomBackend) {
+			continue
+		}
+		priorities.Insert(ptr.Deref(s.Priority, 0))
+	}
+	return priorities.Len() > 1
 }
 
 // HasMixedEndpoints returns true if the RouteDestination has endpoints of multiple types
+// that Envoy cannot handle in a single cluster. IP+UDS combinations are allowed since
+// both are static address types; only FQDN mixing with IP or UDS is unsupported.
 func (r *RouteDestination) HasMixedEndpoints() bool {
 	destinationAddressTypes := sets.Set[DestinationAddressType]{}
 	for _, s := range r.Settings {
@@ -2065,7 +2486,14 @@ func (r *RouteDestination) HasMixedEndpoints() bool {
 			destinationAddressTypes.Insert(*s.AddressType)
 		}
 	}
-	return destinationAddressTypes.Len() > 1 || destinationAddressTypes.Has(MIXED)
+	// IP+UDS mix is valid (both are static); only flag as mixed when FQDN is involved.
+	if destinationAddressTypes.Has(MIXED) {
+		return true
+	}
+	if destinationAddressTypes.Has(FQDN) && destinationAddressTypes.Len() > 1 {
+		return true
+	}
+	return false
 }
 
 // HasFiltersInSettings returns true if any setting in the destination has a filter
@@ -2128,12 +2556,120 @@ func (r *RouteDestination) HasMixedAutoSNISettings() bool {
 	return hasAutoSNIFromHost > 0 && hasAutoSNIFromHost != totalSettings
 }
 
+// AllSettingsHaveTLS returns true if every destination setting is configured with TLS.
+// HTTP/3 to the backend requires it, because QUIC always runs over TLS.
+func AllSettingsHaveTLS(settings []*DestinationSetting) bool {
+	if len(settings) == 0 {
+		return false
+	}
+	for _, s := range settings {
+		if s == nil || s.TLS == nil {
+			return false
+		}
+	}
+	return true
+}
+
+// HTTP3Incompatibilities reports why HTTP/3 cannot be used to reach the given backends,
+// or nothing when it can. QUIC always runs over TLS and replaces the cluster's TCP
+// transport socket, so it is incompatible with plaintext or TCP backends and with
+// settings that assume a TCP stream. An unresolvable backendRef gets a cluster of its
+// own with nothing to wrap in QUIC, so it is incompatible too until it resolves.
+//
+// These incompatibilities can’t be caught by CRD validation. In such cases, the BTP
+// drops HTTP/3 and reports a warning in the policy status, and the xds translator can
+// trust that a route or cluster carrying HTTP3 is able to use it.
+func HTTP3Incompatibilities(settings []*DestinationSetting, useClientProtocol, proxyProtocol bool) []string {
+	var reasons []string
+	valid := validSettings(settings)
+	if len(valid) < len(settings) {
+		// An unresolvable backendRef gets its own cluster with no TLS.
+		reasons = append(reasons, "backendRefs that cannot be resolved cannot be used together with http3")
+	}
+	settings = valid
+	if len(settings) == 0 {
+		return reasons
+	}
+	if !AllSettingsHaveTLS(settings) {
+		reasons = append(reasons, "HTTP/3 requires TLS to the backend, "+
+			"configured with a BackendTLSPolicy or the Backend's spec.tls")
+	}
+	if useClientProtocol {
+		// TODO: allow it with an unset mode, forwarding HTTP/3 clients over HTTP/3 through
+		// use_downstream_protocol_config, see https://github.com/envoyproxy/gateway/issues/10250.
+		reasons = append(reasons, "useClientProtocol cannot be used together with http3")
+	}
+	if proxyProtocol {
+		reasons = append(reasons, "proxyProtocol cannot be used together with http3, it has no QUIC equivalent")
+	}
+	forceHTTP1, http2OrGRPC, tcp, skipVerify := false, false, false, false
+	for _, s := range settings {
+		if s == nil {
+			continue
+		}
+		forceHTTP1 = forceHTTP1 || s.ForceHTTP1Upstream
+		http2OrGRPC = http2OrGRPC || s.Protocol == HTTP2 || s.Protocol == GRPC
+		tcp = tcp || s.Protocol == TCP
+		skipVerify = skipVerify || (s.TLS != nil && s.TLS.InsecureSkipVerify)
+	}
+	// TODO: lift this once https://github.com/envoyproxy/envoy/issues/48215 is fixed, by
+	// marking the QUIC-wrapped context ACCEPT_UNTRUSTED for insecureSkipVerify. Envoy's QUIC
+	// client checks the leaf certificate against the SNI even when the context skips
+	// verification, and ACCEPT_UNTRUSTED is ignored on the synchronous validation path the
+	// default validator takes, so until then HTTP/3 is limited to verified backends.
+	if skipVerify {
+		reasons = append(reasons, "insecureSkipVerify cannot be used together with http3, "+
+			"configure the backend's CA certificate instead")
+	}
+	if forceHTTP1 {
+		reasons = append(reasons, "backends requiring HTTP/1.1 upstream cannot be used together with http3")
+	}
+	if http2OrGRPC {
+		reasons = append(reasons, "backends with an HTTP/2 or gRPC appProtocol cannot be used together with http3")
+	}
+	if tcp {
+		reasons = append(reasons, "TCP backends cannot be used together with http3")
+	}
+	return reasons
+}
+
+// HTTP3IgnoresALPN reports whether a cluster given QUIC drops a configured ALPN list.
+// Only h3 is supported over QUIC, so any configured ALPN list is ignored.
+func HTTP3IgnoresALPN(settings []*DestinationSetting) bool {
+	for _, s := range validSettings(settings) {
+		if s.TLS != nil && len(s.TLS.ALPNProtocols) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// validSettings drops invalid settings.
+func validSettings(settings []*DestinationSetting) []*DestinationSetting {
+	out := make([]*DestinationSetting, 0, len(settings))
+	for _, s := range settings {
+		if s != nil && !s.Invalid {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 func (r *RouteDestination) ToBackendWeights() *BackendWeights {
 	w := &BackendWeights{}
 	for _, s := range r.Settings {
 		w.AddWeighted(s, s.Weight)
 	}
 	return w
+}
+
+func (r *RouteDestination) HasCustomBackend() bool {
+	for _, s := range r.Settings {
+		if s.IsCustomBackend {
+			return true
+		}
+	}
+	return false
 }
 
 // BackendCluster is a shared, identity-deduplicated backend: exactly one backend identity, one
@@ -2147,12 +2683,24 @@ type BackendCluster struct {
 	Setting *DestinationSetting `json:"setting,omitempty" yaml:"setting,omitempty"`
 	// Metadata describes the backend resource (Service, Backend, etc.)
 	Metadata *ResourceMetadata `json:"metadata,omitempty" yaml:"metadata,omitempty"`
-	// Traffic holds the accepted whole-gateway BackendTrafficPolicy's settings, if any -
-	// gateway level is the only one guaranteed uniform across a merged cluster's routes.
-	Traffic *TrafficFeatures `json:"traffic,omitempty" yaml:"traffic,omitempty"`
+	// StatName is the cluster's alt_stat_name. It is named after the backend, not a route,
+	// since the cluster is shared by every route that references the backend.
+	StatName *string `json:"statName,omitempty" yaml:"statName,omitempty"`
+	// Traffic holds the cluster-scoped settings from the accepted whole-gateway
+	// BackendTrafficPolicy, if any - gateway level is the only one guaranteed uniform across a
+	// merged cluster's routes.
+	Traffic *ClusterTrafficFeatures `json:"traffic,omitempty" yaml:"traffic,omitempty"`
 	// UseClientProtocol holds the accepted whole-gateway BackendTrafficPolicy's UseClientProtocol,
 	// if any - same gateway-level-only reasoning as Traffic.
 	UseClientProtocol *bool `json:"useClientProtocol,omitempty" yaml:"useClientProtocol,omitempty"`
+}
+
+// Protocol reports the upstream protocol this cluster serves.
+func (b *BackendCluster) Protocol() AppProtocol {
+	if b == nil || b.Setting == nil {
+		return ""
+	}
+	return b.Setting.Protocol
 }
 
 func (b *BackendCluster) Validate() error {
@@ -2194,6 +2742,12 @@ type DestinationSetting struct {
 
 	// IsCustomBackend specifies whether the destination is a custom backend.
 	IsCustomBackend bool `json:"isCustomBackend,omitempty" yaml:"isCustomBackend,omitempty"`
+	// TODO: we might want to merge IsDynamicResolver and IsCustomBackend into a single field indicating the type of destination.
+
+	// CustomBackendRef is the custom backend resource this destination was built from.
+	// It is only set when IsCustomBackend is true, and is passed to the extension's cluster hook
+	// only for the cluster built from this destination.
+	CustomBackendRef *UnstructuredRef `json:"customBackendRef,omitempty" yaml:"customBackendRef,omitempty"`
 
 	// Weight associated with this destination,
 	// invalid endpoints are represents with a
@@ -2209,6 +2763,8 @@ type DestinationSetting struct {
 	// This is used for websocket backends where upstream HTTP/2 negotiation would break upgrades.
 	ForceHTTP1Upstream bool                   `json:"forceHTTP1Upstream,omitempty" yaml:"forceHTTP1Upstream,omitempty"`
 	Endpoints          []*DestinationEndpoint `json:"endpoints,omitempty" yaml:"endpoints,omitempty"`
+	// EndpointSource identifies the immutable provider inputs used for these endpoints.
+	EndpointSource *EndpointSource `json:"endpointSource,omitempty" yaml:"endpointSource,omitempty"`
 	// AddressTypeState specifies the state of DestinationEndpoint address type.
 	AddressType *DestinationAddressType `json:"addressType,omitempty" yaml:"addressType,omitempty"`
 	// IPFamily specifies the IP family (IPv4 or IPv6) to use for this destination's endpoints.
@@ -2246,10 +2802,11 @@ func (d *DestinationSetting) Validate() error {
 type DestinationAddressType string
 
 const (
-	IP    DestinationAddressType = "IP"
-	FQDN  DestinationAddressType = "FQDN"
-	MIXED DestinationAddressType = "Mixed"
-	UDS   DestinationAddressType = "UDS"
+	IP     DestinationAddressType = "IP"
+	FQDN   DestinationAddressType = "FQDN"
+	MIXED  DestinationAddressType = "Mixed"
+	UDS    DestinationAddressType = "UDS"
+	STATIC DestinationAddressType = "STATIC" // a mix of static addresses (IP and UDS)
 )
 
 // DestinationEndpoint holds the endpoint details associated with the destination
@@ -2267,6 +2824,14 @@ type DestinationEndpoint struct {
 	Draining bool `json:"draining,omitempty" yaml:"draining,omitempty"`
 	// Zone refers to the topology zone the Endpoint resides in
 	Zone *string `json:"zone,omitempty" yaml:"zone,omitempty"`
+	// Pod identifies the backing Pod when the EndpointSlice references one.
+	Pod *PodMetadata `json:"pod,omitempty" yaml:"pod,omitempty"`
+}
+
+// PodMetadata identifies the Pod backing an endpoint.
+type PodMetadata struct {
+	Name      string `json:"name" yaml:"name"`
+	Namespace string `json:"namespace" yaml:"namespace"`
 }
 
 // Validate the fields within the DestinationEndpoint structure
@@ -2282,7 +2847,8 @@ func (d DestinationEndpoint) Validate() error {
 			errs = errors.Join(errs, ErrDestEndpointUDSHostInvalid)
 		}
 	} else { // IP or FQDN
-		err := validation.IsDNS1123Subdomain(d.Host)
+		hostnameToValidate := strings.TrimSuffix(d.Host, ".")
+		err := validation.IsDNS1123Subdomain(hostnameToValidate)
 		_, pErr := netip.ParseAddr(d.Host)
 
 		if err != nil && pErr != nil {
@@ -2326,6 +2892,43 @@ func (h AddHeader) Validate() error {
 
 	return errs
 }
+
+// HeaderMutation configures a single, ordered header mutation. Exactly one of
+// its fields is set. It maps directly to Envoy's mutation_rules HeaderMutation.
+// +k8s:deepcopy-gen=true
+type HeaderMutation struct {
+	// Write adds or modifies a header using the specified action.
+	Write *HeaderWrite `json:"write,omitempty" yaml:"write,omitempty"`
+	// Remove removes the named header if it exists.
+	Remove *string `json:"remove,omitempty" yaml:"remove,omitempty"`
+	// RemoveOnMatch removes headers whose name matches the matcher.
+	RemoveOnMatch *StringMatch `json:"removeOnMatch,omitempty" yaml:"removeOnMatch,omitempty"`
+}
+
+// HeaderWrite configures a header to be written and the action used when a
+// header with the same name already exists.
+// +k8s:deepcopy-gen=true
+type HeaderWrite struct {
+	Name           string            `json:"name" yaml:"name"`
+	Value          string            `json:"value,omitempty" yaml:"value,omitempty"`
+	Action         HeaderWriteAction `json:"action" yaml:"action"`
+	KeepEmptyValue bool              `json:"keepEmptyValue,omitempty" yaml:"keepEmptyValue,omitempty"`
+}
+
+// HeaderWriteAction controls how a header value is written when a header with
+// the same name already exists.
+type HeaderWriteAction string
+
+const (
+	// HeaderWriteAdd maps to Envoy APPEND_IF_EXISTS_OR_ADD.
+	HeaderWriteAdd HeaderWriteAction = "Add"
+	// HeaderWriteSet maps to Envoy OVERWRITE_IF_EXISTS_OR_ADD.
+	HeaderWriteSet HeaderWriteAction = "Set"
+	// HeaderWriteAddIfAbsent maps to Envoy ADD_IF_ABSENT.
+	HeaderWriteAddIfAbsent HeaderWriteAction = "AddIfAbsent"
+	// HeaderWriteSetIfExists maps to Envoy OVERWRITE_IF_EXISTS.
+	HeaderWriteSetIfExists HeaderWriteAction = "SetIfExists"
+)
 
 // URLRewrite holds the details for how to rewrite a request
 // +k8s:deepcopy-gen=true
@@ -2464,16 +3067,17 @@ func (r ExtendedHTTPPathModifier) Validate() error {
 // +k8s:deepcopy-gen=true
 type HTTPHostModifier struct {
 	// Name provides a string to replace the host of the request.
-	Name    *string `json:"name,omitempty" yaml:"name,omitempty"`
-	Header  *string `json:"header,omitempty" yaml:"header,omitempty"`
-	Backend *bool   `json:"backend,omitempty" yaml:"backend,omitempty"`
+	Name      *string            `json:"name,omitempty" yaml:"name,omitempty"`
+	Header    *string            `json:"header,omitempty" yaml:"header,omitempty"`
+	Backend   *bool              `json:"backend,omitempty" yaml:"backend,omitempty"`
+	PathRegex *RegexMatchReplace `json:"pathRegex,omitempty" yaml:"pathRegex,omitempty"`
 }
 
 // Validate the fields within the HTTPPathModifier structure
 func (r HTTPHostModifier) Validate() error {
 	var errs error
 
-	rewrites := []bool{r.Name != nil, r.Header != nil, r.Backend != nil}
+	rewrites := []bool{r.Name != nil, r.Header != nil, r.Backend != nil, r.PathRegex != nil}
 	rwc := 0
 	for _, rw := range rewrites {
 		if rw {
@@ -2483,6 +3087,10 @@ func (r HTTPHostModifier) Validate() error {
 
 	if rwc > 1 {
 		errs = errors.Join(errs, ErrHTTPHostModifierDoubleReplace)
+	}
+
+	if r.PathRegex != nil && (r.PathRegex.Pattern == "" || r.PathRegex.Substitution == "") {
+		errs = errors.Join(errs, ErrHTTPHostModifierEmptyPathRegex)
 	}
 
 	return errs
@@ -2546,6 +3154,9 @@ func (s StringMatch) Validate() error {
 // +k8s:deepcopy-gen=true
 type TCPListener struct {
 	CoreListenerDetails `json:",inline" yaml:",inline"`
+	// Hostnames from the Gateway listener, matched against the SNI of an incoming
+	// connection. Only set for TLS listeners; TCP listeners have no hostname.
+	Hostnames []string `json:"hostnames,omitempty" yaml:"hostnames,omitempty"`
 	// TLS holds information for configuring TLS on a listener.
 	TLS *TLSConfig `json:"tls,omitempty" yaml:"tls,omitempty"`
 	// TCPKeepalive configuration for the listener
@@ -2694,6 +3305,8 @@ func (t TLSInspectorConfig) Validate() error {
 // +k8s:deepcopy-gen=true
 type UDPListener struct {
 	CoreListenerDetails `json:",inline" yaml:",inline"`
+	// ClientTimeout sets the timeout configuration for downstream connections.
+	Timeout *ClientTimeout `json:"timeout,omitempty" yaml:"clientTimeout,omitempty"`
 	// Route associated with UDP traffic to the listener.
 	Route *UDPRoute `json:"route,omitempty" yaml:"route,omitempty"`
 }
@@ -2709,6 +3322,13 @@ type UDPRoute struct {
 	LoadBalancer *LoadBalancer `json:"loadBalancer,omitempty" yaml:"loadBalancer,omitempty"`
 	// DNS is used to configure how DNS resolution is handled by the Envoy Proxy cluster
 	DNS *DNS `json:"dns,omitempty" yaml:"dns,omitempty"`
+	// CircuitBreaker holds the circuit breaker thresholds that apply to UDP. Envoy counts each
+	// UDP session against the cluster's connection limit, so only MaxConnections is carried.
+	CircuitBreaker *CircuitBreaker `json:"circuitBreaker,omitempty" yaml:"circuitBreaker,omitempty"`
+	// HealthCheck defines the health check settings for the backend endpoints.
+	HealthCheck *HealthCheck `json:"healthCheck,omitempty" yaml:"healthCheck,omitempty"`
+	// Authorization defines the schema for the authorization.
+	Authorization *Authorization `json:"authorization,omitempty" yaml:"authorization,omitempty"`
 }
 
 // Validate the fields within the UDPListener structure
@@ -2746,6 +3366,12 @@ func (u UDPRoute) Validate() error {
 		}
 	}
 
+	if u.HealthCheck != nil {
+		if err := u.HealthCheck.Validate(); err != nil {
+			errs = errors.Join(errs, err)
+		}
+	}
+
 	return errs
 }
 
@@ -2772,6 +3398,11 @@ type GlobalResources struct {
 	// EnvoyClientCertificate holds the client certificate secret for envoy to use when establishing a TLS connection to
 	// control plane components. For example, the rate limit service, WASM HTTP server, etc.
 	EnvoyClientCertificate *TLSCertificate `json:"envoyClientCertificate,omitempty" yaml:"envoyClientCertificate,omitempty"`
+	// RateLimitServiceCluster holds the rate limit service endpoints discovered from Kubernetes resources.
+	RateLimitServiceCluster *RouteDestination `json:"rateLimitServiceCluster,omitempty" yaml:"rateLimitServiceCluster,omitempty"`
+	// RateLimitServiceClusterTraffic holds the cluster-scoped traffic settings of the rate limit
+	// service cluster, translated from EnvoyGateway.RateLimit.ServiceSettings.
+	RateLimitServiceClusterTraffic *ClusterTrafficFeatures `json:"rateLimitServiceClusterTraffic,omitempty" yaml:"rateLimitServiceClusterTraffic,omitempty"`
 	// ProxyServiceCluster holds the local cluster of EnvoyProxy instances
 	ProxyServiceCluster *RouteDestination `json:"proxyServiceCluster,omitempty" yaml:"proxyServiceCluster,omitempty"`
 	// HMACSecret holds the HMAC Secret used by the OIDC.
@@ -2857,6 +3488,8 @@ type RateLimitRule struct {
 type RateLimitCost struct {
 	Number *uint64 `json:"number,omitempty" yaml:"number,omitempty"`
 	Format *string `json:"format,omitempty" yaml:"format,omitempty"`
+	// Negative adds the cost back to the counters instead of consuming it.
+	Negative bool `json:"negative,omitempty" yaml:"negative,omitempty"`
 }
 
 // CIDRMatch defines the match conditions on the source IP's CIDR for rate limiting.
@@ -3176,9 +3809,10 @@ type Tracing struct {
 // Metrics defines the configuration for metrics generated by Envoy
 // +k8s:deepcopy-gen=true
 type Metrics struct {
-	EnableVirtualHostStats          bool `json:"enableVirtualHostStats" yaml:"enableVirtualHostStats"`
-	EnablePerEndpointStats          bool `json:"enablePerEndpointStats" yaml:"enablePerEndpointStats"`
-	EnableRequestResponseSizesStats bool `json:"enableRequestResponseSizesStats" yaml:"enableRequestResponseSizesStats"`
+	EnableVirtualHostStats             bool `json:"enableVirtualHostStats" yaml:"enableVirtualHostStats"`
+	EnablePerEndpointStats             bool `json:"enablePerEndpointStats" yaml:"enablePerEndpointStats"`
+	EnableRequestResponseSizesStats    bool `json:"enableRequestResponseSizesStats" yaml:"enableRequestResponseSizesStats"`
+	EnableCircuitBreakerRemainingStats bool `json:"enableCircuitBreakerRemainingStats" yaml:"enableCircuitBreakerRemainingStats"`
 }
 
 // TCPKeepalive define the TCP Keepalive configuration.
@@ -3270,13 +3904,26 @@ type Random struct{}
 // BackendUtilization load balancer settings
 // +k8s:deepcopy-gen=true
 type BackendUtilization struct {
-	BlackoutPeriod                     *metav1.Duration `json:"blackoutPeriod,omitempty" yaml:"blackoutPeriod,omitempty"`
-	WeightExpirationPeriod             *metav1.Duration `json:"weightExpirationPeriod,omitempty" yaml:"weightExpirationPeriod,omitempty"`
-	WeightUpdatePeriod                 *metav1.Duration `json:"weightUpdatePeriod,omitempty" yaml:"weightUpdatePeriod,omitempty"`
-	ErrorUtilizationPenaltyPercent     *uint32          `json:"errorUtilizationPenaltyPercent,omitempty" yaml:"errorUtilizationPenaltyPercent,omitempty"`
-	MetricNamesForComputingUtilization []string         `json:"metricNamesForComputingUtilization,omitempty" yaml:"metricNamesForComputingUtilization,omitempty"`
-	SlowStart                          *SlowStart       `json:"slowStart,omitempty" yaml:"slowStart,omitempty"`
-	KeepResponseHeaders                *bool            `json:"keepResponseHeaders,omitempty" yaml:"keepResponseHeaders,omitempty"`
+	BlackoutPeriod                     *metav1.Duration    `json:"blackoutPeriod,omitempty" yaml:"blackoutPeriod,omitempty"`
+	WeightExpirationPeriod             *metav1.Duration    `json:"weightExpirationPeriod,omitempty" yaml:"weightExpirationPeriod,omitempty"`
+	WeightUpdatePeriod                 *metav1.Duration    `json:"weightUpdatePeriod,omitempty" yaml:"weightUpdatePeriod,omitempty"`
+	ErrorUtilizationPenaltyPercent     *uint32             `json:"errorUtilizationPenaltyPercent,omitempty" yaml:"errorUtilizationPenaltyPercent,omitempty"`
+	MetricNamesForComputingUtilization []string            `json:"metricNamesForComputingUtilization,omitempty" yaml:"metricNamesForComputingUtilization,omitempty"`
+	SlowStart                          *SlowStart          `json:"slowStart,omitempty" yaml:"slowStart,omitempty"`
+	KeepResponseHeaders                *bool               `json:"keepResponseHeaders,omitempty" yaml:"keepResponseHeaders,omitempty"`
+	OutOfBand                          *OutOfBandReporting `json:"outOfBand,omitempty" yaml:"outOfBand,omitempty"`
+}
+
+// OutOfBandReporting configures out-of-band ORCA load reporting for the
+// BackendUtilization load balancer.
+// +k8s:deepcopy-gen=true
+type OutOfBandReporting struct {
+	// ReportingPeriod is how often Envoy requests load reports from the server.
+	ReportingPeriod *metav1.Duration `json:"reportingPeriod,omitempty" yaml:"reportingPeriod,omitempty"`
+	// Port overrides the port used for the out-of-band reporting connection.
+	Port *int32 `json:"port,omitempty" yaml:"port,omitempty"`
+	// Authority overrides the :authority header on the out-of-band gRPC stream.
+	Authority *string `json:"authority,omitempty" yaml:"authority,omitempty"`
 }
 
 // ConsistentHash load balancer settings
@@ -3338,6 +3985,16 @@ type CircuitBreaker struct {
 	RetryBudget *RetryBudget `json:"retryBudget,omitempty" yaml:"retryBudget,omitempty"`
 }
 
+// UDPOnly returns the subset of cb that Envoy enforces on a udp_proxy cluster, or nil if none of
+// it applies. udp_proxy counts each session against the cluster's connection limit and checks no
+// other threshold, so only MaxConnections is kept.
+func (cb *CircuitBreaker) UDPOnly() *CircuitBreaker {
+	if cb == nil || cb.MaxConnections == nil {
+		return nil
+	}
+	return &CircuitBreaker{MaxConnections: new(*cb.MaxConnections)}
+}
+
 // PerEndpointCircuitBreakers defines the per-endpoint Circuit Breaker configuration.
 // +k8s:deepcopy-gen=true
 type PerEndpointCircuitBreakers struct {
@@ -3391,15 +4048,40 @@ type ActiveHealthCheck struct {
 	UnhealthyThreshold *uint32 `json:"unhealthyThreshold"`
 	// HealthyThreshold defines the number of healthy health checks required before a backend host is marked healthy.
 	HealthyThreshold *uint32 `json:"healthyThreshold"`
+	// DisableConnectionReuse determines whether the health check connection is closed after each probe.
+	DisableConnectionReuse *bool `json:"disableConnectionReuse,omitempty" yaml:"disableConnectionReuse,omitempty"`
 	// HTTP defines the configuration of http health checker.
 	HTTP *HTTPHealthChecker `json:"http,omitempty" yaml:"http,omitempty"`
 	// TCP defines the configuration of tcp health checker.
 	TCP *TCPHealthChecker `json:"tcp,omitempty" yaml:"tcp,omitempty"`
 	// GRPC defines if the GRPC healthcheck service should be used
 	GRPC *GRPCHealthChecker `json:"grpc,omitempty" yaml:"grpc,omitempty"`
+	// UDP defines the configuration of the UDP health checker.
+	UDP *UDPHealthChecker `json:"udp,omitempty" yaml:"udp,omitempty"`
 	// Overrides defines the configuration of the overriding health check settings for all endpoints
 	// in the backend cluster.
 	Overrides *HealthCheckOverrides `json:"overrides,omitempty" yaml:"overrides,omitempty"`
+	// BackendHealthCheckLog configures HC event logging for this cluster via BTP ClusterSettings.
+	// Takes precedence over the gateway-level HealthCheckLog.
+	BackendHealthCheckLog *ProxyHealthCheckLog `json:"backendHealthCheckLog,omitempty" yaml:"backendHealthCheckLog,omitempty"`
+}
+
+// ProxyHealthCheckLog holds health check event logging configuration.
+// +k8s:deepcopy-gen=true
+type ProxyHealthCheckLog struct {
+	// FileSinks is the list of file-based sinks for health check event logs.
+	FileSinks []FileEnvoyProxyHealthCheckLog `json:"fileSinks,omitempty" yaml:"fileSinks,omitempty"`
+	// AlwaysLogHealthCheckFailures enables logging of all HC failures.
+	AlwaysLogHealthCheckFailures bool `json:"alwaysLogHealthCheckFailures,omitempty" yaml:"alwaysLogHealthCheckFailures,omitempty"`
+	// AlwaysLogHealthCheckSuccess enables logging of all HC successes.
+	AlwaysLogHealthCheckSuccess bool `json:"alwaysLogHealthCheckSuccess,omitempty" yaml:"alwaysLogHealthCheckSuccess,omitempty"`
+}
+
+// FileEnvoyProxyHealthCheckLog is the IR representation of a file-based health check event log sink.
+// +k8s:deepcopy-gen=true
+type FileEnvoyProxyHealthCheckLog struct {
+	// Path is the file path for the health check event log.
+	Path string `json:"path" yaml:"path"`
 }
 
 // Validate the fields within the HealthCheck structure.
@@ -3434,6 +4116,9 @@ func (h *HealthCheck) Validate() error {
 		if h.Active.GRPC != nil {
 			matchCount++
 		}
+		if h.Active.UDP != nil {
+			matchCount++
+		}
 		if matchCount > 1 {
 			errs = errors.Join(errs, ErrHealthCheckerInvalid)
 		}
@@ -3445,6 +4130,11 @@ func (h *HealthCheck) Validate() error {
 		}
 		if h.Active.TCP != nil {
 			if err := h.Active.TCP.Validate(); err != nil {
+				errs = errors.Join(errs, err)
+			}
+		}
+		if h.Active.UDP != nil {
+			if err := h.Active.UDP.Validate(); err != nil {
 				errs = errors.Join(errs, err)
 			}
 		}
@@ -3482,6 +4172,10 @@ type HTTPHealthChecker struct {
 	Host string `json:"host" yaml:"host"`
 	// Path defines the HTTP path that will be requested during health checking.
 	Path string `json:"path" yaml:"path"`
+	// Protocol defines the HTTP protocol used to send health check requests.
+	// If unset or set to Auto, it's derived from the effective upstream protocol of
+	// the backend.
+	Protocol *egv1a1.HTTPHealthCheckProtocol `json:"protocol,omitempty" yaml:"protocol,omitempty"`
 	// Method defines the HTTP method used for health checking.
 	Method *string `json:"method,omitempty" yaml:"method,omitempty"`
 	// ExpectedStatuses defines a list of HTTP response statuses considered healthy.
@@ -3558,6 +4252,10 @@ type GRPCHealthChecker struct {
 	// which the health check should be requested. If not specified, then the default
 	// is to send a health check request for the entire server.
 	Service *string `json:"service,omitempty" yaml:"service,omitempty"`
+	// Authority is the value of the :authority header in the gRPC health check request.
+	// If not specified, the effective route hostname is used, and if that is not
+	// available either, Envoy falls back to the cluster name.
+	Authority string `json:"authority,omitempty" yaml:"authority,omitempty"`
 }
 
 // TCPHealthChecker defines the settings of tcp health check.
@@ -3583,6 +4281,21 @@ func (c *TCPHealthChecker) Validate() error {
 	return errs
 }
 
+// UDPHealthChecker defines the settings of the UDP health checker.
+// +k8s:deepcopy-gen=true
+type UDPHealthChecker struct {
+	Send    *HealthCheckPayload `json:"send,omitempty" yaml:"send,omitempty"`
+	Receive *HealthCheckPayload `json:"receive,omitempty" yaml:"receive,omitempty"`
+}
+
+// Validate the fields within the UDPHealthChecker structure.
+func (c *UDPHealthChecker) Validate() error {
+	if c.Send == nil || c.Receive == nil {
+		return ErrUDPHealthCheckerPayloadMissing
+	}
+	return errors.Join(c.Send.Validate(), c.Receive.Validate())
+}
+
 // HealthCheckOverrides allows overriding default health check behavior for specific use cases.
 type HealthCheckOverrides struct {
 	Port uint32 `json:"port,omitempty" yaml:"port,omitempty"`
@@ -3603,6 +4316,20 @@ type HealthCheckPayload struct {
 	Text *string `json:"text,omitempty" yaml:"text,omitempty"`
 	// Binary payload base64 encoded
 	Binary []byte `json:"binary,omitempty" yaml:"binary,omitempty"`
+}
+
+// Size returns the number of bytes the payload decodes to.
+func (p *HealthCheckPayload) Size() int {
+	if p == nil {
+		return 0
+	}
+	if len(p.Binary) > 0 {
+		return len(p.Binary)
+	}
+	if p.Text != nil {
+		return len(*p.Text)
+	}
+	return 0
 }
 
 // Validate the fields in the HealthCheckPayload.
@@ -3637,11 +4364,46 @@ type TCPTimeout struct {
 	ConnectTimeout *metav1.Duration `json:"connectTimeout,omitempty" yaml:"connectTimeout,omitempty"`
 }
 
+// ClusterTimeout holds the Timeout members that translate to Envoy cluster (CDS) configuration.
 // +k8s:deepcopy-gen=true
-type HTTPTimeout struct {
-	// RequestTimeout is the time until which entire response is received from the upstream.
-	RequestTimeout *metav1.Duration `json:"requestTimeout,omitempty" yaml:"requestTimeout,omitempty"`
+type ClusterTimeout struct {
+	// Timeout settings for TCP.
+	TCP *TCPTimeout `json:"tcp,omitempty" yaml:"tcp,omitempty"`
 
+	// Timeout settings for HTTP.
+	HTTP *ClusterHTTPTimeout `json:"http,omitempty" yaml:"http,omitempty"`
+}
+
+// AsTimeout widens t back to a Timeout, for the IR fields that hold the full type.
+func (t *ClusterTimeout) AsTimeout() *Timeout {
+	if t == nil {
+		return nil
+	}
+	out := &Timeout{TCP: t.TCP.DeepCopy()}
+	if t.HTTP != nil {
+		out.HTTP = &HTTPTimeout{ClusterHTTPTimeout: *t.HTTP.DeepCopy()}
+	}
+	return out
+}
+
+// ClusterOnly returns the cluster-scoped subset of t, or nil. It is built from ClusterHTTPTimeout
+// rather than by clearing the route-scoped members, so a member added to HTTPTimeout stays out of
+// cluster configuration unless it is added to ClusterHTTPTimeout deliberately.
+func (t *Timeout) ClusterOnly() *ClusterTimeout {
+	if t == nil {
+		return nil
+	}
+	out := &ClusterTimeout{TCP: t.TCP.DeepCopy()}
+	if t.HTTP != nil {
+		out.HTTP = t.HTTP.ClusterHTTPTimeout.DeepCopy()
+	}
+	return out
+}
+
+// ClusterHTTPTimeout holds the HTTPTimeout members that translate to Envoy cluster (CDS)
+// configuration.
+// +k8s:deepcopy-gen=true
+type ClusterHTTPTimeout struct {
 	// The idle timeout for an HTTP connection. Idle time is defined as a period in which there are no active requests in the connection.
 	ConnectionIdleTimeout *metav1.Duration `json:"connectionIdleTimeout,omitempty" yaml:"connectionIdleTimeout,omitempty"`
 
@@ -3650,6 +4412,16 @@ type HTTPTimeout struct {
 
 	// The maximum duration of an HTTP stream.
 	MaxStreamDuration *metav1.Duration `json:"maxStreamDuration,omitempty" yaml:"maxStreamDuration,omitempty"`
+}
+
+// +k8s:deepcopy-gen=true
+type HTTPTimeout struct {
+	// ClusterHTTPTimeout holds the members that translate to cluster (CDS) configuration. Inlined,
+	// so serialization and promoted field access (e.g. to.MaxStreamDuration) are unchanged.
+	ClusterHTTPTimeout `json:",inline" yaml:",inline"`
+
+	// RequestTimeout is the time until which entire response is received from the upstream.
+	RequestTimeout *metav1.Duration `json:"requestTimeout,omitempty" yaml:"requestTimeout,omitempty"`
 
 	// The stream idle timeout defines the amount of time a stream can exist without any upstream or downstream activity.
 	// If not specified, StreamIdleTimeout is inherited from the listener-level setting.
@@ -3742,6 +4514,7 @@ type TLSUpstreamConfig struct {
 func (t *TLSUpstreamConfig) ToTLSConfig() (*tls.Config, error) {
 	// nolint:gosec
 	tlsConfig := &tls.Config{}
+	// nolint:gosec
 	tlsConfig.InsecureSkipVerify = t.InsecureSkipVerify
 	if t.SNI != nil {
 		tlsConfig.ServerName = *t.SNI
@@ -3809,6 +4582,8 @@ type ConnectionLimit struct {
 	// MaxConnectionDuration is the maximum amount of time a connection can remain established
 	// before being drained and/or closed.
 	MaxConnectionDuration *metav1.Duration `json:"maxConnectionDuration,omitempty" yaml:"maxConnectionDuration,omitempty"`
+	// MaxConnectionDurationJitter is the percentage (0-100) of MaxConnectionDuration added as random jitter.
+	MaxConnectionDurationJitter *uint32 `json:"maxConnectionDurationJitter,omitempty" yaml:"maxConnectionDurationJitter,omitempty"`
 	// MaxRequestsPerConnection defines the maximum number of requests allowed over a single connection.
 	// If not specified, there is no limit. Setting this parameter to 1 will effectively disable keep alive.
 	MaxRequestsPerConnection *uint32 `json:"maxRequestsPerConnection,omitempty" yaml:"maxRequestsPerConnection,omitempty"`
@@ -3912,6 +4687,10 @@ type Wasm struct {
 	// The xds translator only generates one Wasm filter for each unique name.
 	Name string `json:"name"`
 
+	// VMID overrides the VM ID to allow compatible extensions to share a VM.
+	// If unset, Name is used to keep different Wasm entries in separate VMs.
+	VMID string `json:"vmID,omitempty"`
+
 	// RootID is a unique ID for a set of extensions in a VM which will share a
 	// RootContext and Contexts if applicable (e.g., an Wasm HttpFilter and an Wasm AccessLog).
 	// If left blank, all extensions with a blank root_id with the same vm_id will share Context(s).
@@ -3930,11 +4709,14 @@ type Wasm struct {
 	// during the initialization or the execution of the Wasm extension.
 	FailOpen bool `json:"failOpen"`
 
-	// Code is the HTTP Wasm code source.
-	// Envoy only supports HTTP Wasm code source. EG downloads the Wasm code from the
-	// original URL(either an HTTP URL or an OCI image) and serves it through the
-	// local HTTP server.
+	// Code is the HTTP Wasm code source when the module is served by the EG HTTP
+	// server (HTTP/Image sources downloaded by the control plane).
 	Code *HTTPWasmCode `json:"httpWasmCode,omitempty"`
+
+	// Path is the absolute filesystem path to the Wasm module on the Envoy proxy
+	// when policy code is omitted and name matches EnvoyProxy.spec.wasmModules.
+	// Mutually exclusive with Code.
+	Path string `json:"path,omitempty"`
 
 	// HostKeys is a list of keys for environment variables from the host envoy process
 	// that should be passed into the Wasm VM.
@@ -4057,6 +4839,8 @@ type PreferLocalZone struct {
 	MinEndpointsThreshold *uint64 `json:"minEndpointsThreshold,omitempty" yaml:"minEndpointsThreshold,omitempty"`
 	// Configures percentage of requests that will be considered for zone aware routing if zone aware routing is configured. If not specified, the default is 100%.
 	PercentageEnabled *uint32 `json:"percentageEnabled,omitempty" yaml:"percentageEnabled,omitempty"`
+	// FailTrafficOnPanic rejects traffic instead of routing to all endpoints when the cluster is in panic mode.
+	FailTrafficOnPanic *bool `json:"failTrafficOnPanic,omitempty" yaml:"failTrafficOnPanic,omitempty"`
 }
 
 // ForceLocalZone defines override configuration for forcing all traffic to stay within the local zone instead of the default behavior
@@ -4089,6 +4873,22 @@ type EndpointOverride struct {
 type EndpointOverrideExtractFrom struct {
 	// Header defines the header to get the override endpoint addresses.
 	Header *string `json:"header,omitempty" yaml:"header,omitempty"`
+}
+
+// GRPCJSONTranscoder holds the gRPC-JSON transcoder configuration of a route.
+// +k8s:deepcopy-gen=true
+type GRPCJSONTranscoder struct {
+	// Name is the name of the transcoder filter.
+	Name string `json:"name" yaml:"name"`
+	// ProtoDescriptorBin is the binary FileDescriptorSet of the gRPC services.
+	ProtoDescriptorBin []byte `json:"protoDescriptorBin" yaml:"protoDescriptorBin"`
+	// Services are the full names of the gRPC services to transcode.
+	Services                     []string                 `json:"services" yaml:"services"`
+	PrintOptions                 *egv1a1.JSONPrintOptions `json:"printOptions,omitempty" yaml:"printOptions,omitempty"`
+	IgnoreUnknownQueryParameters *bool                    `json:"ignoreUnknownQueryParameters,omitempty" yaml:"ignoreUnknownQueryParameters,omitempty"`
+	ConvertGRPCStatus            *bool                    `json:"convertGRPCStatus,omitempty" yaml:"convertGRPCStatus,omitempty"`
+	MaxRequestBodyBytes          *uint32                  `json:"maxRequestBodyBytes,omitempty" yaml:"maxRequestBodyBytes,omitempty"`
+	MaxResponseBodyBytes         *uint32                  `json:"maxResponseBodyBytes,omitempty" yaml:"maxResponseBodyBytes,omitempty"`
 }
 
 // LoadBalancerType defines the type of load balancer for IR.

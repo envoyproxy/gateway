@@ -57,7 +57,8 @@
                 {
                   "name": "global_config",
                   "staticLayer": {
-                    "envoy.restart_features.use_eds_cache_for_ads": true,
+                    "envoy.reloadable_features.oauth2_legacy_cbc_decrypt_compat": false,
+                    "envoy.reloadable_features.oauth2_use_gcm_encryption": true,
                     "re2.max_program_size.error_level": 4294967295,
                     "re2.max_program_size.warn_level": 1000
                   }
@@ -465,6 +466,7 @@
                   "name": "envoy.transport_sockets.tls",
                   "typedConfig": {
                     "@type": "type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext",
+                    "autoSniSanValidation": true,
                     "commonTlsContext": {
                       "tlsParams": {
                         "tlsMaximumProtocolVersion": "TLSv1_3"
@@ -690,7 +692,7 @@
                                   }
                                 },
                                 "requirementMap": {
-                                  "example_610fd14578c340be": {
+                                  "envoy-gateway-system/jwt-example": {
                                     "providerName": "example_7815c684b265ae47"
                                   }
                                 }
@@ -788,7 +790,7 @@
                         "typedPerFilterConfig": {
                           "envoy.filters.http.jwt_authn": {
                             "@type": "type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.PerRouteConfig",
-                            "requirementName": "example_610fd14578c340be"
+                            "requirementName": "envoy-gateway-system/jwt-example"
                           }
                         }
                       }

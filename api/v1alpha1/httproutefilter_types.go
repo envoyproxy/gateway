@@ -53,6 +53,20 @@ type HTTPRouteFilterSpec struct {
 	DirectResponse *HTTPDirectResponseFilter `json:"directResponse,omitempty"`
 	// +optional
 	CredentialInjection *HTTPCredentialInjectionFilter `json:"credentialInjection,omitempty"`
+	// RequestMirror defines configuration for request mirroring modifiers.
+	// This configuration works together with the Gateway API RequestMirror filter
+	// on the attached HTTPRoute rule.
+	//
+	// +optional
+	RequestMirror *HTTPRequestMirrorFilter `json:"requestMirror,omitempty"`
+	// GRPCJSONTranscoder converts a JSON/HTTP request to a gRPC request, and the gRPC
+	// response back to JSON.
+	//
+	// It can only be used in the rule filters of an HTTPRoute. It is not supported in a
+	// GRPCRoute or in the filters of a backendRef.
+	//
+	// +optional
+	GRPCJSONTranscoder *GRPCJSONTranscoder `json:"grpcJSONTranscoder,omitempty"`
 	// Matches defines additional matching criteria for the HTTPRoute rule.
 	// As with HTTPRouteRule.Matches, the rule is matched if any one match applies.
 	// When both HTTPRouteRule.Matches and HTTPRouteFilter.Matches are set, the
@@ -61,6 +75,27 @@ type HTTPRouteFilterSpec struct {
 	// +optional
 	// +kubebuilder:validation:MaxItems=8
 	Matches []HTTPRouteMatchFilter `json:"matches,omitempty"`
+	// BackendPriority sets the Envoy locality priority of the endpoints belonging to the
+	// backendRef this filter is attached to, enabling priority-based failover between the
+	// backendRefs of a single route rule. 0 is the highest priority.
+	//
+	// Envoy sends traffic to the lowest priority value that has enough healthy endpoints,
+	// and only spills over to the next value as that health degrades. It is highly
+	// recommended to configure active or passive health checks so that failover can be
+	// detected when the higher priority backends become unhealthy.
+	//
+	// This overrides the priority derived from the referenced Backend's fallback field.
+	// For additional details, see
+	// https://www.envoyproxy.io/docs/envoy/latest/intro/arch_overview/upstream/load_balancing/priority
+	//
+	// This filter is only valid when referenced from a backendRef's filters. Referencing it
+	// from a route rule's filters is rejected: a rule-level filter applies uniformly to every
+	// backendRef of the rule, and a uniform priority carries no failover meaning.
+	//
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=128
+	BackendPriority *int32 `json:"backendPriority,omitempty"`
 }
 
 // HTTPURLRewriteFilter define rewrites of HTTP URL components such as path and host
@@ -127,6 +162,10 @@ const (
 	// BackendHTTPHostnameModifier indicates that the Host header value would be replaced by the DNS name of the backend if it exists.
 	// https://www.envoyproxy.io/docs/envoy/latest/api-v3/config/route/v3/route_components.proto#envoy-v3-api-field-config-route-v3-routeaction-auto-host-rewrite
 	BackendHTTPHostnameModifier HTTPHostnameModifierType = "Backend"
+	// PathRegexHTTPHostnameModifier indicates that the Host header value would be rewritten by applying a regex
+	// match and substitution to the request path.
+	// https://www.envoyproxy.io/docs/envoy/latest/api-v3/config/route/v3/route_components.proto#envoy-v3-api-field-config-route-v3-routeaction-host-rewrite-path-regex
+	PathRegexHTTPHostnameModifier HTTPHostnameModifierType = "PathRegex"
 )
 
 type ReplaceRegexMatch struct {
@@ -136,6 +175,26 @@ type ReplaceRegexMatch struct {
 	Pattern string `json:"pattern"`
 	// Substitution is an expression that replaces the matched portion.The expression may include numbered
 	// capture groups that adhere to syntax documented in https://github.com/google/re2/wiki/Syntax.
+	Substitution string `json:"substitution"`
+}
+
+// HostnamePathRegexRewrite defines a hostname rewrite computed from the request path using regex.
+type HostnamePathRegexRewrite struct {
+	// Pattern matches a regular expression against the value of the HTTP Path. The regex string must
+	// adhere to the syntax documented in https://github.com/google/re2/wiki/Syntax.
+	// +kubebuilder:validation:MinLength=1
+	Pattern string `json:"pattern"`
+	// Substitution is an expression that replaces the matched portion. The expression may include numbered
+	// capture groups that adhere to syntax documented in https://github.com/google/re2/wiki/Syntax.
+	//
+	// The resulting value is used as the upstream Host header and should be constrained to a valid
+	// DNS hostname by using explicit regex capture groups in Pattern.
+	//
+	// The NUL, CR, and LF characters are not allowed: they are invalid in an HTTP header value and are
+	// rejected by the Envoy proto (well_known_regex HTTP_HEADER_VALUE), which would otherwise cause the
+	// generated configuration to be rejected by the data plane.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:Pattern=`^[^\r\n\x00]*$`
 	Substitution string `json:"substitution"`
 }
 
@@ -169,14 +228,65 @@ type HTTPPathModifier struct {
 
 // +kubebuilder:validation:XValidation:message="header must be nil if the type is not Header",rule="!(has(self.header) && self.type != 'Header')"
 // +kubebuilder:validation:XValidation:message="header must be specified for Header type",rule="!(!has(self.header) && self.type == 'Header')"
+// +kubebuilder:validation:XValidation:message="pathRegex must be nil if the type is not PathRegex",rule="!(has(self.pathRegex) && self.type != 'PathRegex')"
+// +kubebuilder:validation:XValidation:message="pathRegex must be specified for PathRegex type",rule="!(!has(self.pathRegex) && self.type == 'PathRegex')"
 type HTTPHostnameModifier struct {
-	// +kubebuilder:validation:Enum=Header;Backend
+	// +kubebuilder:validation:Enum=Header;Backend;PathRegex
 	// +kubebuilder:validation:Required
 	Type HTTPHostnameModifierType `json:"type"`
 
 	// Header is the name of the header whose value would be used to rewrite the Host header
 	// +optional
 	Header *string `json:"header,omitempty"`
+
+	// PathRegex defines a regex match and substitution applied to the request path to compute
+	// the rewritten Host header.
+	// For example, with:
+	// pathRegex:
+	//   pattern: "^/tenant/([a-z0-9-]+)/.*"
+	//   substitution: "\\1.example.internal"
+	// a request to "http://foo.bar.com/tenant/tenant1/api/v1" has its upstream Host header rewritten
+	// to "tenant1.example.internal" (the request path "/tenant/tenant1/api/v1" is preserved).
+	//
+	// +optional
+	PathRegex *HostnamePathRegexRewrite `json:"pathRegex,omitempty"`
+}
+
+// HTTPRequestMirrorFilter defines configuration for request mirroring modifiers.
+type HTTPRequestMirrorFilter struct {
+	// Hostname defines the configuration to rewrite the Host header for mirrored requests.
+	//
+	// +optional
+	Hostname *RequestMirrorHostnameModifier `json:"hostname,omitempty"`
+}
+
+// RequestMirrorHostnameModifierType defines the type of hostname rewrite for mirrored requests.
+type RequestMirrorHostnameModifierType string
+
+const (
+	// RequestMirrorHostnameModifierBackend indicates that the Host header value
+	// will be replaced by the FQDN of the mirror backend.
+	RequestMirrorHostnameModifierBackend RequestMirrorHostnameModifierType = "Backend"
+
+	// RequestMirrorHostnameModifierLiteral indicates that the Host header value
+	// will be replaced by a fixed literal string.
+	RequestMirrorHostnameModifierLiteral RequestMirrorHostnameModifierType = "Literal"
+)
+
+// +kubebuilder:validation:XValidation:message="literal must be nil if the type is not Literal",rule="!(has(self.literal) && self.type != 'Literal')"
+// +kubebuilder:validation:XValidation:message="literal must be specified for Literal type",rule="!(!has(self.literal) && self.type == 'Literal')"
+type RequestMirrorHostnameModifier struct {
+	// Type defines the type of hostname rewrite.
+	// +kubebuilder:validation:Enum=Backend;Literal
+	// +kubebuilder:validation:Required
+	Type RequestMirrorHostnameModifierType `json:"type"`
+
+	// Literal specifies a fixed hostname to rewrite the Host header to.
+	// Required when Type is "Literal". Must be empty when Type is "Backend".
+	// Note: gwapiv1.PreciseHostname already carries MinLength=1, MaxLength=253,
+	// and RFC 1123 pattern validation, which automatically flow into the generated CRD.
+	// +optional
+	Literal *gwapiv1.PreciseHostname `json:"literal,omitempty"`
 }
 
 // HTTPCredentialInjectionFilter defines the configuration to inject credentials into the request.

@@ -13,6 +13,8 @@ import (
 	"net"
 	"path/filepath"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	clusterv3 "github.com/envoyproxy/go-control-plane/envoy/service/cluster/v3"
@@ -26,12 +28,14 @@ import (
 	"github.com/telepresenceio/watchable"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/keepalive"
 	ktypes "k8s.io/apimachinery/pkg/types"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/apihelpers"
 	"github.com/envoyproxy/gateway/internal/crypto"
 	"github.com/envoyproxy/gateway/internal/envoygateway/config"
 	extension "github.com/envoyproxy/gateway/internal/extension/types"
@@ -40,9 +44,15 @@ import (
 	"github.com/envoyproxy/gateway/internal/message"
 	"github.com/envoyproxy/gateway/internal/xds/bootstrap"
 	"github.com/envoyproxy/gateway/internal/xds/cache"
+	"github.com/envoyproxy/gateway/internal/xds/publisher"
 	"github.com/envoyproxy/gateway/internal/xds/server/kubejwt"
 	"github.com/envoyproxy/gateway/internal/xds/translator"
+	xtypes "github.com/envoyproxy/gateway/internal/xds/types"
 )
+
+// XdsServerPort is the listening port of the xds-server. It is a variable so tests
+// running in parallel packages can use different ports.
+var XdsServerPort = bootstrap.DefaultXdsServerPort
 
 const (
 	// XdsServerAddress is the listening address of the xds-server.
@@ -90,10 +100,27 @@ type Config struct {
 
 type Runner struct {
 	Config
+	publisher *publisher.Publisher
+
+	// done tracks goroutines started by Start so that Close can block until
+	// they have all exited, ensuring shared state they write to is not
+	// closed out from under them during shutdown.
+	done sync.WaitGroup
 }
 
 func New(cfg *Config) *Runner {
 	return &Runner{Config: *cfg}
+}
+
+// proxyInfraNameAndNamespace returns the ProxyInfra name and namespace for the xDS IR with the
+// given key.
+func proxyInfraNameAndNamespace(irKey, controllerNamespace string, gatewayNamespaceMode bool) (string, string) {
+	if gatewayNamespaceMode {
+		if namespace, name, ok := strings.Cut(irKey, "/"); ok {
+			return name, namespace
+		}
+	}
+	return irKey, controllerNamespace
 }
 
 func (r *Runner) Name() string {
@@ -145,7 +172,10 @@ func getRandomMaxConnectionAge() time.Duration {
 }
 
 // Close implements Runner interface.
-func (r *Runner) Close() error { return nil }
+func (r *Runner) Close() error {
+	r.done.Wait()
+	return nil
+}
 
 // Start starts the xds-server runner
 func (r *Runner) Start(ctx context.Context) error {
@@ -188,7 +218,7 @@ func (r *Runner) Start(ctx context.Context) error {
 	grpcOpts = append(grpcOpts, grpc.Creds(credentials.NewTLS(tlsConfig)))
 
 	// When GatewayNamespaceMode is enabled, we will use sTLS and Service Account JWT tokens to authenticate envoy proxy infra and xds server.
-	if r.EnvoyGateway.GatewayNamespaceMode() {
+	if apihelpers.GatewayNamespaceMode(r.EnvoyGateway) {
 		r.Logger.Info("gatewayNamespaceMode is enabled, setting up JWTAuthInterceptor and sTLS server")
 		clientset, err := kubejwt.GetKubernetesClient()
 		if err != nil {
@@ -200,6 +230,9 @@ func (r *Runner) Start(ctx context.Context) error {
 			clientset,
 			defaultKubernetesIssuer,
 			saAudience,
+			// Authorize against the snapshot cache itself, so a caller is only
+			// ever served snapshots published for its own service account.
+			r.cache,
 		)
 
 		// Re-read the cert from disk on every handshake, mirroring the default mode above.
@@ -219,25 +252,33 @@ func (r *Runner) Start(ctx context.Context) error {
 	r.grpc = grpc.NewServer(grpcOpts...)
 	registerServer(serverv3.NewServer(ctx, r.cache, r.cache), r.grpc)
 
-	// Start and listen xDS gRPC Server.
-	go r.serveXdsServer(ctx)
+	// Bind the xDS port before returning, so a bind failure stops startup and
+	// the readiness probe only passes once the port is actually open.
+	addr := net.JoinHostPort(XdsServerAddress, strconv.Itoa(XdsServerPort))
+	l, err := net.Listen("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("failed to listen on %s: %w", addr, err)
+	}
+	r.done.Go(func() {
+		r.serveXdsServer(ctx, l)
+	})
+
+	if apihelpers.IsRuntimeFlagEnabled(r.EnvoyGateway.RuntimeFlags, egv1a1.EndpointFastPath) {
+		r.publisher = publisher.New(ctx, r.ProviderResources.EndpointUpdates.Subscribe(ctx), r.cache.PublishSnapshot, r.Logger)
+		r.done.Go(r.publisher.Run)
+	}
 
 	// Do not call .Subscribe() inside Goroutine since it is supposed to be called from the same
 	// Goroutine where Close() is called.
 	sub := r.XdsIR.Subscribe(ctx)
-	go r.translateFromSubscription(sub)
+	r.done.Go(func() {
+		r.translateFromSubscription(sub)
+	})
 	r.Logger.Info("started")
 	return err
 }
 
-func (r *Runner) serveXdsServer(ctx context.Context) {
-	addr := net.JoinHostPort(XdsServerAddress, strconv.Itoa(bootstrap.DefaultXdsServerPort))
-	l, err := net.Listen("tcp", addr)
-	if err != nil {
-		r.Logger.Error(err, "failed to listen on address", "address", addr)
-		return
-	}
-
+func (r *Runner) serveXdsServer(ctx context.Context, l net.Listener) {
 	go func() {
 		<-ctx.Done()
 		r.Logger.Info("grpc server shutting down")
@@ -248,7 +289,7 @@ func (r *Runner) serveXdsServer(ctx context.Context) {
 		r.grpc.Stop()
 	}()
 
-	if err = r.grpc.Serve(l); err != nil {
+	if err := r.grpc.Serve(l); err != nil {
 		r.Logger.Error(err, "failed to start grpc based xds server")
 	}
 }
@@ -274,12 +315,13 @@ func (r *Runner) translateFromSubscription(sub <-chan watchable.Snapshot[string,
 		func(update message.Update[string, *message.XdsIRWithContext], errChan chan error) {
 			message.PublishRunnerEventMetric(r.Name(), update.Delete)
 
-			parentCtx := context.Background()
-			if update.Value != nil && update.Value.Context != nil {
-				parentCtx = update.Value.Context
+			parentCtx := update.Value.ParentContext(context.Background())
+			var startOpts []trace.SpanStartOption
+			if !update.Delete && !update.Initial {
+				parentCtx, startOpts = message.RecordQueueWait(parentCtx, tracer, r.Name(), update.Value.StoredAtTime())
 			}
 
-			traceCtx, span := tracer.Start(parentCtx, "XdsRunner.subscribeAndTranslate")
+			traceCtx, span := tracer.Start(parentCtx, "XdsRunner.subscribeAndTranslate", startOpts...)
 			defer span.End()
 			traceLogger := r.Logger.WithTrace(traceCtx)
 			traceLogger.Info("received an update")
@@ -294,14 +336,18 @@ func (r *Runner) translateFromSubscription(sub <-chan watchable.Snapshot[string,
 			)
 
 			if update.Delete {
-				if err := r.cache.GenerateNewSnapshot(key, nil, traceCtx); err != nil {
+				if err := r.deleteFullResult(key, traceCtx); err != nil {
 					traceLogger.Error(err, "failed to delete the snapshot")
 					errChan <- err
 				}
 			} else {
 				// Translate to xds resources
+				proxyInfraName, proxyInfraNamespace := proxyInfraNameAndNamespace(key, r.ControllerNamespace, apihelpers.GatewayNamespaceMode(r.EnvoyGateway))
 				t := &translator.Translator{
 					ControllerNamespace: r.ControllerNamespace,
+					ProxyInfraName:      proxyInfraName,
+					ProxyInfraNamespace: proxyInfraNamespace,
+					DNSDomain:           r.DNSDomain,
 					FilterOrder:         val.XdsIR.FilterOrder,
 					RuntimeFlags:        r.EnvoyGateway.RuntimeFlags,
 					Logger:              traceLogger,
@@ -329,9 +375,15 @@ func (r *Runner) translateFromSubscription(sub <-chan watchable.Snapshot[string,
 					}
 				}
 
-				_, translateSpan := tracer.Start(traceCtx, "Translator.Translate")
-				result, err := t.Translate(val.XdsIR)
-				translateSpan.End()
+				// The span is ended by a deferred call inside the closure: the translator
+				// panics on some inputs and HandleSubscription recovers from it, and an
+				// unended span is never exported, so a plain End() here would drop the
+				// stage span and the input sizes recorded on it.
+				result, err := func() (*xtypes.ResourceVersionTable, error) {
+					translateCtx, translateSpan := tracer.Start(traceCtx, "Translator.Translate")
+					defer translateSpan.End()
+					return t.Translate(translateCtx, val.XdsIR)
+				}()
 				if err != nil {
 					traceLogger.Error(err, "skipped publishing xds resources: failed to translate xds ir")
 					errChan <- err
@@ -354,7 +406,7 @@ func (r *Runner) translateFromSubscription(sub <-chan watchable.Snapshot[string,
 							errChan <- err
 						} else {
 							// Update snapshot cache
-							if err := r.cache.GenerateNewSnapshot(key, result.XdsResources, traceCtx); err != nil {
+							if err := r.publishFullResult(key, val.ServiceAccount, result, traceCtx); err != nil {
 								r.Logger.Error(err, "failed to generate a snapshot")
 								errChan <- err
 							}
@@ -399,6 +451,28 @@ func (r *Runner) translateFromSubscription(sub <-chan watchable.Snapshot[string,
 	r.Logger.Info("subscriber shutting down")
 }
 
+// publishFullResult publishes a full translation result. With the endpoint fast
+// path on, it goes through the publisher so it is ordered with fast updates.
+func (r *Runner) publishFullResult(key string, serviceAccount ktypes.NamespacedName, result *xtypes.ResourceVersionTable, ctx context.Context) error {
+	if r.publisher == nil {
+		return r.cache.GenerateNewSnapshot(key, serviceAccount, result.XdsResources, ctx)
+	}
+	snapshot, err := cache.PrepareSnapshot(ctx, result.XdsResources)
+	if err != nil {
+		return err
+	}
+	return r.publisher.Publish(ctx, key, serviceAccount, snapshot, result.EndpointContexts)
+}
+
+// deleteFullResult deletes the key's snapshot, through the publisher when the
+// endpoint fast path is on, like publishFullResult.
+func (r *Runner) deleteFullResult(key string, ctx context.Context) error {
+	if r.publisher == nil {
+		return r.cache.GenerateNewSnapshot(key, ktypes.NamespacedName{}, nil, ctx)
+	}
+	return r.publisher.Delete(ctx, key)
+}
+
 func (r *Runner) loadTLSConfig() (*tls.Config, error) {
 	var certPath, keyPath, caPath string
 
@@ -410,11 +484,11 @@ func (r *Runner) loadTLSConfig() (*tls.Config, error) {
 	} else {
 		// Use default paths based on provider type
 		switch {
-		case r.EnvoyGateway.Provider.IsRunningOnKubernetes():
+		case apihelpers.IsRunningOnKubernetes(r.EnvoyGateway.Provider):
 			certPath = xdsTLSCertFilepath
 			keyPath = xdsTLSKeyFilepath
 			caPath = xdsTLSCaFilepath
-		case r.EnvoyGateway.Provider.IsRunningOnHost():
+		case apihelpers.IsRunningOnHost(r.EnvoyGateway.Provider):
 			// Get config
 			var hostCfg *egv1a1.EnvoyGatewayHostInfrastructureProvider
 			if p := r.EnvoyGateway.Provider; p != nil && p.Custom != nil &&

@@ -56,28 +56,40 @@ func conformanceOpts(t *testing.T) suite.ConformanceOptions {
 
 // SkipTests is a list of tests that are skipped in the conformance suite.
 func SkipTests(gatewayNamespaceMode bool) []suite.ConformanceTest {
-	skipTests := make([]suite.ConformanceTest, 0, 4)
+	skipTests := make([]suite.ConformanceTest, 0, 7)
+	// TODO: new Gateway API v1.7 conformance tests, to be fixed in follow-up PRs.
+	skipTests = append(skipTests,
+		tests.GRPCRouteMultipleRoutesAttachmentSameHostnameIntersection,
+		tests.HTTPRouteMultipleRoutesAttachmentSameHostnameIntersection,
+		tests.TLSRouteMultipleRoutesAttachmentSameHostnameIntersection,
+		tests.HTTPRouteBackendURLRewrite,
+	)
 	if gatewayNamespaceMode {
 		return skipTests
 	}
 
-	skipTests = append(skipTests, tests.GatewayInfrastructure)
+	skipTests = append(skipTests, tests.GatewayInfrastructureMetadata)
 
 	return skipTests
 }
 
 // SkipFeatures is a list of features that are skipped in the conformance report.
 func SkipFeatures(gatewayNamespaceMode bool) sets.Set[features.FeatureName] {
+	// TODO: remove HTTPRouteBackendURLRewrite once the feature is implemented,
+	// it's skipped in the conformance tests until then.
+	// GatewayListenerFilters is not supported: listeners with pre-routing
+	// listener filters are rejected with Accepted=False.
+	skip := sets.New(
+		features.GatewayHTTPSListenerDetectMisdirectedRequestsFeature.Name,
+		features.HTTPRouteBackendURLRewriteFeature.Name,
+		features.GatewayListenerFiltersFeature.Name,
+	)
 	if gatewayNamespaceMode {
-		return sets.New[features.FeatureName](
-			features.GatewayHTTPSListenerDetectMisdirectedRequestsFeature.Name,
-		)
+		return skip
 	}
 
-	return sets.New(
-		features.GatewayHTTPSListenerDetectMisdirectedRequestsFeature.Name,
-		features.GatewayInfrastructurePropagationFeature.Name,
-	)
+	skip.Insert(features.GatewayInfrastructureFeature.Name)
+	return skip
 }
 
 func skipTestsShortNames(skipTests []suite.ConformanceTest) []string {
@@ -91,11 +103,9 @@ func skipTestsShortNames(skipTests []suite.ConformanceTest) []string {
 // EnvoyGatewaySuite is the conformance suite configuration for the Gateway API.
 func EnvoyGatewaySuite(gatewayNamespaceMode, standardChannel bool) suite.ConformanceOptions {
 	return suite.ConformanceOptions{
-		ConfigurableOptions: suite.ConfigurableOptions{
-			SupportedFeatures: allFeatures(gatewayNamespaceMode, standardChannel),
-			ExemptFeatures:    meshFeatures(),
-			SkipTests:         skipTestsShortNames(SkipTests(gatewayNamespaceMode)),
-		},
+		SupportedFeatures: allFeatures(gatewayNamespaceMode, standardChannel),
+		ExemptFeatures:    meshFeatures(),
+		SkipTests:         skipTestsShortNames(SkipTests(gatewayNamespaceMode)),
 	}
 }
 

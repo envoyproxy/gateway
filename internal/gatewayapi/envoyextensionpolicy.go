@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,8 +22,10 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
+	gwapiv1b1 "sigs.k8s.io/gateway-api/apis/v1beta1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/deprecation"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/luavalidator"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/status"
@@ -37,15 +40,6 @@ const (
 	// LuaConfigMapKey is the key used in ConfigMaps to store Lua scripts
 	LuaConfigMapKey = "lua"
 )
-
-// deprecatedFieldsUsedInEnvoyExtensionPolicy returns a map of deprecated field paths to their alternatives.
-func deprecatedFieldsUsedInEnvoyExtensionPolicy(policy *egv1a1.EnvoyExtensionPolicy) map[string]string {
-	deprecatedFields := make(map[string]string)
-	if policy.Spec.TargetRef != nil {
-		deprecatedFields["spec.targetRef"] = "spec.targetRefs"
-	}
-	return deprecatedFields
-}
 
 func validateDynamicModuleRemoteURL(rawURL string) error {
 	parsedURL, err := url.ParseRequestURI(rawURL)
@@ -85,6 +79,7 @@ func (t *Translator) ProcessEnvoyExtensionPolicies(
 	// First build a map out of the routes and gateways for faster lookup since users might have thousands of routes or more.
 	routeMapSize := len(routes)
 	gatewayMapSize := len(gateways)
+	policyMapSize := len(envoyExtensionPolicies)
 	listenerSetMapSize := len(resources.ListenerSets)
 
 	routeMap := make(map[policyTargetRouteKey]*policyRouteTargetContext, routeMapSize)
@@ -109,11 +104,21 @@ func (t *Translator) ProcessEnvoyExtensionPolicies(
 		listenerSetMap[key] = &policyListenerSetTargetContext{ListenerSet: ls}
 	}
 
-	handledPolicies := make(map[types.NamespacedName]*egv1a1.EnvoyExtensionPolicy)
+	handledPolicies := make(map[types.NamespacedName]*egv1a1.EnvoyExtensionPolicy, policyMapSize)
+
+	// Map of attached policy to Gateway. Used for policy merge process.
+	gatewayPolicyMap := make(map[NamespacedNameWithSection]*egv1a1.EnvoyExtensionPolicy, gatewayMapSize)
+
+	// Map of attached policy to ListenerSet. Used for policy merge process.
+	listenerSetPolicyMap := make(map[NamespacedNameWithSection]*egv1a1.EnvoyExtensionPolicy, listenerSetMapSize)
 
 	// overrides records child scopes whose policies displace policies attached
 	// to their parent scopes.
 	overrides := newPolicyScopeGraph()
+
+	// merged records Route scopes whose policies were merged into policies
+	// attached to their parent scopes.
+	merged := newPolicyScopeGraph()
 
 	// Translate
 	// 1. First translate Policies targeting RouteRules
@@ -122,6 +127,11 @@ func (t *Translator) ProcessEnvoyExtensionPolicies(
 	// 4. Then translate Policies targeting ListenerSets
 	// 5. Then translate Policies targeting Gateway Listeners
 	// 6. Finally, the policies targeting Gateways
+
+	// Build gateway policy maps, which are needed when processing the policies targeting xRoutes.
+	t.buildGatewayEnvoyExtensionPolicyMap(envoyExtensionPolicies, gateways, gatewayMap, gatewayPolicyMap, resources.ReferenceGrants)
+	// Build ListenerSet policy maps, which are needed when processing the policies targeting xRoutes.
+	t.buildListenerSetEnvoyExtensionPolicyMap(envoyExtensionPolicies, listenerSetMap, listenerSetPolicyMap, resources)
 
 	// Process the policies targeting RouteRules
 	for i, currPolicy := range envoyExtensionPolicies {
@@ -138,7 +148,7 @@ func (t *Translator) ProcessEnvoyExtensionPolicies(
 				}
 
 				t.processEnvoyExtensionPolicyForRoute(resources, xdsIR,
-					routeMap, listenerSetMap, overrides, policy, currTarget)
+					routeMap, listenerSetMap, gatewayPolicyMap, listenerSetPolicyMap, overrides, merged, policy, currTarget)
 			}
 		}
 	}
@@ -164,12 +174,12 @@ func (t *Translator) ProcessEnvoyExtensionPolicies(
 				}
 
 				t.processEnvoyExtensionPolicyForRoute(resources, xdsIR,
-					routeMap, listenerSetMap, overrides, policy, currTarget)
+					routeMap, listenerSetMap, gatewayPolicyMap, listenerSetPolicyMap, overrides, merged, policy, currTarget)
 			}
 		}
 	}
 
-	// Only run the ListenerSet-specific　translation when at least one ListenerSet exists.
+	// Only run the ListenerSet-specific translation when at least one ListenerSet exists.
 	// When none are present, no policy can successfully attach to a ListenerSet (the target resolves to
 	// nil and processing returns early), so these loops would be pure overhead.
 	if len(resources.ListenerSets) > 0 {
@@ -188,7 +198,7 @@ func (t *Translator) ProcessEnvoyExtensionPolicies(
 					}
 
 					t.processEnvoyExtensionPolicyForListenerSet(resources, xdsIR,
-						gatewayMap, listenerSetMap, overrides, policy, currTarget)
+						gatewayMap, listenerSetMap, overrides, merged, policy, currTarget)
 				}
 			}
 		}
@@ -215,7 +225,7 @@ func (t *Translator) ProcessEnvoyExtensionPolicies(
 					}
 
 					t.processEnvoyExtensionPolicyForListenerSet(resources, xdsIR,
-						gatewayMap, listenerSetMap, overrides, policy, currTarget)
+						gatewayMap, listenerSetMap, overrides, merged, policy, currTarget)
 				}
 			}
 		}
@@ -236,7 +246,7 @@ func (t *Translator) ProcessEnvoyExtensionPolicies(
 				}
 
 				t.processEnvoyExtensionPolicyForGateway(resources, xdsIR,
-					gatewayMap, overrides, policy, currTarget)
+					gatewayMap, overrides, merged, policy, currTarget)
 			}
 		}
 	}
@@ -262,7 +272,7 @@ func (t *Translator) ProcessEnvoyExtensionPolicies(
 				}
 
 				t.processEnvoyExtensionPolicyForGateway(resources, xdsIR,
-					gatewayMap, overrides, policy, currTarget)
+					gatewayMap, overrides, merged, policy, currTarget)
 			}
 		}
 	}
@@ -276,12 +286,117 @@ func (t *Translator) ProcessEnvoyExtensionPolicies(
 	return res
 }
 
+func (t *Translator) buildGatewayEnvoyExtensionPolicyMap(
+	envoyExtensionPolicies []*egv1a1.EnvoyExtensionPolicy,
+	gateways []*GatewayContext,
+	gatewayMap map[types.NamespacedName]*policyGatewayTargetContext,
+	gatewayPolicyMap map[NamespacedNameWithSection]*egv1a1.EnvoyExtensionPolicy,
+	referenceGrants []*gwapiv1b1.ReferenceGrant,
+) {
+	for _, currPolicy := range envoyExtensionPolicies {
+		targetRefs := resolvePolicyTargets(
+			currPolicy.Spec.PolicyTargetReferences,
+			gateways,
+			referenceGrants,
+			egv1a1.GroupName,
+			egv1a1.KindEnvoyExtensionPolicy,
+			currPolicy.Namespace,
+			t.GetNamespace)
+		for _, currTarget := range targetRefs {
+			if currTarget.Kind == resource.KindGateway {
+				// Check if the gateway exists
+				key := types.NamespacedName{
+					Name:      string(currTarget.Name),
+					Namespace: string(currTarget.Namespace),
+				}
+				gateway, ok := gatewayMap[key]
+				if !ok {
+					continue
+				}
+
+				// Check if the specified listener exists when sectionName is set
+				if currTarget.SectionName != nil {
+					if err := validateGatewayListenerSectionName(
+						*currTarget.SectionName,
+						key,
+						gatewayDirectListeners(gateway.GatewayContext),
+					); err != nil {
+						continue
+					}
+				}
+
+				mapKey := NamespacedNameWithSection{
+					NamespacedName: key,
+					SectionName:    ptr.Deref(currTarget.SectionName, ""),
+				}
+
+				// Only store the first policy for this Gateway/Listener - conflicts are handled elsewhere
+				if _, ok := gatewayPolicyMap[mapKey]; ok {
+					continue
+				}
+				gatewayPolicyMap[mapKey] = currPolicy
+			}
+		}
+	}
+}
+
+func (t *Translator) buildListenerSetEnvoyExtensionPolicyMap(
+	envoyExtensionPolicies []*egv1a1.EnvoyExtensionPolicy,
+	listenerSetMap map[types.NamespacedName]*policyListenerSetTargetContext,
+	listenerSetPolicyMap map[NamespacedNameWithSection]*egv1a1.EnvoyExtensionPolicy,
+	resources *resource.Resources,
+) {
+	for _, currPolicy := range envoyExtensionPolicies {
+		targetRefs := resolvePolicyTargets(
+			currPolicy.Spec.PolicyTargetReferences,
+			resources.ListenerSets,
+			resources.ReferenceGrants,
+			egv1a1.GroupName,
+			egv1a1.KindEnvoyExtensionPolicy,
+			currPolicy.Namespace,
+			t.GetNamespace)
+		for _, currTarget := range targetRefs {
+			if currTarget.Kind != resource.KindListenerSet {
+				continue
+			}
+			key := types.NamespacedName{
+				Name:      string(currTarget.Name),
+				Namespace: string(currTarget.Namespace),
+			}
+			ls, ok := listenerSetMap[key]
+			if !ok {
+				continue
+			}
+			if currTarget.SectionName != nil {
+				if err := validateListenerSetListenerSectionName(
+					*currTarget.SectionName,
+					key,
+					ls.Spec.Listeners,
+				); err != nil {
+					continue
+				}
+			}
+			mapKey := NamespacedNameWithSection{
+				NamespacedName: key,
+				SectionName:    ptr.Deref(currTarget.SectionName, ""),
+			}
+			if _, ok := listenerSetPolicyMap[mapKey]; ok {
+				continue
+			}
+			listenerSetPolicyMap[mapKey] = currPolicy
+		}
+	}
+}
+
 func (t *Translator) processEnvoyExtensionPolicyForRoute(
 	resources *resource.Resources,
 	xdsIR resource.XdsIRMap,
 	routeMap map[policyTargetRouteKey]*policyRouteTargetContext,
 	listenerSetMap map[types.NamespacedName]*policyListenerSetTargetContext,
+	gatewayPolicyMap map[NamespacedNameWithSection]*egv1a1.EnvoyExtensionPolicy,
+	listenerSetPolicyMap map[NamespacedNameWithSection]*egv1a1.EnvoyExtensionPolicy,
 	overrides policyScopeGraph,
+	merged policyScopeGraph,
 	policy *egv1a1.EnvoyExtensionPolicy,
 	currTarget policyTargetReferenceWithSectionName,
 ) {
@@ -303,8 +418,9 @@ func (t *Translator) processEnvoyExtensionPolicyForRoute(
 	// Find the parent resource that the route belongs to and record its
 	// ancestor status and override relationship.
 	parentRefs := GetManagedParentReferences(targetedRoute)
+	parentRefCtxs := make([]*RouteParentContext, 0, len(parentRefs))
 	routeNN := utils.NamespacedName(targetedRoute)
-	routeAsChildScope := routeScope(routeNN)
+	routeAsChildScope := routeScope(routeNN, string(targetedRoute.GetRouteType()))
 	for _, p := range parentRefs {
 		parentNamespace := targetedRoute.GetNamespace()
 		if p.Namespace != nil {
@@ -324,6 +440,12 @@ func (t *Translator) processEnvoyExtensionPolicyForRoute(
 			// Do need a section name since the policy is targeting to a route
 			ancestorRef := getAncestorRefForPolicy(parentNN, p.SectionName)
 			ancestorRefs = append(ancestorRefs, &ancestorRef)
+
+			// Only process parentRefs that were handled by this translator
+			// (skip those referencing Gateways with different GatewayClasses)
+			if parentRefCtx := targetedRoute.GetRouteParentContext(p); parentRefCtx != nil {
+				parentRefCtxs = append(parentRefCtxs, parentRefCtx)
+			}
 		} else if *p.Kind == resource.KindListenerSet {
 			// The Route attaches through a ListenerSet. Resolve the ListenerSet
 			// so its parent Gateway can be registered as structural containment;
@@ -349,6 +471,12 @@ func (t *Translator) processEnvoyExtensionPolicyForRoute(
 			// ListenerSet itself.
 			ancestorRef := getAncestorRefForListenerSetPolicy(parentNN, p.SectionName)
 			ancestorRefs = append(ancestorRefs, &ancestorRef)
+
+			// Only process parentRefs that were handled by this translator
+			// (skip those referencing Gateways with different GatewayClasses)
+			if parentRefCtx := targetedRoute.GetRouteParentContext(p); parentRefCtx != nil {
+				parentRefCtxs = append(parentRefCtxs, parentRefCtx)
+			}
 		}
 	}
 
@@ -360,25 +488,112 @@ func (t *Translator) processEnvoyExtensionPolicyForRoute(
 			policy.Generation,
 			resolveErr,
 		)
+		// The policy is still admitted, so report its deprecated fields too.
+		if deprecatedFields := deprecation.EnvoyExtensionPolicy(policy); len(deprecatedFields) > 0 {
+			status.SetDeprecatedFieldsWarningForPolicyAncestors(&policy.Status, ancestorRefs, t.GatewayControllerName, policy.Generation, deprecatedFields)
+		}
 		return
 	}
 
-	// Set conditions for translation error if it got any
-	if err := t.translateEnvoyExtensionPolicyForRoute(policy, targetedRoute, currTarget, xdsIR, resources); err != nil {
-		status.SetTranslationErrorForPolicyAncestors(&policy.Status,
-			ancestorRefs,
-			t.GatewayControllerName,
-			policy.Generation,
-			status.Error2ConditionMsg(err),
-		)
+	// Check if merging is enabled
+	if policy.Spec.MergeType == nil {
+		// No merging - use existing translation logic
+		if err := t.translateEnvoyExtensionPolicyForRoute(policy, &envoyExtensionPolicyOwners{}, targetedRoute, currTarget, xdsIR, resources, nil); err != nil {
+			status.SetTranslationErrorForPolicyAncestors(&policy.Status,
+				ancestorRefs,
+				t.GatewayControllerName,
+				policy.Generation,
+				status.Error2ConditionMsg(err),
+			)
+		}
+	} else {
+		// Merge with the closest policy in the Route's attachment hierarchy.
+		// Gateway listeners check the Gateway listener policy first, then the
+		// Gateway policy. ListenerSet listeners check the ListenerSet listener
+		// policy, then the ListenerSet policy, then the parent Gateway policy;
+		// they intentionally skip Gateway listener policies because those are
+		// sibling scopes.
+		for _, parentRefCtx := range parentRefCtxs {
+			// The listeners can merge with different parent policies, and fail on some of them
+			// only, so collect their results and report them once for the parentRef.
+			errMsgs, mergedWith := sets.New[string](), sets.New[string]()
+			for _, listener := range parentRefCtx.listeners {
+				gwNN := utils.NamespacedName(listener.gateway.Gateway)
+
+				var (
+					parentPolicy *egv1a1.EnvoyExtensionPolicy
+					parentScope  policyScope
+				)
+				if listener.isFromListenerSet() {
+					lsNN := types.NamespacedName{
+						Namespace: listener.listenerSet.Namespace,
+						Name:      listener.listenerSet.Name,
+					}
+					lsListenerKey := NamespacedNameWithSection{NamespacedName: lsNN, SectionName: listener.Name}
+					lsKey := NamespacedNameWithSection{NamespacedName: lsNN}
+					gwKey := NamespacedNameWithSection{NamespacedName: gwNN}
+
+					if p, ok := listenerSetPolicyMap[lsListenerKey]; ok {
+						parentPolicy, parentScope = p, listenerSetListenerScope(lsNN, listener.Name)
+					} else if p, ok := listenerSetPolicyMap[lsKey]; ok {
+						parentPolicy, parentScope = p, listenerSetScope(lsNN)
+					} else if p, ok := gatewayPolicyMap[gwKey]; ok {
+						parentPolicy, parentScope = p, gatewayScope(gwNN)
+					}
+				} else {
+					listenerKey := NamespacedNameWithSection{NamespacedName: gwNN, SectionName: listener.Name}
+					gwKey := NamespacedNameWithSection{NamespacedName: gwNN}
+
+					if p, ok := gatewayPolicyMap[listenerKey]; ok {
+						parentPolicy, parentScope = p, gatewayListenerScope(gwNN, listener.Name)
+					} else if p, ok := gatewayPolicyMap[gwKey]; ok {
+						parentPolicy, parentScope = p, gatewayScope(gwNN)
+					}
+				}
+
+				if parentPolicy == nil {
+					// No parent policy found, fall back to current policy
+					if err := t.translateEnvoyExtensionPolicyForRoute(policy, &envoyExtensionPolicyOwners{}, targetedRoute, currTarget, xdsIR, resources, listener); err != nil {
+						errMsgs.Insert(status.Error2ConditionMsg(err))
+					}
+					continue
+				}
+
+				// Merge with parent policy
+				mergedPolicy, owners, err := mergeEnvoyExtensionPolicy(policy, parentPolicy)
+				if err != nil {
+					errMsgs.Insert(fmt.Sprintf("error merging policies: %v", err))
+					continue
+				}
+
+				// Apply merged policy
+				if err := t.translateEnvoyExtensionPolicyForRoute(mergedPolicy, owners, targetedRoute, currTarget, xdsIR, resources, listener); err != nil {
+					errMsgs.Insert(status.Error2ConditionMsg(err))
+					continue
+				}
+
+				// Record the merged route under the parent scope so the parent's
+				// status can list the routes that were merged into it.
+				merged.Add(parentScope, routeAsChildScope)
+				mergedWith.Insert(utils.NamespacedName(parentPolicy).String())
+			}
+
+			status.SetMergeResultForPolicyAncestor(&policy.Status, new(parentRefCtx.PolicyAncestorRef()), t.GatewayControllerName, policy.Generation, errMsgs, mergedWith)
+		}
 	}
 
 	// Set Accepted condition if it is unset
 	status.SetAcceptedForPolicyAncestors(&policy.Status, ancestorRefs, t.GatewayControllerName, policy.Generation)
 
 	// Check for deprecated fields and set warning if any are found
-	if deprecatedFields := deprecatedFieldsUsedInEnvoyExtensionPolicy(policy); len(deprecatedFields) > 0 {
+	if deprecatedFields := deprecation.EnvoyExtensionPolicy(policy); len(deprecatedFields) > 0 {
 		status.SetDeprecatedFieldsWarningForPolicyAncestors(&policy.Status, ancestorRefs, t.GatewayControllerName, policy.Generation, deprecatedFields)
+	}
+
+	// Check if this policy is overridden by other policies targeting at route rule levels
+	// If policy target is route rule, we can skip the check
+	if currTarget.SectionName != nil {
+		return
 	}
 
 	// Check if this policy is overridden by other policies targeting at route rule levels
@@ -407,6 +622,7 @@ func (t *Translator) processEnvoyExtensionPolicyForListenerSet(
 	gatewayMap map[types.NamespacedName]*policyGatewayTargetContext,
 	listenerSetMap map[types.NamespacedName]*policyListenerSetTargetContext,
 	overrides policyScopeGraph,
+	merged policyScopeGraph,
 	policy *egv1a1.EnvoyExtensionPolicy,
 	currTarget policyTargetReferenceWithSectionName,
 ) {
@@ -443,6 +659,10 @@ func (t *Translator) processEnvoyExtensionPolicyForListenerSet(
 			policy.Generation,
 			resolveErr,
 		)
+		// The policy is still admitted, so report its deprecated fields too.
+		if deprecatedFields := deprecation.EnvoyExtensionPolicy(policy); len(deprecatedFields) > 0 {
+			status.SetDeprecatedFieldsWarningForPolicyAncestor(&policy.Status, &ancestorRef, t.GatewayControllerName, policy.Generation, deprecatedFields)
+		}
 		return
 	}
 
@@ -469,7 +689,7 @@ func (t *Translator) processEnvoyExtensionPolicyForListenerSet(
 	status.SetAcceptedForPolicyAncestor(&policy.Status, &ancestorRef, t.GatewayControllerName, policy.Generation)
 
 	// Check for deprecated fields and set warning if any are found
-	if deprecatedFields := deprecatedFieldsUsedInEnvoyExtensionPolicy(policy); len(deprecatedFields) > 0 {
+	if deprecatedFields := deprecation.EnvoyExtensionPolicy(policy); len(deprecatedFields) > 0 {
 		status.SetDeprecatedFieldsWarningForPolicyAncestor(&policy.Status, &ancestorRef, t.GatewayControllerName, policy.Generation, deprecatedFields)
 	}
 
@@ -481,7 +701,22 @@ func (t *Translator) processEnvoyExtensionPolicyForListenerSet(
 		lsParentScope = listenerSetListenerScope(listenerSetNN, *currTarget.SectionName)
 	}
 
-	overriddenMessage := formatPolicyScopes(overrides.GetWithDescendants(lsParentScope))
+	mergedScopes := merged.GetDirectChildren(lsParentScope)
+	mergedMessage := formatPolicyScopes(mergedScopes)
+	// Merged routes are excluded from the override message so a route doesn't
+	// appear in both sections.
+	overriddenMessage := formatPolicyScopes(overrides.GetWithDescendants(lsParentScope).Difference(mergedScopes))
+	if mergedMessage != "" {
+		status.SetConditionForPolicyAncestor(&policy.Status,
+			&ancestorRef,
+			t.GatewayControllerName,
+			egv1a1.PolicyConditionMerged,
+			metav1.ConditionTrue,
+			egv1a1.PolicyReasonMerged,
+			"This policy is being merged by other envoyExtensionPolicies for "+mergedMessage,
+			policy.Generation,
+		)
+	}
 	if overriddenMessage != "" {
 		status.SetConditionForPolicyAncestor(&policy.Status,
 			&ancestorRef,
@@ -500,6 +735,7 @@ func (t *Translator) processEnvoyExtensionPolicyForGateway(
 	xdsIR resource.XdsIRMap,
 	gatewayMap map[types.NamespacedName]*policyGatewayTargetContext,
 	overrides policyScopeGraph,
+	merged policyScopeGraph,
 	policy *egv1a1.EnvoyExtensionPolicy,
 	currTarget policyTargetReferenceWithSectionName,
 ) {
@@ -529,7 +765,10 @@ func (t *Translator) processEnvoyExtensionPolicyForGateway(
 			policy.Generation,
 			resolveErr,
 		)
-
+		// The policy is still admitted, so report its deprecated fields too.
+		if deprecatedFields := deprecation.EnvoyExtensionPolicy(policy); len(deprecatedFields) > 0 {
+			status.SetDeprecatedFieldsWarningForPolicyAncestor(&policy.Status, &ancestorRef, t.GatewayControllerName, policy.Generation, deprecatedFields)
+		}
 		return
 	}
 
@@ -553,7 +792,7 @@ func (t *Translator) processEnvoyExtensionPolicyForGateway(
 	status.SetAcceptedForPolicyAncestor(&policy.Status, &ancestorRef, t.GatewayControllerName, policy.Generation)
 
 	// Check for deprecated fields and set warning if any are found
-	if deprecatedFields := deprecatedFieldsUsedInEnvoyExtensionPolicy(policy); len(deprecatedFields) > 0 {
+	if deprecatedFields := deprecation.EnvoyExtensionPolicy(policy); len(deprecatedFields) > 0 {
 		status.SetDeprecatedFieldsWarningForPolicyAncestor(&policy.Status, &ancestorRef, t.GatewayControllerName, policy.Generation, deprecatedFields)
 	}
 
@@ -564,15 +803,31 @@ func (t *Translator) processEnvoyExtensionPolicyForGateway(
 	} else {
 		parentScope = gatewayListenerScope(gatewayNN, *currTarget.SectionName)
 	}
-	overriddenTargetsMessage := formatPolicyScopes(overrides.GetWithDescendants(parentScope))
-	if overriddenTargetsMessage != "" {
+
+	mergedScopes := merged.GetDirectChildren(parentScope)
+	mergedMessage := formatPolicyScopes(mergedScopes)
+	// Merged routes are excluded from the override message so a route doesn't
+	// appear in both sections.
+	overriddenMessage := formatPolicyScopes(overrides.GetWithDescendants(parentScope).Difference(mergedScopes))
+	if mergedMessage != "" {
+		status.SetConditionForPolicyAncestor(&policy.Status,
+			&ancestorRef,
+			t.GatewayControllerName,
+			egv1a1.PolicyConditionMerged,
+			metav1.ConditionTrue,
+			egv1a1.PolicyReasonMerged,
+			"This policy is being merged by other envoyExtensionPolicies for "+mergedMessage,
+			policy.Generation,
+		)
+	}
+	if overriddenMessage != "" {
 		status.SetConditionForPolicyAncestor(&policy.Status,
 			&ancestorRef,
 			t.GatewayControllerName,
 			egv1a1.PolicyConditionOverridden,
 			metav1.ConditionTrue,
 			egv1a1.PolicyReasonOverridden,
-			"This policy is being overridden by other envoyExtensionPolicies for "+overriddenTargetsMessage,
+			"This policy is being overridden by other envoyExtensionPolicies for "+overriddenMessage,
 			policy.Generation,
 		)
 	}
@@ -758,28 +1013,34 @@ func resolveEnvoyExtensionPolicyRouteTargetRef(
 
 func (t *Translator) translateEnvoyExtensionPolicyForRoute(
 	policy *egv1a1.EnvoyExtensionPolicy,
+	owners *envoyExtensionPolicyOwners,
 	route RouteContext,
 	target policyTargetReferenceWithSectionName,
 	xdsIR resource.XdsIRMap,
 	resources *resource.Resources,
+	targetListener *ListenerContext,
 ) error {
 	var (
-		wasms                                                 []ir.Wasm
-		luas                                                  []ir.Lua
-		wasmFailOpen, extProcFailOpen                         bool
-		wasmError, luaError, extProcError, dynamicModuleError error
-		errs                                                  error
+		luas                                                                []ir.Lua
+		extProcFailOpen                                                     bool
+		luaError, extProcError, dynamicModuleError, wasmError, backendError error
+		errs                                                                error
 	)
-
-	if wasms, wasmError, wasmFailOpen = t.buildWasms(policy, resources); wasmError != nil {
-		wasmError = perr.WithMessage(wasmError, "Wasm")
-		errs = errors.Join(errs, wasmError)
-	}
 
 	// Apply IR to all relevant routes
 	prefix := irRoutePrefix(route)
 	parentRefs := GetParentReferences(route)
 	routesWithDirectResponse := sets.New[string]()
+
+	var targetListenerName string
+	var targetGatewayNN types.NamespacedName
+	if targetListener != nil {
+		targetListenerName = irListenerName(targetListener)
+		targetGatewayNN = types.NamespacedName{
+			Namespace: targetListener.gateway.Namespace,
+			Name:      targetListener.gateway.Name,
+		}
+	}
 	for _, p := range parentRefs {
 		// Skip if this parentRef was not processed by this translator
 		// (e.g., references a Gateway with a different GatewayClass)
@@ -792,25 +1053,59 @@ func (t *Translator) translateEnvoyExtensionPolicyForRoute(
 			continue
 		}
 
-		if luas, luaError = t.buildLuas(policy, gtwCtx.envoyProxy); luaError != nil {
+		// If targetListener is set, only apply within its parent Gateway.
+		if targetListener != nil {
+			gtwNN := types.NamespacedName{
+				Namespace: gtwCtx.Namespace,
+				Name:      gtwCtx.Name,
+			}
+			if gtwNN != targetGatewayNN {
+				continue
+			}
+		}
+
+		var (
+			wasms        []ir.Wasm
+			wasmFailOpen bool
+		)
+		// Built per parent Gateway because EnvoyProxy Wasm resolves against
+		// that Gateway's EnvoyProxy.wasmModules. HTTP/Image call WasmCache.Get
+		// here; IfNotPresent is a cache hit on repeats, Always may re-fetch
+		// once per parentRef (same placement as Lua and DynamicModules).
+		if wasms, wasmError, wasmFailOpen = t.buildWasms(policy, owners, resources, gtwCtx.envoyProxy); wasmError != nil {
+			wasmError = perr.WithMessage(wasmError, "Wasm")
+			errs = errors.Join(errs, wasmError)
+		}
+
+		if luas, luaError = t.buildLuas(policy, owners, gtwCtx.envoyProxy); luaError != nil {
 			luaError = perr.WithMessage(luaError, "Lua")
 			errs = errors.Join(errs, luaError)
 		}
 
 		var extProcs []ir.ExtProc
-		if extProcs, extProcError, extProcFailOpen = t.buildExtProcs(policy, resources, gtwCtx); extProcError != nil {
+		if extProcs, extProcError, extProcFailOpen = t.buildExtProcs(policy, owners, resources, gtwCtx); extProcError != nil {
 			extProcError = perr.WithMessage(extProcError, "ExtProc")
 			errs = errors.Join(errs, extProcError)
 		}
 
 		var dynamicModules []ir.DynamicModule
-		if dynamicModules, dynamicModuleError = t.buildDynamicModules(policy, gtwCtx.envoyProxy); dynamicModuleError != nil {
+		if dynamicModules, dynamicModuleError = t.buildDynamicModules(policy, owners, gtwCtx.envoyProxy); dynamicModuleError != nil {
 			dynamicModuleError = perr.WithMessage(dynamicModuleError, "DynamicModule")
 			errs = errors.Join(errs, dynamicModuleError)
 		}
 
+		var backends map[string]*ir.ExtensionBackend
+		var backendRefs map[string]string
+		if backends, backendError = t.buildExtensionBackends(policy, owners, resources, gtwCtx); backendError != nil {
+			errs = errors.Join(errs, backendError)
+		}
+
 		irKey := t.getIRKey(gtwCtx.Gateway)
 		for _, listener := range parentRefCtx.listeners {
+			// If targetListener is set, only apply to that exact listener.
+			if targetListener != nil && targetListenerName != irListenerName(listener) {
+				continue
+			}
 			irListener := xdsIR[irKey].GetHTTPListener(irListenerName(listener))
 			if irListener != nil {
 				for _, r := range irListener.Routes {
@@ -827,7 +1122,8 @@ func (t *Translator) translateEnvoyExtensionPolicyForRoute(
 							continue
 						}
 
-						failRoute := false
+						// Declared backends remain required when a filter allows failures.
+						failRoute := backendError != nil
 						// Lua extension doesn't have a fail open option, so fail the route if there is a lua error
 						// TODO: we may also add fail open option for Lua extension to align with other extensions
 						if luaError != nil {
@@ -843,16 +1139,22 @@ func (t *Translator) translateEnvoyExtensionPolicyForRoute(
 							failRoute = true
 						}
 						if failRoute {
+							// Keep the failed policy selected so a parent cannot restore extensions.
+							r.EnvoyExtensions = &ir.EnvoyExtensionFeatures{}
 							r.DirectResponse = &ir.CustomResponse{
 								StatusCode: new(uint32(500)),
 							}
 							routesWithDirectResponse.Insert(r.Name)
 						} else {
+							if backendRefs == nil {
+								backendRefs = t.registerExtensionBackends(xdsIR[irKey], gtwCtx, backends)
+							}
 							r.EnvoyExtensions = &ir.EnvoyExtensionFeatures{
 								ExtProcs:       extProcs,
 								Wasms:          wasms,
 								Luas:           luas,
 								DynamicModules: dynamicModules,
+								Backends:       backendRefs,
 							}
 						}
 					}
@@ -912,30 +1214,37 @@ func (t *Translator) translateEnvoyExtensionPolicyForListeners(
 	targetListeners []*ListenerContext,
 ) error {
 	var (
-		extProcs                                              []ir.ExtProc
-		wasms                                                 []ir.Wasm
-		luas                                                  []ir.Lua
-		dynamicModules                                        []ir.DynamicModule
-		wasmFailOpen, extProcFailOpen                         bool
-		wasmError, luaError, extProcError, dynamicModuleError error
-		errs                                                  error
+		extProcs                                                            []ir.ExtProc
+		wasms                                                               []ir.Wasm
+		luas                                                                []ir.Lua
+		dynamicModules                                                      []ir.DynamicModule
+		wasmFailOpen, extProcFailOpen                                       bool
+		wasmError, luaError, extProcError, dynamicModuleError, backendError error
+		errs                                                                error
 	)
 
-	if extProcs, extProcError, extProcFailOpen = t.buildExtProcs(policy, resources, gateway); extProcError != nil {
+	noOwners := &envoyExtensionPolicyOwners{}
+	if extProcs, extProcError, extProcFailOpen = t.buildExtProcs(policy, noOwners, resources, gateway); extProcError != nil {
 		extProcError = perr.WithMessage(extProcError, "ExtProc")
 		errs = errors.Join(errs, extProcError)
 	}
-	if wasms, wasmError, wasmFailOpen = t.buildWasms(policy, resources); wasmError != nil {
+	if wasms, wasmError, wasmFailOpen = t.buildWasms(policy, noOwners, resources, gateway.envoyProxy); wasmError != nil {
 		wasmError = perr.WithMessage(wasmError, "Wasm")
 		errs = errors.Join(errs, wasmError)
 	}
-	if luas, luaError = t.buildLuas(policy, gateway.envoyProxy); luaError != nil {
+	if luas, luaError = t.buildLuas(policy, noOwners, gateway.envoyProxy); luaError != nil {
 		luaError = perr.WithMessage(luaError, "Lua")
 		errs = errors.Join(errs, luaError)
 	}
-	if dynamicModules, dynamicModuleError = t.buildDynamicModules(policy, gateway.envoyProxy); dynamicModuleError != nil {
+	if dynamicModules, dynamicModuleError = t.buildDynamicModules(policy, noOwners, gateway.envoyProxy); dynamicModuleError != nil {
 		dynamicModuleError = perr.WithMessage(dynamicModuleError, "DynamicModule")
 		errs = errors.Join(errs, dynamicModuleError)
+	}
+
+	var backends map[string]*ir.ExtensionBackend
+	var backendRefs map[string]string
+	if backends, backendError = t.buildExtensionBackends(policy, noOwners, resources, gateway); backendError != nil {
+		errs = errors.Join(errs, backendError)
 	}
 
 	irKey := t.getIRKey(gateway.Gateway)
@@ -961,7 +1270,8 @@ func (t *Translator) translateEnvoyExtensionPolicyForListeners(
 				continue
 			}
 
-			failRoute := false
+			// Declared backends remain required when a filter allows failures.
+			failRoute := backendError != nil
 			// Lua extension doesn't have a fail open option, so fail the route if there is a lua error
 			// TODO: we may also add fail open option for Lua extension to align with other extensions
 			if luaError != nil {
@@ -977,16 +1287,22 @@ func (t *Translator) translateEnvoyExtensionPolicyForListeners(
 				failRoute = true
 			}
 			if failRoute {
+				// Keep the failed policy selected so a parent cannot restore extensions.
+				r.EnvoyExtensions = &ir.EnvoyExtensionFeatures{}
 				r.DirectResponse = &ir.CustomResponse{
 					StatusCode: new(uint32(500)),
 				}
 				routesWithDirectResponse.Insert(r.Name)
 			} else {
+				if backendRefs == nil {
+					backendRefs = t.registerExtensionBackends(x, gateway, backends)
+				}
 				r.EnvoyExtensions = &ir.EnvoyExtensionFeatures{
 					ExtProcs:       extProcs,
 					Wasms:          wasms,
 					Luas:           luas,
 					DynamicModules: dynamicModules,
+					Backends:       backendRefs,
 				}
 			}
 		}
@@ -1004,6 +1320,7 @@ func (t *Translator) translateEnvoyExtensionPolicyForListeners(
 
 func (t *Translator) buildLuas(
 	policy *egv1a1.EnvoyExtensionPolicy,
+	owners *envoyExtensionPolicyOwners,
 	envoyProxy *egv1a1.EnvoyProxy,
 ) ([]ir.Lua, error) {
 	if policy == nil {
@@ -1017,9 +1334,10 @@ func (t *Translator) buildLuas(
 
 	luaIRList := make([]ir.Lua, 0, len(policy.Spec.Lua))
 
+	ownerPolicy := policyOwnerOr(owners.lua, policy)
 	for idx, ep := range policy.Spec.Lua {
-		name := irConfigNameForLua(policy, idx)
-		luaIR, err := t.buildLua(name, policy, ep, envoyProxy)
+		name := irConfigNameForLua(ownerPolicy, idx)
+		luaIR, err := t.buildLua(name, ownerPolicy, ep, envoyProxy)
 		if err != nil {
 			return nil, err
 		}
@@ -1081,7 +1399,12 @@ func (t *Translator) getLuaBodyFromLocalObjectReference(
 	}
 }
 
-func (t *Translator) buildExtProcs(policy *egv1a1.EnvoyExtensionPolicy, resources *resource.Resources, gtwCtx *GatewayContext) ([]ir.ExtProc, error, bool) {
+func (t *Translator) buildExtProcs(
+	policy *egv1a1.EnvoyExtensionPolicy,
+	owners *envoyExtensionPolicyOwners,
+	resources *resource.Resources,
+	gtwCtx *GatewayContext,
+) ([]ir.ExtProc, error, bool) {
 	var (
 		failOpen bool
 		errs     error
@@ -1094,9 +1417,10 @@ func (t *Translator) buildExtProcs(policy *egv1a1.EnvoyExtensionPolicy, resource
 	extProcIRList := make([]ir.ExtProc, 0, len(policy.Spec.ExtProc))
 
 	hasFailClose := false
+	ownerPolicy := policyOwnerOr(owners.extProc, policy)
 	for idx, ep := range policy.Spec.ExtProc {
-		name := irConfigNameForExtProc(policy, idx)
-		extProcIR, err := t.buildExtProc(name, policy, &ep, idx, resources, gtwCtx)
+		name := irConfigNameForExtProc(ownerPolicy, idx)
+		extProcIR, err := t.buildExtProc(name, ownerPolicy, &ep, idx, resources, gtwCtx)
 		if err != nil {
 			errs = errors.Join(errs, err)
 			if ep.FailOpen == nil || !*ep.FailOpen {
@@ -1145,7 +1469,7 @@ func (t *Translator) buildExtProc(
 			NamespaceDerefOr(extProc.BackendRefs[0].Namespace, policy.Namespace))
 	}
 
-	traffic, err := translateTrafficFeatures(extProc.BackendSettings)
+	traffic, err := translateExtServiceBackendSettings(extProc.BackendSettings)
 	if err != nil {
 		return nil, err
 	}
@@ -1233,31 +1557,38 @@ func irConfigNameForLua(policy *egv1a1.EnvoyExtensionPolicy, index int) string {
 
 func (t *Translator) buildWasms(
 	policy *egv1a1.EnvoyExtensionPolicy,
+	owners *envoyExtensionPolicyOwners,
 	resources *resource.Resources,
+	envoyProxy *egv1a1.EnvoyProxy,
 ) ([]ir.Wasm, error, bool) {
 	var (
 		failOpen bool
 		errs     error
 	)
 
-	if len(policy.Spec.Wasm) == 0 {
+	if policy == nil || len(policy.Spec.Wasm) == 0 {
 		return nil, nil, failOpen
 	}
 
 	wasmIRList := make([]ir.Wasm, 0, len(policy.Spec.Wasm))
 
-	if t.WasmCache == nil {
+	// Name-only entries do not need cache (local path references).
+	needsCache := false
+	for _, wasm := range policy.Spec.Wasm {
+		if wasm.Code != nil && (wasm.Code.Type == egv1a1.HTTPWasmCodeSourceType || wasm.Code.Type == egv1a1.ImageWasmCodeSourceType) {
+			needsCache = true
+			break
+		}
+	}
+	if needsCache && t.WasmCache == nil {
 		return nil, fmt.Errorf("wasm cache is not initialized"), failOpen
 	}
 
-	if policy == nil {
-		return nil, nil, failOpen
-	}
-
 	hasFailClose := false
+	ownerPolicy := policyOwnerOr(owners.wasm, policy)
 	for idx, wasm := range policy.Spec.Wasm {
-		name := irConfigNameForWasm(policy, idx)
-		wasmIR, err := t.buildWasm(name, &wasm, policy, idx, resources)
+		name := irConfigNameForWasm(ownerPolicy, idx)
+		wasmIR, err := t.buildWasm(name, &wasm, ownerPolicy, idx, resources, envoyProxy)
 		if err != nil {
 			errs = errors.Join(errs, err)
 			if wasm.FailOpen == nil || !*wasm.FailOpen {
@@ -1282,10 +1613,12 @@ func (t *Translator) buildWasm(
 	policy *egv1a1.EnvoyExtensionPolicy,
 	idx int,
 	resources *resource.Resources,
+	envoyProxy *egv1a1.EnvoyProxy,
 ) (*ir.Wasm, error) {
 	var (
 		failOpen   = false
 		code       *ir.HTTPWasmCode
+		localPath  string
 		pullPolicy wasm.PullPolicy
 		// the checksum provided by the user, it's used to validate the wasm module
 		// downloaded from the original HTTP server or the OCI registry
@@ -1299,142 +1632,166 @@ func (t *Translator) buildWasm(
 		failOpen = *config.FailOpen
 	}
 
-	if config.Code.PullPolicy != nil {
-		switch *config.Code.PullPolicy {
-		case egv1a1.ImagePullPolicyAlways:
-			pullPolicy = wasm.Always
-		case egv1a1.ImagePullPolicyIfNotPresent:
-			pullPolicy = wasm.IfNotPresent
+	if config.Code == nil {
+		// Name is the wasmModules registry key when code is omitted
+		if config.Name == nil || *config.Name == "" {
+			return nil, fmt.Errorf("wasm name must be set when code is omitted")
+		}
+		var entry *egv1a1.WasmModuleEntry
+		if envoyProxy != nil {
+			for i := range envoyProxy.Spec.WasmModules {
+				if envoyProxy.Spec.WasmModules[i].Name == *config.Name {
+					entry = &envoyProxy.Spec.WasmModules[i]
+					break
+				}
+			}
+		}
+		if entry == nil {
+			return nil, fmt.Errorf("wasm module %q is not registered in the EnvoyProxy wasmModules allowlist", *config.Name)
+		}
+		if entry.Source.Local == nil || entry.Source.Local.Path == "" {
+			return nil, fmt.Errorf("wasm module %q has no local source configured", *config.Name)
+		}
+		localPath = entry.Source.Local.Path
+
+	} else {
+		if config.Code.PullPolicy != nil {
+			switch *config.Code.PullPolicy {
+			case egv1a1.ImagePullPolicyAlways:
+				pullPolicy = wasm.Always
+			case egv1a1.ImagePullPolicyIfNotPresent:
+				pullPolicy = wasm.IfNotPresent
+			default:
+				pullPolicy = wasm.Unspecified
+			}
+		}
+
+		switch config.Code.Type {
+		case egv1a1.HTTPWasmCodeSourceType:
+			var checksum string
+
+			// This is a sanity check, the validation should have caught this
+			if config.Code.HTTP == nil {
+				return nil, fmt.Errorf("missing HTTP field in Wasm code source")
+			}
+
+			if config.Code.HTTP.SHA256 != nil {
+				originalChecksum = *config.Code.HTTP.SHA256
+			}
+
+			http := config.Code.HTTP
+
+			if http.TLS != nil {
+				from := crossNamespaceFrom{
+					group:     egv1a1.GroupName,
+					kind:      resource.KindEnvoyExtensionPolicy,
+					namespace: policy.Namespace,
+				}
+				if caCert, err = t.validateAndGetDataAtKeyInRef(http.TLS.CACertificateRef, resources, from, "ca.crt"); err != nil {
+					return nil, err
+				}
+			}
+
+			if servingURL, checksum, err = t.WasmCache.Get(http.URL, &wasm.GetOptions{
+				Checksum:        originalChecksum,
+				PullPolicy:      pullPolicy,
+				ResourceName:    irConfigNameForWasm(policy, idx),
+				ResourceVersion: policy.ResourceVersion,
+				CACert:          caCert,
+			}); err != nil {
+				return nil, err
+			}
+
+			code = &ir.HTTPWasmCode{
+				ServingURL:  servingURL,
+				OriginalURL: http.URL,
+				SHA256:      checksum,
+			}
+
+		case egv1a1.ImageWasmCodeSourceType:
+			var (
+				image      = config.Code.Image
+				secret     *corev1.Secret
+				pullSecret []byte
+				// the checksum of the wasm module extracted from the OCI image
+				// it's different from the checksum for the OCI image
+				checksum string
+			)
+
+			// This is a sanity check, the validation should have caught this
+			if image == nil {
+				return nil, fmt.Errorf("missing Image field in Wasm code source")
+			}
+
+			if image.TLS != nil {
+				from := crossNamespaceFrom{
+					group:     egv1a1.GroupName,
+					kind:      resource.KindEnvoyExtensionPolicy,
+					namespace: policy.Namespace,
+				}
+				if caCert, err = t.validateAndGetDataAtKeyInRef(image.TLS.CACertificateRef, resources, from, "ca.crt"); err != nil {
+					return nil, err
+				}
+			}
+
+			if image.PullSecretRef != nil {
+				from := crossNamespaceFrom{
+					group:     egv1a1.GroupName,
+					kind:      resource.KindEnvoyExtensionPolicy,
+					namespace: policy.Namespace,
+				}
+
+				if secret, err = t.validateSecretRef(
+					true, from, *image.PullSecretRef, resources); err != nil {
+					return nil, err
+				}
+
+				if data, ok := secret.Data[corev1.DockerConfigJsonKey]; ok {
+					pullSecret = data
+				} else {
+					return nil, fmt.Errorf("missing %s key in secret %s/%s", corev1.DockerConfigJsonKey, secret.Namespace, secret.Name)
+				}
+			}
+
+			// Wasm Cache requires the URL to be in the format "scheme://<URL>"
+			imageURL := image.URL
+			if !strings.HasPrefix(image.URL, ociURLPrefix) {
+				imageURL = fmt.Sprintf("%s%s", ociURLPrefix, image.URL)
+			}
+
+			// If the url is an OCI image, and neither digest nor tag is provided, use the latest tag.
+			if !hasDigest(imageURL) && !hasTag(imageURL) {
+				imageURL += ":latest"
+			}
+
+			if config.Code.Image.SHA256 != nil {
+				originalChecksum = *config.Code.Image.SHA256
+			}
+
+			// The wasm checksum is different from the OCI image digest.
+			// The original checksum in the EEP is used to match the digest of OCI image.
+			// The returned checksum from the cache is the checksum of the wasm file
+			// extracted from the OCI image, which is used by the envoy to verify the wasm file.
+			if servingURL, checksum, err = t.WasmCache.Get(imageURL, &wasm.GetOptions{
+				Checksum:        originalChecksum,
+				PullSecret:      pullSecret,
+				PullPolicy:      pullPolicy,
+				ResourceName:    irConfigNameForWasm(policy, idx),
+				ResourceVersion: policy.ResourceVersion,
+				CACert:          caCert,
+			}); err != nil {
+				return nil, err
+			}
+
+			code = &ir.HTTPWasmCode{
+				ServingURL:  servingURL,
+				SHA256:      checksum,
+				OriginalURL: imageURL,
+			}
 		default:
-			pullPolicy = wasm.Unspecified
+			// should never happen because of kubebuilder validation, just a sanity check
+			return nil, fmt.Errorf("unsupported Wasm code source type %q", config.Code.Type)
 		}
-	}
-
-	switch config.Code.Type {
-	case egv1a1.HTTPWasmCodeSourceType:
-		var checksum string
-
-		// This is a sanity check, the validation should have caught this
-		if config.Code.HTTP == nil {
-			return nil, fmt.Errorf("missing HTTP field in Wasm code source")
-		}
-
-		if config.Code.HTTP.SHA256 != nil {
-			originalChecksum = *config.Code.HTTP.SHA256
-		}
-
-		http := config.Code.HTTP
-
-		if http.TLS != nil {
-			from := crossNamespaceFrom{
-				group:     egv1a1.GroupName,
-				kind:      resource.KindEnvoyExtensionPolicy,
-				namespace: policy.Namespace,
-			}
-			if caCert, err = t.validateAndGetDataAtKeyInRef(http.TLS.CACertificateRef, "ca.crt", resources, from); err != nil {
-				return nil, err
-			}
-		}
-
-		if servingURL, checksum, err = t.WasmCache.Get(http.URL, &wasm.GetOptions{
-			Checksum:        originalChecksum,
-			PullPolicy:      pullPolicy,
-			ResourceName:    irConfigNameForWasm(policy, idx),
-			ResourceVersion: policy.ResourceVersion,
-			CACert:          caCert,
-		}); err != nil {
-			return nil, err
-		}
-
-		code = &ir.HTTPWasmCode{
-			ServingURL:  servingURL,
-			OriginalURL: http.URL,
-			SHA256:      checksum,
-		}
-
-	case egv1a1.ImageWasmCodeSourceType:
-		var (
-			image      = config.Code.Image
-			secret     *corev1.Secret
-			pullSecret []byte
-			// the checksum of the wasm module extracted from the OCI image
-			// it's different from the checksum for the OCI image
-			checksum string
-		)
-
-		// This is a sanity check, the validation should have caught this
-		if image == nil {
-			return nil, fmt.Errorf("missing Image field in Wasm code source")
-		}
-
-		if image.TLS != nil {
-			from := crossNamespaceFrom{
-				group:     egv1a1.GroupName,
-				kind:      resource.KindEnvoyExtensionPolicy,
-				namespace: policy.Namespace,
-			}
-			if caCert, err = t.validateAndGetDataAtKeyInRef(image.TLS.CACertificateRef, "ca.crt", resources, from); err != nil {
-				return nil, err
-			}
-		}
-
-		if image.PullSecretRef != nil {
-			from := crossNamespaceFrom{
-				group:     egv1a1.GroupName,
-				kind:      resource.KindEnvoyExtensionPolicy,
-				namespace: policy.Namespace,
-			}
-
-			if secret, err = t.validateSecretRef(
-				true, from, *image.PullSecretRef, resources); err != nil {
-				return nil, err
-			}
-
-			if data, ok := secret.Data[corev1.DockerConfigJsonKey]; ok {
-				pullSecret = data
-			} else {
-				return nil, fmt.Errorf("missing %s key in secret %s/%s", corev1.DockerConfigJsonKey, secret.Namespace, secret.Name)
-			}
-		}
-
-		// Wasm Cache requires the URL to be in the format "scheme://<URL>"
-		imageURL := image.URL
-		if !strings.HasPrefix(image.URL, ociURLPrefix) {
-			imageURL = fmt.Sprintf("%s%s", ociURLPrefix, image.URL)
-		}
-
-		// If the url is an OCI image, and neither digest nor tag is provided, use the latest tag.
-		if !hasDigest(imageURL) && !hasTag(imageURL) {
-			imageURL += ":latest"
-		}
-
-		if config.Code.Image.SHA256 != nil {
-			originalChecksum = *config.Code.Image.SHA256
-		}
-
-		// The wasm checksum is different from the OCI image digest.
-		// The original checksum in the EEP is used to match the digest of OCI image.
-		// The returned checksum from the cache is the checksum of the wasm file
-		// extracted from the OCI image, which is used by the envoy to verify the wasm file.
-		if servingURL, checksum, err = t.WasmCache.Get(imageURL, &wasm.GetOptions{
-			Checksum:        originalChecksum,
-			PullSecret:      pullSecret,
-			PullPolicy:      pullPolicy,
-			ResourceName:    irConfigNameForWasm(policy, idx),
-			ResourceVersion: policy.ResourceVersion,
-			CACert:          caCert,
-		}); err != nil {
-			return nil, err
-		}
-
-		code = &ir.HTTPWasmCode{
-			ServingURL:  servingURL,
-			SHA256:      checksum,
-			OriginalURL: imageURL,
-		}
-	default:
-		// should never happen because of kubebuilder validation, just a sanity check
-		return nil, fmt.Errorf("unsupported Wasm code source type %q", config.Code.Type)
 	}
 
 	wasmName := name
@@ -1448,10 +1805,27 @@ func (t *Translator) buildWasm(
 		Config:   config.Config,
 		FailOpen: failOpen,
 		Code:     code,
+		Path:     localPath,
 	}
 
 	if config.Env != nil && len(config.Env.HostKeys) > 0 {
 		wasmIR.HostKeys = config.Env.HostKeys
+	}
+
+	if ptr.Deref(config.VMSharingScope, egv1a1.WasmVMSharingScopePolicy) == egv1a1.WasmVMSharingScopeNamespace {
+		// Identify local modules by path and remote modules by their resolved
+		// checksum because Envoy computes the key before fetching remote code.
+		moduleID := wasmIR.Path
+		if wasmIR.Code != nil {
+			moduleID = wasmIR.Code.SHA256
+		}
+		wasmIR.VMID = fmt.Sprintf("envoyextensionpolicy/%s/wasm/%s", policy.Namespace, moduleID)
+
+		// Envoy includes the environment configuration in its VM identity. Emit
+		// equivalent host-key sets in the same order without modifying the policy.
+		wasmIR.HostKeys = slices.Clone(wasmIR.HostKeys)
+		slices.Sort(wasmIR.HostKeys)
+		wasmIR.HostKeys = slices.Compact(wasmIR.HostKeys)
 	}
 
 	return wasmIR, nil
@@ -1483,6 +1857,7 @@ func irConfigNameForDynamicModule(policy *egv1a1.EnvoyExtensionPolicy, index int
 
 func (t *Translator) buildDynamicModules(
 	policy *egv1a1.EnvoyExtensionPolicy,
+	owners *envoyExtensionPolicyOwners,
 	envoyProxy *egv1a1.EnvoyProxy,
 ) ([]ir.DynamicModule, error) {
 	var errs error
@@ -1501,9 +1876,9 @@ func (t *Translator) buildDynamicModules(
 	}
 
 	dmIRList := make([]ir.DynamicModule, 0, len(policy.Spec.DynamicModule))
-
+	ownerPolicy := policyOwnerOr(owners.dynamicModule, policy)
 	for idx, dm := range policy.Spec.DynamicModule {
-		name := irConfigNameForDynamicModule(policy, idx)
+		name := irConfigNameForDynamicModule(ownerPolicy, idx)
 
 		// Validate module exists in registry
 		entry, ok := registry[dm.Name]
@@ -1560,4 +1935,48 @@ func (t *Translator) buildDynamicModules(
 	}
 
 	return dmIRList, errs
+}
+
+type envoyExtensionPolicyOwners struct {
+	backends      *egv1a1.EnvoyExtensionPolicy
+	wasm          *egv1a1.EnvoyExtensionPolicy
+	extProc       *egv1a1.EnvoyExtensionPolicy
+	lua           *egv1a1.EnvoyExtensionPolicy
+	dynamicModule *egv1a1.EnvoyExtensionPolicy
+}
+
+// mergeEnvoyExtensionPolicy merges a route-level EnvoyExtensionPolicy with a parent (Gateway/Listener) EnvoyExtensionPolicy.
+func mergeEnvoyExtensionPolicy(routePolicy, parentPolicy *egv1a1.EnvoyExtensionPolicy) (*egv1a1.EnvoyExtensionPolicy, *envoyExtensionPolicyOwners, error) {
+	if routePolicy.Spec.MergeType == nil || parentPolicy == nil {
+		return routePolicy, nil, nil
+	}
+	mergedPolicy, err := utils.Merge(parentPolicy, routePolicy, *routePolicy.Spec.MergeType)
+	if err != nil {
+		return nil, nil, err
+	}
+	return mergedPolicy, buildEnvoyExtensionPolicyOwners(routePolicy, parentPolicy), nil
+}
+
+// buildEnvoyExtensionPolicyOwners determines, for each merged field, which policy
+// (route or parent) is considered the owner. The owner is used later to resolve
+// references (e.g. Secrets, BackendRefs) scoped to the owning policy's namespace,
+// and to derive IR resource names tied to the owning policy.
+func buildEnvoyExtensionPolicyOwners(route, parent *egv1a1.EnvoyExtensionPolicy) *envoyExtensionPolicyOwners {
+	return &envoyExtensionPolicyOwners{
+		backends: ownerOf(route, parent, func(p *egv1a1.EnvoyExtensionPolicy) bool {
+			return len(p.Spec.Backends) > 0
+		}),
+		wasm: ownerOf(route, parent, func(p *egv1a1.EnvoyExtensionPolicy) bool {
+			return len(p.Spec.Wasm) > 0
+		}),
+		extProc: ownerOf(route, parent, func(p *egv1a1.EnvoyExtensionPolicy) bool {
+			return len(p.Spec.ExtProc) > 0
+		}),
+		lua: ownerOf(route, parent, func(p *egv1a1.EnvoyExtensionPolicy) bool {
+			return len(p.Spec.Lua) > 0
+		}),
+		dynamicModule: ownerOf(route, parent, func(p *egv1a1.EnvoyExtensionPolicy) bool {
+			return len(p.Spec.DynamicModule) > 0
+		}),
+	}
 }

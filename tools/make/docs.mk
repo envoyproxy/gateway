@@ -6,12 +6,18 @@ RELEASE_VERSIONS ?= $(foreach v,$(wildcard ${ROOT_DIR}/docs/*),$(notdir ${v}))
 # TODO: https://www.gnu.org/software/make became unstable, we should remove it from ignore list later
 # NOTE: envoyproxy.io/slack redirects to a Slack shared invite, and Slack answers 403 to
 #       automated clients, so the redirect target can't be verified by the link checker.
+# NOTE: YouTube drops or throttles the link checker's requests to youtube.com/embed, which shows
+#       up as status 0 even though the videos are available.
 LINKINATOR_IGNORE := "opentelemetry.io \
 	blog.envoyproxy.io \
 	envoyproxy.io/slack \
 	ntia.gov \
+	nvd.nist.gov \
 	github.com \
+	linkedin.com \
+	httpd.apache.org \
 	jwt.io \
+	presence.decionis.com \
 	githubusercontent.com \
 	example.com \
 	foo.bar.com \
@@ -19,6 +25,7 @@ LINKINATOR_IGNORE := "opentelemetry.io \
 	gnu.org \
 	_print \
 	canva.com \
+	communityinviter.com \
 	sched.co \
 	sap.com \
 	httpbin.org \
@@ -26,6 +33,8 @@ LINKINATOR_IGNORE := "opentelemetry.io \
 	verve.com \
 	goteleport.com \
 	developer.hashicorp.com \
+	www.signal-ai.com \
+	youtube.com/embed \
 	v0.1 \
 	v0.2 \
 	v0.3 \
@@ -37,15 +46,16 @@ LINKINATOR_IGNORE := "opentelemetry.io \
 	v1.2 \
 	v1.3 \
 	v1.4"
+LINKINATOR_CONCURRENCY ?= 20
 CLEAN_NODE_MODULES ?= true
 
 ##@ Docs
 
 .PHONY: docs-gen
-docs-gen: docs.clean helm-readme-gen docs-api copy-current-release-docs docs-sync-owners ## Generate Envoy Gateway Docs Sources
+docs-gen: docs.clean helm-readme-gen docs-api copy-current-release-docs docs-sync-owners $(tools/dart-sass) ## Generate Envoy Gateway Docs Sources
 	@$(LOG_TARGET)
 	cd $(ROOT_DIR)/site && npm ci
-	cd $(ROOT_DIR)/site && npm run build:production
+	cd $(ROOT_DIR)/site && PATH="$(ROOT_DIR)/$(tools.dart-sass.dir):$$PATH" npm run build:production
 	cp tools/hack/get-egctl.sh $(DOCS_OUTPUT_DIR)
 
 .PHONY: docs
@@ -59,7 +69,7 @@ sync-benchmark-dashboard: ## Sync release benchmark dashboard data and rebuild t
 .PHONY: copy-current-release-docs
 copy-current-release-docs:  ## Copy the current release docs to the docs folder
 	@$(LOG_TARGET)
-	@CURRENT_RELEASE=$(shell ls $(ROOT_DIR)/site/content/en | grep -E '^v[0-9]+\.[0-9]+$$' | sort | tail -n 1); \
+	@CURRENT_RELEASE=$(shell ls $(ROOT_DIR)/site/content/en | grep -E '^v[0-9]+\.[0-9]+$$' | sort -V | tail -n 1); \
 	echo "Copying the current release $$CURRENT_RELEASE docs to the docs folder"; \
 	rm -rf $(ROOT_DIR)/site/content/en/docs; \
 	mkdir -p $(ROOT_DIR)/site/content/en/docs; \
@@ -69,9 +79,9 @@ copy-current-release-docs:  ## Copy the current release docs to the docs folder
 docs-release: docs-release-prepare docs-release-gen docs  ## Generate Envoy Gateway Release Docs
 
 .PHONY: docs-serve
-docs-serve: copy-current-release-docs ## Start Envoy Gateway Site Locally
+docs-serve: copy-current-release-docs $(tools/dart-sass) ## Start Envoy Gateway Site Locally
 	@$(LOG_TARGET)
-	cd $(ROOT_DIR)/site && npm run serve
+	cd $(ROOT_DIR)/site && PATH="$(ROOT_DIR)/$(tools.dart-sass.dir):$$PATH" npm run serve
 
 .PHONY: clean
 clean: ## Remove all files that are created during builds.
@@ -90,76 +100,28 @@ endif
 .PHONY: docs-api
 docs-api: docs-api-gen helm-readme-gen
 
-# Define base URLs for downloading documentation, examples, and images from the gateway-api repository.
-DOC_SRC_URL=https://raw.githubusercontent.com/kubernetes-sigs/gateway-api/main/site-src/api-types
-YAML_SRC_BASE_URL=https://raw.githubusercontent.com/kubernetes-sigs/gateway-api/main/examples
-IMAGE_SRC_BASE_URL=https://raw.githubusercontent.com/kubernetes-sigs/gateway-api/main/site-src/images
+# Gateway API documentation sync.
+# Since Gateway API v1.6 the upstream docs are a Hugo site, so the sources live
+# under site/content/en/reference/api-types (BackendTLSPolicy under policy/)
+# instead of the old MkDocs site-src/api-types tree. The rewriting rules live in
+# tools/hack/gwapi-doc-sync.sh.
+GWAPI_DOC_SRC_PATH ?= site/content/en/reference/api-types
 
-# Define destination directories for images and documentation within the envoy gateway repository.
-IMAGE_DEST_DIR=$(ROOT_DIR)/site/static/img
+# List of documentation files to synchronize, relative to GWAPI_DOC_SRC_PATH.
+GWAPI_SYNC_FILES ?= gateway.md gatewayclass.md httproute.md grpcroute.md referencegrant.md policy/backendtlspolicy.md
+
+# Destination directory for the synchronized documentation.
 DOC_DEST_DIR=$(ROOT_DIR)/site/content/en/latest/api/gateway_api
 
-# List of documentation files to synchronize.
-SYNC_FILES := gateway.md gatewayclass.md httproute.md grpcroute.md backendtlspolicy.md referencegrant.md
-
-# Main target to synchronize all gateway-api documentation components.
-sync-gwapi-docs: gwapi-doc-download gwapi-doc-transform \
-	gwapi-doc-download-includes gwapi-doc-replace-includes gwapi-doc-clean-includes \
-	gwapi-doc-remove-special-lines gwapi-doc-update-relative-links
-
-# Download the documentation files from the gateway-api repository to the local destination directory.
-gwapi-doc-download:
+.PHONY: sync-gwapi-docs
+sync-gwapi-docs: ## Sync the gateway-api api-types docs for the bundled Gateway API version.
 	@$(LOG_TARGET)
-	@mkdir -p $(DOC_DEST_DIR)
-	@$(foreach file, $(SYNC_FILES), curl -s -o $(DOC_DEST_DIR)/$(file) $(DOC_SRC_URL)/$(file);)
-
-# Transform the first line of each markdown file to a header format suitable for Hugo.
-gwapi-doc-transform:
-	@$(LOG_TARGET)
-	@$(foreach file, $(SYNC_FILES), $(SED) '1s/^# \(.*\)/+++\ntitle = "\1"\n+++/' $(DOC_DEST_DIR)/$(file);)
-
-# Download included YAML files referenced within the documentation.
-gwapi-doc-download-includes:
-	@$(LOG_TARGET)
-	@DOC_DEST_DIR=$(DOC_DEST_DIR) YAML_SRC_BASE_URL=$(YAML_SRC_BASE_URL) SYNC_FILES="$(SYNC_FILES)" ./tools/hack/gwapi-doc-download-includes.sh
-
-# Replace include statements with the actual content of the YAML files.
-gwapi-doc-replace-includes:
-	@$(LOG_TARGET)
-	@$(foreach file, $(SYNC_FILES), \
-		perl -0777 -i -pe ' \
-			while (/{% include '\''(.*?)'\'' %}/) { \
-				$$yaml_path = $$1; \
-				$$yaml_file = `basename $$yaml_path`; \
-				$$yaml_content = `cat $(DOC_DEST_DIR)/$$yaml_file`; \
-				s/{% include '\''$$yaml_path'\'' %}/$$yaml_content/; \
-			} \
-		' $(DOC_DEST_DIR)/$(file);)
-
-# Clean up by removing downloaded YAML files after processing.
-gwapi-doc-clean-includes:
-	@$(LOG_TARGET)
-	@find $(DOC_DEST_DIR) -name '*.yaml' -exec rm {} +
-
-# Remove special lines that start with '!!!' or `???` from the documentation.
-gwapi-doc-remove-special-lines:
-	@$(LOG_TARGET)
-	@$(foreach file, $(SYNC_FILES), \
-		$(SED) '/^[\?!]\{3\}/d' $(DOC_DEST_DIR)/$(file);)
-
-# Update relative links
-gwapi-doc-update-relative-links:
-	@$(LOG_TARGET)
-	# Replace ../reference/spec.md to https://gateway-api.sigs.k8s.io/reference/api-spec/$(GATEWAY_API_MINOR_VERSION)/spec/
-	@$(foreach file, $(SYNC_FILES), \
- 		$(SED) -e 's/\(\[.*\]\)(\(\.\.\/reference\/spec.md\))/\1(https:\/\/gateway-api.sigs.k8s.io\/reference\/api-spec\/$(GATEWAY_API_MINOR_VERSION)\/spec\/)/g' -e 's/\(\[.*\]: \)\(\/reference\/spec.md\)/\1https:\/\/gateway-api.sigs.k8s.io\/reference\/api-spec\/$(GATEWAY_API_MINOR_VERSION)\/spec\//g' -e 's/\(\[.*\]: \)\(\.\.\/reference\/spec.md\)/\1https:\/\/gateway-api.sigs.k8s.io\/reference\/api-spec\/$(GATEWAY_API_MINOR_VERSION)\/spec\//g' $(DOC_DEST_DIR)/$(file);)
-	@$(foreach file, $(SYNC_FILES), \
- 		$(SED) -e 's/\(\.*\]\)(\(\.\.\/[^:]*\))/\1(https:\/\/gateway-api.sigs.k8s.io\2)/g' -e 's/\(\[.*\]: \)\(\/[^:]*\)/\1https:\/\/gateway-api.sigs.k8s.io\2/g' -e 's/\(\[.*\]: \)\(\.\.\/[^:]*\)/\1https:\/\/gateway-api.sigs.k8s.io\2/g' $(DOC_DEST_DIR)/$(file);)
-	@$(foreach file, $(SYNC_FILES), \
- 		$(SED) -e 's/https:\/\/gateway-api.sigs.k8s.io\.\./https:\/\/gateway-api.sigs.k8s.io/g' $(DOC_DEST_DIR)/$(file);)
- 	# Remove .md from links
-	@$(foreach file, $(SYNC_FILES), \
- 		$(SED) -e 's/\((https:\/\/gateway-api.sigs.k8s.io[^)]*\)\.md/\1/g' $(DOC_DEST_DIR)/$(file);)
+	@GATEWAY_API_VERSION=$(GATEWAY_API_VERSION) \
+		GATEWAY_API_MINOR_VERSION=$(GATEWAY_API_MINOR_VERSION) \
+		DOC_SRC_PATH=$(GWAPI_DOC_SRC_PATH) \
+		DOC_DEST_DIR=$(DOC_DEST_DIR) \
+		SYNC_FILES="$(GWAPI_SYNC_FILES)" \
+		./tools/hack/gwapi-doc-sync.sh
 
 .PHONY: helm-readme-gen
 helm-readme-gen:
@@ -174,7 +136,7 @@ helm-readme-gen.%:
 	$(eval CHART_NAME := $(COMMAND))
 	# use production ENV to generate helm api doc
 	@if test -f "charts/${CHART_NAME}/values.tmpl.yaml"; then \
-		ImageRepository=docker.io/envoyproxy/gateway ImageTag=latest ImagePullPolicy=IfNotPresent \
+		ImageRepository=docker.io/envoyproxy/gateway ImageTag=latest ImagePullPolicy=IfNotPresent EnvoyProxyImage=${ENVOY_PROXY_IMAGE} \
 		envsubst < charts/${CHART_NAME}/values.tmpl.yaml > ./charts/${CHART_NAME}/values.yaml; \
 	fi
 
@@ -222,7 +184,7 @@ docs-sync-owners: $(tools/sync-docs-codeowners) # Sync maintainers and emeritus-
 .PHONY: docs-check-links
 docs-check-links: $(tools/linkinator) # Check for broken links in the docs
 	@$(LOG_TARGET)
-	$(tools/linkinator) site/public/ -r --concurrency 25 --retry-errors --retry --retry-errors-jitter --retry-errors-count 5 --skip $(LINKINATOR_IGNORE) --verbosity error
+	$(tools/linkinator) site/public/ -r --concurrency $(LINKINATOR_CONCURRENCY) --retry-errors --retry --retry-errors-jitter --retry-errors-count 5 --status-code "408:warn" --skip $(LINKINATOR_IGNORE) --verbosity error
 
 docs-markdown-lint: $(tools/markdownlint)
 	$(tools/markdownlint) -c .github/markdown_lint_config.json site/content/*

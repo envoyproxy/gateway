@@ -6,7 +6,9 @@
 package status
 
 import (
+	"cmp"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 
@@ -31,6 +33,14 @@ const (
 	RouteReasonInvalidAddress         gwapiv1.RouteConditionReason = "InvalidAddress"
 	RouteReasonEndpointsNotFound      gwapiv1.RouteConditionReason = "EndpointsNotFound"
 
+	// Route overlap reason and condition type
+	RouteReasonRouteRulesOverlap    gwapiv1.RouteConditionReason = "RouteRulesOverlap"
+	RouteConditionRouteRulesOverlap gwapiv1.RouteConditionType   = "RouteRulesOverlap"
+
+	// Ineffective backend priority reason and condition type
+	RouteReasonBackendPriorityIneffective    gwapiv1.RouteConditionReason = "BackendPriorityIneffective"
+	RouteConditionBackendPriorityIneffective gwapiv1.RouteConditionType   = "BackendPriorityIneffective"
+
 	// Network configuration related condition types
 	RouteConditionBackendsAvailable gwapiv1.RouteConditionType = "BackendsAvailable"
 
@@ -46,6 +56,7 @@ const (
 // Listener condition reasons for various error scenarios
 const (
 	ListenerReasonPartiallyInvalidCertificateRef gwapiv1.ListenerConditionReason = "PartiallyInvalidCertificateRef"
+	ListenerReasonSDSCertificateOpaque           gwapiv1.ListenerConditionReason = "SDSCertificateOpaque"
 )
 
 // ListenerError is an error interface that represents errors that need to be reflected
@@ -263,7 +274,18 @@ func (c *TypedErrorCollector) Empty() bool {
 	return len(c.errs) == 0
 }
 
+// gatewayAPIRouteConditionTypes lists the route condition types defined by the Gateway API
+// in the order they are reported.
+var gatewayAPIRouteConditionTypes = []gwapiv1.RouteConditionType{
+	gwapiv1.RouteConditionAccepted,
+	gwapiv1.RouteConditionResolvedRefs,
+	gwapiv1.RouteConditionPartiallyInvalid,
+}
+
 // Types returns all unique condition types for which errors have been collected.
+// The types are returned in a deterministic order so that the route status conditions
+// don't change between translations: the Gateway API defined types come first,
+// followed by the others in lexical order.
 func (c *TypedErrorCollector) Types() []gwapiv1.RouteConditionType {
 	if len(c.errs) == 0 {
 		return nil
@@ -272,7 +294,23 @@ func (c *TypedErrorCollector) Types() []gwapiv1.RouteConditionType {
 	for t := range c.errs {
 		types = append(types, t)
 	}
+	slices.SortFunc(types, compareRouteConditionTypes)
 	return types
+}
+
+func compareRouteConditionTypes(a, b gwapiv1.RouteConditionType) int {
+	ai := slices.Index(gatewayAPIRouteConditionTypes, a)
+	bi := slices.Index(gatewayAPIRouteConditionTypes, b)
+	switch {
+	case ai >= 0 && bi >= 0:
+		return cmp.Compare(ai, bi)
+	case ai >= 0:
+		return -1
+	case bi >= 0:
+		return 1
+	default:
+		return strings.Compare(string(a), string(b))
+	}
 }
 
 // Add appends a new error to the collector, automatically grouping it with

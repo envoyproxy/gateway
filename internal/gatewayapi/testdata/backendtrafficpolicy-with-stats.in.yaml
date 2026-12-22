@@ -34,6 +34,8 @@ grpcRoutes:
     namespace: default
     name: grpcroute-1
   spec:
+    hostnames:
+    - grpc-1.envoyproxy.io
     parentRefs:
     - namespace: envoy-gateway
       name: gateway-1
@@ -48,6 +50,8 @@ grpcRoutes:
     namespace: default
     name: grpcroute-2
   spec:
+    hostnames:
+    - grpc-2.envoyproxy.io
     parentRefs:
     - namespace: envoy-gateway
       name: gateway-1
@@ -83,8 +87,8 @@ backendTrafficPolicies:
     namespace: envoy-gateway
     name: policy-for-gateway
   spec:
-    targetRef:
-      group: gateway.networking.k8s.io
+    targetRefs:
+    - group: gateway.networking.k8s.io
       kind: Gateway
       name: gateway-1
     telemetry:
@@ -96,8 +100,8 @@ backendTrafficPolicies:
     namespace: default
     name: policy-for-route
   spec:
-    targetRef:
-      group: gateway.networking.k8s.io
+    targetRefs:
+    - group: gateway.networking.k8s.io
       kind: HTTPRoute
       name: httproute-1
     telemetry:
@@ -109,8 +113,8 @@ backendTrafficPolicies:
     namespace: default
     name: policy-for-route-rewrite
   spec:
-    targetRef:
-      group: gateway.networking.k8s.io
+    targetRefs:
+    - group: gateway.networking.k8s.io
       kind: GRPCRoute
       name: grpcroute-2
     telemetry:

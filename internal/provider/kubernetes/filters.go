@@ -37,14 +37,20 @@ func (r *gatewayAPIReconciler) getExtensionRefFilters(ctx context.Context) ([]un
 	return resourceItems, nil
 }
 
-// getExtensionBackendResources returns all custom backend resources managed by extensions
+// getExtensionBackendResources returns all custom backend resources managed by extensions.
+// GVKs whose CRD was determined absent at controller startup are skipped (the watch
+// and this list path), so the reconcile keeps processing routes that don't depend on
+// the missing custom backend. All other errors from List are returned so the reconcile
+// is retried and stale configuration is not published.
 func (r *gatewayAPIReconciler) getExtensionBackendResources(ctx context.Context) ([]unstructured.Unstructured, error) {
 	var resourceItems []unstructured.Unstructured
 	for _, gvk := range r.extBackendGVKs {
+		if r.extBackendCRDExists != nil && !r.extBackendCRDExists[gvk] {
+			continue
+		}
 		uExtResourceList := &unstructured.UnstructuredList{}
 		uExtResourceList.SetGroupVersionKind(gvk)
 		if err := r.client.List(ctx, uExtResourceList, client.UnsafeDisableDeepCopy); err != nil {
-			r.log.Info("no associated backend resources found", "GVK", gvk.String())
 			return nil, fmt.Errorf("failed to list %s: %w", gvk.String(), err)
 		}
 
@@ -64,39 +70,47 @@ func (r *gatewayAPIReconciler) getHTTPRouteFilter(ctx context.Context, name, nam
 	return hrf, nil
 }
 
-// processRouteFilterConfigMapRef adds the referenced ConfigMap in a HTTPRouteFilter
+// processRouteFilterConfigMapRef adds the ConfigMaps referenced by a HTTPRouteFilter
 // to the resourceTree
 func (r *gatewayAPIReconciler) processRouteFilterConfigMapRef(
 	ctx context.Context, filter *egv1a1.HTTPRouteFilter,
 	resourceMap *resourceMappings, resourceTree *resource.Resources,
 ) {
-	if filter.Spec.DirectResponse != nil &&
-		filter.Spec.DirectResponse.Body != nil &&
-		filter.Spec.DirectResponse.Body.ValueRef != nil &&
-		string(filter.Spec.DirectResponse.Body.ValueRef.Kind) == resource.KindConfigMap {
-		configMap := new(corev1.ConfigMap)
-		err := r.client.Get(ctx,
-			types.NamespacedName{Namespace: filter.Namespace, Name: string(filter.Spec.DirectResponse.Body.ValueRef.Name)},
-			configMap)
-		// we don't return an error here, because we want to continue
-		// reconciling the rest of the HTTPRouteFilter despite that this
-		// reference is invalid.
-		// This HTTPRouteFilter will be marked as invalid in its status
-		// when translating to IR because the referenced configmap can't be
-		// found.
-		if err != nil {
-			r.log.Error(err,
-				"failed to process DirectResponse ValueRef for HTTPRouteFilter",
-				"filter", filter, "ValueRef", filter.Spec.DirectResponse.Body.ValueRef.Name)
-			return
-		}
-		resourceMap.allAssociatedNamespaces.Insert(filter.Namespace)
-		if !resourceMap.allAssociatedConfigMaps.Has(utils.NamespacedName(configMap).String()) {
-			resourceMap.allAssociatedConfigMaps.Insert(utils.NamespacedName(configMap).String())
-			resourceTree.ConfigMaps = append(resourceTree.ConfigMaps, configMap)
-			r.log.Info("processing ConfigMap", "namespace", filter.Namespace, "name", string(filter.Spec.DirectResponse.Body.ValueRef.Name))
+	if dr := filter.Spec.DirectResponse; dr != nil && dr.Body != nil && dr.Body.ValueRef != nil &&
+		string(dr.Body.ValueRef.Kind) == resource.KindConfigMap {
+		r.addRouteFilterConfigMap(ctx, filter, "DirectResponse", string(dr.Body.ValueRef.Name), resourceMap, resourceTree)
+	}
 
+	if t := filter.Spec.GRPCJSONTranscoder; t != nil {
+		ref := t.ProtoDescriptor.ValueRef
+		if string(ref.Group) == "" && string(ref.Kind) == resource.KindConfigMap {
+			r.addRouteFilterConfigMap(ctx, filter, "GRPCJSONTranscoder", string(ref.Name), resourceMap, resourceTree)
 		}
+	}
+}
+
+// addRouteFilterConfigMap fetches one ConfigMap referenced by a HTTPRouteFilter into the
+// resourceTree. We don't return an error here, because we want to continue reconciling the
+// rest of the HTTPRouteFilter despite that this reference is invalid. This HTTPRouteFilter
+// will be marked as invalid in its status when translating to IR because the referenced
+// configmap can't be found.
+func (r *gatewayAPIReconciler) addRouteFilterConfigMap(
+	ctx context.Context, filter *egv1a1.HTTPRouteFilter, field, name string,
+	resourceMap *resourceMappings, resourceTree *resource.Resources,
+) {
+	configMap := new(corev1.ConfigMap)
+	if err := r.client.Get(ctx,
+		types.NamespacedName{Namespace: filter.Namespace, Name: name}, configMap); err != nil {
+		r.log.Error(err, "failed to process ValueRef for HTTPRouteFilter",
+			"field", field, "filter", filter, "ValueRef", name)
+		return
+	}
+
+	resourceMap.allAssociatedNamespaces.Insert(filter.Namespace)
+	if !resourceMap.allAssociatedConfigMaps.Has(utils.NamespacedName(configMap).String()) {
+		resourceMap.allAssociatedConfigMaps.Insert(utils.NamespacedName(configMap).String())
+		resourceTree.ConfigMaps = append(resourceTree.ConfigMaps, configMap)
+		r.log.Info("processing ConfigMap", "namespace", filter.Namespace, "name", name)
 	}
 }
 

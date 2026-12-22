@@ -5,14 +5,18 @@ clientTrafficPolicies:
     name: target-gateway
     namespace: envoy-gateway
   spec:
-    targetRef:
-      group: gateway.networking.k8s.io
+    targetRefs:
+    - group: gateway.networking.k8s.io
       kind: Gateway
       name: gateway
       sectionName: http-1
     timeout:
       http:
+        requestHeadersReceivedTimeout: 5s
         requestReceivedTimeout: 5s
+      tcp:
+        connectionInspectionTimeout: 60s
+        tlsHandshakeTimeout: 10s
   status:
     ancestors:
     - ancestorRef:
@@ -27,11 +31,6 @@ clientTrafficPolicies:
         reason: Accepted
         status: "True"
         type: Accepted
-      - lastTransitionTime: null
-        message: spec.targetRef is deprecated, use spec.targetRefs instead
-        reason: DeprecatedField
-        status: "True"
-        type: Warning
       controllerName: gateway.envoyproxy.io/gatewayclass-controller
 gateways:
 - apiVersion: gateway.networking.k8s.io/v1
@@ -170,7 +169,11 @@ xdsIR:
       port: 10080
       timeout:
         http:
+          requestHeadersReceivedTimeout: 5s
           requestReceivedTimeout: 5s
+        tcp:
+          connectionInspectionTimeout: 1m0s
+          tlsHandshakeTimeout: 10s
     - address: 0.0.0.0
       externalPort: 8080
       hostnames:

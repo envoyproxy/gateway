@@ -118,9 +118,11 @@ func TestDetermineIPFamily(t *testing.T) {
 func TestAddClusterFromURLWithTraffic(t *testing.T) {
 	tCtx := &types.ResourceVersionTable{}
 	traffic := &ir.TrafficFeatures{
-		Timeout: &ir.Timeout{
-			TCP: &ir.TCPTimeout{
-				ConnectTimeout: &metav1.Duration{Duration: 2 * time.Second},
+		ClusterTrafficFeatures: ir.ClusterTrafficFeatures{
+			Timeout: &ir.Timeout{
+				TCP: &ir.TCPTimeout{
+					ConnectTimeout: &metav1.Duration{Duration: 2 * time.Second},
+				},
 			},
 		},
 	}
@@ -131,4 +133,10 @@ func TestAddClusterFromURLWithTraffic(t *testing.T) {
 	cluster := findXdsCluster(tCtx, "example_com_443")
 	require.NotNil(t, cluster)
 	require.Equal(t, durationpb.New(2*time.Second), cluster.ConnectTimeout)
+}
+
+func TestCreateExtServiceXDSClusterNoSettings(t *testing.T) {
+	rd := &ir.RouteDestination{Name: "securitypolicy/default/policy-1/extauth/0"}
+	err := createExtServiceXDSCluster(rd, &ir.TrafficFeatures{}, &types.ResourceVersionTable{})
+	require.EqualError(t, err, "external service destination securitypolicy/default/policy-1/extauth/0 has no settings")
 }

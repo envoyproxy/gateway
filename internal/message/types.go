@@ -8,19 +8,29 @@ package message
 import (
 	"context"
 	"reflect"
+	"time"
 
 	"github.com/telepresenceio/watchable"
+	"go.opentelemetry.io/otel/trace"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/endpoint"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
 	"github.com/envoyproxy/gateway/internal/ir"
 )
 
-// ProviderResources message
+// ProviderResources is the state shared between the provider and its consumers.
+// The provider publishes resources and endpoint updates for the Gateway API and
+// xDS runners, and the runners write statuses back for the provider to update.
 type ProviderResources struct {
+	// EndpointUpdates passes changed backend endpoints from the provider to the
+	// xDS runner, which pushes them to Envoy without waiting for full translation.
+	// It holds the latest endpoints of each backend the provider still tracks.
+	EndpointUpdates watchable.Map[ir.ServiceKey, *endpoint.BackendEndpoints]
+
 	// GatewayAPIResources is a map from a GatewayClass name to
 	// a group of gateway API and other related resources with trace context.
 	GatewayAPIResources watchable.Map[string, *resource.ControllerResourcesContext]
@@ -60,17 +70,8 @@ func (p *ProviderResources) GetResourcesByGatewayClass(name string) *resource.Re
 	return nil
 }
 
-func (p *ProviderResources) GetResourcesKey() string {
-	if p.GatewayAPIResources.Len() == 0 {
-		return ""
-	}
-	for k := range p.GatewayAPIResources.LoadAll() {
-		return k
-	}
-	return ""
-}
-
 func (p *ProviderResources) Close() {
+	p.EndpointUpdates.Close()
 	p.GatewayAPIResources.Close()
 	p.GatewayAPIStatuses.Close()
 	p.PolicyStatuses.Close()
@@ -139,11 +140,41 @@ func (e *ExtensionStatuses) Close() {
 }
 
 type XdsIRWithContext struct {
-	XdsIR   *ir.Xds
-	Context context.Context
+	XdsIR *ir.Xds
+	// ServiceAccount is the service account of the proxy fleet the XdsIR is
+	// served to. In gateway namespace mode the xDS server only serves a
+	// snapshot to the service account it was published for.
+	ServiceAccount types.NamespacedName
+	Context        context.Context
+	// StoredAt is when this value was Store()'d into the watchable map. Subscribers use it
+	// to record how long the value sat buffered in the map's internal queue before being
+	// dequeued; see RecordQueueWait.
+	StoredAt time.Time
 }
 
-// DeepCopy creates a new ControllerResourcesContext.
+// ParentContext adds the trace context stashed on x to fallback without replacing
+// fallback's cancellation and values.
+func (x *XdsIRWithContext) ParentContext(fallback context.Context) context.Context {
+	if x == nil || x.Context == nil {
+		return fallback
+	}
+	spanContext := trace.SpanContextFromContext(x.Context)
+	if !spanContext.IsValid() {
+		return fallback
+	}
+	return trace.ContextWithSpanContext(fallback, spanContext)
+}
+
+// StoredAtTime returns the time x was stored in the watchable map, or the zero Time if x is nil.
+func (x *XdsIRWithContext) StoredAtTime() time.Time {
+	if x == nil {
+		return time.Time{}
+	}
+	return x.StoredAt
+}
+
+// DeepCopy creates an independent XdsIRWithContext, preserving shared HTTP
+// destination settings within the copied IR.
 // The Context field is preserved (not deep copied) since contexts are meant to be passed around.
 func (x *XdsIRWithContext) DeepCopy() *XdsIRWithContext {
 	if x == nil {
@@ -151,11 +182,13 @@ func (x *XdsIRWithContext) DeepCopy() *XdsIRWithContext {
 	}
 	var xdsIRCopy *ir.Xds
 	if x.XdsIR != nil {
-		xdsIRCopy = x.XdsIR.DeepCopy()
+		xdsIRCopy = copyXdsIR(x.XdsIR)
 	}
 	return &XdsIRWithContext{
-		XdsIR:   xdsIRCopy,
-		Context: x.Context,
+		XdsIR:          xdsIRCopy,
+		ServiceAccount: x.ServiceAccount,
+		Context:        x.Context,
+		StoredAt:       x.StoredAt,
 	}
 }
 
@@ -164,6 +197,9 @@ func (x *XdsIRWithContext) Equal(other *XdsIRWithContext) bool {
 		return true
 	}
 	if x == nil || other == nil {
+		return false
+	}
+	if x.ServiceAccount != other.ServiceAccount {
 		return false
 	}
 	if x.XdsIR == nil && other.XdsIR == nil {
@@ -181,9 +217,75 @@ type XdsIR struct {
 	watchable.Map[string, *XdsIRWithContext]
 }
 
+// InfraIRWithContext wraps ir.Infra with trace context for propagating spans across the
+// InfraIR watchable-map boundary, the same way XdsIRWithContext does for XdsIR.
+type InfraIRWithContext struct {
+	Infra   *ir.Infra
+	Context context.Context
+	// StoredAt is when this value was Store()'d into the watchable map. Subscribers use it to
+	// record how long the value sat buffered in the map's internal queue before being
+	// dequeued; see RecordQueueWait.
+	StoredAt time.Time
+}
+
+// ParentContext adds the trace context stashed on x to fallback without replacing
+// fallback's cancellation and values.
+func (x *InfraIRWithContext) ParentContext(fallback context.Context) context.Context {
+	if x == nil || x.Context == nil {
+		return fallback
+	}
+	spanContext := trace.SpanContextFromContext(x.Context)
+	if !spanContext.IsValid() {
+		return fallback
+	}
+	return trace.ContextWithSpanContext(fallback, spanContext)
+}
+
+// StoredAtTime returns the time x was stored in the watchable map, or the zero Time if x is nil.
+func (x *InfraIRWithContext) StoredAtTime() time.Time {
+	if x == nil {
+		return time.Time{}
+	}
+	return x.StoredAt
+}
+
+// DeepCopy creates a new InfraIRWithContext.
+// The Context field is preserved (not deep copied) since contexts are meant to be passed around.
+func (x *InfraIRWithContext) DeepCopy() *InfraIRWithContext {
+	if x == nil {
+		return nil
+	}
+	var infraCopy *ir.Infra
+	if x.Infra != nil {
+		infraCopy = x.Infra.DeepCopy()
+	}
+	return &InfraIRWithContext{
+		Infra:    infraCopy,
+		Context:  x.Context,
+		StoredAt: x.StoredAt,
+	}
+}
+
+func (x *InfraIRWithContext) Equal(other *InfraIRWithContext) bool {
+	if x == nil && other == nil {
+		return true
+	}
+	if x == nil || other == nil {
+		return false
+	}
+	if x.Infra == nil && other.Infra == nil {
+		return true
+	}
+	if x.Infra == nil || other.Infra == nil {
+		return false
+	}
+
+	return reflect.DeepEqual(x.Infra, other.Infra)
+}
+
 // InfraIR message
 type InfraIR struct {
-	watchable.Map[string, *ir.Infra]
+	watchable.Map[string, *InfraIRWithContext]
 }
 
 type MessageName string

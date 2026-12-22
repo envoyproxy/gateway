@@ -1,0 +1,1 @@
+Fixed changing a Gateway's `spec.gatewayClassName` to a GatewayClass of another controller not triggering a reconcile, which left the Gateway's proxy Deployment and Service running and the `gateway-exists-finalizer.gateway.networking.k8s.io` finalizer on its former GatewayClass.

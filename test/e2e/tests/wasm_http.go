@@ -38,11 +38,11 @@ var HTTPWasmTest = suite.ConformanceTest{
 	Manifests:   []string{"testdata/wasm-http.yaml"},
 	Test: func(t *testing.T, suite *suite.ConformanceTestSuite) {
 		t.Run("http route with http wasm source", func(t *testing.T) {
-			testWasmHTTPCodeSource(t, suite, "http-with-http-wasm-source", "http-wasm-source-test", "/wasm-http")
+			testWasmCodeSource(t, suite, "same-namespace", "http-with-http-wasm-source", "http-wasm-source-test", "/wasm-http", "FOO")
 		})
 
 		t.Run("http route with http wasm source no sha", func(t *testing.T) {
-			testWasmHTTPCodeSource(t, suite, "http-with-http-wasm-source-no-sha", "http-wasm-source-test-no-sha", "/wasm-http-no-sha")
+			testWasmCodeSource(t, suite, "same-namespace", "http-with-http-wasm-source-no-sha", "http-wasm-source-test-no-sha", "/wasm-http-no-sha", "FOO")
 		})
 
 		t.Run("http route without wasm", func(t *testing.T) {
@@ -79,11 +79,12 @@ var HTTPWasmTest = suite.ConformanceTest{
 		// is unique per EnvoyExtensionPolicy wasm entry ("Do not share VMs across different
 		// filters"), so each of the 2 wasm-configured routes above gets its own dedicated Wasm
 		// filter/VM even though both reference the same underlying .wasm module. The
-		// process-wide "wasm.wasm_vm_count" gauge should therefore read exactly 3* worker thread.
+		// process-wide "wasm.wasm_vm_count" gauge should therefore read exactly 2* (worker thread +2).
+		tlog.Logf(t, "concurrency: %d", runtime.NumCPU())
 		t.Run("wasm vm count is per-route", func(t *testing.T) {
 			promQL := `sum(envoy_wasm_wasm_vm_count{app_kubernetes_io_component="proxy", app_kubernetes_io_managed_by="envoy-gateway", app_kubernetes_io_name="envoy", gateway_envoyproxy_io_owning_gateway_name="same-namespace"})`
-			// 3 is the count of routes
-			expectedCount := model.SampleValue(3 * runtime.NumCPU())
+			// 2 is the count of routes with WASM
+			expectedCount := model.SampleValue(2 * (runtime.NumCPU() + 2))
 			tlog.Logf(t, "expected to got %v", expectedCount)
 			if err := wait.PollUntilContextTimeout(context.TODO(), time.Second, time.Minute, true,
 				func(_ context.Context) (done bool, err error) {
@@ -110,10 +111,11 @@ var HTTPWasmTest = suite.ConformanceTest{
 	},
 }
 
-func testWasmHTTPCodeSource(t *testing.T, suite *suite.ConformanceTestSuite, route, eep, path string) {
+func testWasmCodeSource(t *testing.T, suite *suite.ConformanceTestSuite, gateway, route, eep, path, header string) {
+	t.Helper()
 	ns := "gateway-conformance-infra"
 	routeNN := types.NamespacedName{Name: route, Namespace: ns}
-	gwNN := types.NamespacedName{Name: "same-namespace", Namespace: ns}
+	gwNN := types.NamespacedName{Name: gateway, Namespace: ns}
 	gwAddr := kubernetes.GatewayAndRoutesMustBeAccepted(t, suite.Client, suite.TimeoutConfig, suite.ControllerName, kubernetes.NewGatewayRef(gwNN), &gwapiv1.HTTPRoute{}, false, routeNN)
 
 	ancestorRef := gwapiv1.ParentReference{
@@ -148,7 +150,7 @@ func testWasmHTTPCodeSource(t *testing.T, suite *suite.ConformanceTestSuite, rou
 		Response: http.Response{
 			StatusCodes: []int{200},
 			Headers: map[string]string{
-				"x-wasm-custom": "FOO", // response header added by wasm
+				"x-wasm-custom": header, // response header added by wasm
 			},
 		},
 	}

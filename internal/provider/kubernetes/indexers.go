@@ -8,6 +8,7 @@ package kubernetes
 import (
 	"context"
 
+	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -36,7 +37,9 @@ const (
 	gatewayTCPRouteIndex             = "gatewayTCPRouteIndex"
 	gatewayUDPRouteIndex             = "gatewayUDPRouteIndex"
 	secretGatewayIndex               = "secretGatewayIndex"
-	targetRefGrantRouteIndex         = "targetRefGrantRouteIndex"
+	configMapGatewayIndex            = "configMapGatewayIndex"
+	secretListenerSetIndex           = "secretListenerSetIndex"
+	refGrantFromNamespaceToKindIndex = "refGrantFromNamespaceToKindIndex"
 	backendHTTPRouteIndex            = "backendHTTPRouteIndex"
 	backendGRPCRouteIndex            = "backendGRPCRouteIndex"
 	backendTLSRouteIndex             = "backendTLSRouteIndex"
@@ -46,6 +49,7 @@ const (
 	serviceImportEndpointSliceIndex  = "serviceImportEndpointSliceIndex"
 	secretSecurityPolicyIndex        = "secretSecurityPolicyIndex"
 	backendSecurityPolicyIndex       = "backendSecurityPolicyIndex"
+	serviceBackendIndex              = "serviceBackendIndex"
 	configMapSecurityPolicyIndex     = "configMapSecurityPolicyIndex"
 	configMapCtpIndex                = "configMapCtpIndex"
 	secretCtpIndex                   = "secretCtpIndex"
@@ -68,22 +72,34 @@ const (
 	clusterTrustBundleBackendIndex = "clusterTrustBundleBackendIndex"
 	clusterTrustBundleBtlsIndex    = "clusterTrustBundleBtlsIndex"
 	clusterTrustBundleCtpIndex     = "clusterTrustBundleCtpIndex"
+	clusterTrustBundleGatewayIndex = "clusterTrustBundleGatewayIndex"
 )
 
 func addReferenceGrantIndexers(ctx context.Context, mgr manager.Manager) error {
-	if err := mgr.GetFieldIndexer().IndexField(ctx, &gwapiv1b1.ReferenceGrant{}, targetRefGrantRouteIndex, getReferenceGrantIndexerFunc); err != nil {
+	if err := mgr.GetFieldIndexer().IndexField(ctx, &gwapiv1b1.ReferenceGrant{}, refGrantFromNamespaceToKindIndex, getReferenceGrantIndexerFunc); err != nil {
 		return err
 	}
 	return nil
 }
 
+// getReferenceGrantIndexerFunc indexes a ReferenceGrant by every "<from namespace>/<to kind>" pair
+// it allows (see refGrantFromNamespaceToKey). A common pattern is a shared namespace with a grant
+// per namespace that references it, so keying by the to kind alone would still return all of them.
 func getReferenceGrantIndexerFunc(rawObj client.Object) []string {
 	refGrant := rawObj.(*gwapiv1b1.ReferenceGrant)
-	referredServices := make([]string, 0, len(refGrant.Spec.To))
-	for _, target := range refGrant.Spec.To {
-		referredServices = append(referredServices, string(target.Kind))
+	keys := sets.New[string]()
+	for _, from := range refGrant.Spec.From {
+		for _, to := range refGrant.Spec.To {
+			keys.Insert(refGrantFromNamespaceToKey(string(from.Namespace), string(to.Kind)))
+		}
 	}
-	return referredServices
+	return sets.List(keys)
+}
+
+// refGrantFromNamespaceToKey returns the refGrantFromNamespaceToKindIndex key for references from
+// fromNamespace to resources of toKind.
+func refGrantFromNamespaceToKey(fromNamespace, toKind string) string {
+	return fromNamespace + "/" + toKind
 }
 
 func addEndpointSliceIndexers(ctx context.Context, mgr manager.Manager) error {
@@ -137,6 +153,9 @@ func addHTTPRouteIndexers(ctx context.Context, mgr manager.Manager) error {
 
 func addListenerSetIndexers(ctx context.Context, mgr manager.Manager) error {
 	if err := mgr.GetFieldIndexer().IndexField(ctx, &gwapiv1.ListenerSet{}, gatewayListenerSetIndex, gatewayListenerSetIndexFunc); err != nil {
+		return err
+	}
+	if err := mgr.GetFieldIndexer().IndexField(ctx, &gwapiv1.ListenerSet{}, secretListenerSetIndex, secretListenerSetIndexFunc); err != nil {
 		return err
 	}
 	return nil
@@ -232,20 +251,20 @@ func httpRouteFilterHTTPRouteIndexFunc(rawObj client.Object) []string {
 	httpRouteFilterRefs := make(map[string]struct{})
 	for _, rule := range httproute.Spec.Rules {
 		for _, filter := range rule.Filters {
-			if filter.ExtensionRef != nil && string(filter.ExtensionRef.Kind) == resource.KindHTTPRouteFilter {
+			if gatewayapi.IsHTTPRouteFilterRef(filter.ExtensionRef) {
 				httpRouteFilterRefs[types.NamespacedName{
 					Namespace: httproute.Namespace,
 					Name:      string(filter.ExtensionRef.Name),
 				}.String()] = struct{}{}
 			}
-			for _, backendRef := range rule.BackendRefs {
-				for _, filter := range backendRef.Filters {
-					if filter.ExtensionRef != nil && string(filter.ExtensionRef.Kind) == resource.KindHTTPRouteFilter {
-						httpRouteFilterRefs[types.NamespacedName{
-							Namespace: httproute.Namespace,
-							Name:      string(filter.ExtensionRef.Name),
-						}.String()] = struct{}{}
-					}
+		}
+		for _, backendRef := range rule.BackendRefs {
+			for _, filter := range backendRef.Filters {
+				if gatewayapi.IsHTTPRouteFilterRef(filter.ExtensionRef) {
+					httpRouteFilterRefs[types.NamespacedName{
+						Namespace: httproute.Namespace,
+						Name:      string(filter.ExtensionRef.Name),
+					}.String()] = struct{}{}
 				}
 			}
 		}
@@ -264,7 +283,7 @@ func httpRouteFilterGRPCRouteIndexFunc(rawObj client.Object) []string {
 	// backendRef-level filters are intentionally not indexed.
 	for _, rule := range grpcroute.Spec.Rules {
 		for _, filter := range rule.Filters {
-			if filter.ExtensionRef != nil && string(filter.ExtensionRef.Kind) == resource.KindHTTPRouteFilter {
+			if gatewayapi.IsHTTPRouteFilterRef(filter.ExtensionRef) {
 				httpRouteFilterRefs[types.NamespacedName{
 					Namespace: grpcroute.Namespace,
 					Name:      string(filter.ExtensionRef.Name),
@@ -338,14 +357,12 @@ func accessLogRefs(ep *egv1a1.EnvoyProxy) []string {
 			}
 
 			for _, ref := range backendRefs {
-				if ref.Kind == nil || string(*ref.Kind) == resource.KindService {
-					refs = append(refs,
-						types.NamespacedName{
-							Namespace: gatewayapi.NamespaceDerefOr(ref.Namespace, ep.Namespace),
-							Name:      string(ref.Name),
-						}.String(),
-					)
-				}
+				refs = append(refs,
+					types.NamespacedName{
+						Namespace: gatewayapi.NamespaceDerefOr(ref.Namespace, ep.Namespace),
+						Name:      string(ref.Name),
+					}.String(),
+				)
 			}
 		}
 	}
@@ -363,14 +380,12 @@ func metricRefs(ep *egv1a1.EnvoyProxy) []string {
 	for _, sink := range ep.Spec.Telemetry.Metrics.Sinks {
 		if sink.OpenTelemetry != nil {
 			for _, backend := range sink.OpenTelemetry.BackendRefs {
-				if backend.Kind == nil || string(*backend.Kind) == resource.KindService {
-					refs = append(refs,
-						types.NamespacedName{
-							Namespace: gatewayapi.NamespaceDerefOr(backend.Namespace, ep.Namespace),
-							Name:      string(backend.Name),
-						}.String(),
-					)
-				}
+				refs = append(refs,
+					types.NamespacedName{
+						Namespace: gatewayapi.NamespaceDerefOr(backend.Namespace, ep.Namespace),
+						Name:      string(backend.Name),
+					}.String(),
+				)
 			}
 		}
 	}
@@ -386,14 +401,12 @@ func traceRefs(ep *egv1a1.EnvoyProxy) []string {
 	}
 
 	for _, ref := range ep.Spec.Telemetry.Tracing.Provider.BackendRefs {
-		if ref.Kind == nil || string(*ref.Kind) == resource.KindService {
-			refs = append(refs,
-				types.NamespacedName{
-					Namespace: gatewayapi.NamespaceDerefOr(ref.Namespace, ep.Namespace),
-					Name:      string(ref.Name),
-				}.String(),
-			)
-		}
+		refs = append(refs,
+			types.NamespacedName{
+				Namespace: gatewayapi.NamespaceDerefOr(ref.Namespace, ep.Namespace),
+				Name:      string(ref.Name),
+			}.String(),
+		)
 	}
 
 	return refs
@@ -709,11 +722,19 @@ func backendUDPRouteIndexFunc(rawObj client.Object) []string {
 	return backendRefs
 }
 
-// addGatewayIndexers adds indexing on Gateway, for Secret objects that are
-// referenced in Gateway objects. This helps in querying for Gateways that are
-// affected by a particular Secret CRUD.
+// addGatewayIndexers adds indexing on Gateway, for Secret, ConfigMap and
+// ClusterTrustBundle objects that are referenced in Gateway objects. This helps
+// in querying for Gateways that are affected by a particular CRUD on those objects.
 func addGatewayIndexers(ctx context.Context, mgr manager.Manager) error {
 	if err := mgr.GetFieldIndexer().IndexField(ctx, &gwapiv1.Gateway{}, secretGatewayIndex, secretGatewayIndexFunc); err != nil {
+		return err
+	}
+
+	if err := mgr.GetFieldIndexer().IndexField(ctx, &gwapiv1.Gateway{}, configMapGatewayIndex, configMapGatewayIndexFunc); err != nil {
+		return err
+	}
+
+	if err := mgr.GetFieldIndexer().IndexField(ctx, &gwapiv1.Gateway{}, clusterTrustBundleGatewayIndex, clusterTrustBundleGatewayIndexFunc); err != nil {
 		return err
 	}
 
@@ -737,6 +758,99 @@ func secretGatewayIndexFunc(rawObj client.Object) []string {
 				secretReferences = append(secretReferences,
 					types.NamespacedName{
 						Namespace: gatewayapi.NamespaceDerefOr(cert.Namespace, gateway.Namespace),
+						Name:      string(cert.Name),
+					}.String(),
+				)
+			}
+		}
+	}
+
+	if gateway.Spec.TLS != nil && gateway.Spec.TLS.Backend != nil {
+		certRef := gateway.Spec.TLS.Backend.ClientCertificateRef
+		if certRef != nil && refsSecret(certRef) {
+			secretReferences = append(secretReferences,
+				types.NamespacedName{
+					Namespace: gatewayapi.NamespaceDerefOr(certRef.Namespace, gateway.Namespace),
+					Name:      string(certRef.Name),
+				}.String(),
+			)
+		}
+	}
+
+	secretReferences = append(secretReferences, gatewayFrontendCACertificateRefs(gateway, resource.KindSecret)...)
+	return secretReferences
+}
+
+// configMapGatewayIndexFunc indexes Gateway objects by the ConfigMaps they
+// reference in spec.tls.frontend CA certificate refs.
+func configMapGatewayIndexFunc(rawObj client.Object) []string {
+	gateway := rawObj.(*gwapiv1.Gateway)
+	return gatewayFrontendCACertificateRefs(gateway, resource.KindConfigMap)
+}
+
+// clusterTrustBundleGatewayIndexFunc indexes Gateway objects by the
+// ClusterTrustBundles they reference in spec.tls.frontend CA certificate refs.
+func clusterTrustBundleGatewayIndexFunc(rawObj client.Object) []string {
+	gateway := rawObj.(*gwapiv1.Gateway)
+	var refs []string
+	for _, caCertRef := range gatewayFrontendCACertificateRefList(gateway) {
+		if string(caCertRef.Kind) == resource.KindClusterTrustBundle {
+			refs = append(refs, string(caCertRef.Name))
+		}
+	}
+	return refs
+}
+
+// gatewayFrontendCACertificateRefs returns the namespaced names of the objects of
+// the given core kind (Secret or ConfigMap) referenced as CA certificates in
+// spec.tls.frontend of the Gateway, from both the default and the per-port configs.
+func gatewayFrontendCACertificateRefs(gateway *gwapiv1.Gateway, kind string) []string {
+	var refs []string
+	for _, caCertRef := range gatewayFrontendCACertificateRefList(gateway) {
+		if string(caCertRef.Group) != corev1.GroupName || string(caCertRef.Kind) != kind {
+			continue
+		}
+		refs = append(refs,
+			types.NamespacedName{
+				Namespace: gatewayapi.NamespaceDerefOr(caCertRef.Namespace, gateway.Namespace),
+				Name:      string(caCertRef.Name),
+			}.String(),
+		)
+	}
+	return refs
+}
+
+func gatewayFrontendCACertificateRefList(gateway *gwapiv1.Gateway) []gwapiv1.ObjectReference {
+	if gateway.Spec.TLS == nil || gateway.Spec.TLS.Frontend == nil {
+		return nil
+	}
+	frontend := gateway.Spec.TLS.Frontend
+	var refs []gwapiv1.ObjectReference
+	if frontend.Default.Validation != nil {
+		refs = append(refs, frontend.Default.Validation.CACertificateRefs...)
+	}
+	for _, perPort := range frontend.PerPort {
+		if perPort.TLS.Validation != nil {
+			refs = append(refs, perPort.TLS.Validation.CACertificateRefs...)
+		}
+	}
+	return refs
+}
+
+// secretListenerSetIndexFunc indexes ListenerSet objects by the Secrets they
+// reference in listeners[].tls.certificateRefs, mirroring secretGatewayIndexFunc.
+func secretListenerSetIndexFunc(rawObj client.Object) []string {
+	listenerSet := rawObj.(*gwapiv1.ListenerSet)
+	var secretReferences []string
+	for _, listener := range listenerSet.Spec.Listeners {
+		if listener.TLS == nil || *listener.TLS.Mode != gwapiv1.TLSModeTerminate {
+			continue
+		}
+		for _, cert := range listener.TLS.CertificateRefs {
+			if *cert.Kind == resource.KindSecret {
+				secretReferences = append(secretReferences,
+					types.NamespacedName{
+						Namespace: gatewayapi.NamespaceDerefOr(cert.Namespace, listenerSet.Namespace),
 						Name:      string(cert.Name),
 					}.String(),
 				)
@@ -844,16 +958,16 @@ func backendSecurityPolicyIndexFunc(rawObj client.Object) []string {
 			if http.BackendRef != nil {
 				backendRefs = append(backendRefs, *http.BackendRef)
 			}
-			if len(http.BackendRefs) > 0 {
-				backendRefs = append(backendRefs, http.BackendRefs[0].BackendObjectReference)
+			for _, backendRef := range http.BackendRefs {
+				backendRefs = append(backendRefs, backendRef.BackendObjectReference)
 			}
 		} else if securityPolicy.Spec.ExtAuth.GRPC != nil {
 			grpc := securityPolicy.Spec.ExtAuth.GRPC
 			if grpc.BackendRef != nil {
 				backendRefs = append(backendRefs, *grpc.BackendRef)
 			}
-			if len(grpc.BackendRefs) > 0 {
-				backendRefs = append(backendRefs, grpc.BackendRefs[0].BackendObjectReference)
+			for _, backendRef := range grpc.BackendRefs {
+				backendRefs = append(backendRefs, backendRef.BackendObjectReference)
 			}
 		}
 	}
@@ -864,6 +978,11 @@ func backendSecurityPolicyIndexFunc(rawObj client.Object) []string {
 					backendRefs = append(backendRefs, backendRef.BackendObjectReference)
 				}
 			}
+		}
+	}
+	if securityPolicy.Spec.OIDC != nil {
+		for _, backendRef := range securityPolicy.Spec.OIDC.Provider.BackendRefs {
+			backendRefs = append(backendRefs, backendRef.BackendObjectReference)
 		}
 	}
 
@@ -1034,7 +1153,25 @@ func addBackendIndexers(ctx context.Context, mgr manager.Manager) error {
 		return err
 	}
 
+	if err := mgr.GetFieldIndexer().IndexField(ctx, &egv1a1.Backend{}, serviceBackendIndex, serviceBackendIndexFunc); err != nil {
+		return err
+	}
+
 	return nil
+}
+
+// serviceBackendIndexFunc indexes KubernetesService Backends by the Service they point at.
+func serviceBackendIndexFunc(rawObj client.Object) []string {
+	backend := rawObj.(*egv1a1.Backend)
+	if backend.Spec.Type == nil || *backend.Spec.Type != egv1a1.BackendTypeKubernetesService || backend.Spec.KubernetesService == nil {
+		return nil
+	}
+	return []string{
+		types.NamespacedName{
+			Namespace: backend.Namespace,
+			Name:      string(backend.Spec.KubernetesService.Name),
+		}.String(),
+	}
 }
 
 func configMapBackendIndexFunc(rawObj client.Object) []string {
@@ -1150,6 +1287,9 @@ func configMapEepIndexFunc(rawObj client.Object) []string {
 	}
 
 	for _, wasm := range eep.Spec.Wasm {
+		if wasm.Code == nil {
+			continue
+		}
 		var caCertRef *gwapiv1.SecretObjectReference
 		if wasm.Code.HTTP != nil && wasm.Code.HTTP.TLS != nil {
 			caCertRef = &wasm.Code.HTTP.TLS.CACertificateRef
@@ -1198,6 +1338,17 @@ func configMapRouteFilterIndexFunc(rawObj client.Object) []string {
 				types.NamespacedName{
 					Namespace: filter.Namespace,
 					Name:      string(filter.Spec.DirectResponse.Body.ValueRef.Name),
+				}.String(),
+			)
+		}
+	}
+	if t := filter.Spec.GRPCJSONTranscoder; t != nil {
+		ref := t.ProtoDescriptor.ValueRef
+		if string(ref.Group) == "" && string(ref.Kind) == resource.KindConfigMap {
+			configMapReferences = append(configMapReferences,
+				types.NamespacedName{
+					Namespace: filter.Namespace,
+					Name:      string(ref.Name),
 				}.String(),
 			)
 		}
@@ -1336,6 +1487,13 @@ func backendEnvoyExtensionPolicyIndexFunc(rawObj client.Object) []string {
 		}
 	}
 
+	for _, backend := range envoyExtensionPolicy.Spec.Backends {
+		ret = append(ret, types.NamespacedName{
+			Namespace: gatewayapi.NamespaceDerefOr(backend.BackendRef.Namespace, envoyExtensionPolicy.Namespace),
+			Name:      string(backend.BackendRef.Name),
+		}.String())
+	}
+
 	return ret
 }
 
@@ -1345,6 +1503,9 @@ func secretEnvoyExtensionPolicyIndexFunc(rawObj client.Object) []string {
 	var ret []string
 
 	for _, wasm := range envoyExtensionPolicy.Spec.Wasm {
+		if wasm.Code == nil {
+			continue
+		}
 		if wasm.Code.Image != nil && wasm.Code.Image.PullSecretRef != nil {
 			secretRef := wasm.Code.Image.PullSecretRef
 			ret = append(ret,
@@ -1377,6 +1538,9 @@ func clusterTrustBundleEepIndexFunc(rawObj client.Object) []string {
 	eep := rawObj.(*egv1a1.EnvoyExtensionPolicy)
 	var refs []string
 	for _, wasm := range eep.Spec.Wasm {
+		if wasm.Code == nil {
+			continue
+		}
 		var caCertRef *gwapiv1.SecretObjectReference
 		if wasm.Code.HTTP != nil && wasm.Code.HTTP.TLS != nil {
 			caCertRef = &wasm.Code.HTTP.TLS.CACertificateRef

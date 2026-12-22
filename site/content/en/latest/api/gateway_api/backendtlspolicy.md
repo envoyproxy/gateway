@@ -2,10 +2,9 @@
 title = "BackendTLSPolicy"
 +++
 
-
-    The `BackendTLSPolicy` resource is GA and has been part of the Standard
-    Channel since `v1.4.0`. For more information on release channels, refer
-    to our [versioning guide](https://gateway-api.sigs.k8s.io/docs/concepts/versioning/).
+The `BackendTLSPolicy` resource is GA and has been part of the Standard
+Channel since `v1.4.0`. For more information on release channels, refer
+to our [versioning guide](https://gateway-api.sigs.k8s.io/docs/concepts/versioning/).
 
 [BackendTLSPolicy][backendtlspolicy] is a Gateway API type for specifying the TLS configuration
 of the connection from the Gateway to a backend pod(s) via the Service API object.
@@ -22,11 +21,11 @@ how to connect to a backend pod that has its own certificate.
 
 While there are other API objects provided for TLS to be configured for **passthrough** and **edge** termination,
 this API object allows users to specifically configure **backend** TLS termination.  For more information on TLS
-configuration in Gateway API, see [TLS Configuration](https://gateway-api.sigs.k8s.io/guides/tls).
+configuration in Gateway API, see [TLS Configuration](https://gateway-api.sigs.k8s.io/guides/user-guides/tls/).
 
 ![Image showing three TLS Termination Types](https://gateway-api.sigs.k8s.io/images/tls-termination-types.png)
 
-BackendTLSPolicy is a Direct [PolicyAttachment](https://gateway-api.sigs.k8s.io/reference/policy-attachment) without defaults or overrides,
+BackendTLSPolicy is a Direct [PolicyAttachment](https://gateway-api.sigs.k8s.io/reference/policy-attachment/) without defaults or overrides,
 applied to a Service that accesses a backend, where the BackendTLSPolicy resides in the same namespace as the
 Service to which it is applied. The BackendTLSPolicy and the Service must reside in the same namespace in order
 to prevent the complications involved with sharing trust across namespace boundaries.
@@ -88,11 +87,10 @@ flowchart LR
     service --> pod1 & pod2
 ```
 
-
-    While the diagram above shows an HTTPRoute, BackendTLSPolicy is a
-    [union feature](https://gateway-api.sigs.k8s.io/docs/concepts/conformance/#union-feature-conformance) and
-    works with any route type that forwards traffic to backends, including
-    GRPCRoute and TLSRoute (when in Terminate mode).
+While the diagram above shows an HTTPRoute, BackendTLSPolicy is a
+[union feature](https://gateway-api.sigs.k8s.io/guides/implementers-guide/#union-feature-conformance) and
+works with any route type that forwards traffic to backends, including
+GRPCRoute and TLSRoute (when in Terminate mode).
 
 ### Targeting backends
 
@@ -100,8 +98,7 @@ A BackendTLSPolicy targets a backend Pod (or set of Pods) via one or more Target
 required object reference that specifies a Service by its Name, Kind (Service), and optionally its Namespace and Group.
 TargetRefs identify the Service(s) for which your Route requires TLS.
 
-
-    - Cross-namespace certificate references are not allowed.
+- Cross-namespace certificate references are not allowed.
 
 ### BackendTLSPolicyValidation
 
@@ -118,25 +115,21 @@ defined by [RFC 3986][rfc-3986]. Note the following deviations from the â€œhostâ
 
 Also note:
 
-
-    - Wildcard hostnames are not allowed.
+- Wildcard hostnames are not allowed.
 
 #### Subject Alternative Names
 
+This feature is part of extended support, and requires your implementation to support the feature `BackendTLSPolicySANValidation`. For more information on support levels, refer to our [conformance guide](https://gateway-api.sigs.k8s.io/docs/concepts/conformance/).
 
-    This field was added to BackendTLSPolicy in `v1.2.0`
 The subjectAltNames field enables basic mutual TLS configuration between Gateways and backends, as well as the optional use of SPIFFE. When subjectAltNames is specified, the certificate served by the backend must have at least one Subject Alternative Name matching one of the specified values. This is particularly useful for SPIFFE implementations where URI-based SANs may not be valid SNIs.  
 Subject Alternative Names may contain one of either a Hostname or URI field, and must contain a Type specifying whether Hostname or URI is chosen.  
 
-
-    - IP addresses and wildcard hostnames are not allowed. (see the description for Hostname above for more details). 
-    - Hostname: DNS name format
-    - URI: URI format (e.g., SPIFFE ID)
+- IP addresses and wildcard hostnames are not allowed. (see the description for Hostname above for more details). 
+- Hostname: DNS name format
+- URI: URI format (e.g., SPIFFE ID)
 
 #### TLS Options
 
-
-    This field was added to BackendTLSPolicy in `v1.2.0`
 The options field allows specification of implementation-specific TLS configurations. This can include:  
 
 - Vendor-specific mutual TLS automation configuration  
@@ -156,8 +149,7 @@ BackendTLSPolicyValidation.
 
 CACertificateRefs refer to one or more PEM-encoded TLS certificates.
 
-
-    - Cross-namespace certificate references are not allowed.
+- Cross-namespace certificate references are not allowed.
 
 ##### WellKnownCACertificates
 
@@ -173,12 +165,12 @@ Status defines the observed state of the BackendTLSPolicy and is not user-config
 way you do for other Gateway API objects to verify correct operation.  Note that the status in BackendTLSPolicy
 uses `PolicyAncestorStatus` to allow you to know which parentReference set that particular status.
 
-[backendtlspolicy]: https://gateway-api.sigs.k8s.io/reference/api-spec/1.5/spec/#backendtlspolicy
-[validation]: https://gateway-api.sigs.k8s.io/reference/api-spec/1.5/spec/#backendtlspolicyvalidation
-[caCertificateRefs]: https://gateway-api.sigs.k8s.io/reference/api-spec/1.5/spec/#localobjectreference
-[wellKnownCACertificates]: https://gateway-api.sigs.k8s.io/reference/api-spec/1.5/spec/#localobjectreference
-[hostname]: https://gateway-api.sigs.k8s.io/reference/api-spec/1.5/spec/#precisehostname
+[backendtlspolicy]: https://gateway-api.sigs.k8s.io/reference/api-spec/1.7/spec/#backendtlspolicy
+[validation]: https://gateway-api.sigs.k8s.io/reference/api-spec/1.7/spec/#backendtlspolicyvalidation
+[caCertificateRefs]: https://gateway-api.sigs.k8s.io/reference/api-spec/1.7/spec/#localobjectreference
+[wellKnownCACertificates]: https://gateway-api.sigs.k8s.io/reference/api-spec/1.7/spec/#localobjectreference
+[hostname]: https://gateway-api.sigs.k8s.io/reference/api-spec/1.7/spec/#precisehostname
 [rfc-3986]: https://tools.ietf.org/html/rfc3986
-[targetRefs]: https://gateway-api.sigs.k8s.io/reference/api-spec/1.5/spec/#localpolicytargetreferencewithsectionname
-[subjectAltNames]: https://gateway-api.sigs.k8s.io/reference/api-spec/1.5/spec/#subjectaltname
-[options]: https://gateway-api.sigs.k8s.io/reference/api-spec/1.5/spec/#backendtlspolicyspec
+[targetRefs]: https://gateway-api.sigs.k8s.io/reference/api-spec/1.7/spec/#localpolicytargetreferencewithsectionname
+[subjectAltNames]: https://gateway-api.sigs.k8s.io/reference/api-spec/1.7/spec/#subjectaltname
+[options]: https://gateway-api.sigs.k8s.io/reference/api-spec/1.7/spec/#backendtlspolicyspec

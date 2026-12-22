@@ -8,6 +8,7 @@ package gatewayapi
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"slices"
 	"sort"
@@ -15,6 +16,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -39,7 +41,8 @@ const (
 	L7Protocol = "L7"
 
 	// CACertKey is the key used in ConfigMaps and Secrets to store CA certificate data
-	CACertKey = "ca.crt"
+	CACertKey  = "ca.crt"
+	TLSCertKey = "tls.crt"
 	// CRLKey is the key used in ConfigMaps and Secrets to store certificate revocation list data
 	CRLKey = "ca.crl"
 )
@@ -203,6 +206,15 @@ func isRefToListenerSet(parentRef gwapiv1.ParentReference) bool {
 	return false
 }
 
+// IsHTTPRouteFilterRef returns true if the extensionRef refers to Envoy Gateway
+// HTTPRouteFilter. Both group and kind must match, since an extension may register
+// a resource with the same kind in a different group.
+func IsHTTPRouteFilterRef(ref *gwapiv1.LocalObjectReference) bool {
+	return ref != nil &&
+		string(ref.Group) == egv1a1.GroupName &&
+		string(ref.Kind) == egv1a1.KindHTTPRouteFilter
+}
+
 // ValidateHTTPRouteFilter validates the provided filter within HTTPRoute.
 func ValidateHTTPRouteFilter(filter *gwapiv1.HTTPRouteFilter, extGKs ...schema.GroupKind) error {
 	switch {
@@ -219,8 +231,7 @@ func ValidateHTTPRouteFilter(filter *gwapiv1.HTTPRouteFilter, extGKs ...schema.G
 		switch {
 		case filter.ExtensionRef == nil:
 			return errors.New("extensionRef field must be specified for an extended filter")
-		case string(filter.ExtensionRef.Group) == egv1a1.GroupVersion.Group &&
-			string(filter.ExtensionRef.Kind) == egv1a1.KindHTTPRouteFilter:
+		case IsHTTPRouteFilterRef(filter.ExtensionRef):
 			return nil
 		default:
 			for _, gk := range extGKs {
@@ -249,8 +260,7 @@ func ValidateGRPCRouteFilter(filter *gwapiv1.GRPCRouteFilter, extGKs ...schema.G
 		switch {
 		case filter.ExtensionRef == nil:
 			return errors.New("extensionRef field must be specified for an extended filter")
-		case string(filter.ExtensionRef.Group) == egv1a1.GroupVersion.Group &&
-			string(filter.ExtensionRef.Kind) == egv1a1.KindHTTPRouteFilter:
+		case IsHTTPRouteFilterRef(filter.ExtensionRef):
 			return nil
 		default:
 			for _, gk := range extGKs {
@@ -308,7 +318,7 @@ func computeHosts(routeHostnames []string, listenerContext *ListenerContext) []s
 		return []string{"*"}
 	}
 
-	hostnamesSet := sets.NewString()
+	hostnamesSet := sets.New[string]()
 
 	// Find intersecting hostnames
 	for i := range routeHostnames {
@@ -367,16 +377,84 @@ func computeHosts(routeHostnames []string, listenerContext *ListenerContext) []s
 		if listenerContext == listener {
 			continue
 		}
+		if listener.hostnameConflictLoser {
+			continue
+		}
+		// A listener that will not be programmed cannot own a hostname. Letting it delete
+		// one would strip the route from the valid listener and leave it attached to
+		// nothing. The condition is read directly rather than through
+		// isSpecValidForConflictChecks, which short-circuits on specValid and so misses a
+		// listener that validated cleanly and was only conflicted afterwards - duplicate
+		// hostnames with no winner being the case that leaves no flag behind.
+		if hasInvalidCondition(listener) || listener.protocolConflicted {
+			continue
+		}
 		if listenerContext != nil && listenerContext.Port != listener.Port {
 			continue
 		}
 		if listener.Hostname == nil {
 			continue
 		}
-		hostnamesSet.Delete(string(*listener.Hostname))
+		siblingHostname := string(*listener.Hostname)
+
+		// A sibling listener owns a hostname when it matches that hostname at least as
+		// specifically as this listener does. Deleting the sibling's own hostname as a
+		// literal string only landed when the set happened to hold that same string, so
+		// a concrete route hostname under a nested wildcard sibling was never removed.
+		//
+		// Equal specificity means an identical hostname, where the winner is picked by
+		// the hostnameConflictLoser guard above: only the loser reaches this loop with
+		// the winner as its sibling, so the two can never delete each other's hosts.
+		for _, h := range hostnamesSet.UnsortedList() {
+			if hostnameMatches(siblingHostname, h) &&
+				hostnameSpecificity(siblingHostname) >= hostnameSpecificity(listenerHostnameVal) {
+				hostnamesSet.Delete(h)
+			}
+		}
 	}
 
-	return hostnamesSet.List()
+	return sets.List(hostnamesSet)
+}
+
+// routeIntersectsListener reports whether the route hostnames intersect the listener's
+// own hostname. This decides route acceptance and attachment, so unlike computeHosts it
+// ignores sibling listeners: a route whose hostnames are all owned by a more specific
+// sibling is still accepted by and attached to the listener it references, it just has
+// no hosts to program there.
+func routeIntersectsListener(routeHostnames []string, listener *ListenerContext) bool {
+	// Without a gateway, computeHosts has no sibling listeners to filter against.
+	return len(computeHosts(routeHostnames, &ListenerContext{Listener: listener.Listener})) > 0
+}
+
+// hostnameMatches reports whether listenerHostname matches hostname, treating a
+// leading "*" in listenerHostname as a wildcard. Identical strings match:
+// wildcardHostnameMatchesHostname deliberately returns false when both sides are the
+// same wildcard, so that case is handled here rather than there.
+func hostnameMatches(listenerHostname, hostname string) bool {
+	if listenerHostname == hostname {
+		return true
+	}
+	if strings.HasPrefix(listenerHostname, "*") {
+		return wildcardHostnameMatchesHostname(listenerHostname, hostname)
+	}
+	return false
+}
+
+// hostnameSpecificity ranks how narrowly a listener hostname matches. An exact
+// hostname is more specific than any wildcard; between two wildcards the longer
+// suffix wins, so "*.dev.example.com" outranks "*.example.com"; and an empty
+// hostname, which matches everything, is less specific than either.
+func hostnameSpecificity(hostname string) int {
+	// An empty listener hostname matches every hostname, making it the least specific
+	// listener there is. It has no "*" prefix, so without this it would fall through
+	// to the exact-hostname branch and rank as the most specific instead.
+	if hostname == "" {
+		return -1
+	}
+	if !strings.HasPrefix(hostname, "*") {
+		return math.MaxInt
+	}
+	return len(strings.TrimPrefix(hostname, "*"))
 }
 
 // wildcardHostnameMatchesHostname returns true if wildcardHostname matches hostname.
@@ -457,12 +535,12 @@ func irStringKey(gatewayNs, gatewayName string) string {
 // extractGatewayNameFromListener extracts the gateway name from an IR listener name.
 // The listener name format can be:
 // - Gateway: "namespace/gateway/listener"
-// - XListenerSet: "namespace/gateway/xls-ns/xls-name/listener"
-// Returns "namespace/gateway" in both cases.
+// - ListenerSet: "namespace/gateway/xls-ns/xls-name/listener"
+// Returns "namespace/gateway/" in both cases.
 func extractGatewayNameFromListener(listenerName string) string {
 	parts := strings.Split(listenerName, "/")
 	if len(parts) >= 2 {
-		return fmt.Sprintf("%s/%s", parts[0], parts[1])
+		return fmt.Sprintf("%s/%s/", parts[0], parts[1])
 	}
 	// should never happen
 	return listenerName
@@ -575,12 +653,28 @@ func irBackendClusterName(key *BackendClusterKey) string {
 	return base + "/" + strings.ToLower(string(key.Protocol))
 }
 
+// irBackendClusterStatName names a BackendCluster's stats after its backend, in the same
+// <namespace>/<name> format that %BACKEND_REFS% uses, so stat names stay the same when
+// merging is turned on. The kind is left out: a Service and a Backend with the
+// same name in one namespace is rare and isn't worth longer stat names. A new operator can
+// add it if needed.
+func irBackendClusterStatName(key *BackendClusterKey) string {
+	return fmt.Sprintf("%s/%s", key.Namespace, key.Name)
+}
+
+func irExtensionResourceName(key *ExtensionResourceKey) string {
+	if key.Group == "" {
+		return fmt.Sprintf("%s/%s/%s", strings.ToLower(key.Kind), key.Namespace, key.Name)
+	}
+	return fmt.Sprintf("%s/%s/%s/%s", strings.ToLower(key.Group), strings.ToLower(key.Kind), key.Namespace, key.Name)
+}
+
 func irRuleName(policyNamespace, policyName string, ruleIndex int) string {
 	return fmt.Sprintf("%s/%s/rule/%d", policyNamespace, policyName, ruleIndex)
 }
 
 // irTLSConfigs produces a defaulted IR TLSConfig
-func irTLSConfigs(config *ListenerTLSConfig) *ir.TLSConfig {
+func (t *Translator) irTLSConfigs(config *ListenerTLSConfig, gwIR *ir.Xds, gatewayCtx *GatewayContext) *ir.TLSConfig {
 	if len(config.secrets) == 0 && config.frontendTLSValidation == nil {
 		return nil
 	}
@@ -588,9 +682,12 @@ func irTLSConfigs(config *ListenerTLSConfig) *ir.TLSConfig {
 	tlsListenerConfigs := &ir.TLSConfig{
 		Certificates: make([]ir.TLSCertificate, len(config.secrets)),
 	}
-	for i, tlsSecret := range config.secrets {
-		cert := getTLSCertificateFromSecret(tlsSecret)
-		tlsListenerConfigs.Certificates[i] = cert
+	for i, secret := range config.secrets {
+		if secret.extensionSecret != nil {
+			tlsListenerConfigs.Certificates[i] = t.getTLSCertificateFromExtensionRef(secret.extensionSecret, gwIR, gatewayCtx)
+			continue
+		}
+		tlsListenerConfigs.Certificates[i] = t.getTLSCertificateFromSecret(secret.kubernetesSecret)
 	}
 
 	if config.frontendTLSValidation != nil && config.frontendTLSValidation.ValidateError == nil {
@@ -627,7 +724,17 @@ func isValidClientCertificateRef(tlsSecret *corev1.Secret) bool {
 	return tlsSecret.Data[corev1.TLSCertKey] != nil && tlsSecret.Data[corev1.TLSPrivateKeyKey] != nil
 }
 
-func getTLSCertificateFromSecret(tlsSecret *corev1.Secret) ir.TLSCertificate {
+func (t *Translator) getTLSCertificateFromSecret(tlsSecret *corev1.Secret) ir.TLSCertificate {
+	if tlsSecret.Type == egv1a1.SDSSecretType {
+		sdsConfig, downgraded, _ := ir.NewSDSConfig(tlsSecret)
+		if downgraded {
+			t.Logger.Sugar().Warn("SDS reference secret has no tlsSettings for an https URL, falling back to http",
+				"secret", types.NamespacedName{Namespace: tlsSecret.Namespace, Name: tlsSecret.Name},
+			)
+		}
+		return ir.TLSCertificate{Name: irTLSListenerConfigName(tlsSecret), SDS: sdsConfig}
+	}
+
 	cert := ir.TLSCertificate{
 		Name:        irTLSListenerConfigName(tlsSecret),
 		Certificate: tlsSecret.Data[corev1.TLSCertKey],
@@ -641,10 +748,29 @@ func getTLSCertificateFromSecret(tlsSecret *corev1.Secret) ir.TLSCertificate {
 	return cert
 }
 
+// getTLSCertificateFromExtensionRef builds the IR certificate for a listener certificate
+// resolved from an extension-registered kind. No key material is carried: how Envoy obtains
+// the certificate is decided by the extension server via the Secret hook.
+func (t *Translator) getTLSCertificateFromExtensionRef(obj *unstructured.Unstructured, gwIR *ir.Xds, gatewayCtx *GatewayContext) ir.TLSCertificate {
+	return ir.TLSCertificate{
+		Name:         irTLSExtensionCertificateName(obj),
+		ExtensionRef: t.getOrCreateExtensionResource(gwIR, gatewayCtx, obj),
+	}
+}
+
+// irTLSExtensionCertificateName is the IR-level identifier for an extension-resolved
+// certificate. It is scoped by group and kind as well as namespace and name, so two
+// providers may use the same resource name without colliding. This is not the xDS secret
+// name -- that is chosen by the extension server.
+func irTLSExtensionCertificateName(obj *unstructured.Unstructured) string {
+	gvk := obj.GroupVersionKind()
+	return fmt.Sprintf("%s/%s/%s/%s", gvk.Group, gvk.Kind, obj.GetNamespace(), obj.GetName())
+}
+
 // irTLSConfigsForTCPListener creates an IR TLSConfig with defaults appropriate
 // for TCP/TLS routes, e.g. disabling ALPN
-func irTLSConfigsForTCPListener(config *ListenerTLSConfig) *ir.TLSConfig {
-	tlsListenerConfigs := irTLSConfigs(config)
+func (t *Translator) irTLSConfigsForTCPListener(config *ListenerTLSConfig, gwIR *ir.Xds, gatewayCtx *GatewayContext) *ir.TLSConfig {
+	tlsListenerConfigs := t.irTLSConfigs(config, gwIR, gatewayCtx)
 
 	// Envoy Gateway disables ALPN by default for non-HTTPS listeners
 	// by setting an empty slice instead of a nil slice
@@ -698,19 +824,23 @@ func IsMergeGatewaysEnabled(resources *resource.Resources) bool {
 	return false
 }
 
-func IsMergeBackendsEnabled(resources *resource.Resources) bool {
-	// Check GatewayClass-level EnvoyProxy first (higher priority)
+// ResolveMergeBackendsConfig resolves MergeBackends config, preferring the GatewayClass-level
+// EnvoyProxy over the global default. Returns nil when MergeBackends is unset in both.
+func ResolveMergeBackendsConfig(resources *resource.Resources) *MergeBackendsConfig {
 	if resources.EnvoyProxyForGatewayClass != nil &&
 		resources.EnvoyProxyForGatewayClass.Spec.MergeBackends != nil {
-		return true
+		cfg := resources.EnvoyProxyForGatewayClass.Spec.MergeBackends
+		return &MergeBackendsConfig{Selector: cfg.Selector}
 	}
 
 	// Fall back to default EnvoyProxySpec from EnvoyGateway configuration
-	if resources.EnvoyProxyDefaultSpec != nil {
-		return resources.EnvoyProxyDefaultSpec.MergeBackends != nil
+	if resources.EnvoyProxyDefaultSpec != nil &&
+		resources.EnvoyProxyDefaultSpec.MergeBackends != nil {
+		cfg := resources.EnvoyProxyDefaultSpec.MergeBackends
+		return &MergeBackendsConfig{Selector: cfg.Selector}
 	}
 
-	return false
+	return nil
 }
 
 func protocolSliceToStringSlice(protocols []gwapiv1.ProtocolType) []string {
@@ -745,10 +875,47 @@ func getAncestorRefForListenerSetPolicy(lsNN types.NamespacedName, sectionName *
 	}
 }
 
+// getAncestorRefForGatewayClassPolicy returns a GatewayClass as an ancestor reference for policy.
+// Used when a policy directly targets a GatewayClass, which is only meaningful when the Gateways
+// under that class are merged into a single xDS IR.
+func getAncestorRefForGatewayClassPolicy(name gwapiv1.ObjectName, sectionName *gwapiv1a2.SectionName) gwapiv1.ParentReference {
+	return gwapiv1.ParentReference{
+		Group:       GroupPtr(gwapiv1.GroupName),
+		Kind:        KindPtr(resource.KindGatewayClass),
+		Name:        name,
+		SectionName: sectionName,
+	}
+}
+
 type policyTargetRouteKey struct {
 	Kind      string
 	Namespace string
 	Name      string
+}
+
+// backendPolicyKey identifies a backend-targeted BackendTrafficPolicy's target, for conflict
+// detection.
+type backendPolicyKey struct {
+	Kind      string
+	Namespace string
+	Name      string
+}
+
+func backendPolicyKeyFromTarget(target policyTargetReferenceWithSectionName) backendPolicyKey {
+	return backendPolicyKey{
+		Kind:      string(target.Kind),
+		Namespace: string(target.Namespace),
+		Name:      string(target.Name),
+	}
+}
+
+// backendPolicyKeyFromMetadata builds the same key from a BackendCluster's Metadata, so it can be
+// matched against the map backendPolicyKeyFromTarget populates. Returns the zero key for nil.
+func backendPolicyKeyFromMetadata(md *ir.ResourceMetadata) backendPolicyKey {
+	if md == nil {
+		return backendPolicyKey{}
+	}
+	return backendPolicyKey{Kind: md.Kind, Namespace: md.Namespace, Name: md.Name}
 }
 
 type policyRouteTargetContext struct {
@@ -780,11 +947,44 @@ const (
 	policyScopeKindRouteRule           policyScopeKind = "RouteRule"
 )
 
+// routeKindTag is a compact tag for the route kind a Route/RouteRule scope carries, keeping
+// policyScope small enough to pass by value (a plain string field here would push the struct
+// past gocritic's hugeParam threshold). Different route kinds are distinct CRDs and can share a
+// NamespacedName, so this must be part of the scope's identity.
+type routeKindTag uint8
+
+const (
+	routeKindTagNone routeKindTag = iota
+	routeKindTagHTTPRoute
+	routeKindTagGRPCRoute
+	routeKindTagTLSRoute
+	routeKindTagTCPRoute
+	routeKindTagUDPRoute
+)
+
+// routeKindTagFor maps a route's GVK Kind string to its compact tag.
+func routeKindTagFor(kind string) routeKindTag {
+	switch kind {
+	case resource.KindHTTPRoute:
+		return routeKindTagHTTPRoute
+	case resource.KindGRPCRoute:
+		return routeKindTagGRPCRoute
+	case resource.KindTLSRoute:
+		return routeKindTagTLSRoute
+	case resource.KindTCPRoute:
+		return routeKindTagTCPRoute
+	case resource.KindUDPRoute:
+		return routeKindTagUDPRoute
+	}
+	return routeKindTagNone
+}
+
 // policyScope identifies a policy attachment point.
 type policyScope struct {
 	Kind           policyScopeKind
 	NamespacedName types.NamespacedName
 	SectionName    gwapiv1.SectionName
+	RouteKind      routeKindTag
 }
 
 // resourceScope returns the whole-resource scope corresponding to this scope.
@@ -800,7 +1000,7 @@ func (s policyScope) resourceScope() policyScope {
 	case policyScopeKindListenerSetListener:
 		return policyScope{Kind: policyScopeKindListenerSet, NamespacedName: s.NamespacedName}
 	case policyScopeKindRouteRule:
-		return policyScope{Kind: policyScopeKindRoute, NamespacedName: s.NamespacedName}
+		return policyScope{Kind: policyScopeKindRoute, NamespacedName: s.NamespacedName, RouteKind: s.RouteKind}
 	}
 	return s
 }
@@ -821,8 +1021,12 @@ func listenerSetListenerScope(nn types.NamespacedName, section gwapiv1.SectionNa
 	return policyScope{Kind: policyScopeKindListenerSetListener, NamespacedName: nn, SectionName: section}
 }
 
-func routeScope(nn types.NamespacedName) policyScope {
-	return policyScope{Kind: policyScopeKindRoute, NamespacedName: nn}
+func routeScope(nn types.NamespacedName, routeKind string) policyScope {
+	return policyScope{Kind: policyScopeKindRoute, NamespacedName: nn, RouteKind: routeKindTagFor(routeKind)}
+}
+
+func routeRuleScope(nn types.NamespacedName, routeKind string, section gwapiv1.SectionName) policyScope {
+	return policyScope{Kind: policyScopeKindRouteRule, NamespacedName: nn, RouteKind: routeKindTagFor(routeKind), SectionName: section}
 }
 
 // policyScopeGraph records policy scope relationships used for both override
@@ -940,6 +1144,11 @@ func (g policyScopeGraph) GetWithDescendants(parent policyScope) sets.Set[policy
 	return result
 }
 
+// maxNamesListed bounds the names a condition message lists per kind. A policy over a large
+// fleet would otherwise push the message past the condition size limit, where truncation
+// cuts the tail; the first names are enough to point at what to fix.
+const maxNamesListed = 20
+
 // formatPolicyScopes builds a status message describing a set of scopes,
 // grouping entries by kind.
 //
@@ -978,10 +1187,19 @@ func formatPolicyScopes(scopes sets.Set[policyScope]) string {
 	parts := make([]string, 0, len(order))
 	for _, o := range order {
 		if list, ok := byKind[o.Kind]; ok {
-			parts = append(parts, fmt.Sprintf("%s: %v", o.Label, list))
+			parts = append(parts, fmt.Sprintf("%s: %s", o.Label, formatNameList(list)))
 		}
 	}
 	return strings.Join(parts, " and ")
+}
+
+// formatNameList renders a sorted name list the way formatPolicyScopes always has, as
+// "[a b c]", keeping the first maxNamesListed names and counting the rest.
+func formatNameList(names []string) string {
+	if len(names) <= maxNamesListed {
+		return fmt.Sprintf("%v", names)
+	}
+	return fmt.Sprintf("%v and %d more", names[:maxNamesListed], len(names)-maxNamesListed)
 }
 
 // listenersWithSameHTTPPort returns a list of the names of all other HTTP listeners
@@ -1067,13 +1285,13 @@ type policyTargetReferenceWithSectionName struct {
 }
 
 func isRouteRule(target policyTargetReferenceWithSectionName) bool {
-	// If the target is not a gateway and the section name is not nil, then it's a route rule.
-	return target.Kind != resource.KindGateway && target.SectionName != nil
+	// If the target is not a gateway, gatewayclass, or listenerset and the section name is not nil, then it's a route rule.
+	return target.Kind != resource.KindGateway && target.Kind != resource.KindGatewayClass && target.Kind != resource.KindListenerSet && target.SectionName != nil
 }
 
 func isRoute(target policyTargetReferenceWithSectionName) bool {
-	// If the target is not a gateway and the section name is nil, then it's a route.
-	return target.Kind != resource.KindGateway && target.SectionName == nil
+	// If the target is not a gateway, gatewayclass, or listenerset and the section name is nil, then it's a route.
+	return target.Kind != resource.KindGateway && target.Kind != resource.KindGatewayClass && target.Kind != resource.KindListenerSet && target.SectionName == nil
 }
 
 func isGateway(target policyTargetReferenceWithSectionName) bool {
@@ -1084,6 +1302,34 @@ func isGateway(target policyTargetReferenceWithSectionName) bool {
 func isListener(target policyTargetReferenceWithSectionName) bool {
 	// If the target is a gateway and the section name is not nil, then it's a listener.
 	return target.Kind == resource.KindGateway && target.SectionName != nil
+}
+
+// backendGroupKinds are the group and kind pairs a BackendTrafficPolicy can target as a backend.
+var backendGroupKinds = []schema.GroupKind{
+	{Group: "", Kind: resource.KindService},
+	{Group: GroupMultiClusterService, Kind: resource.KindServiceImport},
+	{Group: egv1a1.GroupName, Kind: resource.KindBackend},
+}
+
+// isBackendGroupKind reports whether gk is a Service, ServiceImport, or Backend, i.e. a backend, not a
+// Gateway/ListenerSet/xRoute or an unrelated resource.
+func isBackendGroupKind(gk schema.GroupKind) bool {
+	return slices.Contains(backendGroupKinds, gk)
+}
+
+// backendGroupForKind maps a backend kind to its real group: a selector's group is pinned to
+// gateway.networking.k8s.io, so selectors are matched by kind and given the group the kind lives in.
+func backendGroupForKind(kind gwapiv1.Kind) (string, bool) {
+	for _, gk := range backendGroupKinds {
+		if gk.Kind == string(kind) {
+			return gk.Group, true
+		}
+	}
+	return "", false
+}
+
+func targetRefGroupKind(target policyTargetReferenceWithSectionName) schema.GroupKind {
+	return schema.GroupKind{Group: string(target.Group), Kind: string(target.Kind)}
 }
 
 func isListenerSet(target policyTargetReferenceWithSectionName) bool {
@@ -1385,68 +1631,27 @@ func resolvePolicyTargetsForGatewayAndListenerSet(
 	return composePolicyTargetRefs(selectorTargetRefsGateways, plainTargetRefs)
 }
 
-// legacy function to get policy target refs without considering cross-namespace policy attachment.
-// This is only used for extension server policies.
-// TODO: add cross-namesapce policy attachment to extension server if needed, and remove this function.
-func getPolicyTargetRefs[T client.Object](policy egv1a1.PolicyTargetReferences, potentialTargets []T, policyNamespace string) []gwapiv1.LocalPolicyTargetReferenceWithSectionName {
-	dedup := sets.New[targetRefWithTimestamp]()
-	for _, currSelector := range policy.TargetSelectors {
-		labelSelector := selectorFromTargetSelector(currSelector)
-		for _, obj := range potentialTargets {
-			gvk := obj.GetObjectKind().GroupVersionKind()
-			if gvk.Kind != string(currSelector.Kind) ||
-				gvk.Group != string(ptr.Deref(currSelector.Group, gwapiv1.GroupName)) {
-				continue
-			}
-
-			// Skip objects not in the same namespace as the policy
-			if obj.GetNamespace() != policyNamespace {
-				continue
-			}
-
-			if labelSelector.Matches(labels.Set(obj.GetLabels())) {
-				dedup.Insert(targetRefWithTimestamp{
-					CreationTimestamp: obj.GetCreationTimestamp(),
-					policyTargetReferenceWithSectionName: policyTargetReferenceWithSectionName{
-						Group: gwapiv1.Group(gvk.Group),
-						Kind:  gwapiv1.Kind(gvk.Kind),
-						Name:  gwapiv1.ObjectName(obj.GetName()),
-					},
-				})
-			}
-		}
+// policyOwnerOr returns owner if non-nil, otherwise fallback.
+// Used to resolve per-field owners from PolicyOwners: the owner is the policy
+// that contributed the field (route overrides parent), falling back to the active policy
+// when no merge occurred or the field was not set by either side.
+func policyOwnerOr[T any](owner, fallback *T) *T {
+	if owner != nil {
+		return owner
 	}
-	selectorsList := dedup.UnsortedList()
-	slices.SortFunc(selectorsList, func(i, j targetRefWithTimestamp) int {
-		return i.CreationTimestamp.Compare(j.CreationTimestamp.Time)
-	})
-	ret := make([]gwapiv1.LocalPolicyTargetReferenceWithSectionName, len(selectorsList))
-	for i, v := range selectorsList {
-		ret[i] = gwapiv1.LocalPolicyTargetReferenceWithSectionName{
-			LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
-				Group: v.Group,
-				Kind:  v.Kind,
-				Name:  v.Name,
-			},
-			SectionName: v.SectionName,
-		}
-	}
-	// Plain targetRefs in the policy don't have an associated creation timestamp, but can still refer
-	// to targets that were already found via the selectors. Only add them to the returned list if
-	// they are not yet there. Always add them at the end.
-	fastLookup := sets.New(ret...)
-	var emptyTargetRef gwapiv1.LocalPolicyTargetReferenceWithSectionName
-	for _, v := range policy.GetTargetRefs() {
-		if v == emptyTargetRef {
-			// This can happen when the targetRef structure is read from extension server policies
-			continue
-		}
-		if !fastLookup.Has(v) {
-			ret = append(ret, v)
-		}
-	}
+	return fallback
+}
 
-	return ret
+// ownerOf returns route if routeOwns(route) is true, otherwise parent.
+// Use this when ownership of a merged field is determined by a single predicate.
+func ownerOf[T any](
+	route, parent *T,
+	routeOwns func(*T) bool,
+) *T {
+	if routeOwns(route) {
+		return route
+	}
+	return parent
 }
 
 // Sets *target to value if and only if *target is nil
@@ -1511,7 +1716,8 @@ func getEnvoyIPFamily(envoyProxy *egv1a1.EnvoyProxy) *egv1a1.IPFamily {
 		return new(egv1a1.IPv4)
 	case egv1a1.IPv6:
 		return new(egv1a1.IPv6)
-	case egv1a1.DualStack:
+	case egv1a1.DualStack, egv1a1.PreferDualStack:
+		// Both build the same proxy listeners. Only the proxy Service differs.
 		return new(egv1a1.DualStack)
 	default:
 		return nil
@@ -1534,12 +1740,15 @@ func getRequestIDExtensionAction(envoyProxy *egv1a1.EnvoyProxy) *ir.RequestIDExt
 	return (*ir.RequestIDExtensionAction)(envoyProxy.Spec.Telemetry.RequestID.Tracing)
 }
 
-// getOrFirstFromData returns the value of the key in the data map
+// getFirstMatchFromData returns the value for the first key match in the data map
 // or the first value if the key is not found only if data map has exactly one entry
-func getOrFirstFromData[T any](data map[string]T, key string) (T, bool) {
-	if val, exists := data[key]; exists {
-		return val, true
-	} else if len(data) == 1 {
+func getFirstMatchOrFirstFromData[T any](data map[string]T, keys ...string) (T, bool) {
+	for _, k := range keys {
+		if v, ok := data[k]; ok {
+			return v, true
+		}
+	}
+	if len(data) == 1 {
 		for _, value := range data {
 			return value, true
 		}
@@ -1581,4 +1790,16 @@ func getOverriddenTargetsMessageForRoute(
 		return fmt.Sprintf("these route rules: %v", routes)
 	}
 	return ""
+}
+
+// isExtensionSecretRef reports whether a listener certificate ref points at a kind
+// registered in ExtensionManager.SecretResources. Gateway API certificate refs carry
+// no version, so only group and kind are compared.
+func (t *Translator) isExtensionSecretRef(group, kind string) bool {
+	for _, gk := range t.ExtensionSecretGroupKinds {
+		if gk.Group == group && gk.Kind == kind {
+			return true
+		}
+	}
+	return false
 }

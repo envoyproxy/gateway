@@ -17,8 +17,8 @@ backendTrafficPolicies:
         timeout: 1s
         type: HTTP
         unhealthyThreshold: 3
-    targetRef:
-      group: gateway.networking.k8s.io
+    targetRefs:
+    - group: gateway.networking.k8s.io
       kind: HTTPRoute
       name: httproute-with-overrides
   status:
@@ -35,11 +35,6 @@ backendTrafficPolicies:
         reason: Accepted
         status: "True"
         type: Accepted
-      - lastTransitionTime: null
-        message: spec.targetRef is deprecated, use spec.targetRefs instead
-        reason: DeprecatedField
-        status: "True"
-        type: Warning
       controllerName: gateway.envoyproxy.io/gatewayclass-controller
 - apiVersion: gateway.envoyproxy.io/v1alpha1
   kind: BackendTrafficPolicy
@@ -57,8 +52,8 @@ backendTrafficPolicies:
         timeout: 1s
         type: HTTP
         unhealthyThreshold: 3
-    targetRef:
-      group: gateway.networking.k8s.io
+    targetRefs:
+    - group: gateway.networking.k8s.io
       kind: HTTPRoute
       name: httproute-with-no-overrides
   status:
@@ -75,11 +70,6 @@ backendTrafficPolicies:
         reason: Accepted
         status: "True"
         type: Accepted
-      - lastTransitionTime: null
-        message: spec.targetRef is deprecated, use spec.targetRefs instead
-        reason: DeprecatedField
-        status: "True"
-        type: Warning
       controllerName: gateway.envoyproxy.io/gatewayclass-controller
 - apiVersion: gateway.envoyproxy.io/v1alpha1
   kind: BackendTrafficPolicy
@@ -98,8 +88,8 @@ backendTrafficPolicies:
         timeout: 1s
         type: GRPC
         unhealthyThreshold: 3
-    targetRef:
-      group: gateway.networking.k8s.io
+    targetRefs:
+    - group: gateway.networking.k8s.io
       kind: GRPCRoute
       name: grpcroute-with-overrides
   status:
@@ -116,11 +106,6 @@ backendTrafficPolicies:
         reason: Accepted
         status: "True"
         type: Accepted
-      - lastTransitionTime: null
-        message: spec.targetRef is deprecated, use spec.targetRefs instead
-        reason: DeprecatedField
-        status: "True"
-        type: Warning
       controllerName: gateway.envoyproxy.io/gatewayclass-controller
 - apiVersion: gateway.envoyproxy.io/v1alpha1
   kind: BackendTrafficPolicy
@@ -137,8 +122,8 @@ backendTrafficPolicies:
         timeout: 1s
         type: GRPC
         unhealthyThreshold: 3
-    targetRef:
-      group: gateway.networking.k8s.io
+    targetRefs:
+    - group: gateway.networking.k8s.io
       kind: GRPCRoute
       name: grpcroute-with-no-overrides
   status:
@@ -155,11 +140,6 @@ backendTrafficPolicies:
         reason: Accepted
         status: "True"
         type: Accepted
-      - lastTransitionTime: null
-        message: spec.targetRef is deprecated, use spec.targetRefs instead
-        reason: DeprecatedField
-        status: "True"
-        type: Warning
       controllerName: gateway.envoyproxy.io/gatewayclass-controller
 gateways:
 - apiVersion: gateway.networking.k8s.io/v1
@@ -208,6 +188,8 @@ grpcRoutes:
     name: grpcroute-with-overrides
     namespace: default
   spec:
+    hostnames:
+    - grpc-with-overrides.envoyproxy.io
     parentRefs:
     - name: gateway
       namespace: envoy-gateway
@@ -240,6 +222,8 @@ grpcRoutes:
     name: grpcroute-with-no-overrides
     namespace: default
   spec:
+    hostnames:
+    - grpc-with-no-overrides.envoyproxy.io
     parentRefs:
     - name: gateway
       namespace: envoy-gateway
@@ -520,7 +504,7 @@ xdsIR:
             name: grpcroute/default/grpcroute-with-overrides/rule/0/backend/0
             protocol: GRPC
             weight: 1
-        hostname: '*'
+        hostname: grpc-with-overrides.envoyproxy.io
         isHTTP2: true
         metadata:
           kind: GRPCRoute
@@ -530,7 +514,7 @@ xdsIR:
           - kind: BackendTrafficPolicy
             name: policy-for-grpcroute-with-overrides
             namespace: default
-        name: grpcroute/default/grpcroute-with-overrides/rule/0/match/-1/*
+        name: grpcroute/default/grpcroute-with-overrides/rule/0/match/-1/grpc-with-overrides_envoyproxy_io
         traffic:
           healthCheck:
             active:
@@ -561,7 +545,7 @@ xdsIR:
             name: grpcroute/default/grpcroute-with-no-overrides/rule/0/backend/0
             protocol: GRPC
             weight: 1
-        hostname: '*'
+        hostname: grpc-with-no-overrides.envoyproxy.io
         isHTTP2: true
         metadata:
           kind: GRPCRoute
@@ -571,7 +555,7 @@ xdsIR:
           - kind: BackendTrafficPolicy
             name: policy-for-grpcroute-with-no-overrides
             namespace: default
-        name: grpcroute/default/grpcroute-with-no-overrides/rule/0/match/-1/*
+        name: grpcroute/default/grpcroute-with-no-overrides/rule/0/match/-1/grpc-with-no-overrides_envoyproxy_io
         traffic:
           healthCheck:
             active:

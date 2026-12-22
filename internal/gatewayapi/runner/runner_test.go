@@ -22,6 +22,7 @@ import (
 	"github.com/envoyproxy/gateway/internal/crypto"
 	"github.com/envoyproxy/gateway/internal/envoygateway/config"
 	"github.com/envoyproxy/gateway/internal/extension/registry"
+	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
 	"github.com/envoyproxy/gateway/internal/ir"
 	"github.com/envoyproxy/gateway/internal/message"
 	pb "github.com/envoyproxy/gateway/proto/extension"
@@ -51,7 +52,7 @@ func TestRunner(t *testing.T) {
 
 	// IR is nil at start
 	require.Equal(t, map[string]*message.XdsIRWithContext{}, xdsIR.LoadAll())
-	require.Equal(t, map[string]*ir.Infra{}, infraIR.LoadAll())
+	require.Equal(t, map[string]*message.InfraIRWithContext{}, infraIR.LoadAll())
 
 	// TODO: pass valid provider resources
 
@@ -63,8 +64,13 @@ func TestRunner(t *testing.T) {
 			return false
 		}
 		// Ensure ir is empty
-		return maps.Equal(xdsIR.LoadAll(), map[string]*message.XdsIRWithContext{}) && maps.Equal(infraIR.LoadAll(), map[string]*ir.Infra{})
+		return maps.Equal(xdsIR.LoadAll(), map[string]*message.XdsIRWithContext{}) && maps.Equal(infraIR.LoadAll(), map[string]*message.InfraIRWithContext{})
 	}, time.Second*1, time.Millisecond*20)
+}
+
+func TestNewCreatesBootstrapValidator(t *testing.T) {
+	r := New(&Config{})
+	require.NotNil(t, r.bootstrapValidator)
 }
 
 // setupTestRunner creates a test runner with populated stores and keyCache
@@ -155,12 +161,12 @@ func TestDeleteKeys(t *testing.T) {
 	// Create KeyCache with subset of keys to delete (selective deletion)
 	keysToDelete := newKeyCache()
 	keysToDelete.IR["test-ir-1"] = true // Delete only one IR key
-	keysToDelete.GatewayStatus[keys[0]] = true
-	keysToDelete.HTTPRouteStatus[keys[1]] = true
-	keysToDelete.TLSRouteStatus[keys[3]] = true
-	keysToDelete.UDPRouteStatus[keys[5]] = true // Delete only one UDP route
-	keysToDelete.BackendTLSPolicyStatus[keys[8]] = true
-	keysToDelete.SecurityPolicyStatus[keys[11]] = true
+	keysToDelete.GatewayStatus[keys[0]] = ""
+	keysToDelete.HTTPRouteStatus[keys[1]] = ""
+	keysToDelete.TLSRouteStatus[keys[3]] = ""
+	keysToDelete.UDPRouteStatus[keys[5]] = "" // Delete only one UDP route
+	keysToDelete.BackendTLSPolicyStatus[keys[8]] = ""
+	keysToDelete.SecurityPolicyStatus[keys[11]] = ""
 	// Leave some keys to verify selective deletion works
 
 	// Test selective deletion
@@ -185,19 +191,19 @@ func TestDeleteKeys(t *testing.T) {
 	// Verify keyCache was updated correctly
 	require.False(t, r.keyCache.IR["test-ir-1"])
 	require.True(t, r.keyCache.IR["test-ir-2"]) // Should remain
-	require.False(t, r.keyCache.GatewayStatus[keys[0]])
-	require.False(t, r.keyCache.HTTPRouteStatus[keys[1]])
-	require.True(t, r.keyCache.GRPCRouteStatus[keys[2]]) // Should remain
-	require.False(t, r.keyCache.TLSRouteStatus[keys[3]])
-	require.True(t, r.keyCache.TCPRouteStatus[keys[4]]) // Should remain
-	require.False(t, r.keyCache.UDPRouteStatus[keys[5]])
-	require.True(t, r.keyCache.UDPRouteStatus[keys[6]]) // Should remain
-	require.True(t, r.keyCache.BackendStatus[keys[7]])  // Should remain
-	require.False(t, r.keyCache.BackendTLSPolicyStatus[keys[8]])
-	require.True(t, r.keyCache.ClientTrafficPolicyStatus[keys[9]])   // Should remain
-	require.True(t, r.keyCache.BackendTrafficPolicyStatus[keys[10]]) // Should remain
-	require.False(t, r.keyCache.SecurityPolicyStatus[keys[11]])
-	require.True(t, r.keyCache.EnvoyExtensionPolicyStatus[keys[12]]) // Should remain
+	require.NotContains(t, r.keyCache.GatewayStatus, keys[0])
+	require.NotContains(t, r.keyCache.HTTPRouteStatus, keys[1])
+	require.Contains(t, r.keyCache.GRPCRouteStatus, keys[2]) // Should remain
+	require.NotContains(t, r.keyCache.TLSRouteStatus, keys[3])
+	require.Contains(t, r.keyCache.TCPRouteStatus, keys[4]) // Should remain
+	require.NotContains(t, r.keyCache.UDPRouteStatus, keys[5])
+	require.Contains(t, r.keyCache.UDPRouteStatus, keys[6]) // Should remain
+	require.Contains(t, r.keyCache.BackendStatus, keys[7])  // Should remain
+	require.NotContains(t, r.keyCache.BackendTLSPolicyStatus, keys[8])
+	require.Contains(t, r.keyCache.ClientTrafficPolicyStatus, keys[9])   // Should remain
+	require.Contains(t, r.keyCache.BackendTrafficPolicyStatus, keys[10]) // Should remain
+	require.NotContains(t, r.keyCache.SecurityPolicyStatus, keys[11])
+	require.Contains(t, r.keyCache.EnvoyExtensionPolicyStatus, keys[12]) // Should remain
 }
 
 func TestDeleteAllKeys(t *testing.T) {
@@ -255,7 +261,7 @@ func TestMergePolicyStatus(t *testing.T) {
 			generation: 2,
 		}
 
-		got := mergePolicyStatus(existing, nil, 10)
+		got := mergePolicyStatus(existing, nil, 10, "")
 		require.Equal(t, existing, got)
 	})
 
@@ -269,7 +275,7 @@ func TestMergePolicyStatus(t *testing.T) {
 			},
 		}
 
-		got := mergePolicyStatus(aggregatedPolicyStatus{}, incoming, 7)
+		got := mergePolicyStatus(aggregatedPolicyStatus{}, incoming, 7, "")
 		require.Same(t, incoming, got.status)
 		require.Equal(t, int64(7), got.generation)
 	})
@@ -292,15 +298,15 @@ func TestMergePolicyStatus(t *testing.T) {
 			},
 		}
 
-		entry := mergePolicyStatus(aggregatedPolicyStatus{}, first, 3)
-		entry = mergePolicyStatus(entry, second, 9)
+		entry := mergePolicyStatus(aggregatedPolicyStatus{}, first, 3, "")
+		entry = mergePolicyStatus(entry, second, 9, "")
 
 		require.Len(t, entry.status.Ancestors, 2)
 		require.Equal(t, gwapiv1.ObjectName("gw-a"), entry.status.Ancestors[0].AncestorRef.Name)
 		require.Equal(t, gwapiv1.ObjectName("gw-b"), entry.status.Ancestors[1].AncestorRef.Name)
 		require.Equal(t, int64(9), entry.generation)
 
-		entry = mergePolicyStatus(entry, &gwapiv1.PolicyStatus{}, 4)
+		entry = mergePolicyStatus(entry, &gwapiv1.PolicyStatus{}, 4, "")
 		require.Equal(t, int64(9), entry.generation)
 	})
 
@@ -315,9 +321,9 @@ func TestMergePolicyStatus(t *testing.T) {
 		}
 
 		// First merge - status becomes both aggregated and incoming
-		entry := mergePolicyStatus(aggregatedPolicyStatus{}, status, 1)
+		entry := mergePolicyStatus(aggregatedPolicyStatus{}, status, 1, "")
 		// Second merge with same status - should not duplicate
-		entry = mergePolicyStatus(entry, status, 2)
+		entry = mergePolicyStatus(entry, status, 2, "")
 
 		// Should still have only one ancestor, not duplicated
 		require.Len(t, entry.status.Ancestors, 1)
@@ -409,7 +415,7 @@ func TestMergeRouteStatus(t *testing.T) {
 			generation: 2,
 		}
 
-		got := mergeAggregatedRouteStatus(existing, nil, 10)
+		got := mergeAggregatedRouteStatus(existing, nil, 10, "")
 		require.Equal(t, existing, got)
 	})
 
@@ -423,7 +429,7 @@ func TestMergeRouteStatus(t *testing.T) {
 			},
 		}
 
-		got := mergeAggregatedRouteStatus(aggregatedRouteStatus{}, incoming, 7)
+		got := mergeAggregatedRouteStatus(aggregatedRouteStatus{}, incoming, 7, "")
 		require.Same(t, incoming, got.status)
 		require.Equal(t, int64(7), got.generation)
 	})
@@ -446,15 +452,15 @@ func TestMergeRouteStatus(t *testing.T) {
 			},
 		}
 
-		entry := mergeAggregatedRouteStatus(aggregatedRouteStatus{}, first, 3)
-		entry = mergeAggregatedRouteStatus(entry, second, 9)
+		entry := mergeAggregatedRouteStatus(aggregatedRouteStatus{}, first, 3, "")
+		entry = mergeAggregatedRouteStatus(entry, second, 9, "")
 
 		require.Len(t, entry.status.Parents, 2)
 		require.Equal(t, gwapiv1.ObjectName("gw-a"), entry.status.Parents[0].ParentRef.Name)
 		require.Equal(t, gwapiv1.ObjectName("gw-b"), entry.status.Parents[1].ParentRef.Name)
 		require.Equal(t, int64(9), entry.generation)
 
-		entry = mergeAggregatedRouteStatus(entry, &gwapiv1.RouteStatus{}, 4)
+		entry = mergeAggregatedRouteStatus(entry, &gwapiv1.RouteStatus{}, 4, "")
 		require.Equal(t, int64(9), entry.generation)
 	})
 }
@@ -520,4 +526,30 @@ func TestLoadTLSConfig_HostMode(t *testing.T) {
 	require.NotNil(t, tlsConfig.GetConfigForClient)
 	require.Equal(t, tls.RequireAndVerifyClientCert, tlsConfig.ClientAuth)
 	require.Equal(t, uint16(tls.VersionTLS13), tlsConfig.MinVersion)
+}
+
+func TestXdsServiceAccount(t *testing.T) {
+	custom := "custom-sa"
+	infraIR := resource.InfraIRMap{
+		"tenant-a/default": {Proxy: &ir.ProxyInfra{Namespace: "tenant-a", Name: "default"}},
+		"tenant-a/custom": {Proxy: &ir.ProxyInfra{Namespace: "tenant-a", Name: "custom", Config: &egv1a1.EnvoyProxy{
+			Spec: egv1a1.EnvoyProxySpec{Provider: &egv1a1.EnvoyProxyProvider{
+				Type: egv1a1.EnvoyProxyProviderTypeKubernetes,
+				Kubernetes: &egv1a1.EnvoyProxyKubernetesProvider{
+					EnvoyServiceAccount: &egv1a1.KubernetesServiceAccountSpec{Name: &custom},
+				},
+			}},
+		}}},
+		"tenant-a/mismatch": {Proxy: &ir.ProxyInfra{Namespace: "tenant-b", Name: "mismatch"}},
+		"tenant-a/no-proxy": {},
+	}
+	for key, want := range map[string]types.NamespacedName{
+		"tenant-a/default":  {Namespace: "tenant-a", Name: "default"},
+		"tenant-a/custom":   {Namespace: "tenant-a", Name: "custom-sa"},
+		"tenant-a/mismatch": {},
+		"tenant-a/no-proxy": {},
+		"tenant-a/missing":  {},
+	} {
+		require.Equal(t, want, xdsServiceAccount(key, infraIR, false), key)
+	}
 }

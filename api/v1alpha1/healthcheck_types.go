@@ -40,6 +40,7 @@ type PassiveHealthCheck struct {
 	// Interval defines the time between passive health checks.
 	//
 	// +kubebuilder:default="3s"
+	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="interval must be greater than 0"
 	// +optional
 	Interval *gwapiv1.Duration `json:"interval,omitempty"`
 
@@ -64,6 +65,7 @@ type PassiveHealthCheck struct {
 	// BaseEjectionTime defines the base duration for which a host will be ejected on consecutive failures.
 	//
 	// +kubebuilder:default="30s"
+	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="baseEjectionTime must be greater than 0"
 	// +optional
 	BaseEjectionTime *gwapiv1.Duration `json:"baseEjectionTime,omitempty"`
 
@@ -93,22 +95,26 @@ type PassiveHealthCheck struct {
 }
 
 // ActiveHealthCheck defines the active health check configuration.
-// EG supports various types of active health checking including HTTP, TCP.
+// EG supports various types of active health checking including HTTP, TCP, GRPC and UDP.
 // +union
 //
 // +kubebuilder:validation:XValidation:rule="self.type == 'HTTP' ? has(self.http) : !has(self.http)",message="If Health Checker type is HTTP, http field needs to be set."
 // +kubebuilder:validation:XValidation:rule="self.type == 'TCP' ? has(self.tcp) : !has(self.tcp)",message="If Health Checker type is TCP, tcp field needs to be set."
 // +kubebuilder:validation:XValidation:rule="has(self.grpc) ? self.type == 'GRPC' : true", message="The grpc field can only be set if the Health Checker type is GRPC."
+// +kubebuilder:validation:XValidation:rule="self.type == 'UDP' ? has(self.udp) : !has(self.udp)",message="If Health Checker type is UDP, udp field needs to be set."
+// +kubebuilder:validation:XValidation:rule="self.type == 'UDP' ? !has(self.disableConnectionReuse) : true",message="disableConnectionReuse cannot be set if the Health Checker type is UDP."
 type ActiveHealthCheck struct {
 	// Timeout defines the time to wait for a health check response.
 	//
 	// +kubebuilder:default="1s"
+	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="timeout must be greater than 0"
 	// +optional
 	Timeout *gwapiv1.Duration `json:"timeout"`
 
 	// Interval defines the time between active health checks.
 	//
 	// +kubebuilder:default="3s"
+	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="interval must be greater than 0"
 	// +optional
 	Interval *gwapiv1.Duration `json:"interval"`
 
@@ -135,8 +141,18 @@ type ActiveHealthCheck struct {
 	// +optional
 	HealthyThreshold *uint32 `json:"healthyThreshold"`
 
+	// DisableConnectionReuse determines whether the active health check connection to a
+	// backend host is closed after each health check probe. When set to true, Envoy opens a
+	// new connection for each health check, which is useful for backends (such as
+	// haproxy-style agent checks) that do not expect a reused connection.
+	// Defaults to false, which reuses the connection across probes.
+	// It cannot be set for the UDP health checker, which always uses a new socket per probe.
+	//
+	// +optional
+	DisableConnectionReuse *bool `json:"disableConnectionReuse,omitempty"`
+
 	// Type defines the type of health checker.
-	// +kubebuilder:validation:Enum=HTTP;TCP;GRPC
+	// +kubebuilder:validation:Enum=HTTP;TCP;GRPC;UDP
 	// +unionDiscriminator
 	Type ActiveHealthCheckerType `json:"type" yaml:"type"`
 
@@ -155,15 +171,28 @@ type ActiveHealthCheck struct {
 	// +optional
 	GRPC *GRPCActiveHealthChecker `json:"grpc,omitempty" yaml:"grpc,omitempty"`
 
+	// UDP defines the configuration of the UDP health checker.
+	// It's required while the health checker type is UDP.
+	// It only applies to UDPRoute backends. It's ignored for other routes and for the
+	// backends of other resources, such as telemetry, ext-auth or ext-proc backends.
+	// +optional
+	UDP *UDPActiveHealthChecker `json:"udp,omitempty" yaml:"udp,omitempty"`
+
 	// Overrides defines the configuration of the overriding health check settings for all endpoints
 	// in the backend cluster. This allows customization of port and other settings that may differ
 	// from the main service configuration.
 	// +optional
 	Overrides *HealthCheckOverrides `json:"overrides,omitempty" yaml:"overrides,omitempty"`
+
+	// HealthCheckLog defines health check event logging configuration for this cluster.
+	// When set, HC probe outcomes are logged to the configured sinks.
+	// Takes precedence over the gateway-level EnvoyProxy.spec.telemetry.healthCheckLog.
+	// +optional
+	HealthCheckLog *ProxyHealthCheckLog `json:"healthCheckLog,omitempty" yaml:"healthCheckLog,omitempty"`
 }
 
 // ActiveHealthCheckerType is the type of health checker.
-// +kubebuilder:validation:Enum=HTTP;TCP;GRPC
+// +kubebuilder:validation:Enum=HTTP;TCP;GRPC;UDP
 type ActiveHealthCheckerType string
 
 const (
@@ -173,6 +202,8 @@ const (
 	ActiveHealthCheckerTypeTCP ActiveHealthCheckerType = "TCP"
 	// ActiveHealthCheckerTypeGRPC defines the GRPC type of health checking.
 	ActiveHealthCheckerTypeGRPC ActiveHealthCheckerType = "GRPC"
+	// ActiveHealthCheckerTypeUDP defines the UDP type of health checking.
+	ActiveHealthCheckerTypeUDP ActiveHealthCheckerType = "UDP"
 )
 
 // HTTPActiveHealthChecker defines the settings of http health check.
@@ -191,6 +222,24 @@ type HTTPActiveHealthChecker struct {
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=1024
 	Path string `json:"path" yaml:"path"`
+	// Protocol is the HTTP protocol that active health check requests are sent with.
+	//
+	// Defaults to Auto, which uses the same protocol as regular requests to the backend:
+	//
+	//   - HTTP2 for a backend configured for HTTP/2, through a `kubernetes.io/h2c`,
+	//     `gateway.envoyproxy.io/h2c` or `grpc` appProtocol, or as the backend of a
+	//     GRPCRoute.
+	//   - The protocol negotiated through ALPN for a TLS backend that negotiates it,
+	//     with HTTP1 as the fallback when nothing is negotiated.
+	//   - HTTP1 otherwise.
+	//
+	// Set HTTP1 or HTTP2 when the health check endpoint speaks a different protocol than
+	// the application, for example a backend that serves HTTP/1.1 traffic but only
+	// accepts HTTP/2 health checks. An explicit protocol is always used as is.
+	//
+	// +kubebuilder:default=Auto
+	// +optional
+	Protocol *HTTPHealthCheckProtocol `json:"protocol,omitempty" yaml:"protocol,omitempty"`
 	// Method defines the HTTP method used for health checking.
 	// Defaults to GET
 	// +kubebuilder:validation:MaxLength=16
@@ -214,6 +263,21 @@ type HTTPActiveHealthChecker struct {
 	RequestBody *ActiveHealthCheckPayload `json:"requestBody,omitempty" yaml:"requestBody,omitempty"`
 }
 
+// HTTPHealthCheckProtocol specifies the HTTP protocol used to send active HTTP
+// health check requests to the backend.
+// +kubebuilder:validation:Enum=Auto;HTTP1;HTTP2
+type HTTPHealthCheckProtocol string
+
+const (
+	// HTTPHealthCheckProtocolAuto derives the health check protocol from the effective
+	// upstream protocol of the backend.
+	HTTPHealthCheckProtocolAuto HTTPHealthCheckProtocol = "Auto"
+	// HTTPHealthCheckProtocolHTTP1 sends health check requests using HTTP/1.1.
+	HTTPHealthCheckProtocolHTTP1 HTTPHealthCheckProtocol = "HTTP1"
+	// HTTPHealthCheckProtocolHTTP2 sends health check requests using HTTP/2.
+	HTTPHealthCheckProtocolHTTP2 HTTPHealthCheckProtocol = "HTTP2"
+)
+
 // TCPActiveHealthChecker defines the settings of tcp health check.
 type TCPActiveHealthChecker struct {
 	// Send defines the request payload.
@@ -224,6 +288,18 @@ type TCPActiveHealthChecker struct {
 	Receive *ActiveHealthCheckPayload `json:"receive,omitempty" yaml:"receive,omitempty"`
 }
 
+// UDPActiveHealthChecker defines the settings of the UDP health check.
+//
+// +kubebuilder:validation:XValidation:rule="(!has(self.send.text) || size(self.send.text) > 0) && (!has(self.send.binary) || size(self.send.binary) > 0)",message="The UDP health check send payload must not be empty."
+// +kubebuilder:validation:XValidation:rule="(!has(self.receive.text) || size(self.receive.text) > 0) && (!has(self.receive.binary) || size(self.receive.binary) > 0)",message="The UDP health check receive payload must not be empty."
+type UDPActiveHealthChecker struct {
+	// Send defines the payload sent as one datagram on each probe.
+	Send ActiveHealthCheckPayload `json:"send" yaml:"send"`
+	// Receive defines the reply that marks the probe as successful.
+	// The reply must match this payload exactly.
+	Receive ActiveHealthCheckPayload `json:"receive" yaml:"receive"`
+}
+
 // GRPCActiveHealthChecker defines the settings of the GRPC health check.
 type GRPCActiveHealthChecker struct {
 	// Service to send in the health check request.
@@ -231,6 +307,18 @@ type GRPCActiveHealthChecker struct {
 	// server and not to a specific service.
 	// +optional
 	Service *string `json:"service,omitempty" yaml:"service,omitempty"`
+	// Hostname defines the value of the :authority header sent with active gRPC
+	// health checks. Authority selection uses this order: this field, the
+	// associated Backend endpoint hostname if available, then the effective Route
+	// hostname. If none of them is set, Envoy falls back to the name of the
+	// cluster, which is not a valid authority and is rejected by some gRPC
+	// servers.
+	//
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	// +optional
+	Hostname *string `json:"hostname,omitempty" yaml:"hostname,omitempty"`
 }
 
 // HealthCheckOverrides allows overriding default health check behavior for specific use cases.

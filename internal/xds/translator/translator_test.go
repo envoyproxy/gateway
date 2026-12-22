@@ -8,13 +8,16 @@ package translator
 import (
 	"embed"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
 	"time"
 
+	endpointv3 "github.com/envoyproxy/go-control-plane/envoy/config/endpoint/v3"
 	routev3 "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
 	"github.com/envoyproxy/go-control-plane/pkg/cache/types"
 	resourcev3 "github.com/envoyproxy/go-control-plane/pkg/resource/v3"
@@ -22,11 +25,13 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/testing/protocmp"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"sigs.k8s.io/yaml"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/endpoint"
 	"github.com/envoyproxy/gateway/internal/extension/registry"
 	"github.com/envoyproxy/gateway/internal/infrastructure/kubernetes/ratelimit"
 	"github.com/envoyproxy/gateway/internal/ir"
@@ -49,6 +54,9 @@ type testFileConfig struct {
 	dnsDomain                 string
 	errMsg                    string
 	runtimeFlags              *egv1a1.RuntimeFlags
+	endpointContexts          []string
+	// endpointUpdateSkipped expects the test's fast endpoint update to change nothing.
+	endpointUpdateSkipped bool
 }
 
 type rateLimitOutput struct {
@@ -58,6 +66,25 @@ type rateLimitOutput struct {
 
 func TestTranslateXds(t *testing.T) {
 	testConfigs := map[string]testFileConfig{
+		"endpoint-fast-path": {
+			runtimeFlags:     &egv1a1.RuntimeFlags{Enabled: []egv1a1.RuntimeFlag{egv1a1.EndpointFastPath}},
+			endpointContexts: []string{"orders"},
+		},
+		"endpoint-fast-path-patched": {
+			runtimeFlags: &egv1a1.RuntimeFlags{Enabled: []egv1a1.RuntimeFlag{egv1a1.EndpointFastPath}},
+		},
+		"endpoint-fast-path-patch-unchanged": {
+			runtimeFlags: &egv1a1.RuntimeFlags{Enabled: []egv1a1.RuntimeFlag{egv1a1.EndpointFastPath}},
+		},
+		"endpoint-fast-path-port-change": {
+			runtimeFlags:          &egv1a1.RuntimeFlags{Enabled: []egv1a1.RuntimeFlag{egv1a1.EndpointFastPath}},
+			endpointContexts:      []string{"orders"},
+			endpointUpdateSkipped: true,
+		},
+		"endpoint-fast-path-cluster-patched": {
+			runtimeFlags:     &egv1a1.RuntimeFlags{Enabled: []egv1a1.RuntimeFlag{egv1a1.EndpointFastPath}},
+			endpointContexts: []string{"orders"},
+		},
 		"ratelimit-custom-domain": {
 			dnsDomain: "example-cluster.local",
 		},
@@ -120,6 +147,12 @@ func TestTranslateXds(t *testing.T) {
 				Enabled: []egv1a1.RuntimeFlag{egv1a1.XDSNameSchemeV2},
 			},
 		},
+		"http1-listener-settings-ctp-client-scope": {
+			runtimeFlags: &egv1a1.RuntimeFlags{
+				Enabled: []egv1a1.RuntimeFlag{egv1a1.ApplyClientTrafficPolicyHTTP1SettingsToClientsOnly},
+			},
+		},
+
 		"http-route-with-tls-system-truststore-per-resource-secret": {
 			runtimeFlags: &egv1a1.RuntimeFlags{
 				Enabled: []egv1a1.RuntimeFlag{egv1a1.PerResourceSystemCASecret},
@@ -128,6 +161,22 @@ func TestTranslateXds(t *testing.T) {
 		"http-route-multiple-system-truststore-per-resource-secret": {
 			runtimeFlags: &egv1a1.RuntimeFlags{
 				Enabled: []egv1a1.RuntimeFlag{egv1a1.PerResourceSystemCASecret},
+			},
+		},
+		"http-route-dynamic-resolver-targets-disabled": {
+			runtimeFlags: &egv1a1.RuntimeFlags{
+				Disabled: []egv1a1.RuntimeFlag{egv1a1.DynamicResolverProtection},
+			},
+		},
+		"http-route-dynamic-resolver-internal-targets": {
+			runtimeFlags: &egv1a1.RuntimeFlags{
+				Disabled: []egv1a1.RuntimeFlag{egv1a1.DynamicResolverProtection},
+				Enabled:  []egv1a1.RuntimeFlag{egv1a1.DynamicResolverInternalProtection},
+			},
+		},
+		"http-route-dynamic-resolver-all-targets": {
+			runtimeFlags: &egv1a1.RuntimeFlags{
+				Enabled: []egv1a1.RuntimeFlag{egv1a1.DynamicResolverInternalProtection},
 			},
 		},
 		"jsonpatch-system-truststore-enforcement": {
@@ -165,7 +214,41 @@ func TestTranslateXds(t *testing.T) {
 				FilterOrder:  x.FilterOrder,
 				RuntimeFlags: cfg.runtimeFlags,
 			}
-			tCtx, err := tr.Translate(x)
+			tCtx, err := tr.Translate(t.Context(), x)
+			if strings.HasPrefix(inputFileName, "endpoint-fast-path") {
+				require.NoError(t, err)
+				require.ElementsMatch(t, cfg.endpointContexts, slices.Collect(maps.Keys(tCtx.EndpointContexts)))
+				updates := map[ir.ServiceKey]*endpoint.BackendEndpoints{
+					{Kind: "Service", Namespace: "default", Name: "orders"}: {
+						Backend:  ir.ServiceKey{Kind: "Service", Namespace: "default", Name: "orders"},
+						Revision: 2,
+						EndpointsByPort: map[endpoint.Port][]*ir.DestinationEndpoint{
+							{Name: "http", Protocol: "TCP"}: {{Host: "10.0.0.2", Port: 8080, Draining: true, Zone: new("zone-b")}},
+						},
+					},
+				}
+				_, replacements, err := ApplyEndpointUpdates(tCtx.EndpointContexts, maps.Keys(tCtx.EndpointContexts), updates)
+				require.NoError(t, err)
+				if cfg.endpointUpdateSkipped {
+					require.Empty(t, replacements)
+				}
+				for i, value := range tCtx.XdsResources[resourcev3.EndpointType] {
+					name := value.(*endpointv3.ClusterLoadAssignment).ClusterName
+					if replacement := replacements[name]; replacement != nil {
+						tCtx.XdsResources[resourcev3.EndpointType][i] = replacement
+					}
+				}
+				if len(replacements) != 0 {
+					// Compare with the same input through a complete translation, so
+					// refresh cannot silently discard locality metadata or other settings.
+					nextIR := x.DeepCopy()
+					setting := nextIR.HTTP[0].Routes[0].Destination.Settings[0]
+					setting.Endpoints = updates[setting.EndpointSource.Service].EndpointsByPort[endpoint.Port{Name: "http", Protocol: "TCP"}]
+					full, err := tr.Translate(t.Context(), nextIR)
+					require.NoError(t, err)
+					require.Empty(t, cmp.Diff(full.XdsResources[resourcev3.EndpointType], tCtx.XdsResources[resourcev3.EndpointType], protocmp.Transform()))
+				}
+			}
 
 			// Handle EnvoyPatchPolicy statuses first, even if there are errors
 			// because errors are captured in the policy status conditions
@@ -333,6 +416,8 @@ func TestTranslateXdsWithExtensionErrorsWhenFailOpen(t *testing.T) {
 			// New directory is just to keep them separate and easy to understand
 			x := requireXdsIRFromInputTestData(t, inputFile)
 			tr := &Translator{
+				ProxyInfraName:      "team-a/web",
+				ProxyInfraNamespace: "envoy-gateway-system",
 				GlobalRateLimit: &GlobalRateLimitSettings{
 					ServiceURL: ratelimit.GetServiceURL("envoy-gateway-system", "cluster.local"),
 				},
@@ -370,6 +455,9 @@ func TestTranslateXdsWithExtensionErrorsWhenFailOpen(t *testing.T) {
 						Kind:    "ExampleExtPolicy",
 					},
 				},
+				SecretResources: []egv1a1.GroupVersionKind{
+					{Group: "cert.example.io", Version: "v1alpha1", Kind: "ExampleCertificate"},
+				},
 				Hooks: &egv1a1.ExtensionHooks{
 					XDSTranslator: &egv1a1.XDSTranslatorHooks{
 						Post: []egv1a1.XDSTranslatorHook{
@@ -380,6 +468,7 @@ func TestTranslateXdsWithExtensionErrorsWhenFailOpen(t *testing.T) {
 							egv1a1.XDSCluster,
 							egv1a1.XDSEndpoints,
 							egv1a1.XDSTranslation,
+							egv1a1.XDSSecret,
 						},
 						// Enable listeners and routes for PostTranslateModifyHook for these tests
 						Translation: &egv1a1.TranslationConfig{
@@ -399,7 +488,7 @@ func TestTranslateXdsWithExtensionErrorsWhenFailOpen(t *testing.T) {
 			defer closeFunc()
 			tr.ExtensionManager = &extMgr
 
-			tCtx, err := tr.Translate(x)
+			tCtx, err := tr.Translate(t.Context(), x)
 			if len(cfg.errMsg) > 0 {
 				require.EqualError(t, err, cfg.errMsg)
 			} else {
@@ -513,6 +602,9 @@ func TestTranslateXdsWithExtensionErrorsWhenFailClosed(t *testing.T) {
 						Kind:    "ExampleExtPolicy",
 					},
 				},
+				SecretResources: []egv1a1.GroupVersionKind{
+					{Group: "cert.example.io", Version: "v1alpha1", Kind: "ExampleCertificate"},
+				},
 				Hooks: &egv1a1.ExtensionHooks{
 					XDSTranslator: &egv1a1.XDSTranslatorHooks{
 						Post: []egv1a1.XDSTranslatorHook{
@@ -522,6 +614,7 @@ func TestTranslateXdsWithExtensionErrorsWhenFailClosed(t *testing.T) {
 							egv1a1.XDSHTTPListener,
 							egv1a1.XDSEndpoints,
 							egv1a1.XDSTranslation,
+							egv1a1.XDSSecret,
 						},
 						// Enable listeners and routes for PostTranslateModifyHook for these tests
 						Translation: &egv1a1.TranslationConfig{
@@ -541,7 +634,7 @@ func TestTranslateXdsWithExtensionErrorsWhenFailClosed(t *testing.T) {
 			defer closeFunc()
 			tr.ExtensionManager = &extMgr
 
-			_, err = tr.Translate(x)
+			_, err = tr.Translate(t.Context(), x)
 			require.EqualError(t, err, cfg.errMsg)
 		})
 	}
@@ -574,7 +667,7 @@ func TestTranslateXdsWithCompositeExtensionErrorsWhenFailOpen(t *testing.T) {
 			defer extMgr.CleanupHookConns()
 			tr.ExtensionManager = &extMgr
 
-			_, err = tr.Translate(x)
+			_, err = tr.Translate(t.Context(), x)
 			require.NoError(t, err, "extension error should be swallowed when failOpen=true")
 		})
 	}
@@ -641,7 +734,7 @@ func TestTranslateXdsWithCompositeExtensionErrorsWhenFailClosed(t *testing.T) {
 			defer extMgr.CleanupHookConns()
 			tr.ExtensionManager = &extMgr
 
-			_, err = tr.Translate(x)
+			_, err = tr.Translate(t.Context(), x)
 			require.EqualError(t, err, cfg.errMsg)
 		})
 	}
@@ -664,6 +757,9 @@ func buildExtensionManagerConfig(failOpen bool) egv1a1.ExtensionManager {
 			{Group: "foo.example.io", Version: "v1alpha1", Kind: "Bar"},
 			{Group: "security.example.io", Version: "v1alpha1", Kind: "ExampleExtPolicy"},
 		},
+		SecretResources: []egv1a1.GroupVersionKind{
+			{Group: "cert.example.io", Version: "v1alpha1", Kind: "ExampleCertificate"},
+		},
 		Hooks: &egv1a1.ExtensionHooks{
 			XDSTranslator: &egv1a1.XDSTranslatorHooks{
 				Post: []egv1a1.XDSTranslatorHook{
@@ -673,6 +769,7 @@ func buildExtensionManagerConfig(failOpen bool) egv1a1.ExtensionManager {
 					egv1a1.XDSHTTPListener,
 					egv1a1.XDSEndpoints,
 					egv1a1.XDSTranslation,
+					egv1a1.XDSSecret,
 				},
 				Translation: &egv1a1.TranslationConfig{
 					Listener: &egv1a1.ListenerTranslationConfig{IncludeAll: new(true)},
@@ -681,6 +778,41 @@ func buildExtensionManagerConfig(failOpen bool) egv1a1.ExtensionManager {
 			},
 		},
 	}
+}
+
+// TestExtensionHookStatsAccumulation verifies that ExtensionStats is populated
+// after Translate() when extension hooks fire. It piggybacks on the existing
+// http-route-extension-filter testdata which has one route with one extensionRef,
+// triggering PostRoute, PostVirtualHost, and PostHTTPListener hooks.
+func TestExtensionHookStatsAccumulation(t *testing.T) {
+	x := requireXdsIRFromInputTestData(t, filepath.Join("testdata", "in", "extension-xds-ir", "http-route-extension-filter.yaml"))
+
+	ext := buildExtensionManagerConfig(false)
+	extMgr, closeFunc, err := registry.NewInMemoryManager(&ext, &testingExtensionServer{})
+	require.NoError(t, err)
+	defer closeFunc()
+
+	tr := &Translator{
+		GlobalRateLimit: &GlobalRateLimitSettings{
+			ServiceURL: ratelimit.GetServiceURL("envoy-gateway-system", "cluster.local"),
+		},
+		ExtensionManager: &extMgr,
+	}
+
+	_, err = tr.Translate(t.Context(), x)
+	require.NoError(t, err)
+
+	// The input has one route with one extensionRef: PostRoute fires once per route.
+	require.EqualValues(t, 1, tr.ExtensionStats.RouteCallCount, "expected one PostRoute call")
+	require.Positive(t, tr.ExtensionStats.RouteDuration, "PostRoute duration must be non-zero")
+
+	// PostVirtualHost fires once per virtual host (one listener → one vhost).
+	require.EqualValues(t, 1, tr.ExtensionStats.VHostCallCount, "expected one PostVHost call")
+	require.Positive(t, tr.ExtensionStats.VHostDuration, "PostVHost duration must be non-zero")
+
+	// PostHTTPListener fires once per HTTP listener.
+	require.EqualValues(t, 1, tr.ExtensionStats.ListenerCallCount, "expected one PostHTTPListener call")
+	require.Positive(t, tr.ExtensionStats.ListenerDuration, "PostHTTPListener duration must be non-zero")
 }
 
 func testName(inputFile string) string {

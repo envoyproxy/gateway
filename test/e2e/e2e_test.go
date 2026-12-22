@@ -52,7 +52,7 @@ func TestE2E(t *testing.T) {
 			tests.DynamicResolverBackendTest.ShortName,
 			tests.DynamicResolverBackendWithTLSTest.ShortName,
 			tests.RateLimitCIDRMatchTest.ShortName,
-			tests.RateLimitCIDRInvertMatchAlwaysEnforceTest.ShortName,
+			tests.RateLimitCIDRInvertMatchAlwaysEnforce.ShortName,
 			tests.RateLimitCIDRInvertAlwaysExemptTest.ShortName,
 			tests.RateLimitMultipleListenersTest.ShortName,
 			tests.RateLimitGlobalSharedCidrMatchTest.ShortName,
@@ -67,6 +67,14 @@ func TestE2E(t *testing.T) {
 	} else {
 		skipTests = append(skipTests,
 			tests.EnvoyPatchPolicyXDSNameSchemeV2Test.ShortName,
+		)
+	}
+
+	// Merged clusters are named after the backend, so the route operators in
+	// clusterStatName can't apply to them.
+	if tests.MergeBackendsEnabled() {
+		skipTests = append(skipTests,
+			tests.ClusterStatNameTest.ShortName,
 		)
 	}
 
@@ -100,7 +108,7 @@ func TestE2E(t *testing.T) {
 	t.Cleanup(func() {
 		recorder.Report(t)
 	})
-	timedTests := WrapConformanceTestsWithTiming(tests.ConformanceTests, recorder)
+	timedTests := WrapConformanceTestsWithHook(WrapConformanceTestsWithTiming(tests.ConformanceTests, recorder))
 	cSuite.Setup(t, timedTests)
 	if cSuite.RunTest != "" {
 		tlog.Logf(t, "Running E2E test %s", cSuite.RunTest)

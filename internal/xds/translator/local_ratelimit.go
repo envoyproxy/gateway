@@ -27,6 +27,14 @@ import (
 
 const (
 	localRateLimitFilterStatPrefix = "http_local_rate_limiter"
+	// localRateLimitMaxDynamicDescriptors bounds the LRU cache of per-value
+	// token buckets that Envoy keeps for each wildcard descriptor (an entry
+	// without a value, as produced by Distinct matches). Envoy defaults to 20,
+	// which is far too small for per-client limits on a public listener.
+	// Keep the intended capacity of 10k entries per wildcard descriptor in
+	// each route configuration; entries are allocated on demand. This can be
+	// made configurable in the API if needed.
+	localRateLimitMaxDynamicDescriptors = 10000
 )
 
 func init() {
@@ -60,9 +68,7 @@ func (*localRateLimit) patchHCM(mgr *hcmv3.HttpConnectionManager, irListener *ir
 	localRl := &localrlv3.LocalRateLimit{
 		StatPrefix: localRateLimitFilterStatPrefix,
 		MaxDynamicDescriptors: &wrapperspb.UInt32Value{
-			Value: 10000,
-			// Default to 10k, assuming a listener has 10k unique active users to be rate limited.
-			// We can make this configurable in the API if needed.
+			Value: localRateLimitMaxDynamicDescriptors,
 		},
 	}
 
@@ -152,13 +158,13 @@ func (*localRateLimit) patchRoute(route *routev3.Route, irRoute *ir.HTTPRoute, h
 
 	localRl := &localrlv3.LocalRateLimit{
 		StatPrefix: localRateLimitFilterStatPrefix,
-		TokenBucket: &typev3.TokenBucket{
-			MaxTokens: local.Default.Requests,
-			TokensPerFill: &wrapperspb.UInt32Value{
-				Value: local.Default.Requests,
-			},
-			FillInterval: ratelimit.UnitToDuration(local.Default.Unit),
+		// Envoy resolves the per-route config as a whole and does not inherit
+		// this value from the HCM filter, so it must be set here, where the
+		// descriptors live, or Envoy falls back to its default of 20.
+		MaxDynamicDescriptors: &wrapperspb.UInt32Value{
+			Value: localRateLimitMaxDynamicDescriptors,
 		},
+		TokenBucket: localRateLimitTokenBucket(local.Default.Requests, local.Default.Unit),
 		FilterEnabled: &configv3.RuntimeFractionalPercent{
 			DefaultValue: &typev3.FractionalPercent{
 				Numerator:   100,
@@ -184,6 +190,11 @@ func (*localRateLimit) patchRoute(route *routev3.Route, irRoute *ir.HTTPRoute, h
 	}
 	if httpListener.Headers != nil && httpListener.Headers.DisableRateLimitHeaders {
 		localRl.EnableXRatelimitHeaders = rlv3.XRateLimitHeadersRFCVersion_OFF
+	}
+	// Emit the Retry-After header on rate-limited 429 responses, unless disabled.
+	localRl.EnableRetryAfterHeader = true
+	if httpListener.Headers != nil && httpListener.Headers.DisableRetryAfterHeader {
+		localRl.EnableRetryAfterHeader = false
 	}
 
 	localRlAny, err := anypb.New(localRl)
@@ -238,15 +249,9 @@ func buildRouteLocalRateLimits(local *ir.LocalRateLimit) (
 			rateLimit.XRatelimitOption = toEnvoyXRateLimitOption(rule.XRateLimitOption)
 			rateLimits = append(rateLimits, rateLimit)
 			descriptors = append(descriptors, &rlv3.LocalRateLimitDescriptor{
-				Entries: descriptorEntries,
-				TokenBucket: &typev3.TokenBucket{
-					MaxTokens: rule.Limit.Requests,
-					TokensPerFill: &wrapperspb.UInt32Value{
-						Value: rule.Limit.Requests,
-					},
-					FillInterval: ratelimit.UnitToDuration(rule.Limit.Unit),
-				},
-				ShadowMode: ptr.Deref(rule.ShadowMode, false),
+				Entries:     descriptorEntries,
+				TokenBucket: localRateLimitTokenBucket(rule.Limit.Requests, rule.Limit.Unit),
+				ShadowMode:  ptr.Deref(rule.ShadowMode, false),
 			})
 		}
 	}
@@ -481,5 +486,22 @@ func buildQueryParamMatchLocalRateLimitActions(
 		}
 		*rlActions = append(*rlActions, action)
 		*descriptorEntries = append(*descriptorEntries, entry)
+	}
+}
+
+// localRateLimitTokenBucket returns the token bucket for a local rate limit.
+// A limit of zero requests rejects every request: Envoy treats max_tokens 0 as
+// always reject, but requires tokens_per_fill to be greater than zero.
+func localRateLimitTokenBucket(requests uint32, unit ir.RateLimitUnit) *typev3.TokenBucket {
+	tokensPerFill := requests
+	if requests == 0 {
+		tokensPerFill = 1
+	}
+	return &typev3.TokenBucket{
+		MaxTokens: requests,
+		TokensPerFill: &wrapperspb.UInt32Value{
+			Value: tokensPerFill,
+		},
+		FillInterval: ratelimit.UnitToDuration(unit),
 	}
 }

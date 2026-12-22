@@ -130,7 +130,7 @@ func TestEnvoyProxyProvider(t *testing.T) {
 						Kubernetes: &egv1a1.EnvoyProxyKubernetesProvider{
 							EnvoyService: &egv1a1.KubernetesServiceSpec{
 								Type:                     new(egv1a1.ServiceTypeLoadBalancer),
-								LoadBalancerSourceRanges: []string{"1.1.1.1", "2001:db8::/32"},
+								LoadBalancerSourceRanges: []string{"1.1.1.1/32", "2001:db8::/32"},
 							},
 						},
 					},
@@ -180,13 +180,51 @@ func TestEnvoyProxyProvider(t *testing.T) {
 						Kubernetes: &egv1a1.EnvoyProxyKubernetesProvider{
 							EnvoyService: &egv1a1.KubernetesServiceSpec{
 								Type:                     new(egv1a1.ServiceTypeClusterIP),
-								LoadBalancerSourceRanges: []string{"1.1.1.1"},
+								LoadBalancerSourceRanges: []string{"10.0.0.0/8"},
 							},
 						},
 					},
 				}
 			},
 			wantErrors: []string{"loadBalancerSourceRanges can only be set for LoadBalancer type"},
+		},
+		{
+			desc: "loadBalancerSourceRanges-invalid-cidr",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Provider: &egv1a1.EnvoyProxyProvider{
+						Type: egv1a1.EnvoyProxyProviderTypeKubernetes,
+						Kubernetes: &egv1a1.EnvoyProxyKubernetesProvider{
+							EnvoyService: &egv1a1.KubernetesServiceSpec{
+								Type:                     new(egv1a1.ServiceTypeLoadBalancer),
+								LoadBalancerSourceRanges: []string{"not-a-cidr"},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"must be of type cidr"},
+		},
+		{
+			desc: "loadBalancerSourceRanges-too-many-items",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				sourceRanges := make([]string, 513)
+				for i := range sourceRanges {
+					sourceRanges[i] = "10.0.0.0/8"
+				}
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Provider: &egv1a1.EnvoyProxyProvider{
+						Type: egv1a1.EnvoyProxyProviderTypeKubernetes,
+						Kubernetes: &egv1a1.EnvoyProxyKubernetesProvider{
+							EnvoyService: &egv1a1.KubernetesServiceSpec{
+								Type:                     new(egv1a1.ServiceTypeLoadBalancer),
+								LoadBalancerSourceRanges: sourceRanges,
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"Too many: 513: must have at most 512 items"},
 		},
 		{
 			desc: "ServiceTypeLoadBalancer-with-valid-IP",
@@ -248,6 +286,23 @@ func TestEnvoyProxyProvider(t *testing.T) {
 							EnvoyService: &egv1a1.KubernetesServiceSpec{
 								Type:           new(egv1a1.ServiceTypeLoadBalancer),
 								LoadBalancerIP: new("a.b.c.d"),
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"loadBalancerIP must be a valid IPv4 address"},
+		},
+		{
+			desc: "ServiceTypeLoadBalancer-with-IPv6-IP",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Provider: &egv1a1.EnvoyProxyProvider{
+						Type: egv1a1.EnvoyProxyProviderTypeKubernetes,
+						Kubernetes: &egv1a1.EnvoyProxyKubernetesProvider{
+							EnvoyService: &egv1a1.KubernetesServiceSpec{
+								Type:           new(egv1a1.ServiceTypeLoadBalancer),
+								LoadBalancerIP: new("2001:db8::68"),
 							},
 						},
 					},
@@ -1101,6 +1156,64 @@ func TestEnvoyProxyProvider(t *testing.T) {
 			wantErrors: []string{},
 		},
 		{
+			desc: "ProxyMetrics-clusterStatName-valid",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Telemetry: &egv1a1.ProxyTelemetry{
+						Metrics: &egv1a1.ProxyMetrics{
+							ClusterStatName: new("%ROUTE_KIND%/%ROUTE_NAMESPACE%/%ROUTE_NAME%/rule/%ROUTE_RULE_NAME%/%ROUTE_RULE_NUMBER%|%BACKEND_REFS%"),
+						},
+					},
+				}
+			},
+			wantErrors: []string{},
+		},
+		{
+			desc: "ProxyMetrics-clusterStatName-unterminated-operator",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Telemetry: &egv1a1.ProxyTelemetry{
+						Metrics: &egv1a1.ProxyMetrics{
+							ClusterStatName: new("%ROUTE_KIND%/%ROUTE_NAMESPACE%/%ROUTE_NAME%/rule/%ROUTE_RULE_NAME/%ROUTE_RULE_NUMBER%"),
+						},
+					},
+				}
+			},
+			wantErrors: []string{
+				"clusterStatName contains an unsupported or unterminated operator",
+			},
+		},
+		{
+			desc: "ProxyMetrics-clusterStatName-unsupported-operator",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Telemetry: &egv1a1.ProxyTelemetry{
+						Metrics: &egv1a1.ProxyMetrics{
+							ClusterStatName: new("%ROUTE_KIND%/%GATEWAY_NAME%"),
+						},
+					},
+				}
+			},
+			wantErrors: []string{
+				"clusterStatName contains an unsupported or unterminated operator",
+			},
+		},
+		{
+			desc: "ProxyMetrics-clusterStatName-stray-percent",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Telemetry: &egv1a1.ProxyTelemetry{
+						Metrics: &egv1a1.ProxyMetrics{
+							ClusterStatName: new("%ROUTE_NAME%/100%"),
+						},
+					},
+				}
+			},
+			wantErrors: []string{
+				"clusterStatName contains an unsupported or unterminated operator",
+			},
+		},
+		{
 			desc: "ProxyMetrics-sinks-backend-empty",
 			mutate: func(envoy *egv1a1.EnvoyProxy) {
 				envoy.Spec = egv1a1.EnvoyProxySpec{
@@ -1377,6 +1490,179 @@ func TestEnvoyProxyProvider(t *testing.T) {
 				}
 			},
 			wantErrors: []string{"serviceName cannot be empty if provided"},
+		},
+		{
+			desc: "ALS access log with http1 backendSettings is rejected",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Telemetry: &egv1a1.ProxyTelemetry{
+						AccessLog: &egv1a1.ProxyAccessLog{
+							Settings: []egv1a1.ProxyAccessLogSetting{
+								{
+									Sinks: []egv1a1.ProxyAccessLogSink{
+										{
+											Type: egv1a1.ProxyAccessLogSinkTypeALS,
+											ALS: &egv1a1.ALSEnvoyProxyAccessLog{
+												BackendCluster: egv1a1.BackendCluster{
+													BackendRefs: []egv1a1.BackendRef{
+														{
+															BackendObjectReference: gwapiv1.BackendObjectReference{
+																Name: "als-service",
+																Port: new(gwapiv1.PortNumber(9000)),
+															},
+														},
+													},
+													BackendSettings: &egv1a1.BackendSettings{
+														ClusterSettings: egv1a1.ClusterSettings{
+															HTTP1: &egv1a1.BackendHTTP1Settings{},
+														},
+													},
+												},
+												Type: egv1a1.ALSEnvoyProxyAccessLogTypeHTTP,
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"http1 is not supported for ALS backends, which always use gRPC."},
+		},
+		{
+			desc: "OpenTelemetry access log with http1 backendSettings is rejected",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Telemetry: &egv1a1.ProxyTelemetry{
+						AccessLog: &egv1a1.ProxyAccessLog{
+							Settings: []egv1a1.ProxyAccessLogSetting{
+								{
+									Sinks: []egv1a1.ProxyAccessLogSink{
+										{
+											Type: egv1a1.ProxyAccessLogSinkTypeOpenTelemetry,
+											OpenTelemetry: &egv1a1.OpenTelemetryEnvoyProxyAccessLog{
+												BackendCluster: egv1a1.BackendCluster{
+													BackendRefs: []egv1a1.BackendRef{
+														{
+															BackendObjectReference: gwapiv1.BackendObjectReference{
+																Name: "otel-log-service",
+																Port: new(gwapiv1.PortNumber(4317)),
+															},
+														},
+													},
+													BackendSettings: &egv1a1.BackendSettings{
+														ClusterSettings: egv1a1.ClusterSettings{
+															HTTP1: &egv1a1.BackendHTTP1Settings{},
+														},
+													},
+												},
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"http1 is not supported for OpenTelemetry access log backends, which always use gRPC."},
+		},
+		{
+			desc: "OpenTelemetry metrics sink with http1 backendSettings is rejected",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Telemetry: &egv1a1.ProxyTelemetry{
+						Metrics: &egv1a1.ProxyMetrics{
+							Sinks: []egv1a1.ProxyMetricSink{
+								{
+									Type: egv1a1.MetricSinkTypeOpenTelemetry,
+									OpenTelemetry: &egv1a1.ProxyOpenTelemetrySink{
+										BackendCluster: egv1a1.BackendCluster{
+											BackendRefs: []egv1a1.BackendRef{
+												{
+													BackendObjectReference: gwapiv1.BackendObjectReference{
+														Name: "otel-metrics-service",
+														Port: new(gwapiv1.PortNumber(4317)),
+													},
+												},
+											},
+											BackendSettings: &egv1a1.BackendSettings{
+												ClusterSettings: egv1a1.ClusterSettings{
+													HTTP1: &egv1a1.BackendHTTP1Settings{},
+												},
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"http1 is not supported for OpenTelemetry metrics backends, which always use gRPC."},
+		},
+		{
+			desc: "OpenTelemetry tracing provider with http1 backendSettings is rejected",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Telemetry: &egv1a1.ProxyTelemetry{
+						Tracing: &egv1a1.ProxyTracing{
+							Provider: egv1a1.TracingProvider{
+								Type: egv1a1.TracingProviderTypeOpenTelemetry,
+								BackendCluster: egv1a1.BackendCluster{
+									BackendRefs: []egv1a1.BackendRef{
+										{
+											BackendObjectReference: gwapiv1.BackendObjectReference{
+												Name: "tracing-service",
+												Kind: new(gwapiv1.Kind("Service")),
+												Port: new(gwapiv1.PortNumber(4317)),
+											},
+										},
+									},
+									BackendSettings: &egv1a1.BackendSettings{
+										ClusterSettings: egv1a1.ClusterSettings{
+											HTTP1: &egv1a1.BackendHTTP1Settings{},
+										},
+									},
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"http1 is not supported for OpenTelemetry tracing backends, which use gRPC."},
+		},
+		{
+			desc: "Zipkin tracing provider with http1 backendSettings is accepted",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Telemetry: &egv1a1.ProxyTelemetry{
+						Tracing: &egv1a1.ProxyTracing{
+							Provider: egv1a1.TracingProvider{
+								Type: egv1a1.TracingProviderTypeZipkin,
+								BackendCluster: egv1a1.BackendCluster{
+									BackendRefs: []egv1a1.BackendRef{
+										{
+											BackendObjectReference: gwapiv1.BackendObjectReference{
+												Name: "zipkin-service",
+												Kind: new(gwapiv1.Kind("Service")),
+												Port: new(gwapiv1.PortNumber(9411)),
+											},
+										},
+									},
+									BackendSettings: &egv1a1.BackendSettings{
+										ClusterSettings: egv1a1.ClusterSettings{
+											HTTP1: &egv1a1.BackendHTTP1Settings{},
+										},
+									},
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{},
 		},
 		{
 			desc: "ProxyHpa-maxReplicas-is-required",
@@ -2486,6 +2772,148 @@ func TestEnvoyProxyProvider(t *testing.T) {
 			wantErrors: []string{"If type is Remote, local field must not be set"},
 		},
 		{
+			desc: "invalid: dynamicModules relative path",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					DynamicModules: []egv1a1.DynamicModuleEntry{
+						{
+							Name: "my-module",
+							Source: egv1a1.DynamicModuleSource{
+								Local: &egv1a1.LocalDynamicModuleSource{
+									Path: "foo.so",
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"spec.dynamicModules[0].source.local.path in body should match"},
+		},
+		{
+			desc: "lua-strict-valid",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Lua: &egv1a1.LuaValidationConfig{
+						StrictValidation: &egv1a1.StrictValidation{
+							AllowedPaths:   []string{"/tmp"},
+							AllowedEnvVars: []string{"LOG_LEVEL"},
+						},
+					},
+				}
+			},
+			wantErrors: []string{},
+		},
+		{
+			desc: "lua-empty-path-rejected",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Lua: &egv1a1.LuaValidationConfig{
+						StrictValidation: &egv1a1.StrictValidation{
+							AllowedPaths: []string{""},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"should be at least 1 chars long"},
+		},
+		{
+			desc: "lua-whitespace-path-rejected",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Lua: &egv1a1.LuaValidationConfig{
+						StrictValidation: &egv1a1.StrictValidation{
+							AllowedPaths: []string{"  "},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"allowedPaths entries must not be blank or whitespace-only"},
+		},
+		{
+			desc: "lua-root-path-rejected",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Lua: &egv1a1.LuaValidationConfig{
+						StrictValidation: &egv1a1.StrictValidation{
+							AllowedPaths: []string{"/"},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"allowedPaths entries must not be the filesystem root"},
+		},
+		{
+			desc: "lua-multi-slash-root-path-rejected",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Lua: &egv1a1.LuaValidationConfig{
+						StrictValidation: &egv1a1.StrictValidation{
+							AllowedPaths: []string{"//"},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"allowedPaths entries must not be the filesystem root"},
+		},
+		{
+			desc: "lua-whitespace-envvar-rejected",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Lua: &egv1a1.LuaValidationConfig{
+						StrictValidation: &egv1a1.StrictValidation{
+							AllowedEnvVars: []string{"  "},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"allowedEnvVars entries must not be blank or whitespace-only"},
+		},
+		{
+			desc: "lua-with-explicit-strict-type-allowed",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Lua: &egv1a1.LuaValidationConfig{
+						ValidationType:   new(egv1a1.LuaValidationStrict),
+						StrictValidation: &egv1a1.StrictValidation{AllowedPaths: []string{"/tmp"}},
+					},
+				}
+			},
+			wantErrors: []string{},
+		},
+		{
+			desc: "lua-with-unset-type-allowed",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Lua: &egv1a1.LuaValidationConfig{
+						StrictValidation: &egv1a1.StrictValidation{AllowedPaths: []string{"/tmp"}},
+					},
+				}
+			},
+			wantErrors: []string{},
+		},
+		{
+			desc: "lua-strict-with-insecure-syntax-type-rejected",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Lua: &egv1a1.LuaValidationConfig{
+						ValidationType:   new(egv1a1.LuaValidationInsecureSyntax),
+						StrictValidation: &egv1a1.StrictValidation{AllowedPaths: []string{"/tmp"}},
+					},
+				}
+			},
+			wantErrors: []string{"strictValidation can only be set when validationType is Strict"},
+		},
+		{
+			desc: "luaValidation-and-lua-mutually-exclusive",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					LuaValidation: new(egv1a1.LuaValidationStrict),
+					Lua:           &egv1a1.LuaValidationConfig{StrictValidation: &egv1a1.StrictValidation{AllowedPaths: []string{"/tmp"}}},
+				}
+			},
+			wantErrors: []string{"only one of luaValidation or lua may be set"},
+		},
+		{
 			desc: "mergeBackends present (empty) is valid",
 			mutate: func(envoy *egv1a1.EnvoyProxy) {
 				envoy.Spec.MergeBackends = &egv1a1.MergeBackendsConfig{}
@@ -2514,6 +2942,139 @@ func TestEnvoyProxyProvider(t *testing.T) {
 				envoy.Spec.MergeBackends = &egv1a1.MergeBackendsConfig{}
 			},
 			wantErrors: []string{},
+		},
+		// WasmModules
+		{
+			desc: "valid: wasmModules with local source",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					WasmModules: []egv1a1.WasmModuleEntry{
+						{
+							Name: "security-filter",
+							Source: egv1a1.WasmModuleSource{
+								Type: new(egv1a1.LocalWasmModuleSourceType),
+								Local: &egv1a1.LocalWasmModuleSource{
+									Path: "/var/lib/envoy/security-filter.wasm",
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{},
+		},
+		{
+			desc: "valid: multiple wasmModules",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					WasmModules: []egv1a1.WasmModuleEntry{
+						{
+							Name: "security-filter",
+							Source: egv1a1.WasmModuleSource{
+								Local: &egv1a1.LocalWasmModuleSource{
+									Path: "/var/lib/envoy/security-filter.wasm",
+								},
+							},
+						},
+						{
+							Name: "metrics-filter",
+							Source: egv1a1.WasmModuleSource{
+								Type: new(egv1a1.LocalWasmModuleSourceType),
+								Local: &egv1a1.LocalWasmModuleSource{
+									Path: "/opt/wasm/metrics.wasm",
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{},
+		},
+		{
+			desc: "invalid: wasmModules with empty name",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					WasmModules: []egv1a1.WasmModuleEntry{
+						{
+							Name: "",
+							Source: egv1a1.WasmModuleSource{
+								Local: &egv1a1.LocalWasmModuleSource{
+									Path: "/var/lib/envoy/filter.wasm",
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"spec.wasmModules[0].name in body should be at least 1 chars long"},
+		},
+		{
+			desc: "invalid: wasmModules name with uppercase",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					WasmModules: []egv1a1.WasmModuleEntry{
+						{
+							Name: "My-Filter",
+							Source: egv1a1.WasmModuleSource{
+								Local: &egv1a1.LocalWasmModuleSource{
+									Path: "/var/lib/envoy/filter.wasm",
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"spec.wasmModules[0].name in body should match"},
+		},
+		{
+			desc: "invalid: wasmModules Local type without local field",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					WasmModules: []egv1a1.WasmModuleEntry{
+						{
+							Name:   "security-filter",
+							Source: egv1a1.WasmModuleSource{},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"If type is Local, local field needs to be set"},
+		},
+		{
+			desc: "invalid: wasmModules relative path",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					WasmModules: []egv1a1.WasmModuleEntry{
+						{
+							Name: "security-filter",
+							Source: egv1a1.WasmModuleSource{
+								Local: &egv1a1.LocalWasmModuleSource{
+									Path: "relative/filter.wasm",
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"spec.wasmModules[0].source.local.path in body should match"},
+		},
+		{
+			desc: "invalid: wasmModules empty path",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					WasmModules: []egv1a1.WasmModuleEntry{
+						{
+							Name: "security-filter",
+							Source: egv1a1.WasmModuleSource{
+								Local: &egv1a1.LocalWasmModuleSource{
+									Path: "",
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"spec.wasmModules[0].source.local.path in body should be at least 1 chars long"},
 		},
 	}
 
@@ -2644,6 +3205,158 @@ func TestProxyAccessLogFormatNoType(t *testing.T) {
 			} else {
 				require.Error(t, err)
 				require.Contains(t, strings.ToLower(err.Error()), strings.ToLower(tt.expectedError))
+			}
+		})
+	}
+}
+
+func TestProxyHealthCheckLog(t *testing.T) {
+	fileSink := func(path string) egv1a1.ProxyHealthCheckLogSink {
+		return egv1a1.ProxyHealthCheckLogSink{
+			Type: egv1a1.ProxyHealthCheckLogSinkTypeFile,
+			File: &egv1a1.FileEnvoyProxyHealthCheckLog{Path: path},
+		}
+	}
+
+	cases := []struct {
+		desc          string
+		hcLog         *egv1a1.ProxyHealthCheckLog
+		expectedError string
+	}{
+		{
+			desc: "valid - no event types (log everything)",
+			hcLog: &egv1a1.ProxyHealthCheckLog{
+				Sinks: []egv1a1.ProxyHealthCheckLogSink{fileSink("/dev/stdout")},
+			},
+		},
+		{
+			desc: "valid - Failure and Success",
+			hcLog: &egv1a1.ProxyHealthCheckLog{
+				Sinks:   []egv1a1.ProxyHealthCheckLogSink{fileSink("/dev/stdout")},
+				Matches: []egv1a1.ProxyHealthCheckLogEventType{egv1a1.ProxyHealthCheckLogEventTypeFailure, egv1a1.ProxyHealthCheckLogEventTypeSuccess},
+			},
+		},
+		{
+			desc: "valid - FailureSeriesStart and HealthyTransition",
+			hcLog: &egv1a1.ProxyHealthCheckLog{
+				Sinks:   []egv1a1.ProxyHealthCheckLogSink{fileSink("/dev/stdout")},
+				Matches: []egv1a1.ProxyHealthCheckLogEventType{egv1a1.ProxyHealthCheckLogEventTypeFailureSeriesStart, egv1a1.ProxyHealthCheckLogEventTypeHealthyTransition},
+			},
+		},
+		{
+			desc: "valid - Failure and HealthyTransition",
+			hcLog: &egv1a1.ProxyHealthCheckLog{
+				Sinks:   []egv1a1.ProxyHealthCheckLogSink{fileSink("/dev/stdout")},
+				Matches: []egv1a1.ProxyHealthCheckLogEventType{egv1a1.ProxyHealthCheckLogEventTypeFailure, egv1a1.ProxyHealthCheckLogEventTypeHealthyTransition},
+			},
+		},
+		{
+			desc:  "valid - no sinks (defaults to /dev/stdout)",
+			hcLog: &egv1a1.ProxyHealthCheckLog{},
+		},
+		{
+			desc: "invalid - two sinks",
+			hcLog: &egv1a1.ProxyHealthCheckLog{
+				Sinks: []egv1a1.ProxyHealthCheckLogSink{
+					fileSink("/dev/stdout"),
+					fileSink("/dev/stderr"),
+				},
+			},
+			expectedError: "Too many: 2: must have at most 1 item",
+		},
+		{
+			desc: "invalid - File type without file field",
+			hcLog: &egv1a1.ProxyHealthCheckLog{
+				Sinks: []egv1a1.ProxyHealthCheckLogSink{
+					{Type: egv1a1.ProxyHealthCheckLogSinkTypeFile},
+				},
+			},
+			expectedError: "If ProxyHealthCheckLogSink type is File, file field needs to be set",
+		},
+		{
+			desc: "invalid - empty path in file sink",
+			hcLog: &egv1a1.ProxyHealthCheckLog{
+				Sinks: []egv1a1.ProxyHealthCheckLogSink{
+					{
+						Type: egv1a1.ProxyHealthCheckLogSinkTypeFile,
+						File: &egv1a1.FileEnvoyProxyHealthCheckLog{Path: ""},
+					},
+				},
+			},
+			expectedError: "path",
+		},
+		{
+			desc: "valid - Failure and FailureSeriesStart together (treated as Failure)",
+			hcLog: &egv1a1.ProxyHealthCheckLog{
+				Sinks:   []egv1a1.ProxyHealthCheckLogSink{fileSink("/dev/stdout")},
+				Matches: []egv1a1.ProxyHealthCheckLogEventType{egv1a1.ProxyHealthCheckLogEventTypeFailure, egv1a1.ProxyHealthCheckLogEventTypeFailureSeriesStart, egv1a1.ProxyHealthCheckLogEventTypeSuccess},
+			},
+		},
+		{
+			desc: "valid - Success and HealthyTransition together (treated as Success)",
+			hcLog: &egv1a1.ProxyHealthCheckLog{
+				Sinks:   []egv1a1.ProxyHealthCheckLogSink{fileSink("/dev/stdout")},
+				Matches: []egv1a1.ProxyHealthCheckLogEventType{egv1a1.ProxyHealthCheckLogEventTypeFailure, egv1a1.ProxyHealthCheckLogEventTypeSuccess, egv1a1.ProxyHealthCheckLogEventTypeHealthyTransition},
+			},
+		},
+		{
+			desc: "invalid - failure type without success type",
+			hcLog: &egv1a1.ProxyHealthCheckLog{
+				Sinks:   []egv1a1.ProxyHealthCheckLogSink{fileSink("/dev/stdout")},
+				Matches: []egv1a1.ProxyHealthCheckLogEventType{egv1a1.ProxyHealthCheckLogEventTypeFailure},
+			},
+			expectedError: "a failure type and a success type must both be specified together",
+		},
+		{
+			desc: "invalid - success type without failure type",
+			hcLog: &egv1a1.ProxyHealthCheckLog{
+				Sinks:   []egv1a1.ProxyHealthCheckLogSink{fileSink("/dev/stdout")},
+				Matches: []egv1a1.ProxyHealthCheckLogEventType{egv1a1.ProxyHealthCheckLogEventTypeHealthyTransition},
+			},
+			expectedError: "a failure type and a success type must both be specified together",
+		},
+		{
+			desc: "invalid - FailureSeriesStart without a success type",
+			hcLog: &egv1a1.ProxyHealthCheckLog{
+				Sinks:   []egv1a1.ProxyHealthCheckLogSink{fileSink("/dev/stdout")},
+				Matches: []egv1a1.ProxyHealthCheckLogEventType{egv1a1.ProxyHealthCheckLogEventTypeFailureSeriesStart},
+			},
+			expectedError: "a failure type and a success type must both be specified together",
+		},
+		{
+			desc: "invalid - explicit empty matches list",
+			hcLog: &egv1a1.ProxyHealthCheckLog{
+				Sinks:   []egv1a1.ProxyHealthCheckLogSink{fileSink("/dev/stdout")},
+				Matches: []egv1a1.ProxyHealthCheckLogEventType{},
+			},
+			// empty list is treated as "log all events" — same as omitting the field
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.desc, func(t *testing.T) {
+			proxy := &egv1a1.EnvoyProxy{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      fmt.Sprintf("proxy-%v", time.Now().UnixNano()),
+					Namespace: metav1.NamespaceDefault,
+				},
+				Spec: egv1a1.EnvoyProxySpec{
+					Telemetry: &egv1a1.ProxyTelemetry{
+						HealthCheckLog: tc.hcLog,
+					},
+				},
+			}
+
+			err := c.Create(t.Context(), proxy)
+			t.Cleanup(func() {
+				_ = c.Delete(t.Context(), proxy)
+			})
+
+			if tc.expectedError == "" {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+				require.Contains(t, strings.ToLower(err.Error()), strings.ToLower(tc.expectedError))
 			}
 		})
 	}

@@ -45,13 +45,14 @@ var defaultUpgradeConfig = []*routev3.RouteAction_UpgradeConfig{
 	},
 }
 
-func buildXdsRoute(httpRoute *ir.HTTPRoute, httpListener *ir.HTTPListener, backendIndex backendClusterIndex) (*routev3.Route, error) {
-	connectMatch := trafficUpgradeConnect(httpRoute.Traffic)
+func buildXdsRoute(httpRoute *ir.HTTPRoute, httpListener *ir.HTTPListener, backendIndex backendClusterIndex, geoIPHeaders []string, downstreamHTTP3Enabled bool) (*routev3.Route, error) {
+	connectMatch := httpRoute.Traffic.HasConnectUpgrade()
 	router := &routev3.Route{
 		Name:     httpRoute.Name,
 		Match:    buildXdsRouteMatch(connectMatch, httpRoute.PathMatch, httpRoute.HeaderMatches, httpRoute.QueryParamMatches, httpRoute.CookieMatches),
 		Metadata: buildXdsMetadata(httpRoute.Metadata),
 	}
+	patchExtensionBackendMetadata(router, httpRoute)
 
 	if len(httpRoute.AddRequestHeaders) > 0 {
 		router.RequestHeadersToAdd = buildXdsAddedHeaders(httpRoute.AddRequestHeaders)
@@ -59,7 +60,7 @@ func buildXdsRoute(httpRoute *ir.HTTPRoute, httpListener *ir.HTTPListener, backe
 	if len(httpRoute.RemoveRequestHeaders) > 0 {
 		router.RequestHeadersToRemove = httpRoute.RemoveRequestHeaders
 	}
-	router.RequestHeadersToRemove = append(router.RequestHeadersToRemove, geoIPHeadersToRemove(httpListener)...)
+	router.RequestHeadersToRemove = append(router.RequestHeadersToRemove, geoIPHeaders...)
 
 	if len(httpRoute.AddResponseHeaders) > 0 {
 		router.ResponseHeadersToAdd = buildXdsAddedHeaders(httpRoute.AddResponseHeaders)
@@ -101,6 +102,18 @@ func buildXdsRoute(httpRoute *ir.HTTPRoute, httpListener *ir.HTTPListener, backe
 	// Hash Policy
 	if router.GetRoute() != nil {
 		router.GetRoute().HashPolicy = buildHashPolicy(httpRoute)
+
+		// When a route splits traffic across multiple weighted backendRefs and uses a
+		// ConsistentHash load balancer, enable use_hash_policy so Envoy selects the weighted
+		// cluster deterministically from the request's hash policy instead of at random.
+		// Without this, the consistent hash only pins endpoint selection within a cluster,
+		// while the choice among the weighted backends stays random per request, so a client
+		// is not pinned to a single backend across the split.
+		if wc := router.GetRoute().GetWeightedClusters(); wc != nil && len(router.GetRoute().GetHashPolicy()) > 0 {
+			wc.RandomValueSpecifier = &routev3.WeightedCluster_UseHashPolicy{
+				UseHashPolicy: wrapperspb.Bool(true),
+			}
+		}
 	}
 
 	// Timeouts
@@ -145,26 +158,26 @@ func buildXdsRoute(httpRoute *ir.HTTPRoute, httpListener *ir.HTTPListener, backe
 	// Metrics
 	router.StatPrefix = ptr.Deref(httpRoute.StatName, "")
 
+	// Request body buffer limit
+	if httpRoute.Traffic != nil && httpRoute.Traffic.RequestBodyBufferLimit != nil {
+		router.RequestBodyBufferLimit = wrapperspb.UInt64(*httpRoute.Traffic.RequestBodyBufferLimit)
+	}
+
 	// Add per route filter configs to the route, if needed.
 	if err := patchRouteWithPerRouteConfig(router, httpRoute, httpListener); err != nil {
 		return nil, err
 	}
-
-	return router, nil
-}
-
-func trafficUpgradeConnect(trafficFeatures *ir.TrafficFeatures) bool {
-	if trafficFeatures == nil || trafficFeatures.HTTPUpgrade == nil {
-		return false
+	if err := patchRouteWithAlternateProtocolsCache(router, httpRoute, backendIndex); err != nil {
+		return nil, err
 	}
-
-	for _, protocol := range trafficFeatures.HTTPUpgrade {
-		if strings.EqualFold(protocol.Type, ConnectProtocol) {
-			return true
+	// A route proxying over upstream HTTP/3 strips the backend's alt-svc in the header mutation filter.
+	if routeUsesUpstreamHTTP3(httpRoute, backendIndex) {
+		if err := patchRouteWithUpstreamHTTP3AltSvc(router, httpListener, downstreamHTTP3Enabled); err != nil {
+			return nil, err
 		}
 	}
 
-	return false
+	return router, nil
 }
 
 func buildUpgradeConfig(trafficFeatures *ir.TrafficFeatures) []*routev3.RouteAction_UpgradeConfig {
@@ -363,7 +376,9 @@ func buildXdsWeightedRouteAction(destination *ir.RouteDestination, backendIndex 
 
 	// Each Setting gets its own weighted entry, using its own Weight.
 	for _, destinationSetting := range destination.Settings {
-		if len(destinationSetting.Endpoints) > 0 || destinationSetting.IsDynamicResolver { // Dynamic resolver has no endpoints
+		if len(destinationSetting.Endpoints) > 0 ||
+			destinationSetting.IsDynamicResolver || // Dynamic resolver has no endpoints
+			destinationSetting.IsCustomBackend {
 			validCluster := &routev3.WeightedCluster_ClusterWeight{
 				Name:   destinationSetting.Name,
 				Weight: &wrapperspb.UInt32Value{Value: *destinationSetting.Weight},
@@ -618,6 +633,15 @@ func buildXdsURLRewriteAction(route *ir.HTTPRoute, urlRewrite *ir.URLRewrite, pa
 			routeAction.HostRewriteSpecifier = &routev3.RouteAction_AutoHostRewrite{
 				AutoHostRewrite: wrapperspb.Bool(true),
 			}
+		case urlRewrite.Host.PathRegex != nil:
+			routeAction.HostRewriteSpecifier = &routev3.RouteAction_HostRewritePathRegex{
+				HostRewritePathRegex: &matcherv3.RegexMatchAndSubstitute{
+					Pattern: &matcherv3.RegexMatcher{
+						Regex: urlRewrite.Host.PathRegex.Pattern,
+					},
+					Substitution: urlRewrite.Host.PathRegex.Substitution,
+				},
+			}
 		}
 
 		if urlRewrite.AppendXForwardedHost == nil || *urlRewrite.AppendXForwardedHost {
@@ -654,12 +678,17 @@ func buildXdsRequestMirrorPolicies(mirrorPolicies []*ir.MirrorPolicy) []*routev3
 
 	for _, policy := range mirrorPolicies {
 		if mp := mirrorPercentByPolicy(policy); mp != nil && policy.Destination != nil {
-			xdsMirrorPolicies = append(xdsMirrorPolicies, &routev3.RouteAction_RequestMirrorPolicy{
+			rmp := &routev3.RouteAction_RequestMirrorPolicy{
 				Cluster:         policy.Destination.Name,
 				RuntimeFraction: mp,
+			}
+			if policy.HostRewrite != nil && *policy.HostRewrite != "" {
+				rmp.HostRewriteLiteral = *policy.HostRewrite
+			} else {
 				// We don't need to append the shadow host suffix as the mirror policy already uses a different cluster which is enough to distinguish the mirrored traffic
-				DisableShadowHostSuffixAppend: true,
-			})
+				rmp.DisableShadowHostSuffixAppend = true
+			}
+			xdsMirrorPolicies = append(xdsMirrorPolicies, rmp)
 		}
 	}
 

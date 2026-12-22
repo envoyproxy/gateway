@@ -6,11 +6,16 @@
 package gatewayapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -19,14 +24,15 @@ import (
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
-	"github.com/envoyproxy/gateway/api/v1alpha1/validation"
+	"github.com/envoyproxy/gateway/internal/deprecation"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/status"
 	"github.com/envoyproxy/gateway/internal/ir"
 	"github.com/envoyproxy/gateway/internal/logging"
+	"github.com/envoyproxy/gateway/internal/traces/phase"
 	"github.com/envoyproxy/gateway/internal/utils"
+	"github.com/envoyproxy/gateway/internal/validation"
 	"github.com/envoyproxy/gateway/internal/wasm"
-	"github.com/envoyproxy/gateway/internal/xds/bootstrap"
 )
 
 const (
@@ -49,16 +55,54 @@ const (
 	wellKnownPortShift = 10000
 )
 
+var tracer = otel.Tracer("envoy-gateway/gateway-api/translator")
+
+// inputSizeAttrs reports the size of the resource tree a translation is about to
+// process, so that a slow translation can be attributed to a bigger input instead
+// of being correlated against other signals by hand.
+//
+// These are the counts of the resources as they arrive. Counts derived during the
+// translation, for example the gateways that were accepted or the routes that are
+// relevant to them, use distinct keys so that the two are never conflated.
+func inputSizeAttrs(resources *resource.Resources) []attribute.KeyValue {
+	return []attribute.KeyValue{
+		attribute.Int("gateways.count", len(resources.Gateways)),
+		attribute.Int("listener-sets.count", len(resources.ListenerSets)),
+		attribute.Int("http-routes.count", len(resources.HTTPRoutes)),
+		attribute.Int("grpc-routes.count", len(resources.GRPCRoutes)),
+		attribute.Int("tls-routes.count", len(resources.TLSRoutes)),
+		attribute.Int("tcp-routes.count", len(resources.TCPRoutes)),
+		attribute.Int("udp-routes.count", len(resources.UDPRoutes)),
+		attribute.Int("backends.count", len(resources.Backends)),
+		attribute.Int("services.count", len(resources.Services)),
+		attribute.Int("endpoint-slices.count", len(resources.EndpointSlices)),
+		attribute.Int("client-traffic-policies.count", len(resources.ClientTrafficPolicies)),
+		attribute.Int("backend-traffic-policies.count", len(resources.BackendTrafficPolicies)),
+		attribute.Int("security-policies.count", len(resources.SecurityPolicies)),
+		attribute.Int("backend-tls-policies.count", len(resources.BackendTLSPolicies)),
+		attribute.Int("envoy-extension-policies.count", len(resources.EnvoyExtensionPolicies)),
+		attribute.Int("extension-server-policies.count", len(resources.ExtensionServerPolicies)),
+		attribute.Int("envoy-patch-policies.count", len(resources.EnvoyPatchPolicies)),
+	}
+}
+
 var _ TranslatorManager = (*Translator)(nil)
 
 type TranslatorManager interface {
-	Translate(resources *resource.Resources) (*TranslateResult, error)
+	Translate(ctx context.Context, resources *resource.Resources) (*TranslateResult, error)
 	GetRelevantGateways(resources *resource.Resources) (acceptedGateways, failedGateways []*GatewayContext)
 
 	RoutesTranslator
 	ListenersTranslator
 	AddressesTranslator
 	FiltersTranslator
+}
+
+// MergeBackendsConfig is the resolved MergeBackends config. A nil *MergeBackendsConfig means
+// disabled; any non-nil value means enabled, mirroring egv1a1.MergeBackendsConfig's own
+// mere-presence-enables convention.
+type MergeBackendsConfig struct {
+	Selector *metav1.LabelSelector
 }
 
 // Translator translates Gateway API resources to IRs and computes status
@@ -79,6 +123,11 @@ type Translator struct {
 	// ratelimiting has been configured by the admin.
 	GlobalRateLimitEnabled bool
 
+	// RateLimitClusterSettings holds the settings of the rate limit service cluster,
+	// as configured on EnvoyGateway.RateLimit.ServiceSettings. The CRD schema defaults are
+	// expected to be applied already, see config.ApplyEnvoyGatewaySchemaDefaults.
+	RateLimitClusterSettings *egv1a1.ClusterSettings
+
 	// EndpointRoutingDisabled can be set to true to use
 	// the Service Cluster IP for routing to the backend
 	// instead.
@@ -88,14 +137,18 @@ type Translator struct {
 	// should be merged under the parent GatewayClass.
 	MergeGateways bool
 
-	// MergeBackends is true when cluster deduplication is enabled: routes referencing the same
-	// backend reuse a single BackendCluster instead of each getting their own.
-	MergeBackends bool
+	// MergeBackends is the resolved MergeBackends config, set via ResolveMergeBackendsConfig.
+	MergeBackends *MergeBackendsConfig
 
 	// PerResourceSystemCASecret restores the old behavior of emitting one SDS secret per
 	// BackendTLSPolicy or Backend resource using WellKnownCACertificates: System, instead of
 	// sharing a single system_ca_certificates secret. Disabled by default (shared secret used).
 	PerResourceSystemCASecret bool
+
+	// PermissiveTelemetryReferenceGrant allows a cross-namespace EnvoyProxy Telemetry (accessLog/
+	// tracing/metrics) backendRef to be used even when no ReferenceGrant permits it, logging a
+	// warning instead of rejecting the Gateway. Disabled by default (the reference is rejected).
+	PermissiveTelemetryReferenceGrant bool
 
 	// GatewayNamespaceMode is true if controller uses gateway namespace mode for infra deployments.
 	GatewayNamespaceMode bool
@@ -104,11 +157,27 @@ type Translator struct {
 	// feature is enabled.
 	EnvoyPatchPolicyEnabled bool
 
+	// EnvoyProxyPatchDisabled disables applying the Kubernetes resource `patch`
+	// fields configured on EnvoyProxy's Kubernetes provider settings.
+	EnvoyProxyPatchDisabled bool
+
+	// CTPHTTP1ClientScopeOnly is true when the ApplyClientTrafficPolicyHTTP1SettingsToClientsOnly
+	// runtime flag is enabled. When true, CTP http1 fields (enableTrailers, preserveHeaderCase, http10)
+	// apply to client connections only and no longer seed backend HTTP/1 protocol settings.
+	CTPHTTP1ClientScopeOnly bool
+
+	// OIDCTokenCookieChunkingDisabled stops the OIDC filter from splitting a token
+	// too large for one cookie across several cookies.
+	OIDCTokenCookieChunkingDisabled bool
+
 	// LuaEnvoyExtensionPolicyDisabled when the Lua EnvoyExtensionPolicy feature is disabled.
 	LuaEnvoyExtensionPolicyDisabled bool
 
 	// BackendEnabled when the Backend feature is enabled.
 	BackendEnabled bool
+
+	// ExtensionBackendsEnabled allows EnvoyExtensionPolicy HTTP callout backend bindings.
+	ExtensionBackendsEnabled bool
 
 	// SDSSecretRefEnabled is true if EnvoyProxy can reference SDS secrets using the sds-ref type Secret.
 	// This could be enabled by Envoy Gateway configuration.
@@ -119,11 +188,25 @@ type Translator struct {
 	// store referenced resources in the IR for later use.
 	ExtensionGroupKinds []schema.GroupKind
 
+	// ExtensionBackendGroupKinds stores the group/kind of the resources an Extension registers as
+	// custom backends (ExtensionManager.BackendResources). Only these are dispatched to the
+	// extension as backendRefs: ExtensionGroupKinds also includes ExtensionManager.Resources,
+	// which may name a built-in backend kind for use as an extensionRef filter.
+	ExtensionBackendGroupKinds []schema.GroupKind
+
+	// ExtensionSecretGroupKinds stores the group/kind for resources registered in
+	// ExtensionManager.SecretResources. A listener's tls.certificateRefs may
+	// reference these kinds.
+	ExtensionSecretGroupKinds []schema.GroupKind
+
 	// ControllerNamespace is the namespace that Envoy Gateway controller runs in.
 	ControllerNamespace string
 
 	// WasmCache is the cache for Wasm modules.
 	WasmCache wasm.Cache
+
+	// BootstrapValidator validates EnvoyProxy bootstrap configuration.
+	BootstrapValidator BootstrapValidator
 
 	// RunningOnHost indicates whether Envoy Gateway is running locally on the host machine.
 	RunningOnHost bool
@@ -136,6 +219,11 @@ type Translator struct {
 
 	// Logger is the logger used by the translator.
 	Logger logging.Logger
+}
+
+// BootstrapValidator validates the bootstrap configuration of an EnvoyProxy.
+type BootstrapValidator interface {
+	Validate(*egv1a1.ProxyBootstrap) error
 }
 
 type TranslateResult struct {
@@ -161,7 +249,7 @@ func newTranslateResult(
 	envoyPatchPolicies []*egv1a1.EnvoyPatchPolicy,
 	extPolicies []unstructured.Unstructured,
 	backends []*egv1a1.Backend,
-	xListenerSets []*gwapiv1.ListenerSet,
+	listenerSets []*gwapiv1.ListenerSet,
 	xdsIR resource.XdsIRMap, infraIR resource.InfraIRMap,
 ) *TranslateResult {
 	translateResult := &TranslateResult{
@@ -181,10 +269,10 @@ func newTranslateResult(
 			translateResult.Gateways[i] = gateway.Gateway
 			// If the EnvoyProxy is from the Gateway itself, add it to the result so that the status can be updated in the provider layer.
 			// If it's inherited from GatewayClass, it should be handled in EnvoyProxyForGatewayClass(L164).
-			if gateway.envoyProxyFromGateway && gateway.envoyProxy != nil {
-				epKey := utils.NamespacedName(gateway.envoyProxy)
+			if gateway.envoyProxyFromGateway && gateway.gatewayEnvoyProxy != nil {
+				epKey := utils.NamespacedName(gateway.gatewayEnvoyProxy)
 				if !epProxiesSet.Has(epKey) {
-					translateResult.EnvoyProxiesForGateways = append(translateResult.EnvoyProxiesForGateways, gateway.envoyProxy)
+					translateResult.EnvoyProxiesForGateways = append(translateResult.EnvoyProxiesForGateways, gateway.gatewayEnvoyProxy)
 					epProxiesSet.Insert(epKey)
 				}
 			}
@@ -250,15 +338,29 @@ func newTranslateResult(
 	if len(backends) > 0 {
 		translateResult.Backends = backends
 	}
-	if len(xListenerSets) > 0 {
-		translateResult.ListenerSets = xListenerSets
+	if len(listenerSets) > 0 {
+		translateResult.ListenerSets = listenerSets
 	}
 
 	return translateResult
 }
 
-func (t *Translator) Translate(resources *resource.Resources) (*TranslateResult, error) {
+// Translate translates the Gateway API resources into the xDS IR and the infra IR.
+// The ctx is only used to record tracing spans for the phases of the translation,
+// it does not cancel an in-flight translation.
+func (t *Translator) Translate(ctx context.Context, resources *resource.Resources) (*TranslateResult, error) {
 	var errs error
+
+	// Record what this translation is about to chew through on the enclosing span, so
+	// that a slow translation can be told apart from a translation of a bigger input.
+	if span := trace.SpanFromContext(ctx); span.IsRecording() {
+		span.SetAttributes(inputSizeAttrs(resources)...)
+	}
+
+	// Each phase ends its own span; the deferred call closes and marks the phase that
+	// was in flight when a phase panics, so the failing phase stays in the trace.
+	phases := phase.NewTracker(ctx, tracer)
+	defer phases.EndInFlight()
 
 	// The input resource tree is shared with the watchable coalesce goroutine, which
 	// walks it with reflect.DeepEqual. The translator mutates resource Status in place
@@ -277,6 +379,9 @@ func (t *Translator) Translate(resources *resource.Resources) (*TranslateResult,
 	translatorContext.SetConfigMaps(resources.ConfigMaps)
 	translatorContext.SetClusterTrustBundles(resources.ClusterTrustBundles)
 	translatorContext.SetEndpointSlicesForBackend(resources.EndpointSlices)
+	translatorContext.SetBackendEndpoints(resources.BackendEndpoints)
+	translatorContext.BackendTLSPolicyIndex = BuildBackendTLSPolicyIndex(resources.BackendTLSPolicies)
+	translatorContext.ExtensionRefIndex = BuildExtensionRefIndex(resources.ExtensionRefFilters)
 
 	t.TranslatorContext = translatorContext
 
@@ -289,6 +394,10 @@ func (t *Translator) Translate(resources *resource.Resources) (*TranslateResult,
 	xdsIR, infraIR := t.InitIRs(acceptedGateways, failedGateways)
 
 	// Build pre-computed BTP indexes for O(1) lookups in processDestination.
+	phases.Start("GatewayApiTranslator.BuildPolicyIndexes",
+		attribute.Int("backend-traffic-policies.count", len(resources.BackendTrafficPolicies)),
+		attribute.Int("client-traffic-policies.count", len(resources.ClientTrafficPolicies)),
+	)
 	btpIndexes := BuildBTPIndexes(
 		resources.BackendTrafficPolicies,
 		routesToObjects(resources),
@@ -300,7 +409,7 @@ func (t *Translator) Translate(resources *resource.Resources) (*TranslateResult,
 	)
 	t.BTPRoutingTypeIndex = btpIndexes.RoutingType
 	t.BTPClusterSettingsIndex = btpIndexes.ClusterSettings
-	t.BTPLoadBalancerIndex = btpIndexes.LoadBalancer
+	t.BTPRejectedPolicies = btpIndexes.RejectedPolicies
 
 	// Pre-compute which gateways/listeners have a ClientTrafficPolicy-sourced
 	// cluster-affecting override, for O(1) lookup during route processing.
@@ -311,7 +420,9 @@ func (t *Translator) Translate(resources *resource.Resources) (*TranslateResult,
 		resources.ReferenceGrants,
 		t.GetNamespace,
 		t.anyGatewayHasMergeBackendsEnabled(acceptedGateways),
+		t.CTPHTTP1ClientScopeOnly,
 	)
+	phases.End()
 
 	// Process ListenerSets and attach them to the relevant Gateways
 	t.ProcessListenerSets(resources.ListenerSets, acceptedGateways)
@@ -319,7 +430,12 @@ func (t *Translator) Translate(resources *resource.Resources) (*TranslateResult,
 	t.ProcessGatewayTLS(acceptedGateways, resources)
 
 	// Process all Listeners for all relevant Gateways.
+	phases.Start("GatewayApiTranslator.ProcessListeners",
+		attribute.Int("accepted-gateways.count", len(acceptedGateways)),
+		attribute.Int("listener-sets.count", len(resources.ListenerSets)),
+	)
 	t.ProcessListeners(acceptedGateways, xdsIR, infraIR, resources)
+	phases.End()
 
 	// Compute ListenerSet status based on listener processing results
 	// This should be done after ProcessListeners because ListenerSet status depends on listener processing results
@@ -335,22 +451,32 @@ func (t *Translator) Translate(resources *resource.Resources) (*TranslateResult,
 	backends := t.ProcessBackends(resources.Backends, resources.BackendTLSPolicies)
 
 	// Process all relevant HTTPRoutes.
+	phases.Start("GatewayApiTranslator.ProcessHTTPRoutes",
+		attribute.Int("http-routes.count", len(resources.HTTPRoutes)),
+	)
 	httpRoutes := t.ProcessHTTPRoutes(resources.HTTPRoutes, acceptedGateways, resources, xdsIR)
+	phases.End()
 
 	// Process all relevant GRPCRoutes.
+	phases.Start("GatewayApiTranslator.ProcessGRPCRoutes",
+		attribute.Int("grpc-routes.count", len(resources.GRPCRoutes)),
+	)
 	grpcRoutes := t.ProcessGRPCRoutes(resources.GRPCRoutes, acceptedGateways, resources, xdsIR)
+	phases.End()
 
-	// Process all relevant TLSRoutes.
+	// Process all relevant TLSRoutes, TCPRoutes and UDPRoutes. These get no phase span:
+	// they are cheap next to the HTTP and GRPC routes on a large cluster.
 	tlsRoutes := t.ProcessTLSRoutes(resources.TLSRoutes, acceptedGateways, resources, xdsIR)
-
-	// Process all relevant TCPRoutes.
 	tcpRoutes := t.ProcessTCPRoutes(resources.TCPRoutes, acceptedGateways, resources, xdsIR)
-
-	// Process all relevant UDPRoutes.
 	udpRoutes := t.ProcessUDPRoutes(resources.UDPRoutes, acceptedGateways, resources, xdsIR)
 
 	// Process ClientTrafficPolicies
+	phases.Start("GatewayApiTranslator.ProcessClientTrafficPolicies",
+		attribute.Int("client-traffic-policies.count", len(resources.ClientTrafficPolicies)),
+		attribute.Int("accepted-gateways.count", len(acceptedGateways)),
+	)
 	clientTrafficPolicies := t.ProcessClientTrafficPolicies(resources, acceptedGateways, xdsIR, infraIR)
+	phases.End()
 
 	routes := make([]RouteContext, len(httpRoutes)+len(grpcRoutes)+len(tlsRoutes)+len(tcpRoutes)+len(udpRoutes))
 	offset := 0
@@ -375,18 +501,50 @@ func (t *Translator) Translate(resources *resource.Resources) (*TranslateResult,
 	}
 
 	// Process BackendTrafficPolicies
+	phases.Start("GatewayApiTranslator.ProcessBackendTrafficPolicies",
+		attribute.Int("backend-traffic-policies.count", len(resources.BackendTrafficPolicies)),
+		attribute.Int("relevant-routes.count", len(routes)),
+	)
 	backendTrafficPolicies := t.ProcessBackendTrafficPolicies(resources, acceptedGateways, routes, xdsIR)
+	phases.End()
+
+	// Check for overlapping route matches across all listeners. This must run
+	// after BackendTrafficPolicies are applied because a CONNECT upgrade
+	// replaces a route's path matcher with Envoy's CONNECT matcher, which
+	// changes which routes can overlap.
+	// These count the routes that are relevant to our Gateways, which is what the
+	// phase actually walks, not the routes in the input, hence the distinct keys.
+	phases.Start("GatewayApiTranslator.checkRouteOverlaps",
+		attribute.Int("relevant-http-routes.count", len(httpRoutes)),
+		attribute.Int("relevant-grpc-routes.count", len(grpcRoutes)),
+	)
+	t.checkRouteOverlaps(httpRoutes, grpcRoutes, xdsIR)
+	phases.End()
+
+	// Runs after BackendTrafficPolicies too, since their load balancer settings can split a
+	// rule into one cluster per backendRef.
+	t.checkIneffectiveBackendPriority(httpRoutes, grpcRoutes, xdsIR)
 
 	// Process SecurityPolicies
+	phases.Start("GatewayApiTranslator.ProcessSecurityPolicies",
+		attribute.Int("security-policies.count", len(resources.SecurityPolicies)),
+		attribute.Int("relevant-routes.count", len(routes)),
+	)
 	securityPolicies := t.ProcessSecurityPolicies(
 		resources.SecurityPolicies, acceptedGateways, routes, resources, xdsIR)
+	phases.End()
 
 	// Process EnvoyExtensionPolicies
+	phases.Start("GatewayApiTranslator.ProcessEnvoyExtensionPolicies",
+		attribute.Int("envoy-extension-policies.count", len(resources.EnvoyExtensionPolicies)),
+		attribute.Int("relevant-routes.count", len(routes)),
+	)
 	envoyExtensionPolicies := t.ProcessEnvoyExtensionPolicies(
 		resources.EnvoyExtensionPolicies, acceptedGateways, routes, resources, xdsIR)
+	phases.End()
 
 	extServerPolicies, err := t.ProcessExtensionServerPolicies(
-		resources.ExtensionServerPolicies, acceptedGateways, xdsIR)
+		resources.ExtensionServerPolicies, acceptedGateways, routes, resources, xdsIR)
 	if err != nil {
 		errs = errors.Join(errs, err)
 	}
@@ -431,12 +589,18 @@ func (t *Translator) GetRelevantGateways(resources *resource.Resources) (
 ) {
 	envoyproxyMap := make(map[types.NamespacedName]*egv1a1.EnvoyProxy, len(resources.EnvoyProxiesForGateways)+1)
 	envoyproxyValidationErrorMap := make(map[types.NamespacedName]error, len(resources.EnvoyProxiesForGateways))
+	// Invalid fields don't reject the EnvoyProxy; they are unset and reported as a warning.
+	envoyproxyInvalidFieldsMap := make(map[types.NamespacedName][]validation.InvalidField, len(resources.EnvoyProxiesForGateways))
 
 	for _, ep := range resources.EnvoyProxiesForGateways {
 		key := utils.NamespacedName(ep)
 		envoyproxyMap[key] = ep
-		if err := validateEnvoyProxy(ep); err != nil {
+		invalidFields, err := t.validateEnvoyProxy(ep)
+		if err != nil {
 			envoyproxyValidationErrorMap[key] = err
+		}
+		if len(invalidFields) > 0 {
+			envoyproxyInvalidFieldsMap[key] = invalidFields
 		}
 	}
 
@@ -454,7 +618,7 @@ func (t *Translator) GetRelevantGateways(resources *resource.Resources) (
 			}
 		}
 
-		err := validateEnvoyProxy(ep)
+		invalidFields, err := t.validateEnvoyProxy(ep)
 		if err != nil {
 			envoyproxyValidationErrorMap[utils.NamespacedName(ep)] = err
 			t.Logger.Error(err, "Skipping GatewayClass because EnvoyProxy is invalid",
@@ -466,6 +630,8 @@ func (t *Translator) GetRelevantGateways(resources *resource.Resources) (
 
 			status.UpdateEnvoyProxyStatusAccepted(ep, ancestor,
 				egv1a1.EnvoyProxyReasonInvalidParameters, err.Error())
+			// The EnvoyProxy is not applied at all, so no warning about it applies either.
+			status.SetEnvoyProxyWarnings(ep, ancestor)
 		} else {
 			// TODO: remove this nil check after we update all the testdata.
 			if resources.GatewayClass != nil {
@@ -482,6 +648,11 @@ func (t *Translator) GetRelevantGateways(resources *resource.Resources) (
 
 			status.UpdateEnvoyProxyStatusAccepted(ep, ancestor,
 				egv1a1.EnvoyProxyReasonAccepted, "EnvoyProxy has been accepted.")
+			if len(invalidFields) > 0 {
+				t.Logger.Info("Ignoring invalid EnvoyProxy fields",
+					"envoyproxy", ep.Name, "namespace", ep.Namespace, "error", errors.Join(fieldErrors(invalidFields)...).Error())
+			}
+			t.setEnvoyProxyWarnings(ep, ancestor, invalidFields)
 		}
 	}
 
@@ -548,15 +719,26 @@ func (t *Translator) GetRelevantGateways(resources *resource.Resources) (
 					fmt.Sprintf("%s: %v", "Invalid parametersRef:", err.Error()))
 
 				if gCtx.envoyProxyFromGateway {
-					status.UpdateEnvoyProxyStatusAccepted(ep, ancestor,
+					status.UpdateEnvoyProxyStatusAccepted(gCtx.gatewayEnvoyProxy, ancestor,
 						egv1a1.EnvoyProxyReasonInvalidParameters, err.Error())
+					// The EnvoyProxy is not applied at all, so no warning about it applies either.
+					status.SetEnvoyProxyWarnings(gCtx.gatewayEnvoyProxy, ancestor)
 				}
 				continue
 			}
 
-			if gCtx.envoyProxyFromGateway {
-				status.UpdateEnvoyProxyStatusAccepted(ep, ancestor,
+			// The status is set on the EnvoyProxy as provided by the user rather than on the
+			// merged and sanitized one, which is only used for translation.
+			if gwEP := gCtx.gatewayEnvoyProxy; gCtx.envoyProxyFromGateway {
+				status.UpdateEnvoyProxyStatusAccepted(gwEP, ancestor,
 					egv1a1.EnvoyProxyReasonAccepted, "EnvoyProxy has been accepted.")
+				invalidFields := envoyproxyInvalidFieldsMap[utils.NamespacedName(gwEP)]
+				if len(invalidFields) > 0 {
+					t.Logger.Info("Ignoring invalid EnvoyProxy fields", append(logKeysAndValues,
+						"error", errors.Join(fieldErrors(invalidFields)...).Error())...)
+				}
+				t.setEnvoyProxyWarnings(gwEP, ancestor, invalidFields,
+					status.UnsupportedFieldsWarning(gatewayUnsupportedFieldsUsedInEnvoyProxy(gwEP, resources.EnvoyProxyForGatewayClass)))
 			}
 		}
 
@@ -575,16 +757,87 @@ func (t *Translator) GetRelevantGateways(resources *resource.Resources) (
 	return acceptedGateways, failedGateways
 }
 
-func validateEnvoyProxy(ep *egv1a1.EnvoyProxy) error {
-	if err := validation.ValidateEnvoyProxy(ep); err != nil {
-		return err
+// setEnvoyProxyWarnings sets the Warning condition on the ancestor status of ep, combining
+// every reason the EnvoyProxy is warned about, including any extra warnings that only apply where
+// it is referenced, or removes it when there is none.
+func (t *Translator) setEnvoyProxyWarnings(ep *egv1a1.EnvoyProxy, ancestor *gwapiv1.ParentReference,
+	invalidFields []validation.InvalidField, extra ...*status.EnvoyProxyWarning,
+) {
+	warnings := []*status.EnvoyProxyWarning{status.DeprecatedFieldsWarning(deprecation.EnvoyProxy(ep))}
+	if t.EnvoyProxyPatchDisabled {
+		warnings = append(warnings, status.PatchDisabledWarning(disabledPatchFieldsUsedInEnvoyProxy(ep)))
+	}
+	warnings = append(warnings, status.InvalidFieldsWarning(invalidFields))
+	warnings = append(warnings, extra...)
+	status.SetEnvoyProxyWarnings(ep, ancestor, warnings...)
+}
+
+// gatewayUnsupportedFieldsUsedInEnvoyProxy returns the fields set on the given EnvoyProxy that
+// only take effect on an EnvoyProxy referenced by a GatewayClass, so callers can surface that
+// they were ignored on an EnvoyProxy referenced by a Gateway. It returns nothing when the
+// GatewayClass references the same EnvoyProxy, because the fields do take effect there.
+func gatewayUnsupportedFieldsUsedInEnvoyProxy(ep, classEP *egv1a1.EnvoyProxy) []string {
+	if classEP != nil && utils.NamespacedName(classEP) == utils.NamespacedName(ep) {
+		return nil
+	}
+	var fields []string
+	// MergeGateways is only read from the GatewayClass's EnvoyProxy, see IsMergeGatewaysEnabled.
+	if ep.Spec.MergeGateways != nil {
+		fields = append(fields, "spec.mergeGateways")
+	}
+	return fields
+}
+
+// validateEnvoyProxy returns the fields of ep that are invalid but can be unset, and an error
+// if ep is unusable as a whole.
+func (t *Translator) validateEnvoyProxy(ep *egv1a1.EnvoyProxy) ([]validation.InvalidField, error) {
+	invalidFields, err := validation.ValidateEnvoyProxyFields(ep)
+	if err != nil {
+		return invalidFields, err
 	}
 
-	if err := bootstrap.Validate(ep.Spec.Bootstrap); err != nil {
-		return err
+	if err := t.BootstrapValidator.Validate(ep.Spec.Bootstrap); err != nil {
+		return invalidFields, err
 	}
 
-	return nil
+	return invalidFields, nil
+}
+
+func fieldErrors(fields []validation.InvalidField) []error {
+	errs := make([]error, 0, len(fields))
+	for _, f := range fields {
+		errs = append(errs, f)
+	}
+	return errs
+}
+
+// disabledPatchFieldsUsedInEnvoyProxy returns the Kubernetes resource `patch`
+// fields configured on the given EnvoyProxy's Kubernetes provider settings, so
+// callers can surface which ones were ignored when patching is disabled.
+func disabledPatchFieldsUsedInEnvoyProxy(ep *egv1a1.EnvoyProxy) []string {
+	var fields []string
+	if ep.Spec.Provider == nil || ep.Spec.Provider.Kubernetes == nil {
+		return fields
+	}
+
+	kube := ep.Spec.Provider.Kubernetes
+	if kube.EnvoyDeployment != nil && kube.EnvoyDeployment.Patch != nil {
+		fields = append(fields, "spec.provider.kubernetes.envoyDeployment.patch")
+	}
+	if kube.EnvoyDaemonSet != nil && kube.EnvoyDaemonSet.Patch != nil {
+		fields = append(fields, "spec.provider.kubernetes.envoyDaemonSet.patch")
+	}
+	if kube.EnvoyService != nil && kube.EnvoyService.Patch != nil {
+		fields = append(fields, "spec.provider.kubernetes.envoyService.patch")
+	}
+	if kube.EnvoyHpa != nil && kube.EnvoyHpa.Patch != nil {
+		fields = append(fields, "spec.provider.kubernetes.envoyHpa.patch")
+	}
+	if kube.EnvoyPDB != nil && kube.EnvoyPDB.Patch != nil {
+		fields = append(fields, "spec.provider.kubernetes.envoyPDB.patch")
+	}
+
+	return fields
 }
 
 // InitIRs checks if mergeGateways is enabled in EnvoyProxy config and initializes XdsIR and InfraIR maps with adequate keys.
@@ -603,6 +856,12 @@ func (t *Translator) InitIRs(acceptedGateways, failedGateways []*GatewayContext)
 	// which will cause the deletion of infra resources managed by the failed gateways.
 	for _, gtw := range failedGateways {
 		irKey, gwXdsIR, gwInfraIR := t.buildIR(gtw)
+		// Carry the EnvoyProxy config so the xDS server keeps authorizing the
+		// custom service account of workloads surviving a failed translation;
+		// ProcessListeners only populates it for accepted gateways.
+		if t.GatewayNamespaceMode {
+			gwInfraIR.Proxy.Config = gtw.envoyProxy
+		}
 		// save the IR references in the map before the translation starts
 		xdsIR[irKey] = gwXdsIR
 		infraIR[irKey] = gwInfraIR
