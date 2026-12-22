@@ -677,8 +677,9 @@ func addServerNamesMatch(xdsListener *listenerv3.Listener, filterChain *listener
 		xdsListener.GetAddress().GetSocketAddress().GetProtocol() == corev3.SocketAddress_UDP
 
 	// Envoy’s QUIC stack parses SNI itself, so filter_chain_match.server_names works without TLS Inspector.
-	// TLS Inspector is only needed for TCP/TLS listeners.
-	if len(fingerprints) > 0 || (hasSNIs && !isQUICListener) {
+	// TLS Inspector is a TCP listener filter: Envoy rejects a UDP listener that has one, and it cannot
+	// fingerprint QUIC handshakes, so it is only added to TCP/TLS listeners, with or without fingerprinting.
+	if !isQUICListener && (len(fingerprints) > 0 || hasSNIs) {
 		if err := addXdsTLSInspectorFilter(xdsListener, fingerprints); err != nil {
 			return err
 		}
