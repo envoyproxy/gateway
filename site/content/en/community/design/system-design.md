@@ -126,9 +126,9 @@ The Infra Manager consumes the Infra IR as input to manage the data plane infras
 
 ## Runners
 
-In code, each component runs as a runner: a goroutine started by `startRunners` in `internal/cmd/server.go`. Runners
-don't call each other. They share three message maps from `internal/message`, and each runner subscribes to the maps it
-needs and stores its results in others.
+In code, each component runs as a runner: a goroutine started when Envoy Gateway starts. Runners don't call each
+other. They share three message maps, and each runner subscribes to the maps it needs and stores its results in
+others.
 
 ```mermaid
 flowchart LR
@@ -142,14 +142,14 @@ flowchart LR
   A[admin runner] -. reads .-> P
 ```
 
-| Runner              | Package                             | Subscribes to                                                  | Publishes                                                      |
-|---------------------|-------------------------------------|----------------------------------------------------------------|----------------------------------------------------------------|
-| provider            | `internal/provider/runner`          | Status maps in `ProviderResources`                             | `ProviderResources.GatewayAPIResources`, `EndpointUpdates`     |
-| gateway-api         | `internal/gatewayapi/runner`        | `ProviderResources.GatewayAPIResources`                        | `XdsIR`, `InfraIR`, status maps in `ProviderResources`         |
-| xds                 | `internal/xds/runner`               | `XdsIR`, `ProviderResources.EndpointUpdates`                   | xDS snapshots to Envoy, `EnvoyPatchPolicyStatuses`             |
-| infrastructure      | `internal/infrastructure/runner`    | `InfraIR`                                                      | Envoy proxy infrastructure, such as Deployments and Services   |
-| global rate limit   | `internal/globalratelimit/runner`   | `XdsIR`                                                        | Configuration for the [Envoy Rate Limit Service][rls]          |
-| admin               | `internal/admin`                    | Reads `ProviderResources` on request                           | The admin console and debug endpoints                          |
+| Runner              | Subscribes to                                                  | Publishes                                                      |
+|---------------------|----------------------------------------------------------------|----------------------------------------------------------------|
+| provider            | Status maps in `ProviderResources`                             | `ProviderResources.GatewayAPIResources`, `EndpointUpdates`     |
+| gateway-api         | `ProviderResources.GatewayAPIResources`                        | `XdsIR`, `InfraIR`, status maps in `ProviderResources`         |
+| xds                 | `XdsIR`, `ProviderResources.EndpointUpdates`                   | xDS snapshots to Envoy, `EnvoyPatchPolicyStatuses`             |
+| infrastructure      | `InfraIR`                                                      | Envoy proxy infrastructure, such as Deployments and Services   |
+| global rate limit   | `XdsIR`                                                        | Configuration for the [Envoy Rate Limit Service][rls]          |
+| admin               | Reads `ProviderResources` on request                           | The admin console and debug endpoints                          |
 
 The three message maps are:
 
