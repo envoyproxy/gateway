@@ -7,18 +7,26 @@ package kubernetes
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"reflect"
 	"sort"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/telepresenceio/watchable"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	fakeclient "sigs.k8s.io/controller-runtime/pkg/client/fake"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
+	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/envoygateway"
+	"github.com/envoyproxy/gateway/internal/logging"
 )
 
 func TestEnvoyEndpointNodeNamesForService(t *testing.T) {
@@ -167,8 +175,9 @@ func TestEnvoyEndpointNodeNamesForService(t *testing.T) {
 
 func Test_mergeRouteParentStatus(t *testing.T) {
 	type args struct {
-		old []gwapiv1.RouteParentStatus
-		new []gwapiv1.RouteParentStatus
+		old            []gwapiv1.RouteParentStatus
+		new            []gwapiv1.RouteParentStatus
+		specParentRefs []gwapiv1.ParentReference
 	}
 	tests := []struct {
 		name string
@@ -238,6 +247,15 @@ func Test_mergeRouteParentStatus(t *testing.T) {
 							},
 						},
 					},
+				},
+				specParentRefs: []gwapiv1.ParentReference{
+					{
+						Name:        "gateway1",
+						Namespace:   new(gwapiv1.Namespace("default")),
+						SectionName: new(gwapiv1.SectionName("listener1")),
+						Port:        new(gwapiv1.PortNumber(80)),
+					},
+					{Name: "gateway2"},
 				},
 			},
 			want: []gwapiv1.RouteParentStatus{
@@ -364,6 +382,16 @@ func Test_mergeRouteParentStatus(t *testing.T) {
 						},
 					},
 				},
+				specParentRefs: []gwapiv1.ParentReference{
+					{
+						Name:        "gateway1",
+						Namespace:   new(gwapiv1.Namespace("default")),
+						SectionName: new(gwapiv1.SectionName("listener1")),
+						Port:        new(gwapiv1.PortNumber(80)),
+					},
+					{Name: "gateway2"},
+					{Name: "gateway3"},
+				},
 			},
 			want: []gwapiv1.RouteParentStatus{
 				{
@@ -489,6 +517,16 @@ func Test_mergeRouteParentStatus(t *testing.T) {
 						},
 					},
 				},
+				specParentRefs: []gwapiv1.ParentReference{
+					{
+						Name:        "gateway1",
+						Namespace:   new(gwapiv1.Namespace("default")),
+						SectionName: new(gwapiv1.SectionName("listener1")),
+						Port:        new(gwapiv1.PortNumber(80)),
+					},
+					{Name: "gateway2"},
+					{Name: "gateway3"},
+				},
 			},
 			want: []gwapiv1.RouteParentStatus{
 				{
@@ -550,15 +588,11 @@ func Test_mergeRouteParentStatus(t *testing.T) {
 				},
 			},
 		},
-		// Practically this will never occur, since having no parentRefs in the new
-		// status means the route doesn't attach (in the spec) to any of our gateways.
-		//
-		// But then we'd consider it irrelevant before ever computing such status for it, i.e, the
-		// route will forever have a dangling status parentRef referencing us that will not be removed.
-		//
-		// TODO: maybe this needs to be fixed.
+		// Regression test for https://github.com/envoyproxy/gateway/issues/774: a parentRef
+		// that has been removed from the route's spec must not leave a stale status entry
+		// behind, even though other, still-referenced, parentRefs are preserved.
 		{
-			name: "old contains one parentRef of ours and one of another controller's, ours gets dropped in new.",
+			name: "old contains one parentRef of ours and one of another controller's, ours is removed from the route's spec.",
 			args: args{
 				old: []gwapiv1.RouteParentStatus{
 					{
@@ -602,6 +636,16 @@ func Test_mergeRouteParentStatus(t *testing.T) {
 					},
 				},
 				new: []gwapiv1.RouteParentStatus{},
+				// gateway2 was removed from the route's spec.parentRefs; gateway1 (managed by
+				// another controller) is still referenced.
+				specParentRefs: []gwapiv1.ParentReference{
+					{
+						Name:        "gateway1",
+						Namespace:   new(gwapiv1.Namespace("default")),
+						SectionName: new(gwapiv1.SectionName("listener1")),
+						Port:        new(gwapiv1.PortNumber(80)),
+					},
+				},
 			},
 			want: []gwapiv1.RouteParentStatus{
 				{
@@ -625,10 +669,39 @@ func Test_mergeRouteParentStatus(t *testing.T) {
 						},
 					},
 				},
+			},
+		},
+
+		{
+			// Status entries owned by another controller must never be dropped by us, even if
+			// their parentRef is no longer in the route's spec - that controller manages them.
+			name: "old contains another controller's parentRef that was removed from the route's spec - should be preserved.",
+			args: args{
+				old: []gwapiv1.RouteParentStatus{
+					{
+						ControllerName: "istio.io/gateway-controller",
+						ParentRef: gwapiv1.ParentReference{
+							Name: "gateway1",
+						},
+						Conditions: []metav1.Condition{
+							{
+								Type:   string(gwapiv1.RouteConditionAccepted),
+								Status: metav1.ConditionTrue,
+								Reason: "Accepted",
+							},
+						},
+					},
+				},
+				new: []gwapiv1.RouteParentStatus{},
+				specParentRefs: []gwapiv1.ParentReference{
+					{Name: "gateway2"},
+				},
+			},
+			want: []gwapiv1.RouteParentStatus{
 				{
-					ControllerName: "gateway.envoyproxy.io/gatewayclass-controller",
+					ControllerName: "istio.io/gateway-controller",
 					ParentRef: gwapiv1.ParentReference{
-						Name: "gateway2",
+						Name: "gateway1",
 					},
 					Conditions: []metav1.Condition{
 						{
@@ -636,16 +709,41 @@ func Test_mergeRouteParentStatus(t *testing.T) {
 							Status: metav1.ConditionTrue,
 							Reason: "Accepted",
 						},
-						{
-							Type:   string(gwapiv1.RouteConditionResolvedRefs),
-							Status: metav1.ConditionTrue,
-							Reason: "ResolvedRefs",
-						},
 					},
 				},
 			},
 		},
-
+		{
+			// Regression test: new was computed while gateway2 was still in spec.ParentRefs, but by the time
+			// the merge runs the parentRef has already been removed from spec. The stale entry in new must be
+			// dropped rather than leaking into the merged status.
+			name: "new contains a parentRef of ours that has since been removed from the route's spec - should be dropped.",
+			args: args{
+				old: []gwapiv1.RouteParentStatus{},
+				new: []gwapiv1.RouteParentStatus{
+					{
+						ControllerName: "gateway.envoyproxy.io/gatewayclass-controller",
+						ParentRef: gwapiv1.ParentReference{
+							Name: "gateway2",
+						},
+						Conditions: []metav1.Condition{
+							{
+								Type:   string(gwapiv1.RouteConditionAccepted),
+								Status: metav1.ConditionTrue,
+								Reason: "Accepted",
+							},
+							{
+								Type:   string(gwapiv1.RouteConditionResolvedRefs),
+								Status: metav1.ConditionTrue,
+								Reason: "ResolvedRefs",
+							},
+						},
+					},
+				},
+				specParentRefs: []gwapiv1.ParentReference{},
+			},
+			want: []gwapiv1.RouteParentStatus{},
+		},
 		{
 			name: "old contains one parentRef of ours, status of ours changed in new.",
 			args: args{
@@ -688,6 +786,9 @@ func Test_mergeRouteParentStatus(t *testing.T) {
 							},
 						},
 					},
+				},
+				specParentRefs: []gwapiv1.ParentReference{
+					{Name: "gateway2"},
 				},
 			},
 			want: []gwapiv1.RouteParentStatus{
@@ -772,6 +873,10 @@ func Test_mergeRouteParentStatus(t *testing.T) {
 						},
 					},
 				},
+				specParentRefs: []gwapiv1.ParentReference{
+					{Name: "gateway2"},
+					{Name: "gateway3"},
+				},
 			},
 			want: []gwapiv1.RouteParentStatus{
 				{
@@ -855,6 +960,10 @@ func Test_mergeRouteParentStatus(t *testing.T) {
 						},
 					},
 				},
+				specParentRefs: []gwapiv1.ParentReference{
+					{Name: "gateway2"},
+					{Name: "gateway3"},
+				},
 			},
 			want: []gwapiv1.RouteParentStatus{
 				{
@@ -921,6 +1030,9 @@ func Test_mergeRouteParentStatus(t *testing.T) {
 					},
 				},
 				new: []gwapiv1.RouteParentStatus{},
+				specParentRefs: []gwapiv1.ParentReference{
+					{Name: "gateway2"},
+				},
 			},
 			want: []gwapiv1.RouteParentStatus{
 				{
@@ -995,6 +1107,10 @@ func Test_mergeRouteParentStatus(t *testing.T) {
 						},
 					},
 				},
+				specParentRefs: []gwapiv1.ParentReference{
+					{Name: "gateway1"},
+					{Name: "gateway2"},
+				},
 			},
 			want: []gwapiv1.RouteParentStatus{
 				{
@@ -1031,6 +1147,34 @@ func Test_mergeRouteParentStatus(t *testing.T) {
 			},
 		},
 		{
+			name: "parentRef in both old and new but removed from spec - dropped",
+			args: args{
+				old: []gwapiv1.RouteParentStatus{
+					{
+						ControllerName: "gateway.envoyproxy.io/gatewayclass-controller",
+						ParentRef:      gwapiv1.ParentReference{Name: "gateway1"},
+					},
+					{
+						ControllerName: "gateway.envoyproxy.io/gatewayclass-controller",
+						ParentRef:      gwapiv1.ParentReference{Name: "gateway2"},
+					},
+				},
+				new: []gwapiv1.RouteParentStatus{
+					{
+						ControllerName: "gateway.envoyproxy.io/gatewayclass-controller",
+						ParentRef:      gwapiv1.ParentReference{Name: "gateway1"},
+					},
+				},
+				specParentRefs: []gwapiv1.ParentReference{{Name: "gateway2"}},
+			},
+			want: []gwapiv1.RouteParentStatus{
+				{
+					ControllerName: "gateway.envoyproxy.io/gatewayclass-controller",
+					ParentRef:      gwapiv1.ParentReference{Name: "gateway2"},
+				},
+			},
+		},
+		{
 			name: "another controller's status for the same parentRef is preserved",
 			args: args{
 				old: []gwapiv1.RouteParentStatus{
@@ -1058,6 +1202,7 @@ func Test_mergeRouteParentStatus(t *testing.T) {
 						},
 					},
 				},
+				specParentRefs: []gwapiv1.ParentReference{{Name: "gateway1"}},
 			},
 			want: []gwapiv1.RouteParentStatus{
 				{
@@ -1111,6 +1256,7 @@ func Test_mergeRouteParentStatus(t *testing.T) {
 						},
 					},
 				},
+				specParentRefs: []gwapiv1.ParentReference{{Name: "gateway1"}},
 			},
 			want: []gwapiv1.RouteParentStatus{
 				{
@@ -1150,6 +1296,7 @@ func Test_mergeRouteParentStatus(t *testing.T) {
 						},
 					},
 				},
+				specParentRefs: []gwapiv1.ParentReference{{Name: "gateway1"}},
 			},
 			want: []gwapiv1.RouteParentStatus{
 				{
@@ -1168,12 +1315,413 @@ func Test_mergeRouteParentStatus(t *testing.T) {
 				},
 			},
 		},
+		{
+			name: "foreign conditions in our entry are kept as is and in place",
+			args: args{
+				old: []gwapiv1.RouteParentStatus{
+					{
+						ControllerName: "gateway.envoyproxy.io/gatewayclass-controller",
+						ParentRef:      gwapiv1.ParentReference{Name: "gateway1"},
+						Conditions: []metav1.Condition{
+							{Type: string(gwapiv1.RouteConditionAccepted), Status: metav1.ConditionTrue, Reason: "Accepted"},
+							{Type: "example.com/Audited", Status: metav1.ConditionTrue, Reason: "Checked"},
+							{Type: string(gwapiv1.RouteConditionResolvedRefs), Status: metav1.ConditionTrue, Reason: "ResolvedRefs"},
+						},
+					},
+				},
+				new: []gwapiv1.RouteParentStatus{
+					{
+						ControllerName: "gateway.envoyproxy.io/gatewayclass-controller",
+						ParentRef:      gwapiv1.ParentReference{Name: "gateway1"},
+						Conditions: []metav1.Condition{
+							{Type: string(gwapiv1.RouteConditionAccepted), Status: metav1.ConditionTrue, Reason: "Accepted"},
+							{Type: string(gwapiv1.RouteConditionResolvedRefs), Status: metav1.ConditionFalse, Reason: "BackendNotFound"},
+						},
+					},
+				},
+				specParentRefs: []gwapiv1.ParentReference{{Name: "gateway1"}},
+			},
+			want: []gwapiv1.RouteParentStatus{
+				{
+					ControllerName: "gateway.envoyproxy.io/gatewayclass-controller",
+					ParentRef:      gwapiv1.ParentReference{Name: "gateway1"},
+					Conditions: []metav1.Condition{
+						{Type: string(gwapiv1.RouteConditionAccepted), Status: metav1.ConditionTrue, Reason: "Accepted"},
+						{Type: "example.com/Audited", Status: metav1.ConditionTrue, Reason: "Checked"},
+						{Type: string(gwapiv1.RouteConditionResolvedRefs), Status: metav1.ConditionFalse, Reason: "BackendNotFound"},
+					},
+				},
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := mergeRouteParentStatus("default", tt.args.old, tt.args.new); !reflect.DeepEqual(got, tt.want) {
+			if got := mergeRouteParentStatus("default", egv1a1.GatewayControllerName, tt.args.old, tt.args.new, tt.args.specParentRefs); !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("mergeRouteParentStatus() = %v, want %v", got, tt.want)
 			}
+		})
+	}
+}
+
+// fakeUpdater is a test Updater that forwards every Send to a channel, so a test can
+// inspect the Update (and, in particular, invoke its Mutator) synchronously.
+type fakeUpdater struct {
+	updates chan Update
+}
+
+func (f *fakeUpdater) Send(_ context.Context, u Update) {
+	f.updates <- u
+}
+
+// Test_updateStatusFromSubscriptions_HTTPRoute is a regression test for
+// https://github.com/envoyproxy/gateway/issues/774: it drives an HTTPRoute status update
+// through the real subscription/mutator wiring (not just mergeRouteParentStatus in
+// isolation), confirming that the route's live spec.ParentRefs is threaded through
+// correctly so a status entry for a parentRef removed from spec.ParentRefs is dropped.
+func Test_updateStatusFromSubscriptions_HTTPRoute(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	key := types.NamespacedName{Namespace: "default", Name: "httproute-1"}
+
+	// This reconciliation batch computed no parent status at all for the route (e.g.
+	// gateway1 no longer matches now that it's gone from spec.ParentRefs, and gateway2's
+	// status hasn't been computed in this particular batch).
+	var httpRouteStatuses watchable.Map[types.NamespacedName, *gwapiv1.HTTPRouteStatus]
+	httpRouteStatuses.Store(key, &gwapiv1.HTTPRouteStatus{
+		RouteStatus: gwapiv1.RouteStatus{Parents: []gwapiv1.RouteParentStatus{}},
+	})
+
+	updater := &fakeUpdater{updates: make(chan Update, 1)}
+	r := &gatewayAPIReconciler{
+		log:             logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
+		classController: egv1a1.GatewayControllerName,
+		statusUpdater:   updater,
+		subscriptions: &subscriptions{
+			httpRouteStatuses: httpRouteStatuses.Subscribe(ctx),
+		},
+	}
+
+	go r.updateStatusFromSubscriptions(ctx, false)
+
+	var update Update
+	select {
+	case update = <-updater.updates:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for status update")
+	}
+
+	if update.NamespacedName != key {
+		t.Fatalf("update.NamespacedName = %v, want %v", update.NamespacedName, key)
+	}
+
+	// gateway1 has been removed from the route's spec.ParentRefs; gateway2 is the only
+	// remaining live parentRef and isn't part of this reconciliation batch's new status.
+	route := &gwapiv1.HTTPRoute{
+		ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name},
+		Spec: gwapiv1.HTTPRouteSpec{
+			CommonRouteSpec: gwapiv1.CommonRouteSpec{
+				ParentRefs: []gwapiv1.ParentReference{{Name: "gateway2"}},
+			},
+		},
+		Status: gwapiv1.HTTPRouteStatus{
+			RouteStatus: gwapiv1.RouteStatus{
+				Parents: []gwapiv1.RouteParentStatus{
+					{
+						ControllerName: "gateway.envoyproxy.io/gatewayclass-controller",
+						ParentRef:      gwapiv1.ParentReference{Name: "gateway1"},
+						Conditions: []metav1.Condition{
+							{
+								Type:   string(gwapiv1.RouteConditionAccepted),
+								Status: metav1.ConditionTrue,
+								Reason: "Accepted",
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	mutatedObj := update.Mutator.Mutate(route)
+	mutated, ok := mutatedObj.(*gwapiv1.HTTPRoute)
+	if !ok {
+		t.Fatalf("Mutate() returned unexpected type %T", mutatedObj)
+	}
+
+	if len(mutated.Status.Parents) != 0 {
+		t.Errorf("mutated.Status.Parents = %v, want empty (stale gateway1 entry should be dropped)", mutated.Status.Parents)
+	}
+}
+
+func Test_mergePolicyAncestorStatus(t *testing.T) {
+	const (
+		ours  = gwapiv1.GatewayController("gateway.envoyproxy.io/gatewayclass-controller")
+		other = gwapiv1.GatewayController("example.com/other-controller")
+	)
+	ancestor := func(controller gwapiv1.GatewayController, name, condType string, condStatus metav1.ConditionStatus) gwapiv1.PolicyAncestorStatus {
+		return gwapiv1.PolicyAncestorStatus{
+			ControllerName: controller,
+			AncestorRef:    gwapiv1.ParentReference{Name: gwapiv1.ObjectName(name)},
+			Conditions: []metav1.Condition{
+				{Type: condType, Status: condStatus, Reason: "Reason", ObservedGeneration: 1},
+			},
+		}
+	}
+	accepted := string(gwapiv1.PolicyConditionAccepted)
+	foreign := "example.com/Audited"
+	ancestors := func(controller gwapiv1.GatewayController, prefix string, n int, condType string) []gwapiv1.PolicyAncestorStatus {
+		res := make([]gwapiv1.PolicyAncestorStatus, 0, n)
+		for i := range n {
+			res = append(res, ancestor(controller, fmt.Sprintf("%s-%02d", prefix, i), condType, metav1.ConditionTrue))
+		}
+		return res
+	}
+	concat := func(lists ...[]gwapiv1.PolicyAncestorStatus) []gwapiv1.PolicyAncestorStatus {
+		var res []gwapiv1.PolicyAncestorStatus
+		for _, l := range lists {
+			res = append(res, l...)
+		}
+		return res
+	}
+	aggregated := func(as []gwapiv1.PolicyAncestorStatus) []gwapiv1.PolicyAncestorStatus {
+		for i := range as {
+			as[i].Conditions = append(as[i].Conditions, metav1.Condition{
+				Type:               string(egv1a1.PolicyConditionAggregated),
+				Status:             metav1.ConditionTrue,
+				Reason:             string(egv1a1.PolicyReasonAggregated),
+				Message:            "Ancestors have been truncated because the number of policy ancestors exceeds 16.",
+				ObservedGeneration: 1,
+			})
+		}
+		return as
+	}
+
+	tests := []struct {
+		name string
+		old  []gwapiv1.PolicyAncestorStatus
+		new  []gwapiv1.PolicyAncestorStatus
+		want []gwapiv1.PolicyAncestorStatus
+	}{
+		{
+			name: "no old status",
+			new:  []gwapiv1.PolicyAncestorStatus{ancestor(ours, "gateway1", accepted, metav1.ConditionTrue)},
+			want: []gwapiv1.PolicyAncestorStatus{ancestor(ours, "gateway1", accepted, metav1.ConditionTrue)},
+		},
+		{
+			name: "our entry is updated",
+			old:  []gwapiv1.PolicyAncestorStatus{ancestor(ours, "gateway1", accepted, metav1.ConditionTrue)},
+			new:  []gwapiv1.PolicyAncestorStatus{ancestor(ours, "gateway1", accepted, metav1.ConditionFalse)},
+			want: []gwapiv1.PolicyAncestorStatus{ancestor(ours, "gateway1", accepted, metav1.ConditionFalse)},
+		},
+		{
+			name: "stale entry of ours is removed",
+			old: []gwapiv1.PolicyAncestorStatus{
+				ancestor(ours, "gateway1", accepted, metav1.ConditionTrue),
+				ancestor(ours, "gateway2", accepted, metav1.ConditionTrue),
+			},
+			new:  []gwapiv1.PolicyAncestorStatus{ancestor(ours, "gateway2", accepted, metav1.ConditionTrue)},
+			want: []gwapiv1.PolicyAncestorStatus{ancestor(ours, "gateway2", accepted, metav1.ConditionTrue)},
+		},
+		{
+			name: "all entries of ours are removed when the new status is empty",
+			old: []gwapiv1.PolicyAncestorStatus{
+				ancestor(ours, "gateway1", accepted, metav1.ConditionTrue),
+				ancestor(other, "gateway1", foreign, metav1.ConditionTrue),
+			},
+			want: []gwapiv1.PolicyAncestorStatus{ancestor(other, "gateway1", foreign, metav1.ConditionTrue)},
+		},
+		{
+			name: "another controller's entries are preserved in place",
+			old: []gwapiv1.PolicyAncestorStatus{
+				ancestor(other, "gateway0", foreign, metav1.ConditionTrue),
+				ancestor(ours, "gateway1", accepted, metav1.ConditionTrue),
+				ancestor(other, "gateway1", foreign, metav1.ConditionTrue),
+			},
+			new: []gwapiv1.PolicyAncestorStatus{ancestor(ours, "gateway1", accepted, metav1.ConditionFalse)},
+			want: []gwapiv1.PolicyAncestorStatus{
+				ancestor(other, "gateway0", foreign, metav1.ConditionTrue),
+				ancestor(ours, "gateway1", accepted, metav1.ConditionFalse),
+				ancestor(other, "gateway1", foreign, metav1.ConditionTrue),
+			},
+		},
+		{
+			name: "only another controller's entry exists for the ancestorRef - ours is appended",
+			old:  []gwapiv1.PolicyAncestorStatus{ancestor(other, "gateway1", foreign, metav1.ConditionTrue)},
+			new:  []gwapiv1.PolicyAncestorStatus{ancestor(ours, "gateway1", accepted, metav1.ConditionTrue)},
+			want: []gwapiv1.PolicyAncestorStatus{
+				ancestor(other, "gateway1", foreign, metav1.ConditionTrue),
+				ancestor(ours, "gateway1", accepted, metav1.ConditionTrue),
+			},
+		},
+		{
+			name: "duplicate entries of ours are collapsed",
+			old: []gwapiv1.PolicyAncestorStatus{
+				ancestor(ours, "gateway1", accepted, metav1.ConditionTrue),
+				ancestor(ours, "gateway1", accepted, metav1.ConditionTrue),
+			},
+			new:  []gwapiv1.PolicyAncestorStatus{ancestor(ours, "gateway1", accepted, metav1.ConditionTrue)},
+			want: []gwapiv1.PolicyAncestorStatus{ancestor(ours, "gateway1", accepted, metav1.ConditionTrue)},
+		},
+		{
+			name: "ours are truncated to the slots left by other controllers",
+			old:  concat(ancestors(other, "other", 4, foreign), ancestors(ours, "gw", 10, accepted)),
+			new:  ancestors(ours, "gw", 14, accepted),
+			want: concat(ancestors(other, "other", 4, foreign), ancestors(ours, "gw", 11, accepted), aggregated(ancestors(ours, "gw", 12, accepted)[11:])),
+		},
+		{
+			name: "other controllers' entries are kept when ours fill the limit",
+			old:  concat(ancestors(ours, "gw", 1, accepted), ancestors(other, "other", 3, foreign)),
+			new:  ancestors(ours, "gw", 16, accepted),
+			want: concat(ancestors(ours, "gw", 1, accepted), ancestors(other, "other", 3, foreign), ancestors(ours, "gw", 12, accepted)[1:], aggregated(ancestors(ours, "gw", 13, accepted)[12:])),
+		},
+		{
+			name: "all of ours are dropped when other controllers fill the limit",
+			old:  ancestors(other, "other", 16, foreign),
+			new:  ancestors(ours, "gw", 3, accepted),
+			want: ancestors(other, "other", 16, foreign),
+		},
+		{
+			name: "other controllers' entries are kept up to the limit",
+			old:  ancestors(other, "other", 10, foreign),
+			new:  ancestors(ours, "gw", 6, accepted),
+			want: concat(ancestors(other, "other", 10, foreign), ancestors(ours, "gw", 6, accepted)),
+		},
+		{
+			name: "ancestorRef with explicit default namespace matches",
+			old: []gwapiv1.PolicyAncestorStatus{
+				{
+					ControllerName: ours,
+					AncestorRef:    gwapiv1.ParentReference{Name: "gateway1", Namespace: new(gwapiv1.Namespace("default"))},
+					Conditions:     []metav1.Condition{{Type: accepted, Status: metav1.ConditionTrue, Reason: "Reason"}},
+				},
+				ancestor(other, "gateway2", foreign, metav1.ConditionTrue),
+			},
+			new: []gwapiv1.PolicyAncestorStatus{ancestor(ours, "gateway1", accepted, metav1.ConditionFalse)},
+			want: []gwapiv1.PolicyAncestorStatus{
+				ancestor(ours, "gateway1", accepted, metav1.ConditionFalse),
+				ancestor(other, "gateway2", foreign, metav1.ConditionTrue),
+			},
+		},
+		{
+			name: "foreign conditions in our entry are kept as is and in place",
+			old: []gwapiv1.PolicyAncestorStatus{
+				{
+					ControllerName: ours,
+					AncestorRef:    gwapiv1.ParentReference{Name: "gateway1"},
+					Conditions: []metav1.Condition{
+						{Type: foreign, Status: metav1.ConditionTrue, Reason: "Reason", ObservedGeneration: 1},
+						{Type: accepted, Status: metav1.ConditionTrue, Reason: "Reason", ObservedGeneration: 1},
+					},
+				},
+			},
+			new: []gwapiv1.PolicyAncestorStatus{ancestor(ours, "gateway1", accepted, metav1.ConditionFalse)},
+			want: []gwapiv1.PolicyAncestorStatus{
+				{
+					ControllerName: ours,
+					AncestorRef:    gwapiv1.ParentReference{Name: "gateway1"},
+					Conditions: []metav1.Condition{
+						{Type: foreign, Status: metav1.ConditionTrue, Reason: "Reason", ObservedGeneration: 1},
+						{Type: accepted, Status: metav1.ConditionFalse, Reason: "Reason", ObservedGeneration: 1},
+					},
+				},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := mergePolicyAncestorStatus("default", ours, tt.old, tt.new)
+			require.LessOrEqual(t, len(got), 16)
+			// The Aggregated condition set on truncation is given the current time.
+			for i := range got {
+				for j := range got[i].Conditions {
+					if got[i].Conditions[j].Type == string(egv1a1.PolicyConditionAggregated) {
+						require.False(t, got[i].Conditions[j].LastTransitionTime.IsZero())
+						got[i].Conditions[j].LastTransitionTime = metav1.Time{}
+					}
+				}
+			}
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func Test_unstructuredPolicyAncestors(t *testing.T) {
+	policy := func(status any) *unstructured.Unstructured {
+		obj := map[string]any{
+			"apiVersion": "example.com/v1alpha1",
+			"kind":       "ExampleExtPolicy",
+			"metadata":   map[string]any{"name": "policy", "namespace": "default"},
+		}
+		if status != nil {
+			obj["status"] = status
+		}
+		return &unstructured.Unstructured{Object: obj}
+	}
+
+	tests := []struct {
+		name string
+		obj  *unstructured.Unstructured
+		want []gwapiv1.PolicyAncestorStatus
+	}{
+		{
+			name: "no status",
+			obj:  policy(nil),
+		},
+		{
+			name: "status is not a map",
+			obj:  policy("invalid"),
+		},
+		{
+			name: "status is not a PolicyStatus",
+			obj:  policy(map[string]any{"ancestors": "invalid"}),
+		},
+		{
+			name: "ancestors are decoded",
+			// As decoded from the API server's JSON response.
+			obj: policy(map[string]any{
+				"ancestors": []any{
+					map[string]any{
+						"ancestorRef":    map[string]any{"group": "gateway.networking.k8s.io", "kind": "Gateway", "name": "gateway1"},
+						"controllerName": "example.com/other-controller",
+						"conditions": []any{
+							map[string]any{
+								"type":               "example.com/Audited",
+								"status":             "True",
+								"reason":             "Checked",
+								"message":            "added by another controller",
+								"observedGeneration": int64(1),
+								"lastTransitionTime": "2026-01-01T00:00:00Z",
+							},
+						},
+					},
+				},
+			}),
+			want: []gwapiv1.PolicyAncestorStatus{
+				{
+					AncestorRef: gwapiv1.ParentReference{
+						Group: new(gwapiv1.Group("gateway.networking.k8s.io")),
+						Kind:  new(gwapiv1.Kind("Gateway")),
+						Name:  "gateway1",
+					},
+					ControllerName: "example.com/other-controller",
+					Conditions: []metav1.Condition{
+						{
+							Type:               "example.com/Audited",
+							Status:             metav1.ConditionTrue,
+							Reason:             "Checked",
+							Message:            "added by another controller",
+							ObservedGeneration: 1,
+							LastTransitionTime: metav1.NewTime(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).Local()),
+						},
+					},
+				},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, unstructuredPolicyAncestors(tt.obj))
 		})
 	}
 }

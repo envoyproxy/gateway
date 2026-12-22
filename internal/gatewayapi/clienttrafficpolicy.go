@@ -24,6 +24,7 @@ import (
 	gwapiv1b1 "sigs.k8s.io/gateway-api/apis/v1beta1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/deprecation"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/status"
 	"github.com/envoyproxy/gateway/internal/ir"
@@ -142,27 +143,6 @@ func BuildCTPClusterSettingsIndex(
 
 func hasSectionName(target *policyTargetReferenceWithSectionName) bool {
 	return target.SectionName != nil
-}
-
-// deprecatedFieldsUsedInClientTrafficPolicy returns a map of deprecated field paths to their alternatives.
-func deprecatedFieldsUsedInClientTrafficPolicy(policy *egv1a1.ClientTrafficPolicy) map[string]string {
-	deprecatedFields := make(map[string]string)
-	if policy.Spec.EnableProxyProtocol != nil {
-		deprecatedFields["spec.enableProxyProtocol"] = "spec.proxyProtocol"
-	}
-	if policy.Spec.Headers != nil && policy.Spec.Headers.PreserveXRequestID != nil {
-		deprecatedFields["spec.headers.preserveXRequestID"] = "spec.headers.requestID"
-	}
-	if policy.Spec.TargetRef != nil {
-		deprecatedFields["spec.targetRef"] = "spec.targetRefs"
-	}
-	// Optional is a non-pointer bool, so deprecated usage is only observable when it changes behavior.
-	if policy.Spec.TLS != nil &&
-		policy.Spec.TLS.ClientValidation != nil &&
-		policy.Spec.TLS.ClientValidation.Optional {
-		deprecatedFields["spec.tls.clientValidation.optional"] = "spec.tls.clientValidation.mode"
-	}
-	return deprecatedFields
 }
 
 // behaviorChangedFieldsUsedInClientTrafficPolicy returns a map of CTP field paths to free-form
@@ -343,7 +323,7 @@ func (t *Translator) ProcessClientTrafficPolicies(
 				}
 
 				// Check for deprecated fields and set warning if any are found
-				if deprecatedFields := deprecatedFieldsUsedInClientTrafficPolicy(policy); len(deprecatedFields) > 0 {
+				if deprecatedFields := deprecation.ClientTrafficPolicy(policy); len(deprecatedFields) > 0 {
 					status.SetDeprecatedFieldsWarningForPolicyAncestor(&policy.Status, &ancestorRef, t.GatewayControllerName, policy.Generation, deprecatedFields)
 				}
 				if behaviorFields := behaviorChangedFieldsUsedInClientTrafficPolicy(policy); len(behaviorFields) > 0 {
@@ -555,7 +535,7 @@ func (t *Translator) ProcessClientTrafficPolicies(
 					}
 
 					// Check for deprecated fields and set warning if any are found
-					if deprecatedFields := deprecatedFieldsUsedInClientTrafficPolicy(policy); len(deprecatedFields) > 0 {
+					if deprecatedFields := deprecation.ClientTrafficPolicy(policy); len(deprecatedFields) > 0 {
 						status.SetDeprecatedFieldsWarningForPolicyAncestor(&policy.Status, &ancestorRef, t.GatewayControllerName, policy.Generation, deprecatedFields)
 					}
 					if behaviorFields := behaviorChangedFieldsUsedInClientTrafficPolicy(policy); len(behaviorFields) > 0 {
@@ -924,6 +904,17 @@ func (t *Translator) translateClientTrafficPolicyForListener(
 		tcpIR.Timeout = timeout
 	}
 
+	udpIR := gwXdsIR.GetUDPListener(irListenerName)
+	if udpIR != nil {
+		// Ignore errors from settings that do not apply to UDP.
+		// Keep the UDPRoute since the timeout can use its default.
+		udpTimeout, udpErr := buildUDPClientTimeout(policy.Spec.Timeout)
+		if udpErr == nil && udpTimeout != nil {
+			udpIR.Timeout = &ir.ClientTimeout{UDP: udpTimeout}
+		}
+		return perr.WithMessage(udpErr, "Timeout")
+	}
+
 	return nil
 }
 
@@ -1006,8 +997,9 @@ func translatePathSettings(pathSettings *egv1a1.PathSettings, httpIR *ir.HTTPLis
 }
 
 func buildClientTimeout(clientTimeout *egv1a1.ClientTimeout) (*ir.ClientTimeout, error) {
-	// Return early if not set
-	if clientTimeout == nil {
+	// Return early if no TCP or HTTP timeout is set. UDP listeners build their own
+	// timeout with buildUDPClientTimeout.
+	if clientTimeout == nil || (clientTimeout.TCP == nil && clientTimeout.HTTP == nil) {
 		return nil, nil
 	}
 
@@ -1076,6 +1068,22 @@ func buildClientTimeout(clientTimeout *egv1a1.ClientTimeout) (*ir.ClientTimeout,
 	}
 
 	return irClientTimeout, nil
+}
+
+func buildUDPClientTimeout(clientTimeout *egv1a1.ClientTimeout) (*ir.UDPClientTimeout, error) {
+	if clientTimeout == nil || clientTimeout.UDP == nil {
+		return nil, nil
+	}
+
+	irUDPTimeout := &ir.UDPClientTimeout{}
+	if clientTimeout.UDP.IdleTimeout != nil {
+		d, err := time.ParseDuration(string(*clientTimeout.UDP.IdleTimeout))
+		if err != nil {
+			return nil, fmt.Errorf("invalid UDP IdleTimeout value %s", *clientTimeout.UDP.IdleTimeout)
+		}
+		irUDPTimeout.IdleTimeout = ir.MetaV1DurationPtr(d)
+	}
+	return irUDPTimeout, nil
 }
 
 func translateClientIPDetection(clientIPDetection *egv1a1.ClientIPDetectionSettings, httpIR *ir.HTTPListener) {

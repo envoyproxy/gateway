@@ -970,7 +970,7 @@ func WaitForRateLimitDomainsToBeLoaded(t *testing.T, suite *suite.ConformanceTes
 		// unmatched domain is treated as unlimited) - reintroducing the same "expected 429, got
 		// 200" race this helper exists to close. This matters most for profiles like
 		// gateway-namespace-mode that run more than one ratelimit replica - see
-		// rateLimitDeployment.replicas in test/config/envoy-gateaway-config/gateway-namespace-mode.yaml.
+		// rateLimitDeployment.replicas in test/config/envoy-gateway-config/gateway-namespace-mode.yaml.
 		for i := range pods.Items {
 			pod := &pods.Items[i]
 			cfg, err := dumpRateLimitConfigForPod(t, suite, pod.Name)
@@ -1160,7 +1160,12 @@ func runCollectAndDump(t *testing.T, rest *rest.Config, opts ...tb.CollectOption
 	}
 
 	tlog.Logf(t, "creating e2e artifacts directory %s", bundlePath)
-	if _, err := tb.CollectResult(t.Context(), rest, opts...); err != nil {
+	// Collection runs from t.Cleanup (see e2e.Hook), and t.Context() is canceled just before
+	// cleanup functions run, so it must not be used here: the pod log collector would fail
+	// with "context canceled".
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if _, err := tb.CollectResult(ctx, rest, opts...); err != nil {
 		tlog.Logf(t, "failed to collect all data: %v", err)
 	}
 }
@@ -1276,6 +1281,10 @@ func XDSNameSchemeV2() bool {
 	return DeployProfile == "xds-name-scheme-v2"
 }
 
+func MergeBackendsEnabled() bool {
+	return DeployProfile == "merge-backends"
+}
+
 func GetGatewayResourceNamespace() string {
 	if IsGatewayNamespaceMode() {
 		return "gateway-conformance-infra"
@@ -1293,7 +1302,7 @@ func ExpectRequestTimeout(t *testing.T, suite *suite.ConformanceTestSuite, gwAdd
 	httpClient := &http.Client{
 		Timeout: 10 * time.Second,
 	}
-	httputils.AwaitConvergence(t, suite.TimeoutConfig.RequiredConsecutiveSuccesses, suite.TimeoutConfig.MaxTimeToConsistency,
+	httputils.AwaitConvergence(t, suite.TimeoutConfig,
 		func(elapsed time.Duration) bool {
 			resp, err := httpClient.Do(req)
 			if err != nil {
@@ -1317,4 +1326,54 @@ func ExpectRequestTimeout(t *testing.T, suite *suite.ConformanceTestSuite, gwAdd
 // TODO: remove this when the min version EG supported is v1.33
 func EnabledClusterTrustBundle() bool {
 	return enabledClusterTrustBundle == "true"
+}
+
+// isDialError reports whether err happened while opening the TCP connection
+// (for example "no route to host" or "connection refused"), as opposed to
+// after the connection was open, such as during the TLS handshake.
+func isDialError(err error) bool {
+	var opErr *net.OpError
+	return errors.As(err, &opErr) && opErr.Op == "dial"
+}
+
+// dialUntilConnected calls dial until it no longer fails with a dial error, and
+// returns the result of the last call. Use it for checks against a Gateway that
+// was just created: its LoadBalancer IP can be unreachable for a few seconds, and
+// a dial error then says nothing about whether a policy allows or rejects the
+// connection. It fails the test if the Gateway is still unreachable after a minute.
+func dialUntilConnected[C net.Conn](t *testing.T, dial func() (C, error)) (C, error) {
+	t.Helper()
+
+	var (
+		conn C
+		err  error
+	)
+	pollErr := wait.PollUntilContextTimeout(t.Context(), time.Second, time.Minute, true, func(context.Context) (bool, error) {
+		conn, err = dial()
+		if err != nil && isDialError(err) {
+			tlog.Logf(t, "gateway not reachable yet, retrying: %v", err)
+			return false, nil
+		}
+		return true, nil
+	})
+	if pollErr != nil {
+		t.Fatalf("gateway never became reachable: %v (last error: %v)", pollErr, err)
+	}
+	return conn, err
+}
+
+// TLS alert descriptions, as crypto/tls prints them. crypto/tls does not export
+// its alert type, so isTLSAlert matches an alert by this text.
+const (
+	tlsAlertProtocolVersion  = "protocol version not supported"
+	tlsAlertHandshakeFailure = "handshake failure"
+)
+
+// isTLSAlert reports whether err is the given TLS alert sent by the server. Use it
+// for checks that expect the server to reject a handshake: other errors, such as a
+// handshake timeout or a reset connection, do not show that a policy was enforced.
+func isTLSAlert(err error, alert string) bool {
+	var opErr *net.OpError
+	return errors.As(err, &opErr) && opErr.Op == "remote error" &&
+		strings.Contains(opErr.Err.Error(), alert)
 }

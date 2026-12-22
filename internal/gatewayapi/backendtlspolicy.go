@@ -99,7 +99,10 @@ func (t *Translator) applyBackendTLSSetting(
 	)
 
 	// If the backendRef is a Backend resource, we need to check if it has TLS settings.
-	if KindDerefOr(backendRef.Kind, resource.KindService) == egv1a1.KindBackend {
+	// A custom backend resource in another group can also be of kind Backend; it isn't an
+	// Envoy Gateway Backend, so it has no Backend TLS settings to look up.
+	backendKind := KindDerefOr(backendRef.Kind, resource.KindService)
+	if backendKind == egv1a1.KindBackend && !t.isCustomBackendResource(backendRef.Group, backendKind) {
 		backend := t.GetBackend(backendNamespace, string(backendRef.Name))
 		if backend == nil {
 			return nil, fmt.Errorf("backend %s not found", backendRef.Name)
@@ -169,6 +172,7 @@ func (t *Translator) applyBackendTLSSetting(
 	}
 
 	mergedTLSConfig.CACertificate = t.shareCACertificate(gwIR, gtwCtx, mergedTLSConfig.CACertificate)
+	mergedTLSConfig.ClientCertificates = t.shareClientCertificates(gwIR, gtwCtx, mergedTLSConfig.ClientCertificates)
 
 	return mergedTLSConfig, nil
 }
@@ -450,9 +454,14 @@ func (t *Translator) processClientTLSSettings(
 				return tlsConfig, fmt.Errorf("SDS Secret reference is not enabled in EnvoyGateway configuration")
 			}
 			// For SDS reference secrets, extract the SDS secret name and URL from data
-			s, err := ir.NewSDSConfig(secret)
+			s, downgraded, err := ir.NewSDSConfig(secret)
 			if err != nil {
 				return tlsConfig, fmt.Errorf("invalid SDS reference secret: %w", err)
+			}
+			if downgraded {
+				t.Logger.Sugar().Warn("SDS reference secret has no tlsSettings for an https URL, falling back to http",
+					"secret", types.NamespacedName{Namespace: secret.Namespace, Name: secret.Name},
+				)
 			}
 			tlsConfig.ClientCertificates = []ir.TLSCertificate{
 				{
@@ -461,7 +470,7 @@ func (t *Translator) processClientTLSSettings(
 			}
 		} else {
 			// Regular secret processing
-			tlsConfig.ClientCertificates = append(tlsConfig.ClientCertificates, getTLSCertificateFromSecret(secret))
+			tlsConfig.ClientCertificates = append(tlsConfig.ClientCertificates, t.getTLSCertificateFromSecret(secret))
 		}
 	}
 
@@ -674,9 +683,15 @@ func (t *Translator) getCaCertsFromCARefs(resources *resource.Resources, caCerti
 						return nil, nil, fmt.Errorf("multiple SDS reference secrets are not supported")
 					}
 					// For SDS reference secrets, extract the SDS secret name and URL from data
-					foundSDSConfig, err = ir.NewSDSConfig(secret)
+					var downgraded bool
+					foundSDSConfig, downgraded, err = ir.NewSDSConfig(secret)
 					if err != nil {
 						return nil, nil, fmt.Errorf("invalid SDS reference secret %s: %w", secret.Name, err)
+					}
+					if downgraded {
+						t.Logger.Sugar().Warn("SDS reference secret has no tlsSettings for an https URL, falling back to http",
+							"secret", types.NamespacedName{Namespace: secret.Namespace, Name: secret.Name},
+						)
 					}
 					continue
 				}
@@ -798,6 +813,37 @@ func (t *Translator) caEntryFor(gwIR *ir.Xds, gwIRKey string, bundle []byte) *ir
 		gwIR.CACertificates = append(gwIR.CACertificates, entry)
 	}
 	return entry
+}
+
+// shareClientCertificates moves the bytes of certs into gwIR.ClientCertificates, one entry per
+// Secret, and returns name-only references in their place. The EnvoyProxy client certificate
+// applies to every TLS backend, so without this each destination would carry its own copy.
+// SDS and extension certificates carry no bytes and are returned as they are.
+func (t *Translator) shareClientCertificates(gwIR *ir.Xds, gtwCtx *GatewayContext, certs []ir.TLSCertificate) []ir.TLSCertificate {
+	if gwIR == nil || gtwCtx == nil || len(certs) == 0 {
+		return certs
+	}
+	gwIRKey := t.getIRKey(gtwCtx.Gateway)
+	// Build a new slice: certs may belong to a config shared with other destinations.
+	shared := make([]ir.TLSCertificate, len(certs))
+	for i := range certs {
+		cert := certs[i]
+		if cert.SDS != nil || cert.ExtensionRef != nil || len(cert.Certificate) == 0 {
+			shared[i] = cert
+			continue
+		}
+		if t.ClientCertificateMap == nil {
+			t.ClientCertificateMap = make(map[ClientCertificateKey]*ir.TLSCertificate)
+		}
+		key := ClientCertificateKey{GatewayIRKey: gwIRKey, Name: cert.Name}
+		if _, ok := t.ClientCertificateMap[key]; !ok {
+			entry := cert
+			t.ClientCertificateMap[key] = &entry
+			gwIR.ClientCertificates = append(gwIR.ClientCertificates, &entry)
+		}
+		shared[i] = ir.TLSCertificate{Name: cert.Name}
+	}
+	return shared
 }
 
 func getAncestorRefs(policy *gwapiv1.BackendTLSPolicy) []*gwapiv1.ParentReference {

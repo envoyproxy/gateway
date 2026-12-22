@@ -73,10 +73,10 @@ helm template eg-crds oci://docker.io/envoyproxy/gateway-crds-helm \
   | kubectl apply --force-conflicts --server-side -f -
 ```
 
-2. Install Envoy Gateway {{< yaml-version >}}:
+2. Upgrade Envoy Gateway {{< yaml-version >}}:
 
 ```shell
-helm upgrade eg oci://docker.io/envoyproxy/gateway-helm --version {{< yaml-version >}} -n envoy-gateway-system
+kubectl apply --server-side -f https://github.com/envoyproxy/gateway/releases/download/{{< yaml-version >}}/install.yaml
 ```
 
 {{< boilerplate open-ports >}}

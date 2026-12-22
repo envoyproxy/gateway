@@ -26,6 +26,7 @@ import (
 	"github.com/envoyproxy/gateway/internal/envoygateway/config"
 	"github.com/envoyproxy/gateway/internal/extension/registry"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
+	"github.com/envoyproxy/gateway/internal/ir"
 	"github.com/envoyproxy/gateway/internal/message"
 	pb "github.com/envoyproxy/gateway/proto/extension"
 )
@@ -68,6 +69,11 @@ func TestRunner(t *testing.T) {
 		// Ensure ir is empty
 		return maps.Equal(xdsIR.LoadAll(), map[string]*message.XdsIRWithContext{}) && maps.Equal(infraIR.LoadAll(), map[string]*message.InfraIRWithContext{})
 	}, time.Second*1, time.Millisecond*20)
+}
+
+func TestNewCreatesBootstrapValidator(t *testing.T) {
+	r := New(&Config{})
+	require.NotNil(t, r.bootstrapValidator)
 }
 
 // setupTestRunner creates a test runner with populated stores and keyCache
@@ -628,5 +634,31 @@ func TestStoreGatewayClassStatusRacingProviderStore(t *testing.T) {
 		wg.Wait()
 		got, _ := statuses.Load(key)
 		require.Equal(t, int64(2), got.Conditions[0].ObservedGeneration, "round %d: a translated status replaced a newer one stored concurrently", round)
+	}
+}
+
+func TestXdsServiceAccount(t *testing.T) {
+	custom := "custom-sa"
+	infraIR := resource.InfraIRMap{
+		"tenant-a/default": {Proxy: &ir.ProxyInfra{Namespace: "tenant-a", Name: "default"}},
+		"tenant-a/custom": {Proxy: &ir.ProxyInfra{Namespace: "tenant-a", Name: "custom", Config: &egv1a1.EnvoyProxy{
+			Spec: egv1a1.EnvoyProxySpec{Provider: &egv1a1.EnvoyProxyProvider{
+				Type: egv1a1.EnvoyProxyProviderTypeKubernetes,
+				Kubernetes: &egv1a1.EnvoyProxyKubernetesProvider{
+					EnvoyServiceAccount: &egv1a1.KubernetesServiceAccountSpec{Name: &custom},
+				},
+			}},
+		}}},
+		"tenant-a/mismatch": {Proxy: &ir.ProxyInfra{Namespace: "tenant-b", Name: "mismatch"}},
+		"tenant-a/no-proxy": {},
+	}
+	for key, want := range map[string]types.NamespacedName{
+		"tenant-a/default":  {Namespace: "tenant-a", Name: "default"},
+		"tenant-a/custom":   {Namespace: "tenant-a", Name: "custom-sa"},
+		"tenant-a/mismatch": {},
+		"tenant-a/no-proxy": {},
+		"tenant-a/missing":  {},
+	} {
+		require.Equal(t, want, xdsServiceAccount(key, infraIR, false), key)
 	}
 }

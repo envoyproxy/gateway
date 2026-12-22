@@ -13,7 +13,6 @@ import (
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
-	"github.com/envoyproxy/gateway/internal/envoygateway/config"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
 	"github.com/envoyproxy/gateway/internal/ir"
 )
@@ -101,15 +100,14 @@ func (t *Translator) processRateLimitServiceCluster(resources *resource.Resource
 		return nil
 	}
 
-	endpointSlices := resources.GetEndpointSlicesForBackend(
-		t.ControllerNamespace, rateLimitServiceName, resource.KindService)
-	endpoints, addressType := getIREndpointsFromEndpointSlices(endpointSlices, servicePort.Name, servicePort.Protocol)
+	endpoints, addressType, source := t.serviceEndpoints(service, resource.KindService, servicePort.Name, servicePort.Protocol)
 	setting := &ir.DestinationSetting{
-		Name:        "ratelimit_cluster/backend/-1",
-		Protocol:    ir.GRPC,
-		Endpoints:   endpoints,
-		AddressType: addressType,
-		Metadata:    nil,
+		Name:           "ratelimit_cluster/backend/-1",
+		Protocol:       ir.GRPC,
+		Endpoints:      endpoints,
+		EndpointSource: source,
+		AddressType:    addressType,
+		Metadata:       nil,
 	}
 	return &ir.RouteDestination{
 		Name:     "ratelimit_cluster",
@@ -194,12 +192,7 @@ func (t *Translator) translateRateLimitClusterSettings() (*ir.ClusterTrafficFeat
 	if t.RateLimitClusterSettings == nil {
 		return nil, nil
 	}
-	// EnvoyGateway isn't admitted as a CRD, so the schema defaults must be applied here.
-	cs, err := config.DefaultClusterSettings(t.RateLimitClusterSettings)
-	if err != nil {
-		return nil, fmt.Errorf("invalid rate limit cluster settings: %w", err)
-	}
-	traffic, err := translateExtServiceBackendSettings(&egv1a1.BackendSettings{ClusterSettings: *cs})
+	traffic, err := translateExtServiceBackendSettings(&egv1a1.BackendSettings{ClusterSettings: *t.RateLimitClusterSettings})
 	if err != nil {
 		return nil, fmt.Errorf("invalid rate limit cluster settings: %w", err)
 	}

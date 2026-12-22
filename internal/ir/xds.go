@@ -24,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/utils/ptr"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 	"sigs.k8s.io/yaml"
 
@@ -51,7 +52,8 @@ var (
 	ErrTLSSDSSecretNameEmpty                    = errors.New("field SDS SecretName must be specified")
 	ErrTLSSDSSchemeEmpty                        = errors.New("field SDS Scheme must be specified")
 	ErrTLSSDSAddressEmpty                       = errors.New("field SDS Address must be specified")
-	ErrTLSCertificateMultipleSources            = errors.New("only one of SDS or inline certificate fields may be specified")
+	ErrTLSCertificateMultipleSources            = errors.New("only one of SDS, ExtensionRef or inline certificate fields may be specified")
+	ErrTLSExtensionRefEmpty                     = errors.New("field ExtensionRef Object or Name must be specified")
 	ErrRouteNameEmpty                           = errors.New("field Name must be specified")
 	ErrHTTPRouteHostnameEmpty                   = errors.New("field Hostname must be specified")
 	ErrDestinationNameEmpty                     = errors.New("field Name must be specified")
@@ -85,6 +87,7 @@ var (
 	ErrHCHTTPExpectedStatusesInvalid            = errors.New("field HTTPHealthChecker.ExpectedStatuses should be specified")
 	ErrHealthCheckOverridesPortInvalid          = errors.New("field HealthCheckOverrides.Port must be between 1 and 65535")
 	ErrHealthCheckPayloadInvalid                = errors.New("one of Text, Binary fields must be set in payload")
+	ErrUDPHealthCheckerPayloadMissing           = errors.New("both send and receive payloads must be set for the UDP health checker")
 	ErrHTTPStatusInvalid                        = errors.New("HTTPStatus should be in [200,600)")
 	ErrOutlierDetectionBaseEjectionTimeInvalid  = errors.New("field OutlierDetection.BaseEjectionTime must be specified")
 	ErrOutlierDetectionIntervalInvalid          = errors.New("field OutlierDetection.Interval must be specified")
@@ -177,6 +180,8 @@ type Xds struct {
 	Metrics *Metrics `json:"metrics,omitempty" yaml:"metrics,omitempty"`
 	// HealthCheckLog holds gateway-level HC event logging config.
 	HealthCheckLog *ProxyHealthCheckLog `json:"healthCheckLog,omitempty" yaml:"healthCheckLog,omitempty"`
+	// DrainStrategy is the drain strategy configured in the EnvoyProxy shutdown settings.
+	DrainStrategy egv1a1.DrainStrategy `json:"drainStrategy,omitempty" yaml:"drainStrategy,omitempty"`
 	// HTTP listeners exposed by the gateway.
 	HTTP []*HTTPListener `json:"http,omitempty" yaml:"http,omitempty"`
 	// TCP Listeners exposed by the gateway.
@@ -209,6 +214,12 @@ type Xds struct {
 	//
 	// +optional
 	CACertificates []*CACertificateEntry `json:"caCertificates,omitempty" yaml:"caCertificates,omitempty"`
+
+	// ClientCertificates holds upstream client certificates once per Secret, keyed by Name.
+	// A destination's TLS.ClientCertificates entry that has only a Name refers to one of these.
+	//
+	// +optional
+	ClientCertificates []*TLSCertificate `json:"clientCertificates,omitempty" yaml:"clientCertificates,omitempty"`
 }
 
 // Validate the fields within the Xds structure.
@@ -539,7 +550,8 @@ const (
 type TLSConfig struct {
 	// Certificates contains the set of certificates associated with this listener
 	Certificates []TLSCertificate `json:"certificates,omitempty" yaml:"certificates,omitempty"`
-	// ClientCertificates contains the set of certificates used for mtls as client side certificates
+	// ClientCertificates contains the set of certificates used for mtls as client side certificates.
+	// On an upstream destination an entry with only a Name refers to Xds.ClientCertificates.
 	ClientCertificates []TLSCertificate `json:"clientCertificates,omitempty" yaml:"clientCertificates,omitempty"`
 	// CACertificate to verify the client
 	CACertificate *TLSCACertificate `json:"caCertificate,omitempty" yaml:"caCertificate,omitempty"`
@@ -590,6 +602,10 @@ type TLSCertificate struct {
 	Name string `json:"name" yaml:"name"`
 	// SDS holds the configuration for a Secret Discovery Service (SDS) server.
 	SDS *SDSConfig `json:"sds,omitempty" yaml:"sds,omitempty"`
+	// ExtensionRef holds the custom resource this certificate was resolved from, for a
+	// kind registered in ExtensionManager.SecretResources. How Envoy obtains the
+	// certificate is decided by the extension server via the Secret hook.
+	ExtensionRef *UnstructuredRef `json:"extensionRef,omitempty" yaml:"extensionRef,omitempty"`
 	// Certificate can be either a client or server certificate.
 	Certificate []byte `json:"certificate,omitempty" yaml:"certificate,omitempty"`
 	// PrivateKey for the server.
@@ -607,9 +623,47 @@ type SDSConfig struct {
 	Scheme string `json:"scheme" yaml:"scheme"`
 	// Address is the host and port of the SDS server
 	Address string `json:"address" yaml:"address"`
+	// TLS holds the TLS settings Envoy Gateway uses to establish its own connection to an
+	// external SDS server reachable over the network. Nil when the SDS server is reached over
+	// a Unix domain socket in the same pod, or does not require TLS.
+	TLS *SDSTLSSettings `json:"tls,omitempty" yaml:"tls,omitempty"`
 
-	// TODO: support additional SDS configuration options
-	// such as TLS settings for the SDS server, or authentication credentials if needed.
+	// createdAt, refNamespace and refName record the provenance of the Secret this config was
+	// parsed from. They're unexported (and so excluded from JSON/YAML and don't affect equality
+	// in tests built from literals) and exist solely to resolve conflicting tlsSettings when two
+	// SDS references collapse onto the same URL: see CollectSDSReferences.
+	createdAt    metav1.Time
+	refNamespace string
+	refName      string
+}
+
+// SDSTLSSettings holds filesystem paths to the certificate material Envoy uses to connect to
+// an external SDS server. These are paths, not the certificate bytes themselves: the files must
+// be mounted into the Envoy Proxy pod (e.g. via EnvoyProxy's pod patch, the same way the socket
+// directory is mounted for a Unix domain socket SDS server). The material can't be sourced from
+// SDS itself, since that would make establishing the SDS connection depend on the SDS connection.
+// +k8s:deepcopy-gen=true
+// TODO: support the Secret itself carrying the certificate/key material inline (as Secret data
+// bytes) as an alternative to these filesystem paths, delivered to Envoy as inline bytes rather
+// than a mounted file.
+type SDSTLSSettings struct {
+	// CertificatePath is the path to the client certificate Envoy presents to the SDS server.
+	CertificatePath string `json:"certificatePath,omitempty" yaml:"certificatePath,omitempty"`
+	// PrivateKeyPath is the path to the private key for CertificatePath.
+	PrivateKeyPath string `json:"privateKeyPath,omitempty" yaml:"privateKeyPath,omitempty"`
+	// CACertificatePath is the path to the CA certificate used to validate the SDS server's certificate.
+	CACertificatePath string `json:"caCertificatePath,omitempty" yaml:"caCertificatePath,omitempty"`
+	// SNI overrides the hostname used for the TLS ClientHello SNI, and, when SubjectAltNames is
+	// unset, the hostname verified against the SDS server's presented certificate. Defaults to the
+	// hostname in the SDS server's address. Set this when the address is an IP literal, or
+	// otherwise differs from the hostname the server's certificate is issued for.
+	SNI string `json:"sni,omitempty" yaml:"sni,omitempty"`
+	// SubjectAltNames overrides the set of names verified against the SDS server's presented
+	// certificate's Subject Alternative Names. Defaults to a single entry equal to SNI. Each entry
+	// is matched as a DNS SAN, or as an IP address SAN if it parses as one, so this can validate a
+	// certificate's IP SAN, or a certificate presenting multiple valid names (e.g. several SDS
+	// replicas behind one address, each with its own SAN).
+	SubjectAltNames []string `json:"subjectAltNames,omitempty" yaml:"subjectAltNames,omitempty"`
 }
 
 func (s *SDSConfig) GetURL() string {
@@ -620,26 +674,89 @@ func (s *SDSConfig) GetURL() string {
 	return fmt.Sprintf("%s://%s", s.Scheme, s.Address)
 }
 
-func NewSDSConfig(s *corev1.Secret) (*SDSConfig, error) {
+// Equal reports whether s and other represent the same SDS configuration. It ignores the
+// unexported provenance fields (createdAt, refNamespace, refName), which exist only to break
+// ties between SDS references that conflict on tlsSettings (see CollectSDSReferences) and aren't
+// part of the configuration's observable shape. go-cmp calls this automatically wherever an
+// *SDSConfig is compared, which also sidesteps its default panic on unexported struct fields.
+func (s *SDSConfig) Equal(other *SDSConfig) bool {
+	if s == nil || other == nil {
+		return s == other
+	}
+	return s.SecretName == other.SecretName &&
+		s.Scheme == other.Scheme &&
+		s.Address == other.Address &&
+		SDSTLSSettingsEqual(s.TLS, other.TLS)
+}
+
+// olderThan reports whether the Secret s was parsed from precedes the one other was parsed from,
+// breaking ties by namespace then name for a deterministic result. This is the same oldest-first
+// precedence Envoy Gateway already applies when multiple Gateway API resources conflict (e.g.
+// BuildBackendTLSPolicyIndex), applied here to resolve two SDS references that collapse onto the
+// same URL/cluster but disagree on tlsSettings.
+func (s *SDSConfig) olderThan(other *SDSConfig) bool {
+	if !s.createdAt.Equal(&other.createdAt) {
+		return s.createdAt.Before(&other.createdAt)
+	}
+	if s.refNamespace != other.refNamespace {
+		return s.refNamespace < other.refNamespace
+	}
+	return s.refName < other.refName
+}
+
+// NewSDSConfig parses an SDS reference Secret into an SDSConfig. downgradedFromHTTPS reports
+// whether an https:// URL was downgraded to http:// because the secret carried no tlsSettings to
+// secure that connection; callers that have access to a logger should log this, since it silently
+// changes how Envoy Gateway talks to the external SDS server.
+func NewSDSConfig(s *corev1.Secret) (cfg *SDSConfig, downgradedFromHTTPS bool, err error) {
 	sdsSecretName, hasSecretName := s.Data["secretName"]
 	sdsURLBytes, hasURL := s.Data["url"]
-	// TODO: support more sds options if needed.
 	if !hasSecretName || len(sdsSecretName) == 0 {
-		return nil, fmt.Errorf("no secretName found in SDS reference secret %s/%s", s.Namespace, s.Name)
+		return nil, false, fmt.Errorf("no secretName found in SDS reference secret %s/%s", s.Namespace, s.Name)
 	}
 	if !hasURL || len(sdsURLBytes) == 0 {
-		return nil, fmt.Errorf("no url found in SDS reference secret %s/%s", s.Namespace, s.Name)
+		return nil, false, fmt.Errorf("no url found in SDS reference secret %s/%s", s.Namespace, s.Name)
 	}
 	scheme, hostAndPort, err := netutil.ParseURL(string(sdsURLBytes)) // validate the URL format
 	if err != nil {
-		return nil, fmt.Errorf("invalid URL in SDS reference secret %s/%s: %w", s.Namespace, s.Name, err)
+		return nil, false, fmt.Errorf("invalid URL in SDS reference secret %s/%s: %w", s.Namespace, s.Name, err)
 	}
 
-	return &SDSConfig{
-		SecretName: string(sdsSecretName),
-		Scheme:     scheme,
-		Address:    hostAndPort,
-	}, nil
+	cfg = &SDSConfig{
+		SecretName:   string(sdsSecretName),
+		Scheme:       scheme,
+		Address:      hostAndPort,
+		createdAt:    s.CreationTimestamp,
+		refNamespace: s.Namespace,
+		refName:      s.Name,
+	}
+
+	tlsSettingsBytes, hasTLSSettings := s.Data["tlsSettings"]
+	hasTLSSettings = hasTLSSettings && len(tlsSettingsBytes) > 0
+
+	if scheme == "https" && !hasTLSSettings {
+		// No tlsSettings to secure the connection: fall back to http rather than connecting over
+		// TLS with no certificate material.
+		cfg.Scheme = "http"
+		return cfg, true, nil
+	}
+
+	// tlsSettings only secures a network-reachable https SDS server's connection: an http server
+	// is unencrypted regardless, and a unix domain socket isn't a TLS connection at all, so any
+	// tlsSettings on either is ignored rather than installing a TLS transport socket that would
+	// break the plaintext Workload API/SDS socket.
+	if hasTLSSettings && scheme == "https" {
+		var tls SDSTLSSettings
+		if err := json.Unmarshal(tlsSettingsBytes, &tls); err != nil {
+			return nil, false, fmt.Errorf("invalid tlsSettings in SDS reference secret %s/%s: %w", s.Namespace, s.Name, err)
+		}
+		if (tls.CertificatePath == "") != (tls.PrivateKeyPath == "") {
+			return nil, false, fmt.Errorf("tlsSettings in SDS reference secret %s/%s must set both certificatePath and privateKeyPath, or neither", s.Namespace, s.Name)
+		}
+		cfg.TLS = &tls
+	}
+
+	return cfg, false, nil
 }
 
 // TLSCrl holds a single CRL's details
@@ -694,6 +811,18 @@ type SubjectAltName struct {
 
 func (t *TLSCertificate) Validate() error {
 	var errs error
+	if t.SDS != nil && t.ExtensionRef != nil {
+		return errors.Join(errs, ErrTLSCertificateMultipleSources)
+	}
+	if t.ExtensionRef != nil {
+		if len(t.Certificate) > 0 || len(t.PrivateKey) > 0 || len(t.OCSPStaple) > 0 {
+			errs = errors.Join(errs, ErrTLSCertificateMultipleSources)
+		}
+		if t.ExtensionRef.Object == nil && t.ExtensionRef.Name == "" {
+			errs = errors.Join(errs, ErrTLSExtensionRefEmpty)
+		}
+		return errs
+	}
 	if t.SDS != nil {
 		if len(t.Certificate) > 0 || len(t.PrivateKey) > 0 || len(t.OCSPStaple) > 0 {
 			errs = errors.Join(errs, ErrTLSCertificateMultipleSources)
@@ -1071,6 +1200,17 @@ type ClientTimeout struct {
 
 	// Timeout settings for HTTP.
 	HTTP *HTTPClientTimeout `json:"http,omitempty" yaml:"http,omitempty"`
+
+	// Timeout settings for UDP.
+	UDP *UDPClientTimeout `json:"udp,omitempty" yaml:"udp,omitempty"`
+}
+
+// UDPClientTimeout set the configuration for client UDP sessions.
+// +k8s:deepcopy-gen=true
+type UDPClientTimeout struct {
+	// IdleTimeout for a UDP session. Idle time is defined as a period in which there are no
+	// datagrams sent or received on either the upstream or downstream side of the session.
+	IdleTimeout *metav1.Duration `json:"idleTimeout,omitempty" yaml:"idleTimeout,omitempty"`
 }
 
 // TCPClientTimeout set the configuration for client TCP (not HTTP).
@@ -1191,17 +1331,24 @@ func (h *HTTPRoute) GetRetry() *Retry {
 }
 
 func (h *HTTPRoute) NeedsClusterPerSetting() bool {
+	return len(h.ClusterPerSettingReasons()) > 0
+}
+
+// ClusterPerSettingReasons returns why each of HTTPRoute's destination settings needs its own cluster,
+// or nil when they can share one.
+func (h *HTTPRoute) ClusterPerSettingReasons() []string {
+	var reasons []string
 	if h.Traffic != nil &&
 		h.Traffic.LoadBalancer != nil &&
 		(h.Traffic.LoadBalancer.PreferLocal != nil || len(h.Traffic.LoadBalancer.WeightedZones) > 0) {
-		return true
+		reasons = append(reasons, "the load balancer uses preferLocal or weightedZones")
 	}
 	// When the destination has both valid and invalid backend weights, we use weighted clusters to distribute between
 	// valid backends and the `invalid-backend-cluster` for 500/503 responses according to their configured weights.
-	if h.Destination.ToBackendWeights().Invalid > 0 || h.Destination.ToBackendWeights().NoEndpoints > 0 {
-		return true
+	if weights := h.Destination.ToBackendWeights(); weights.Invalid > 0 || weights.NoEndpoints > 0 {
+		reasons = append(reasons, "some backendRefs are invalid or have no endpoints")
 	}
-	return h.Destination.NeedsClusterPerSetting()
+	return append(reasons, h.Destination.ClusterPerSettingReasons()...)
 }
 
 // IsDynamicResolverRoute reports whether h's destination is a dynamic resolver.
@@ -1530,6 +1677,10 @@ type JWT struct {
 
 	// Providers defines a list of JSON Web Token (JWT) authentication providers.
 	Providers []JWTProvider `json:"providers,omitempty" yaml:"providers,omitempty"`
+
+	// Name is a unique name for this JWT configuration. The xds translator uses
+	// it as the jwt_authn requirement name, so JWTs that share a name must be equal.
+	Name string `json:"name,omitempty" yaml:"name,omitempty"`
 }
 
 // JWTProvider defines the schema for the JWT Provider.
@@ -2277,11 +2428,46 @@ func (r *RouteDestination) Validate() error {
 }
 
 func (r *RouteDestination) NeedsClusterPerSetting() bool {
-	return r.HasMixedEndpoints() ||
-		r.HasFiltersInSettings() ||
-		(len(r.Settings) > 1 && r.HasPreferLocalZone()) ||
-		r.HasMixedUpstreamProtocolRequirements() ||
-		r.HasMixedAutoSNISettings()
+	return len(r.ClusterPerSettingReasons()) > 0
+}
+
+// ClusterPerSettingReasons returns why each of RouteDestination's settings needs its own cluster, or nil when
+// they can share one.
+func (r *RouteDestination) ClusterPerSettingReasons() []string {
+	var reasons []string
+	if r.HasMixedEndpoints() {
+		reasons = append(reasons, "FQDN endpoints are mixed with IP or UDS endpoints")
+	}
+	if r.HasFiltersInSettings() {
+		reasons = append(reasons, "backendRefs have filters other than backendPriority")
+	}
+	if len(r.Settings) > 1 && r.HasPreferLocalZone() {
+		reasons = append(reasons, "backends use preferLocal")
+	}
+	if r.HasCustomBackend() {
+		reasons = append(reasons, "backendRefs have custom backend kind")
+	}
+	if r.HasMixedUpstreamProtocolRequirements() {
+		reasons = append(reasons, "backends require different upstream protocols")
+	}
+	if r.HasMixedAutoSNISettings() {
+		reasons = append(reasons, "only some backends use autoSNI from the endpoint hostname")
+	}
+	return reasons
+}
+
+// HasPriorityFailover reports whether RouteDestination's usable settings span more than one locality priority,
+// i.e. traffic is expected to fail over between them.
+func (r *RouteDestination) HasPriorityFailover() bool {
+	priorities := sets.New[uint32]()
+	for _, s := range r.Settings {
+		if s == nil || s.Invalid || (s.Weight != nil && *s.Weight == 0) ||
+			(len(s.Endpoints) == 0 && !s.IsDynamicResolver && !s.IsCustomBackend) {
+			continue
+		}
+		priorities.Insert(ptr.Deref(s.Priority, 0))
+	}
+	return priorities.Len() > 1
 }
 
 // HasMixedEndpoints returns true if the RouteDestination has endpoints of multiple types
@@ -2471,6 +2657,15 @@ func (r *RouteDestination) ToBackendWeights() *BackendWeights {
 	return w
 }
 
+func (r *RouteDestination) HasCustomBackend() bool {
+	for _, s := range r.Settings {
+		if s.IsCustomBackend {
+			return true
+		}
+	}
+	return false
+}
+
 // BackendCluster is a shared, identity-deduplicated backend: exactly one backend identity, one
 // setting. Only ever constructed for genuinely merged backends.
 // +kubebuilder:object:generate=true
@@ -2482,6 +2677,9 @@ type BackendCluster struct {
 	Setting *DestinationSetting `json:"setting,omitempty" yaml:"setting,omitempty"`
 	// Metadata describes the backend resource (Service, Backend, etc.)
 	Metadata *ResourceMetadata `json:"metadata,omitempty" yaml:"metadata,omitempty"`
+	// StatName is the cluster's alt_stat_name. It is named after the backend, not a route,
+	// since the cluster is shared by every route that references the backend.
+	StatName *string `json:"statName,omitempty" yaml:"statName,omitempty"`
 	// Traffic holds the cluster-scoped settings from the accepted whole-gateway
 	// BackendTrafficPolicy, if any - gateway level is the only one guaranteed uniform across a
 	// merged cluster's routes.
@@ -2538,6 +2736,12 @@ type DestinationSetting struct {
 
 	// IsCustomBackend specifies whether the destination is a custom backend.
 	IsCustomBackend bool `json:"isCustomBackend,omitempty" yaml:"isCustomBackend,omitempty"`
+	// TODO: we might want to merge IsDynamicResolver and IsCustomBackend into a single field indicating the type of destination.
+
+	// CustomBackendRef is the custom backend resource this destination was built from.
+	// It is only set when IsCustomBackend is true, and is passed to the extension's cluster hook
+	// only for the cluster built from this destination.
+	CustomBackendRef *UnstructuredRef `json:"customBackendRef,omitempty" yaml:"customBackendRef,omitempty"`
 
 	// Weight associated with this destination,
 	// invalid endpoints are represents with a
@@ -2553,6 +2757,8 @@ type DestinationSetting struct {
 	// This is used for websocket backends where upstream HTTP/2 negotiation would break upgrades.
 	ForceHTTP1Upstream bool                   `json:"forceHTTP1Upstream,omitempty" yaml:"forceHTTP1Upstream,omitempty"`
 	Endpoints          []*DestinationEndpoint `json:"endpoints,omitempty" yaml:"endpoints,omitempty"`
+	// EndpointSource identifies the immutable provider inputs used for these endpoints.
+	EndpointSource *EndpointSource `json:"endpointSource,omitempty" yaml:"endpointSource,omitempty"`
 	// AddressTypeState specifies the state of DestinationEndpoint address type.
 	AddressType *DestinationAddressType `json:"addressType,omitempty" yaml:"addressType,omitempty"`
 	// IPFamily specifies the IP family (IPv4 or IPv6) to use for this destination's endpoints.
@@ -2612,6 +2818,14 @@ type DestinationEndpoint struct {
 	Draining bool `json:"draining,omitempty" yaml:"draining,omitempty"`
 	// Zone refers to the topology zone the Endpoint resides in
 	Zone *string `json:"zone,omitempty" yaml:"zone,omitempty"`
+	// Pod identifies the backing Pod when the EndpointSlice references one.
+	Pod *PodMetadata `json:"pod,omitempty" yaml:"pod,omitempty"`
+}
+
+// PodMetadata identifies the Pod backing an endpoint.
+type PodMetadata struct {
+	Name      string `json:"name" yaml:"name"`
+	Namespace string `json:"namespace" yaml:"namespace"`
 }
 
 // Validate the fields within the DestinationEndpoint structure
@@ -2627,7 +2841,8 @@ func (d DestinationEndpoint) Validate() error {
 			errs = errors.Join(errs, ErrDestEndpointUDSHostInvalid)
 		}
 	} else { // IP or FQDN
-		err := validation.IsDNS1123Subdomain(d.Host)
+		hostnameToValidate := strings.TrimSuffix(d.Host, ".")
+		err := validation.IsDNS1123Subdomain(hostnameToValidate)
 		_, pErr := netip.ParseAddr(d.Host)
 
 		if err != nil && pErr != nil {
@@ -3084,6 +3299,8 @@ func (t TLSInspectorConfig) Validate() error {
 // +k8s:deepcopy-gen=true
 type UDPListener struct {
 	CoreListenerDetails `json:",inline" yaml:",inline"`
+	// ClientTimeout sets the timeout configuration for downstream connections.
+	Timeout *ClientTimeout `json:"timeout,omitempty" yaml:"clientTimeout,omitempty"`
 	// Route associated with UDP traffic to the listener.
 	Route *UDPRoute `json:"route,omitempty" yaml:"route,omitempty"`
 }
@@ -3099,6 +3316,11 @@ type UDPRoute struct {
 	LoadBalancer *LoadBalancer `json:"loadBalancer,omitempty" yaml:"loadBalancer,omitempty"`
 	// DNS is used to configure how DNS resolution is handled by the Envoy Proxy cluster
 	DNS *DNS `json:"dns,omitempty" yaml:"dns,omitempty"`
+	// CircuitBreaker holds the circuit breaker thresholds that apply to UDP. Envoy counts each
+	// UDP session against the cluster's connection limit, so only MaxConnections is carried.
+	CircuitBreaker *CircuitBreaker `json:"circuitBreaker,omitempty" yaml:"circuitBreaker,omitempty"`
+	// HealthCheck defines the health check settings for the backend endpoints.
+	HealthCheck *HealthCheck `json:"healthCheck,omitempty" yaml:"healthCheck,omitempty"`
 	// Authorization defines the schema for the authorization.
 	Authorization *Authorization `json:"authorization,omitempty" yaml:"authorization,omitempty"`
 }
@@ -3134,6 +3356,12 @@ func (u UDPRoute) Validate() error {
 
 	if u.Destination != nil {
 		if err := u.Destination.Validate(); err != nil {
+			errs = errors.Join(errs, err)
+		}
+	}
+
+	if u.HealthCheck != nil {
+		if err := u.HealthCheck.Validate(); err != nil {
 			errs = errors.Join(errs, err)
 		}
 	}
@@ -3254,6 +3482,8 @@ type RateLimitRule struct {
 type RateLimitCost struct {
 	Number *uint64 `json:"number,omitempty" yaml:"number,omitempty"`
 	Format *string `json:"format,omitempty" yaml:"format,omitempty"`
+	// Negative adds the cost back to the counters instead of consuming it.
+	Negative bool `json:"negative,omitempty" yaml:"negative,omitempty"`
 }
 
 // CIDRMatch defines the match conditions on the source IP's CIDR for rate limiting.
@@ -3749,6 +3979,16 @@ type CircuitBreaker struct {
 	RetryBudget *RetryBudget `json:"retryBudget,omitempty" yaml:"retryBudget,omitempty"`
 }
 
+// UDPOnly returns the subset of cb that Envoy enforces on a udp_proxy cluster, or nil if none of
+// it applies. udp_proxy counts each session against the cluster's connection limit and checks no
+// other threshold, so only MaxConnections is kept.
+func (cb *CircuitBreaker) UDPOnly() *CircuitBreaker {
+	if cb == nil || cb.MaxConnections == nil {
+		return nil
+	}
+	return &CircuitBreaker{MaxConnections: new(*cb.MaxConnections)}
+}
+
 // PerEndpointCircuitBreakers defines the per-endpoint Circuit Breaker configuration.
 // +k8s:deepcopy-gen=true
 type PerEndpointCircuitBreakers struct {
@@ -3810,6 +4050,8 @@ type ActiveHealthCheck struct {
 	TCP *TCPHealthChecker `json:"tcp,omitempty" yaml:"tcp,omitempty"`
 	// GRPC defines if the GRPC healthcheck service should be used
 	GRPC *GRPCHealthChecker `json:"grpc,omitempty" yaml:"grpc,omitempty"`
+	// UDP defines the configuration of the UDP health checker.
+	UDP *UDPHealthChecker `json:"udp,omitempty" yaml:"udp,omitempty"`
 	// Overrides defines the configuration of the overriding health check settings for all endpoints
 	// in the backend cluster.
 	Overrides *HealthCheckOverrides `json:"overrides,omitempty" yaml:"overrides,omitempty"`
@@ -3868,6 +4110,9 @@ func (h *HealthCheck) Validate() error {
 		if h.Active.GRPC != nil {
 			matchCount++
 		}
+		if h.Active.UDP != nil {
+			matchCount++
+		}
 		if matchCount > 1 {
 			errs = errors.Join(errs, ErrHealthCheckerInvalid)
 		}
@@ -3879,6 +4124,11 @@ func (h *HealthCheck) Validate() error {
 		}
 		if h.Active.TCP != nil {
 			if err := h.Active.TCP.Validate(); err != nil {
+				errs = errors.Join(errs, err)
+			}
+		}
+		if h.Active.UDP != nil {
+			if err := h.Active.UDP.Validate(); err != nil {
 				errs = errors.Join(errs, err)
 			}
 		}
@@ -4025,6 +4275,21 @@ func (c *TCPHealthChecker) Validate() error {
 	return errs
 }
 
+// UDPHealthChecker defines the settings of the UDP health checker.
+// +k8s:deepcopy-gen=true
+type UDPHealthChecker struct {
+	Send    *HealthCheckPayload `json:"send,omitempty" yaml:"send,omitempty"`
+	Receive *HealthCheckPayload `json:"receive,omitempty" yaml:"receive,omitempty"`
+}
+
+// Validate the fields within the UDPHealthChecker structure.
+func (c *UDPHealthChecker) Validate() error {
+	if c.Send == nil || c.Receive == nil {
+		return ErrUDPHealthCheckerPayloadMissing
+	}
+	return errors.Join(c.Send.Validate(), c.Receive.Validate())
+}
+
 // HealthCheckOverrides allows overriding default health check behavior for specific use cases.
 type HealthCheckOverrides struct {
 	Port uint32 `json:"port,omitempty" yaml:"port,omitempty"`
@@ -4045,6 +4310,20 @@ type HealthCheckPayload struct {
 	Text *string `json:"text,omitempty" yaml:"text,omitempty"`
 	// Binary payload base64 encoded
 	Binary []byte `json:"binary,omitempty" yaml:"binary,omitempty"`
+}
+
+// Size returns the number of bytes the payload decodes to.
+func (p *HealthCheckPayload) Size() int {
+	if p == nil {
+		return 0
+	}
+	if len(p.Binary) > 0 {
+		return len(p.Binary)
+	}
+	if p.Text != nil {
+		return len(*p.Text)
+	}
+	return 0
 }
 
 // Validate the fields in the HealthCheckPayload.
@@ -4229,6 +4508,7 @@ type TLSUpstreamConfig struct {
 func (t *TLSUpstreamConfig) ToTLSConfig() (*tls.Config, error) {
 	// nolint:gosec
 	tlsConfig := &tls.Config{}
+	// nolint:gosec
 	tlsConfig.InsecureSkipVerify = t.InsecureSkipVerify
 	if t.SNI != nil {
 		tlsConfig.ServerName = *t.SNI
@@ -4601,6 +4881,8 @@ type GRPCJSONTranscoder struct {
 	PrintOptions                 *egv1a1.JSONPrintOptions `json:"printOptions,omitempty" yaml:"printOptions,omitempty"`
 	IgnoreUnknownQueryParameters *bool                    `json:"ignoreUnknownQueryParameters,omitempty" yaml:"ignoreUnknownQueryParameters,omitempty"`
 	ConvertGRPCStatus            *bool                    `json:"convertGRPCStatus,omitempty" yaml:"convertGRPCStatus,omitempty"`
+	MaxRequestBodyBytes          *uint32                  `json:"maxRequestBodyBytes,omitempty" yaml:"maxRequestBodyBytes,omitempty"`
+	MaxResponseBodyBytes         *uint32                  `json:"maxResponseBodyBytes,omitempty" yaml:"maxResponseBodyBytes,omitempty"`
 }
 
 // LoadBalancerType defines the type of load balancer for IR.

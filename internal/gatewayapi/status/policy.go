@@ -7,6 +7,8 @@ package status
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -17,6 +19,7 @@ import (
 	gwapiv1a2 "sigs.k8s.io/gateway-api/apis/v1alpha2"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/deprecation"
 )
 
 const (
@@ -43,18 +46,18 @@ const (
 )
 
 const (
-	// maxPolicyAncestors is the Gateway API CRD limit on the number of entries
+	// MaxPolicyAncestors is the Gateway API CRD limit on the number of entries
 	// allowed in status.ancestors.
-	maxPolicyAncestors = 16
+	MaxPolicyAncestors = 16
 
 	// policyAncestorsSoftCap bounds policyStatus.Ancestors as entries are added, so
 	// SetConditionForPolicyAncestor stays O(1) instead of O(N) at scale (see #9539). It is
 	// intentionally one slot above the CRD limit: keeping a single extra ancestor lets the
-	// post-processing TruncatePolicyAncestors still observe len > maxPolicyAncestors, sort, cut to
-	// maxPolicyAncestors, and stamp the Aggregated condition. Since the best maxPolicyAncestors
+	// post-processing TruncatePolicyAncestors still observe len > MaxPolicyAncestors, sort, cut to
+	// MaxPolicyAncestors, and stamp the Aggregated condition. Since the best MaxPolicyAncestors
 	// ancestors are a subset of the best policyAncestorsSoftCap, the final survivors match the
 	// unbounded behavior for policies whose conditions do not change rank across passes.
-	policyAncestorsSoftCap = maxPolicyAncestors + 1
+	policyAncestorsSoftCap = MaxPolicyAncestors + 1
 )
 
 type PolicyResolveError struct {
@@ -140,14 +143,14 @@ func SetNotMergedForPolicyAncestor(policyStatus *gwapiv1.PolicyStatus, ancestorR
 }
 
 // SetDeprecatedFieldsWarningForPolicyAncestors sets deprecated fields warning conditions for each ancestor reference.
-func SetDeprecatedFieldsWarningForPolicyAncestors(policyStatus *gwapiv1.PolicyStatus, ancestorRefs []*gwapiv1.ParentReference, controllerName string, generation int64, deprecatedFields map[string]string) {
+func SetDeprecatedFieldsWarningForPolicyAncestors(policyStatus *gwapiv1.PolicyStatus, ancestorRefs []*gwapiv1.ParentReference, controllerName string, generation int64, deprecatedFields map[string]DeprecatedField) {
 	for _, ancestorRef := range ancestorRefs {
 		SetDeprecatedFieldsWarningForPolicyAncestor(policyStatus, ancestorRef, controllerName, generation, deprecatedFields)
 	}
 }
 
 // SetDeprecatedFieldsWarningForPolicyAncestor sets a deprecated fields warning condition for a specific ancestor reference.
-func SetDeprecatedFieldsWarningForPolicyAncestor(policyStatus *gwapiv1.PolicyStatus, ancestorRef *gwapiv1.ParentReference, controllerName string, generation int64, deprecatedFields map[string]string) {
+func SetDeprecatedFieldsWarningForPolicyAncestor(policyStatus *gwapiv1.PolicyStatus, ancestorRef *gwapiv1.ParentReference, controllerName string, generation int64, deprecatedFields map[string]DeprecatedField) {
 	SetWarningForPolicyAncestor(policyStatus, ancestorRef, controllerName, egv1a1.PolicyReasonDeprecatedField, buildDeprecationWarningMessage(deprecatedFields), generation)
 }
 
@@ -246,7 +249,7 @@ func SetConditionForPolicyAncestor(policyStatus *gwapiv1.PolicyStatus, ancestorR
 // It is called as each ancestor is added so status building stays O(1) per insert. Because eviction
 // happens before an ancestor's rank is necessarily final, a truncated ancestor that later becomes
 // higher-priority (e.g. Overridden) is re-added carrying only that later condition; the redundant
-// Accepted condition is lost for policies with more than maxPolicyAncestors ancestors. The one slot
+// Accepted condition is lost for policies with more than MaxPolicyAncestors ancestors. The one slot
 // above the CRD limit lets the post-processing TruncatePolicyAncestors still stamp Aggregated.
 func boundPolicyAncestors(policyStatus *gwapiv1.PolicyStatus) {
 	if len(policyStatus.Ancestors) <= policyAncestorsSoftCap {
@@ -263,39 +266,25 @@ func boundPolicyAncestors(policyStatus *gwapiv1.PolicyStatus) {
 	policyStatus.Ancestors = append(policyStatus.Ancestors[:worst], policyStatus.Ancestors[worst+1:]...)
 }
 
-// buildDeprecationWarningMessage builds a warning message from a map of deprecated fields to
-// their alternatives. Values that contain a space are treated as free-form suffixes and emitted
-// as "<key> is deprecated, <value>"; plain field-path values (no spaces) use the standard form
-// "<key> is deprecated, use <value> instead".
-func buildDeprecationWarningMessage(deprecatedFields map[string]string) string {
+// DeprecatedFieldsRemovalRelease is the release that removes the deprecated fields tracked in
+// https://github.com/envoyproxy/gateway/issues/10211.
+const DeprecatedFieldsRemovalRelease = deprecation.DeprecatedFieldsRemovalRelease
+
+// DeprecatedField describes the replacement for a deprecated field.
+type DeprecatedField = deprecation.DeprecatedField
+
+// buildDeprecationWarningMessage builds a warning message from a map of deprecated fields to their alternatives.
+func buildDeprecationWarningMessage(deprecatedFields map[string]DeprecatedField) string {
 	if len(deprecatedFields) == 0 {
 		return ""
 	}
 
 	// Sort the keys to ensure deterministic message ordering
-	keys := make([]string, 0, len(deprecatedFields))
-	for k := range deprecatedFields {
-		keys = append(keys, k)
+	messages := make([]string, 0, len(deprecatedFields))
+	for _, path := range slices.Sorted(maps.Keys(deprecatedFields)) {
+		messages = append(messages, deprecatedFields[path].Message(path))
 	}
-	sort.Strings(keys)
-
-	var builder strings.Builder
-	for i, deprecated := range keys {
-		if i > 0 {
-			builder.WriteString("; ")
-		}
-		alt := deprecatedFields[deprecated]
-		builder.WriteString(deprecated)
-		if strings.ContainsRune(alt, ' ') {
-			builder.WriteString(" is deprecated, ")
-			builder.WriteString(alt)
-		} else {
-			builder.WriteString(" is deprecated, use ")
-			builder.WriteString(alt)
-			builder.WriteString(" instead")
-		}
-	}
-	return builder.String()
+	return strings.Join(messages, "; ")
 }
 
 // buildBehaviorChangeWarningMessage formats behavior-change warnings for a set of fields.
@@ -380,12 +369,24 @@ func ancestorRefsEqual(a, b *gwapiv1.ParentReference) bool {
 // The first 15 ancestors are shown as is.
 // The last 16th ancestor is shown as is and add Aggregated condition.
 func TruncatePolicyAncestors(policyStatus *gwapiv1.PolicyStatus, controllerName string, generation int64) {
-	if len(policyStatus.Ancestors) <= maxPolicyAncestors {
+	TruncatePolicyAncestorsWithLimit(policyStatus, controllerName, generation, MaxPolicyAncestors)
+}
+
+// TruncatePolicyAncestorsWithLimit trims PolicyStatus.Ancestors down to at most limit entries.
+// The first limit-1 ancestors are shown as is.
+// The last ancestor is shown as is and add Aggregated condition.
+// If limit is not positive, all ancestors are removed.
+func TruncatePolicyAncestorsWithLimit(policyStatus *gwapiv1.PolicyStatus, controllerName string, generation int64, limit int) {
+	if len(policyStatus.Ancestors) <= limit {
+		return
+	}
+	if limit <= 0 {
+		policyStatus.Ancestors = []gwapiv1.PolicyAncestorStatus{}
 		return
 	}
 
-	// we need to truncate policy ancestor status due to the item limit (max maxPolicyAncestors).
-	// so we are choosing to preserve the maxPolicyAncestors most important ancestors.
+	// we need to truncate policy ancestor status due to the item limit.
+	// so we are choosing to preserve the limit most important ancestors.
 	// negative polarity (Conflicted, Overridden...) should be clearly indicated to the user.
 	sort.Slice(policyStatus.Ancestors, func(i, j int) bool {
 		return lessPolicyAncestor(&policyStatus.Ancestors[i], &policyStatus.Ancestors[j])
@@ -393,9 +394,9 @@ func TruncatePolicyAncestors(policyStatus *gwapiv1.PolicyStatus, controllerName 
 
 	aggregatedMessage := "Ancestors have been truncated because the number of policy ancestors exceeds 16."
 
-	policyStatus.Ancestors = policyStatus.Ancestors[:maxPolicyAncestors]
+	policyStatus.Ancestors = policyStatus.Ancestors[:limit]
 	SetConditionForPolicyAncestor(policyStatus,
-		&policyStatus.Ancestors[maxPolicyAncestors-1].AncestorRef,
+		&policyStatus.Ancestors[limit-1].AncestorRef,
 		controllerName,
 		egv1a1.PolicyConditionAggregated,
 		metav1.ConditionTrue,

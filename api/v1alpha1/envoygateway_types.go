@@ -170,7 +170,7 @@ type GatewayAPISettings struct {
 // RuntimeFlag defines a runtime flag used to guard breaking changes or risky experimental features in new Envoy Gateway releases.
 // A runtime flag may be enabled or disabled by default and can be toggled through the EnvoyGateway resource.
 // +enum
-// +kubebuilder:validation:Enum=XDSNameSchemeV2;EndpointSliceIndex;PerResourceSystemCASecret;EnvoyProxyPatch;ApplyClientTrafficPolicyHTTP1SettingsToClientsOnly;OIDCTokenCookieChunking
+// +kubebuilder:validation:Enum=XDSNameSchemeV2;EndpointSliceIndex;EndpointFastPath;PerResourceSystemCASecret;EnvoyProxyPatch;ApplyClientTrafficPolicyHTTP1SettingsToClientsOnly;OIDCTokenCookieChunking;DynamicResolverProtection;DynamicResolverInternalProtection;PermissiveTelemetryReferenceGrant
 type RuntimeFlag string
 
 const (
@@ -183,6 +183,14 @@ const (
 	// If the additional controller memory usage for the indexes becomes a concern,
 	// consider disabling this flag.
 	EndpointSliceIndex RuntimeFlag = "EndpointSliceIndex"
+
+	// EndpointFastPath enables publishing eligible Kubernetes endpoint changes without
+	// waiting for full translation. Full reconciliation remains enabled. Disabled by default;
+	// it is planned to be enabled by default in the next release.
+	// It has no effect while an extension server registers the Endpoints hook, and it skips
+	// any cluster whose endpoints an EnvoyPatchPolicy patches, since fast updates would
+	// rebuild endpoints without calling the hook or applying the patch.
+	EndpointFastPath RuntimeFlag = "EndpointFastPath"
 
 	// PerResourceSystemCASecret restores the pre-1.x behavior of emitting one SDS secret per
 	// BackendTLSPolicy or Backend resource that uses WellKnownCACertificates: System, instead
@@ -218,6 +226,28 @@ const (
 	// Disable this flag while proxies of an earlier Envoy Gateway release serve the same
 	// hostnames, for example during an upgrade.
 	OIDCTokenCookieChunking RuntimeFlag = "OIDCTokenCookieChunking"
+
+	// DynamicResolverProtection blocks DynamicResolver backends from resolving to
+	// loopback (127.0.0.0/8, ::1/128), unspecified (0.0.0.0/32, ::/128), link-local
+	// (169.254.0.0/16, fe80::/10), Alibaba Cloud IMDS (100.100.100.200/32), and cloud
+	// IPv6 instance metadata (fd00:ec2::254/128, fd20:ce::254/128, fd00:baba::254/128)
+	// addresses, preventing server-side request forgery (SSRF) attacks.
+	// Enabled by default. Disable only if you have a legitimate need to proxy to these ranges.
+	DynamicResolverProtection RuntimeFlag = "DynamicResolverProtection"
+
+	// DynamicResolverInternalProtection blocks DynamicResolver backends from resolving to
+	// RFC1918 private ranges (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16), IPv6 ULA (fc00::/7),
+	// and CGNAT (100.64.0.0/10), preventing SSRF to in-cluster pods and services.
+	// This flag is disabled by default because routing to in-cluster services is a common
+	// use-case of DynamicResolver; enabling it restricts that to external destinations only.
+	DynamicResolverInternalProtection RuntimeFlag = "DynamicResolverInternalProtection"
+
+	// PermissiveTelemetryReferenceGrant allows a cross-namespace EnvoyProxy Telemetry (accessLog/tracing/
+	// metrics) backendRef to be used even when no ReferenceGrant permits it, logging a warning instead of
+	// rejecting the Gateway. It is enabled by default in patch releases to preserve pre-existing
+	// behavior. Disable this flag to reject such references, matching every other cross-namespace
+	// backendRef in Envoy Gateway (GHSA-w8pq-w3vf-3w7r).
+	PermissiveTelemetryReferenceGrant RuntimeFlag = "PermissiveTelemetryReferenceGrant"
 )
 
 // RuntimeFlags provide a mechanism to guard breaking changes or risky experimental features in new Envoy Gateway releases.
@@ -861,10 +891,24 @@ type RedisTLSSettings struct {
 type RateLimitRedisSettings struct {
 	// URL of the Redis Database.
 	// This can reference a single Redis host or a comma delimited list for Sentinel and Cluster deployments of Redis.
+	// See Type for the format each deployment expects.
 	// Mutually exclusive with URLRef.
 	//
 	// +optional
 	URL *string `json:"url,omitempty"`
+
+	// Type is the kind of Redis deployment the rate limit service connects to.
+	// Supported values are:
+	//
+	// * Single: one Redis host, given as host:port.
+	// * Cluster: a Redis Cluster, given as a comma delimited list of host:port seed nodes.
+	// * Sentinel: the master name followed by a comma delimited list of sentinel
+	//   host:port addresses, e.g. "mymaster,sentinel-0.redis.svc:26379,sentinel-1.redis.svc:26379".
+	//
+	// Defaults to Single.
+	//
+	// +optional
+	Type *RateLimitRedisType `json:"type,omitempty"`
 
 	// URLRef sources the Redis URL from a Kubernetes Secret key. Use this for GitOps
 	// flows where the Redis endpoint is provisioned by an external controller.
@@ -879,6 +923,19 @@ type RateLimitRedisSettings struct {
 	// +optional
 	TLS *RedisTLSSettings `json:"tls,omitempty"`
 }
+
+// RateLimitRedisType is the kind of Redis deployment used by the rate limit service.
+// +kubebuilder:validation:Enum=Single;Cluster;Sentinel
+type RateLimitRedisType string
+
+const (
+	// RateLimitRedisTypeSingle connects to a single Redis host.
+	RateLimitRedisTypeSingle RateLimitRedisType = "Single"
+	// RateLimitRedisTypeCluster connects to a Redis Cluster.
+	RateLimitRedisTypeCluster RateLimitRedisType = "Cluster"
+	// RateLimitRedisTypeSentinel connects to Redis through Sentinel.
+	RateLimitRedisTypeSentinel RateLimitRedisType = "Sentinel"
+)
 
 // RedisURLSource specifies where to source the Redis URL from.
 // +kubebuilder:validation:XValidation:rule="!has(self.secretKeyRef.optional) || !self.secretKeyRef.optional",message="urlRef.secretKeyRef.optional must not be true; the Secret is required"
@@ -920,8 +977,24 @@ type ExtensionManager struct {
 	// backendRefs to enable support for custom backend types (e.g., S3, Lambda, etc.)
 	// that are not natively supported by Envoy Gateway.
 	//
+	// The backend kinds Envoy Gateway resolves itself (core Service,
+	// multicluster.x-k8s.io/ServiceImport and gateway.envoyproxy.io/Backend) are not allowed:
+	// backendRefs are matched by group and kind, so listing one of them would hand every backendRef
+	// of that kind in the cluster to the extension, bypassing Envoy Gateway's own validation and
+	// endpoint resolution for it. Use the xDS translator hooks to adjust the clusters Envoy Gateway
+	// generates for those backends instead.
+	//
 	// +optional
 	BackendResources []GroupVersionKind `json:"backendResources,omitempty"`
+
+	// SecretResources defines the set of K8s resources the extension will handle as secret
+	// sources. These resources can be referenced in place of a Kubernetes Secret by group
+	// and kind, allowing Envoy to use a secret held by an external provider. Currently this
+	// covers a Gateway or ListenerSet listener's tls.certificateRefs; other secret consumers
+	// may be added over time.
+	//
+	// +optional
+	SecretResources []GroupVersionKind `json:"secretResources,omitempty"`
 
 	// Hooks defines the set of hooks the extension supports
 	//
@@ -942,6 +1015,8 @@ type ExtensionManager struct {
 	// When set to true, if the Extension Service hooks return an error, no changes will be applied to the
 	// source of the configuration which was sent to the extension server. The errors are ignored and the resulting
 	// xDS configuration is updated in the xDS snapshot.
+	//
+	// FailOpen does not apply to the Secret hook: its errors are never ignored.
 	//
 	// Default: false
 	//
@@ -1032,14 +1107,14 @@ type ExtensionService struct {
 
 	// Host define the extension service hostname.
 	//
-	// Deprecated: use the appropriate transport attribute instead (FQDN,IP,Unix)
+	// Deprecated: use the appropriate transport attribute instead (FQDN,IP,Unix). This field will be removed in v1.11.
 	//
 	// +optional
 	Host string `json:"host,omitempty"`
 
 	// Port defines the port the extension service is exposed on.
 	//
-	// Deprecated: use the appropriate transport attribute instead (FQDN,IP,Unix)
+	// Deprecated: use the appropriate transport attribute instead (FQDN,IP,Unix). This field will be removed in v1.11.
 	//
 	// +optional
 	// +kubebuilder:validation:Minimum=0

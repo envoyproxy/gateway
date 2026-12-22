@@ -952,6 +952,11 @@ spec:
                   MergeType controls how this EnvoyProxy merges with less specific configurations
                   in the hierarchy (EnvoyGateway defaults < GatewayClass < Gateway).
                   If unset, this EnvoyProxy completely replaces less specific settings.
+                  When merging, if this EnvoyProxy sets envoyDeployment or envoyDaemonSet and a less
+                  specific configuration sets the other, the less specific workload is converted to
+                  the selected kind: its container, pod and name settings are kept, and settings that
+                  only apply to the previous kind (including its patch, and envoyHpa when switching
+                  to envoyDaemonSet) are dropped.
                   Note: this field has no effect when set in EnvoyGateway's default EnvoyProxySpec.
                 enum:
                 - Replace
@@ -11631,7 +11636,7 @@ spec:
                             items:
                               format: cidr
                               type: string
-                            maxItems: 64
+                            maxItems: 512
                             type: array
                           name:
                             description: |-
@@ -11729,6 +11734,18 @@ spec:
                 description: Shutdown defines configuration for graceful envoy shutdown
                   process.
                 properties:
+                  drainStrategy:
+                    description: |-
+                      DrainStrategy defines how Envoy drains HTTP connections during the graceful drain process.
+                      TCP and UDP proxy connections are not drained by either strategy.
+                      If unspecified, defaults to "Immediate".
+
+                      Switching to or from "Gradual" changes the listener configuration, which makes the running
+                      Envoy proxies replace their listeners and drain the existing connections.
+                    enum:
+                    - Gradual
+                    - Immediate
+                    type: string
                   drainTimeout:
                     description: |-
                       DrainTimeout defines the graceful drain timeout. This should be less than the pod's terminationGracePeriodSeconds.
@@ -11841,7 +11858,7 @@ spec:
                                           BackendRef references a Kubernetes object that represents the
                                           backend server to which the authorization request will be sent.
 
-                                          Deprecated: Use BackendRefs instead.
+                                          Deprecated: Use BackendRefs instead. This field will be removed in v1.11.
                                         properties:
                                           group:
                                             default: ""
@@ -12029,10 +12046,9 @@ spec:
                                             properties:
                                               maxConnections:
                                                 default: 1024
-                                                description: The maximum number of
-                                                  connections that Envoy will establish
-                                                  to the referenced backend defined
-                                                  within a xRoute rule.
+                                                description: |-
+                                                  The maximum number of connections that Envoy will establish to the referenced backend defined within a xRoute rule.
+                                                  For a UDPRoute, this limits the number of concurrent UDP sessions. The other circuit breaker thresholds are ignored.
                                                 format: int64
                                                 maximum: 4294967295
                                                 minimum: 0
@@ -12243,6 +12259,7 @@ spec:
                                                       new connection for each health check, which is useful for backends (such as
                                                       haproxy-style agent checks) that do not expect a reused connection.
                                                       Defaults to false, which reuses the connection across probes.
+                                                      It cannot be set for the UDP health checker, which always uses a new socket per probe.
                                                     type: boolean
                                                   grpc:
                                                     description: |-
@@ -12651,13 +12668,120 @@ spec:
                                                       - HTTP
                                                       - TCP
                                                       - GRPC
+                                                      - UDP
                                                     - enum:
                                                       - HTTP
                                                       - TCP
                                                       - GRPC
+                                                      - UDP
                                                     description: Type defines the
                                                       type of health checker.
                                                     type: string
+                                                  udp:
+                                                    description: |-
+                                                      UDP defines the configuration of the UDP health checker.
+                                                      It's required while the health checker type is UDP.
+                                                      It only applies to UDPRoute backends. It's ignored for other routes and for the
+                                                      backends of other resources, such as telemetry, ext-auth or ext-proc backends.
+                                                    properties:
+                                                      receive:
+                                                        description: |-
+                                                          Receive defines the reply that marks the probe as successful.
+                                                          The reply must match this payload exactly.
+                                                        properties:
+                                                          binary:
+                                                            description: Binary payload
+                                                              base64 encoded.
+                                                            format: byte
+                                                            type: string
+                                                          text:
+                                                            description: Text payload
+                                                              in plain text.
+                                                            type: string
+                                                          type:
+                                                            allOf:
+                                                            - enum:
+                                                              - Text
+                                                              - Binary
+                                                            - enum:
+                                                              - Text
+                                                              - Binary
+                                                            description: Type defines
+                                                              the type of the payload.
+                                                            type: string
+                                                        required:
+                                                        - type
+                                                        type: object
+                                                        x-kubernetes-validations:
+                                                        - message: If payload type
+                                                            is Text, text field needs
+                                                            to be set.
+                                                          rule: 'self.type == ''Text''
+                                                            ? has(self.text) : !has(self.text)'
+                                                        - message: If payload type
+                                                            is Binary, binary field
+                                                            needs to be set.
+                                                          rule: 'self.type == ''Binary''
+                                                            ? has(self.binary) : !has(self.binary)'
+                                                      send:
+                                                        description: Send defines
+                                                          the payload sent as one
+                                                          datagram on each probe.
+                                                        properties:
+                                                          binary:
+                                                            description: Binary payload
+                                                              base64 encoded.
+                                                            format: byte
+                                                            type: string
+                                                          text:
+                                                            description: Text payload
+                                                              in plain text.
+                                                            type: string
+                                                          type:
+                                                            allOf:
+                                                            - enum:
+                                                              - Text
+                                                              - Binary
+                                                            - enum:
+                                                              - Text
+                                                              - Binary
+                                                            description: Type defines
+                                                              the type of the payload.
+                                                            type: string
+                                                        required:
+                                                        - type
+                                                        type: object
+                                                        x-kubernetes-validations:
+                                                        - message: If payload type
+                                                            is Text, text field needs
+                                                            to be set.
+                                                          rule: 'self.type == ''Text''
+                                                            ? has(self.text) : !has(self.text)'
+                                                        - message: If payload type
+                                                            is Binary, binary field
+                                                            needs to be set.
+                                                          rule: 'self.type == ''Binary''
+                                                            ? has(self.binary) : !has(self.binary)'
+                                                    required:
+                                                    - receive
+                                                    - send
+                                                    type: object
+                                                    x-kubernetes-validations:
+                                                    - message: The UDP health check
+                                                        send payload must not be empty.
+                                                      rule: (!has(self.send.text)
+                                                        || size(self.send.text) >
+                                                        0) && (!has(self.send.binary)
+                                                        || size(self.send.binary)
+                                                        > 0)
+                                                    - message: The UDP health check
+                                                        receive payload must not be
+                                                        empty.
+                                                      rule: (!has(self.receive.text)
+                                                        || size(self.receive.text)
+                                                        > 0) && (!has(self.receive.binary)
+                                                        || size(self.receive.binary)
+                                                        > 0)
                                                   unhealthyThreshold:
                                                     default: 3
                                                     description: |-
@@ -12687,6 +12811,16 @@ spec:
                                                     is GRPC.
                                                   rule: 'has(self.grpc) ? self.type
                                                     == ''GRPC'' : true'
+                                                - message: If Health Checker type
+                                                    is UDP, udp field needs to be
+                                                    set.
+                                                  rule: 'self.type == ''UDP'' ? has(self.udp)
+                                                    : !has(self.udp)'
+                                                - message: disableConnectionReuse
+                                                    cannot be set if the Health Checker
+                                                    type is UDP.
+                                                  rule: 'self.type == ''UDP'' ? !has(self.disableConnectionReuse)
+                                                    : true'
                                               panicThreshold:
                                                 description: |-
                                                   When number of unhealthy endpoints for a backend reaches this threshold
@@ -13040,7 +13174,7 @@ spec:
                                                     description: |-
                                                       Header configures the header hash policy when the consistent hash type is set to Header.
 
-                                                      Deprecated: use Headers instead
+                                                      Deprecated: use Headers instead. This field will be removed in v1.11.
                                                     properties:
                                                       name:
                                                         description: Name of the header
@@ -13657,7 +13791,7 @@ spec:
                                           BackendRef references a Kubernetes object that represents the
                                           backend server to which the authorization request will be sent.
 
-                                          Deprecated: Use BackendRefs instead.
+                                          Deprecated: Use BackendRefs instead. This field will be removed in v1.11.
                                         properties:
                                           group:
                                             default: ""
@@ -13845,10 +13979,9 @@ spec:
                                             properties:
                                               maxConnections:
                                                 default: 1024
-                                                description: The maximum number of
-                                                  connections that Envoy will establish
-                                                  to the referenced backend defined
-                                                  within a xRoute rule.
+                                                description: |-
+                                                  The maximum number of connections that Envoy will establish to the referenced backend defined within a xRoute rule.
+                                                  For a UDPRoute, this limits the number of concurrent UDP sessions. The other circuit breaker thresholds are ignored.
                                                 format: int64
                                                 maximum: 4294967295
                                                 minimum: 0
@@ -14059,6 +14192,7 @@ spec:
                                                       new connection for each health check, which is useful for backends (such as
                                                       haproxy-style agent checks) that do not expect a reused connection.
                                                       Defaults to false, which reuses the connection across probes.
+                                                      It cannot be set for the UDP health checker, which always uses a new socket per probe.
                                                     type: boolean
                                                   grpc:
                                                     description: |-
@@ -14467,13 +14601,120 @@ spec:
                                                       - HTTP
                                                       - TCP
                                                       - GRPC
+                                                      - UDP
                                                     - enum:
                                                       - HTTP
                                                       - TCP
                                                       - GRPC
+                                                      - UDP
                                                     description: Type defines the
                                                       type of health checker.
                                                     type: string
+                                                  udp:
+                                                    description: |-
+                                                      UDP defines the configuration of the UDP health checker.
+                                                      It's required while the health checker type is UDP.
+                                                      It only applies to UDPRoute backends. It's ignored for other routes and for the
+                                                      backends of other resources, such as telemetry, ext-auth or ext-proc backends.
+                                                    properties:
+                                                      receive:
+                                                        description: |-
+                                                          Receive defines the reply that marks the probe as successful.
+                                                          The reply must match this payload exactly.
+                                                        properties:
+                                                          binary:
+                                                            description: Binary payload
+                                                              base64 encoded.
+                                                            format: byte
+                                                            type: string
+                                                          text:
+                                                            description: Text payload
+                                                              in plain text.
+                                                            type: string
+                                                          type:
+                                                            allOf:
+                                                            - enum:
+                                                              - Text
+                                                              - Binary
+                                                            - enum:
+                                                              - Text
+                                                              - Binary
+                                                            description: Type defines
+                                                              the type of the payload.
+                                                            type: string
+                                                        required:
+                                                        - type
+                                                        type: object
+                                                        x-kubernetes-validations:
+                                                        - message: If payload type
+                                                            is Text, text field needs
+                                                            to be set.
+                                                          rule: 'self.type == ''Text''
+                                                            ? has(self.text) : !has(self.text)'
+                                                        - message: If payload type
+                                                            is Binary, binary field
+                                                            needs to be set.
+                                                          rule: 'self.type == ''Binary''
+                                                            ? has(self.binary) : !has(self.binary)'
+                                                      send:
+                                                        description: Send defines
+                                                          the payload sent as one
+                                                          datagram on each probe.
+                                                        properties:
+                                                          binary:
+                                                            description: Binary payload
+                                                              base64 encoded.
+                                                            format: byte
+                                                            type: string
+                                                          text:
+                                                            description: Text payload
+                                                              in plain text.
+                                                            type: string
+                                                          type:
+                                                            allOf:
+                                                            - enum:
+                                                              - Text
+                                                              - Binary
+                                                            - enum:
+                                                              - Text
+                                                              - Binary
+                                                            description: Type defines
+                                                              the type of the payload.
+                                                            type: string
+                                                        required:
+                                                        - type
+                                                        type: object
+                                                        x-kubernetes-validations:
+                                                        - message: If payload type
+                                                            is Text, text field needs
+                                                            to be set.
+                                                          rule: 'self.type == ''Text''
+                                                            ? has(self.text) : !has(self.text)'
+                                                        - message: If payload type
+                                                            is Binary, binary field
+                                                            needs to be set.
+                                                          rule: 'self.type == ''Binary''
+                                                            ? has(self.binary) : !has(self.binary)'
+                                                    required:
+                                                    - receive
+                                                    - send
+                                                    type: object
+                                                    x-kubernetes-validations:
+                                                    - message: The UDP health check
+                                                        send payload must not be empty.
+                                                      rule: (!has(self.send.text)
+                                                        || size(self.send.text) >
+                                                        0) && (!has(self.send.binary)
+                                                        || size(self.send.binary)
+                                                        > 0)
+                                                    - message: The UDP health check
+                                                        receive payload must not be
+                                                        empty.
+                                                      rule: (!has(self.receive.text)
+                                                        || size(self.receive.text)
+                                                        > 0) && (!has(self.receive.binary)
+                                                        || size(self.receive.binary)
+                                                        > 0)
                                                   unhealthyThreshold:
                                                     default: 3
                                                     description: |-
@@ -14503,6 +14744,16 @@ spec:
                                                     is GRPC.
                                                   rule: 'has(self.grpc) ? self.type
                                                     == ''GRPC'' : true'
+                                                - message: If Health Checker type
+                                                    is UDP, udp field needs to be
+                                                    set.
+                                                  rule: 'self.type == ''UDP'' ? has(self.udp)
+                                                    : !has(self.udp)'
+                                                - message: disableConnectionReuse
+                                                    cannot be set if the Health Checker
+                                                    type is UDP.
+                                                  rule: 'self.type == ''UDP'' ? !has(self.disableConnectionReuse)
+                                                    : true'
                                               panicThreshold:
                                                 description: |-
                                                   When number of unhealthy endpoints for a backend reaches this threshold
@@ -14856,7 +15107,7 @@ spec:
                                                     description: |-
                                                       Header configures the header hash policy when the consistent hash type is set to Header.
 
-                                                      Deprecated: use Headers instead
+                                                      Deprecated: use Headers instead. This field will be removed in v1.11.
                                                     properties:
                                                       name:
                                                         description: Name of the header
@@ -15433,14 +15684,14 @@ spec:
                                         description: |-
                                           Host define the extension service hostname.
 
-                                          Deprecated: Use BackendRefs instead.
+                                          Deprecated: Use BackendRefs instead. This field will be removed in v1.11.
                                         type: string
                                       port:
                                         default: 4317
                                         description: |-
                                           Port defines the port the extension service is exposed on.
 
-                                          Deprecated: Use BackendRefs instead.
+                                          Deprecated: Use BackendRefs instead. This field will be removed in v1.11.
                                         format: int32
                                         minimum: 0
                                         type: integer
@@ -15610,9 +15861,19 @@ spec:
                           `%ROUTE_RULE_NUMBER%`: name of the Gateway API xRoute section
                           `%BACKEND_REFS%`: names of all backends referenced in `<NAMESPACE>/<NAME>|<NAMESPACE>/<NAME>|...` format
                           Only xDS Clusters created for HTTPRoute and GRPCRoute are currently supported.
+                          A cluster shared by several routes through MergeBackends has no single route, so this
+                          pattern isn't applied to it. Its stats are named `<NAMESPACE>/<NAME>` after the backend
+                          instead, the value the `%BACKEND_REFS%` operator expands to for a rule with one backendRef.
                           Default: `%ROUTE_KIND%/%ROUTE_NAMESPACE%/%ROUTE_NAME%/rule/%ROUTE_RULE_NUMBER%`
                           Example: `httproute/my-ns/my-route/rule/0`
+                        maxLength: 1024
                         type: string
+                        x-kubernetes-validations:
+                        - message: clusterStatName contains an unsupported or unterminated
+                            operator; supported operators are %ROUTE_NAME%, %ROUTE_NAMESPACE%,
+                            %ROUTE_KIND%, %ROUTE_RULE_NAME%, %ROUTE_RULE_NUMBER% and
+                            %BACKEND_REFS%
+                          rule: self.matches('^([^%]|%(ROUTE_NAME|ROUTE_NAMESPACE|ROUTE_KIND|ROUTE_RULE_NAME|ROUTE_RULE_NUMBER|BACKEND_REFS)%)*$')
                       enableCircuitBreakerRemainingStats:
                         description: |-
                           EnableCircuitBreakerRemainingStats enables Envoy's circuit breaker `remaining_*` gauges,
@@ -15891,7 +16152,7 @@ spec:
                                     BackendRef references a Kubernetes object that represents the
                                     backend server to which the authorization request will be sent.
 
-                                    Deprecated: Use BackendRefs instead.
+                                    Deprecated: Use BackendRefs instead. This field will be removed in v1.11.
                                   properties:
                                     group:
                                       default: ""
@@ -16078,9 +16339,9 @@ spec:
                                       properties:
                                         maxConnections:
                                           default: 1024
-                                          description: The maximum number of connections
-                                            that Envoy will establish to the referenced
-                                            backend defined within a xRoute rule.
+                                          description: |-
+                                            The maximum number of connections that Envoy will establish to the referenced backend defined within a xRoute rule.
+                                            For a UDPRoute, this limits the number of concurrent UDP sessions. The other circuit breaker thresholds are ignored.
                                           format: int64
                                           maximum: 4294967295
                                           minimum: 0
@@ -16287,6 +16548,7 @@ spec:
                                                 new connection for each health check, which is useful for backends (such as
                                                 haproxy-style agent checks) that do not expect a reused connection.
                                                 Defaults to false, which reuses the connection across probes.
+                                                It cannot be set for the UDP health checker, which always uses a new socket per probe.
                                               type: boolean
                                             grpc:
                                               description: |-
@@ -16680,13 +16942,111 @@ spec:
                                                 - HTTP
                                                 - TCP
                                                 - GRPC
+                                                - UDP
                                               - enum:
                                                 - HTTP
                                                 - TCP
                                                 - GRPC
+                                                - UDP
                                               description: Type defines the type of
                                                 health checker.
                                               type: string
+                                            udp:
+                                              description: |-
+                                                UDP defines the configuration of the UDP health checker.
+                                                It's required while the health checker type is UDP.
+                                                It only applies to UDPRoute backends. It's ignored for other routes and for the
+                                                backends of other resources, such as telemetry, ext-auth or ext-proc backends.
+                                              properties:
+                                                receive:
+                                                  description: |-
+                                                    Receive defines the reply that marks the probe as successful.
+                                                    The reply must match this payload exactly.
+                                                  properties:
+                                                    binary:
+                                                      description: Binary payload
+                                                        base64 encoded.
+                                                      format: byte
+                                                      type: string
+                                                    text:
+                                                      description: Text payload in
+                                                        plain text.
+                                                      type: string
+                                                    type:
+                                                      allOf:
+                                                      - enum:
+                                                        - Text
+                                                        - Binary
+                                                      - enum:
+                                                        - Text
+                                                        - Binary
+                                                      description: Type defines the
+                                                        type of the payload.
+                                                      type: string
+                                                  required:
+                                                  - type
+                                                  type: object
+                                                  x-kubernetes-validations:
+                                                  - message: If payload type is Text,
+                                                      text field needs to be set.
+                                                    rule: 'self.type == ''Text'' ?
+                                                      has(self.text) : !has(self.text)'
+                                                  - message: If payload type is Binary,
+                                                      binary field needs to be set.
+                                                    rule: 'self.type == ''Binary''
+                                                      ? has(self.binary) : !has(self.binary)'
+                                                send:
+                                                  description: Send defines the payload
+                                                    sent as one datagram on each probe.
+                                                  properties:
+                                                    binary:
+                                                      description: Binary payload
+                                                        base64 encoded.
+                                                      format: byte
+                                                      type: string
+                                                    text:
+                                                      description: Text payload in
+                                                        plain text.
+                                                      type: string
+                                                    type:
+                                                      allOf:
+                                                      - enum:
+                                                        - Text
+                                                        - Binary
+                                                      - enum:
+                                                        - Text
+                                                        - Binary
+                                                      description: Type defines the
+                                                        type of the payload.
+                                                      type: string
+                                                  required:
+                                                  - type
+                                                  type: object
+                                                  x-kubernetes-validations:
+                                                  - message: If payload type is Text,
+                                                      text field needs to be set.
+                                                    rule: 'self.type == ''Text'' ?
+                                                      has(self.text) : !has(self.text)'
+                                                  - message: If payload type is Binary,
+                                                      binary field needs to be set.
+                                                    rule: 'self.type == ''Binary''
+                                                      ? has(self.binary) : !has(self.binary)'
+                                              required:
+                                              - receive
+                                              - send
+                                              type: object
+                                              x-kubernetes-validations:
+                                              - message: The UDP health check send
+                                                  payload must not be empty.
+                                                rule: (!has(self.send.text) || size(self.send.text)
+                                                  > 0) && (!has(self.send.binary)
+                                                  || size(self.send.binary) > 0)
+                                              - message: The UDP health check receive
+                                                  payload must not be empty.
+                                                rule: (!has(self.receive.text) ||
+                                                  size(self.receive.text) > 0) &&
+                                                  (!has(self.receive.binary) || size(self.receive.binary)
+                                                  > 0)
                                             unhealthyThreshold:
                                               default: 3
                                               description: |-
@@ -16712,6 +17072,15 @@ spec:
                                           - message: The grpc field can only be set
                                               if the Health Checker type is GRPC.
                                             rule: 'has(self.grpc) ? self.type == ''GRPC''
+                                              : true'
+                                          - message: If Health Checker type is UDP,
+                                              udp field needs to be set.
+                                            rule: 'self.type == ''UDP'' ? has(self.udp)
+                                              : !has(self.udp)'
+                                          - message: disableConnectionReuse cannot
+                                              be set if the Health Checker type is
+                                              UDP.
+                                            rule: 'self.type == ''UDP'' ? !has(self.disableConnectionReuse)
                                               : true'
                                         panicThreshold:
                                           description: |-
@@ -17055,7 +17424,7 @@ spec:
                                               description: |-
                                                 Header configures the header hash policy when the consistent hash type is set to Header.
 
-                                                Deprecated: use Headers instead
+                                                Deprecated: use Headers instead. This field will be removed in v1.11.
                                               properties:
                                                 name:
                                                   description: Name of the header
@@ -17614,14 +17983,14 @@ spec:
                                   description: |-
                                     Host define the service hostname.
 
-                                    Deprecated: Use BackendRefs instead.
+                                    Deprecated: Use BackendRefs instead. This field will be removed in v1.11.
                                   type: string
                                 port:
                                   default: 4317
                                   description: |-
                                     Port defines the port the service is exposed on.
 
-                                    Deprecated: Use BackendRefs instead.
+                                    Deprecated: Use BackendRefs instead. This field will be removed in v1.11.
                                   format: int32
                                   maximum: 65535
                                   minimum: 0
@@ -17829,7 +18198,7 @@ spec:
                               BackendRef references a Kubernetes object that represents the
                               backend server to which the authorization request will be sent.
 
-                              Deprecated: Use BackendRefs instead.
+                              Deprecated: Use BackendRefs instead. This field will be removed in v1.11.
                             properties:
                               group:
                                 default: ""
@@ -18016,9 +18385,9 @@ spec:
                                 properties:
                                   maxConnections:
                                     default: 1024
-                                    description: The maximum number of connections
-                                      that Envoy will establish to the referenced
-                                      backend defined within a xRoute rule.
+                                    description: |-
+                                      The maximum number of connections that Envoy will establish to the referenced backend defined within a xRoute rule.
+                                      For a UDPRoute, this limits the number of concurrent UDP sessions. The other circuit breaker thresholds are ignored.
                                     format: int64
                                     maximum: 4294967295
                                     minimum: 0
@@ -18223,6 +18592,7 @@ spec:
                                           new connection for each health check, which is useful for backends (such as
                                           haproxy-style agent checks) that do not expect a reused connection.
                                           Defaults to false, which reuses the connection across probes.
+                                          It cannot be set for the UDP health checker, which always uses a new socket per probe.
                                         type: boolean
                                       grpc:
                                         description: |-
@@ -18609,13 +18979,110 @@ spec:
                                           - HTTP
                                           - TCP
                                           - GRPC
+                                          - UDP
                                         - enum:
                                           - HTTP
                                           - TCP
                                           - GRPC
+                                          - UDP
                                         description: Type defines the type of health
                                           checker.
                                         type: string
+                                      udp:
+                                        description: |-
+                                          UDP defines the configuration of the UDP health checker.
+                                          It's required while the health checker type is UDP.
+                                          It only applies to UDPRoute backends. It's ignored for other routes and for the
+                                          backends of other resources, such as telemetry, ext-auth or ext-proc backends.
+                                        properties:
+                                          receive:
+                                            description: |-
+                                              Receive defines the reply that marks the probe as successful.
+                                              The reply must match this payload exactly.
+                                            properties:
+                                              binary:
+                                                description: Binary payload base64
+                                                  encoded.
+                                                format: byte
+                                                type: string
+                                              text:
+                                                description: Text payload in plain
+                                                  text.
+                                                type: string
+                                              type:
+                                                allOf:
+                                                - enum:
+                                                  - Text
+                                                  - Binary
+                                                - enum:
+                                                  - Text
+                                                  - Binary
+                                                description: Type defines the type
+                                                  of the payload.
+                                                type: string
+                                            required:
+                                            - type
+                                            type: object
+                                            x-kubernetes-validations:
+                                            - message: If payload type is Text, text
+                                                field needs to be set.
+                                              rule: 'self.type == ''Text'' ? has(self.text)
+                                                : !has(self.text)'
+                                            - message: If payload type is Binary,
+                                                binary field needs to be set.
+                                              rule: 'self.type == ''Binary'' ? has(self.binary)
+                                                : !has(self.binary)'
+                                          send:
+                                            description: Send defines the payload
+                                              sent as one datagram on each probe.
+                                            properties:
+                                              binary:
+                                                description: Binary payload base64
+                                                  encoded.
+                                                format: byte
+                                                type: string
+                                              text:
+                                                description: Text payload in plain
+                                                  text.
+                                                type: string
+                                              type:
+                                                allOf:
+                                                - enum:
+                                                  - Text
+                                                  - Binary
+                                                - enum:
+                                                  - Text
+                                                  - Binary
+                                                description: Type defines the type
+                                                  of the payload.
+                                                type: string
+                                            required:
+                                            - type
+                                            type: object
+                                            x-kubernetes-validations:
+                                            - message: If payload type is Text, text
+                                                field needs to be set.
+                                              rule: 'self.type == ''Text'' ? has(self.text)
+                                                : !has(self.text)'
+                                            - message: If payload type is Binary,
+                                                binary field needs to be set.
+                                              rule: 'self.type == ''Binary'' ? has(self.binary)
+                                                : !has(self.binary)'
+                                        required:
+                                        - receive
+                                        - send
+                                        type: object
+                                        x-kubernetes-validations:
+                                        - message: The UDP health check send payload
+                                            must not be empty.
+                                          rule: (!has(self.send.text) || size(self.send.text)
+                                            > 0) && (!has(self.send.binary) || size(self.send.binary)
+                                            > 0)
+                                        - message: The UDP health check receive payload
+                                            must not be empty.
+                                          rule: (!has(self.receive.text) || size(self.receive.text)
+                                            > 0) && (!has(self.receive.binary) ||
+                                            size(self.receive.binary) > 0)
                                       unhealthyThreshold:
                                         default: 3
                                         description: |-
@@ -18641,6 +19108,14 @@ spec:
                                     - message: The grpc field can only be set if the
                                         Health Checker type is GRPC.
                                       rule: 'has(self.grpc) ? self.type == ''GRPC''
+                                        : true'
+                                    - message: If Health Checker type is UDP, udp
+                                        field needs to be set.
+                                      rule: 'self.type == ''UDP'' ? has(self.udp)
+                                        : !has(self.udp)'
+                                    - message: disableConnectionReuse cannot be set
+                                        if the Health Checker type is UDP.
+                                      rule: 'self.type == ''UDP'' ? !has(self.disableConnectionReuse)
                                         : true'
                                   panicThreshold:
                                     description: |-
@@ -18980,7 +19455,7 @@ spec:
                                         description: |-
                                           Header configures the header hash policy when the consistent hash type is set to Header.
 
-                                          Deprecated: use Headers instead
+                                          Deprecated: use Headers instead. This field will be removed in v1.11.
                                         properties:
                                           name:
                                             description: Name of the header to hash.
@@ -19485,7 +19960,7 @@ spec:
                             description: |-
                               Host define the provider service hostname.
 
-                              Deprecated: Use BackendRefs instead.
+                              Deprecated: Use BackendRefs instead. This field will be removed in v1.11.
                             type: string
                           openTelemetry:
                             description: OpenTelemetry defines the OpenTelemetry tracing
@@ -19589,7 +20064,7 @@ spec:
                             description: |-
                               Port defines the port the provider service is exposed on.
 
-                              Deprecated: Use BackendRefs instead.
+                              Deprecated: Use BackendRefs instead. This field will be removed in v1.11.
                             format: int32
                             minimum: 0
                             type: integer
@@ -19628,6 +20103,15 @@ spec:
                                   when creating a new trace instance. If set to false, a 64bit trace
                                   id will be used.
                                 type: boolean
+                              traceContextMode:
+                                description: |-
+                                  TraceContextMode determines which trace context headers are used to extract
+                                  the trace context from downstream requests and to inject it into upstream requests.
+                                  Defaults to UseB3.
+                                enum:
+                                - UseB3
+                                - UseB3WithW3CPropagation
+                                type: string
                             type: object
                         required:
                         - type
@@ -19792,6 +20276,26 @@ spec:
                 x-kubernetes-list-map-keys:
                 - name
                 x-kubernetes-list-type: map
+              xds:
+                description: XDS configures the xDS resources generated for this proxy.
+                properties:
+                  metadata:
+                    description: Metadata configures the metadata included in xDS
+                      resources.
+                    properties:
+                      endpoint:
+                        description: Endpoint configures metadata included on individual
+                          load balancing endpoints.
+                        properties:
+                          pod:
+                            description: |-
+                              Pod configures Pod metadata for Pod-backed upstream endpoints.
+                              Enabling this increases the size of xDS endpoint resources.
+                              When omitted, Pod metadata is disabled.
+                            type: object
+                        type: object
+                    type: object
+                type: object
             type: object
             x-kubernetes-validations:
             - message: only one of luaValidation or lua may be set
