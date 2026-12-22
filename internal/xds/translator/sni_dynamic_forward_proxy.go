@@ -27,7 +27,10 @@ const (
 	// dfpLoopbackSNIRegex matches loopback hostnames/addresses presented as the SNI.
 	// It mirrors the loopback protection applied to the HTTP dynamic forward proxy to
 	// prevent the SNI dynamic forward proxy from being abused to reach loopback addresses.
-	dfpLoopbackSNIRegex = `(?i)^(localhost|localhost\.localdomain|ip6-localhost|ip6-loopback|127\.0\.0\.1|::1|\[::1\])\.?$`
+	// The optional leading label group covers names beneath .localhost, which RFC 6761
+	// reserves for loopback alongside localhost itself, as the HTTP deny list does.
+	// No ":port" group: an SNI carries a hostname only.
+	dfpLoopbackSNIRegex = `(?i)^((?:.*\.)?localhost|localhost\.localdomain|ip6-localhost|ip6-loopback|127\.0\.0\.1|::1|\[::1\])\.?$`
 )
 
 // isSNIDynamicForwardProxyRoute reports whether the TCP route should use the SNI dynamic forward
