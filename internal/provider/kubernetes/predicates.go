@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 	mcsapiv1a1 "sigs.k8s.io/mcs-api/pkg/apis/v1alpha1"
@@ -205,6 +206,27 @@ func (r *gatewayAPIReconciler) validateGatewayForReconcile(gw *gwapiv1.Gateway) 
 	return true
 }
 
+// controlledGatewayPredicate returns the predicate selecting the Gateway events
+// that trigger a reconcile: those of Gateways using a GatewayClass matching the
+// configured GatewayClass controller name.
+//
+// A Gateway can be moved to another GatewayClass, so an update also counts when
+// only the class it moved away from matches. Otherwise a Gateway moved to a class
+// of another controller is never reconciled, which leaves its infrastructure and
+// the finalizer of its former GatewayClass behind.
+func (r *gatewayAPIReconciler) controlledGatewayPredicate() predicate.TypedPredicate[*gwapiv1.Gateway] {
+	p := predicate.NewTypedPredicateFuncs(r.validateGatewayForReconcile)
+	p.UpdateFunc = func(e event.TypedUpdateEvent[*gwapiv1.Gateway]) bool {
+		if r.validateGatewayForReconcile(e.ObjectNew) {
+			return true
+		}
+		// The former class only needs a look when the Gateway has moved.
+		return e.ObjectOld.Spec.GatewayClassName != e.ObjectNew.Spec.GatewayClassName &&
+			r.validateGatewayForReconcile(e.ObjectOld)
+	}
+	return p
+}
+
 // validateSecretForReconcile checks whether the Secret belongs to a valid Gateway.
 func (r *gatewayAPIReconciler) validateSecretForReconcile(secret *corev1.Secret) bool {
 	nsName := utils.NamespacedName(secret)
@@ -289,6 +311,10 @@ func (r *gatewayAPIReconciler) isBackendReferencingSecret(nsName *types.Namespac
 }
 
 func (r *gatewayAPIReconciler) validateClusterTrustBundleForReconcile(ctb client.Object) bool {
+	if r.isGatewayReferencingClusterTrustBundle(ctb) {
+		return true
+	}
+
 	if !r.backendAPIDisabled() {
 		if r.isBackendReferencingClusterTrustBundle(ctb) {
 			return true
@@ -446,6 +472,35 @@ func (r *gatewayAPIReconciler) isGatewayReferencingSecret(nsName *types.Namespac
 	for i := range gwList.Items {
 		gw := &gwList.Items[i]
 		if r.validateGatewayForReconcile(gw) {
+			return true
+		}
+	}
+	return false
+}
+
+// isGatewayReferencingConfigMap returns true if any Gateway managed by this
+// controller references the ConfigMap, e.g. as a frontend TLS CA certificate.
+func (r *gatewayAPIReconciler) isGatewayReferencingConfigMap(nsName *types.NamespacedName) bool {
+	return r.isGatewayReferencingObject(configMapGatewayIndex, nsName.String())
+}
+
+// isGatewayReferencingClusterTrustBundle returns true if any Gateway managed by this
+// controller references the ClusterTrustBundle as a frontend TLS CA certificate.
+func (r *gatewayAPIReconciler) isGatewayReferencingClusterTrustBundle(ctb client.Object) bool {
+	return r.isGatewayReferencingObject(clusterTrustBundleGatewayIndex, ctb.GetName())
+}
+
+func (r *gatewayAPIReconciler) isGatewayReferencingObject(index, key string) bool {
+	gwList := &gwapiv1.GatewayList{}
+	if err := r.client.List(context.Background(), gwList, &client.ListOptions{
+		FieldSelector: fields.OneTermEqualSelector(index, key),
+	}); err != nil {
+		r.log.Error(err, "unable to find associated Gateways")
+		return false
+	}
+
+	for i := range gwList.Items {
+		if r.validateGatewayForReconcile(&gwList.Items[i]) {
 			return true
 		}
 	}
@@ -684,6 +739,12 @@ func (r *gatewayAPIReconciler) validateServiceImportForReconcile(obj client.Obje
 	nsName := utils.NamespacedName(svcImport)
 	if r.isRouteReferencingBackend(&nsName) {
 		return true
+	}
+
+	if r.spCRDExists {
+		if r.isSecurityPolicyReferencingBackend(&nsName) {
+			return true
+		}
 	}
 
 	if r.eepCRDExists {
@@ -1031,6 +1092,11 @@ func (r *gatewayAPIReconciler) validateConfigMapForReconcile(obj client.Object) 
 		return false
 	}
 
+	cmNsName := utils.NamespacedName(configMap)
+	if r.isGatewayReferencingConfigMap(&cmNsName) {
+		return true
+	}
+
 	if r.ctpCRDExists {
 		ctpList := &egv1a1.ClientTrafficPolicyList{}
 		if err := r.client.List(context.Background(), ctpList, &client.ListOptions{
@@ -1145,6 +1211,10 @@ func (r *gatewayAPIReconciler) isEnvoyExtensionPolicyReferencingBackend(nsName *
 }
 
 func (r *gatewayAPIReconciler) isEnvoyProxyReferencingBackend(nn *types.NamespacedName) bool {
+	if r.isDefaultEnvoyProxyReferencingBackend(nn) {
+		return true
+	}
+
 	proxyList := &egv1a1.EnvoyProxyList{}
 	if err := r.client.List(context.Background(), proxyList, &client.ListOptions{
 		FieldSelector: fields.OneTermEqualSelector(backendEnvoyProxyTelemetryIndex, nn.String()),
@@ -1154,6 +1224,29 @@ func (r *gatewayAPIReconciler) isEnvoyProxyReferencingBackend(nn *types.Namespac
 	}
 
 	return len(proxyList.Items) > 0
+}
+
+// isDefaultEnvoyProxyReferencingBackend returns true if the EnvoyProxy default spec from the
+// EnvoyGateway configuration has a Telemetry backendRef to the named backend. The default spec
+// isn't an object in the cluster, so it isn't covered by the EnvoyProxy index. Its backendRefs
+// are used by Gateways without an EnvoyProxy and inherited by merged EnvoyProxies.
+//
+// A backendRef without a namespace resolves to the namespace of the EnvoyProxy it's merged
+// into, so it matches the named backend in any namespace.
+func (r *gatewayAPIReconciler) isDefaultEnvoyProxyReferencingBackend(nn *types.NamespacedName) bool {
+	if r.envoyGateway == nil || r.envoyGateway.EnvoyProxy == nil {
+		return false
+	}
+
+	defaultProxy := &egv1a1.EnvoyProxy{Spec: *r.envoyGateway.EnvoyProxy}
+	unqualified := types.NamespacedName{Name: nn.Name}.String()
+	for _, ref := range backendEnvoyProxyTelemetryIndexFunc(defaultProxy) {
+		if ref == nn.String() || ref == unqualified {
+			return true
+		}
+	}
+
+	return false
 }
 
 func (r *gatewayAPIReconciler) isExtensionPolicyReferencingSecret(nsName *types.NamespacedName) bool {

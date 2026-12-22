@@ -227,6 +227,10 @@ jobs:
           gwapiChannel: experimental
         - version: v1.37.0
           ipFamily: ipv4
+          profile: endpoint-fast-path
+          gwapiChannel: experimental
+        - version: v1.37.0
+          ipFamily: ipv4
           profile: watch-namespaces
           gwapiChannel: experimental
         - version: v1.37.0
@@ -314,6 +318,9 @@ jobs:
         - version: v1.37.0
           ipFamily: ipv4
           profile: merge-backends
+        - version: v1.37.0
+          ipFamily: ipv4
+          profile: endpoint-fast-path
 
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -388,6 +395,7 @@ jobs:
         BENCHMARK_BASELINE_RPS: 100
         BENCHMARK_CONNECTIONS: 100
         BENCHMARK_DURATION: 90
+        BENCHMARK_TIMEOUT: 90m
         BENCHMARK_CPU_LIMITS: 1000m
         BENCHMARK_MEMORY_LIMITS: 2000Mi
         BENCHMARK_REPORT_DIR: benchmark_report
