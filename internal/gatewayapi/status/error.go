@@ -38,9 +38,8 @@ const (
 	// non-critical issues that are accepted but require attention.
 	RouteConditionWarning gwapiv1.RouteConditionType = "Warning"
 
-	// RouteReasonNameContainsDots is used with the "Warning" condition when the route
-	// name or a rule name contains a dot, which causes Envoy to truncate Prometheus
-	// metric labels at the first dot and can produce duplicate metric series.
+	// RouteReasonNameContainsDots indicates that a dotted route name is used in
+	// cluster stats and can produce duplicate Prometheus series.
 	RouteReasonNameContainsDots gwapiv1.RouteConditionReason = "NameContainsDots"
 )
 

@@ -25,15 +25,18 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 	gwapiv1b1 "sigs.k8s.io/gateway-api/apis/v1beta1"
 	"sigs.k8s.io/yaml"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/envoygateway/config"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
+	"github.com/envoyproxy/gateway/internal/gatewayapi/status"
 	"github.com/envoyproxy/gateway/internal/ir"
 	"github.com/envoyproxy/gateway/internal/logging"
 	"github.com/envoyproxy/gateway/internal/utils"
@@ -45,6 +48,81 @@ import (
 
 func mustUnmarshal(t *testing.T, val []byte, out any) {
 	require.NoError(t, yaml.UnmarshalStrict(val, out, yaml.DisallowUnknownFields))
+}
+
+func TestHTTPRouteNameWarning(t *testing.T) {
+	base, err := os.ReadFile("testdata/base/base.yaml")
+	require.NoError(t, err)
+	input, err := os.ReadFile("testdata/httproute-with-dot-in-name.in.yaml")
+	require.NoError(t, err)
+	fixture := &resource.Resources{}
+	mustUnmarshal(t, base, fixture)
+	mustUnmarshal(t, input, fixture)
+	fixture.Namespaces = []*corev1.Namespace{{ObjectMeta: metav1.ObjectMeta{Name: "default"}}}
+	fixture.Services = []*corev1.Service{{
+		ObjectMeta: metav1.ObjectMeta{Name: "service-1", Namespace: "default"},
+		Spec: corev1.ServiceSpec{
+			ClusterIP: "10.0.0.1",
+			Ports:     []corev1.ServicePort{{Port: 8080, Protocol: corev1.ProtocolTCP}},
+		},
+	}}
+	fixture.EndpointSlices = []*discoveryv1.EndpointSlice{{
+		ObjectMeta:  metav1.ObjectMeta{Namespace: "default", Labels: map[string]string{discoveryv1.LabelServiceName: "service-1"}},
+		AddressType: discoveryv1.AddressTypeIPv4,
+		Ports:       []discoveryv1.EndpointPort{{Name: new(""), Port: new(int32(8080)), Protocol: new(corev1.ProtocolTCP)}},
+		Endpoints:   []discoveryv1.Endpoint{{Addresses: []string{"10.0.0.2"}, Conditions: discoveryv1.EndpointConditions{Ready: new(true)}}},
+	}}
+
+	for _, tc := range []struct {
+		name    string
+		route   string
+		pattern string
+		warn    bool
+	}{
+		{"default uses rule index", "echo", "", false},
+		{"default uses route name", "echo.example", "", true},
+		{"custom omits route name", "echo.example", "%ROUTE_NAMESPACE%/%ROUTE_RULE_NUMBER%", false},
+		{"custom includes route name", "echo.example", "%ROUTE_NAMESPACE%/%ROUTE_NAME%", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resources := fixture.DeepCopy()
+			route := resources.HTTPRoutes[0]
+			route.Name = tc.route
+			route.Spec.Rules[0].Name = new(gwapiv1.SectionName("rule.one"))
+			if tc.pattern != "" {
+				resources.EnvoyProxyForGatewayClass = &egv1a1.EnvoyProxy{
+					Spec: egv1a1.EnvoyProxySpec{
+						Telemetry: &egv1a1.ProxyTelemetry{
+							Metrics: &egv1a1.ProxyMetrics{ClusterStatName: &tc.pattern},
+						},
+					},
+				}
+			}
+			translator := &Translator{
+				GatewayControllerName: egv1a1.GatewayControllerName,
+				GatewayClassName:      "envoy-gateway-class",
+				ControllerNamespace:   "envoy-gateway-system",
+				Logger:                logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
+			}
+			got, err := translator.Translate(resources)
+			require.NoError(t, err)
+			require.Len(t, got.HTTPRoutes, 1)
+			require.Len(t, got.HTTPRoutes[0].Status.Parents, 1)
+			conditions := got.HTTPRoutes[0].Status.Parents[0].Conditions
+			require.True(t, meta.IsStatusConditionTrue(conditions, string(gwapiv1.RouteConditionAccepted)))
+			require.True(t, meta.IsStatusConditionTrue(conditions, string(gwapiv1.RouteConditionResolvedRefs)))
+			warning := meta.FindStatusCondition(conditions, string(status.RouteConditionWarning))
+			if !tc.warn {
+				require.Nil(t, warning)
+				return
+			}
+			require.NotNil(t, warning)
+			require.Equal(t, metav1.ConditionTrue, warning.Status)
+			require.Equal(t, string(status.RouteReasonNameContainsDots), warning.Reason)
+			require.Contains(t, warning.Message, tc.route)
+			require.NotContains(t, warning.Message, "rule.one")
+		})
+	}
 }
 
 func TestTranslate(t *testing.T) {

@@ -40,6 +40,14 @@ View the metrics:
 curl localhost:19001/stats/prometheus  | grep "default/backend/rule/0"
 ```
 
+By default, cluster stats use the HTTPRoute name and the rule index. A dot in
+the route name can truncate the Prometheus cluster label, so `echo.a` and
+`echo.b` can produce duplicate series. Use names such as `echo-a` and `echo-b`
+instead. Envoy Gateway sets a `Warning` condition with reason `NameContainsDots`
+on the affected HTTPRoute parent. If the parent's EnvoyProxy sets
+`spec.telemetry.metrics.clusterStatName` to a pattern that omits `%ROUTE_NAME%`,
+the route name does not trigger this warning.
+
 If you are only using the OpenTelemetry sink, you might want to set the `telemetry.metrics.prometheus.disable` to `true`
 in the _EnvoyProxy CRD_ as shown in the following command.
 

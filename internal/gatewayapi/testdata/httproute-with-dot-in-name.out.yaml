@@ -69,9 +69,9 @@ httpRoutes:
         status: "True"
         type: ResolvedRefs
       - lastTransitionTime: null
-        message: A dot in the HTTPRoute name or rule name(s) [echo.a.example.com]
-          causes Envoy to truncate Prometheus metric labels at the first dot, which
-          can produce duplicate metric series; avoid dots in HTTPRoute and rule names.
+        message: Dots in HTTPRoute name "echo.a.example.com" can cause Envoy to truncate
+          Prometheus cluster labels and produce duplicate metric series. Avoid dots
+          in HTTPRoute names.
         reason: NameContainsDots
         status: "True"
         type: Warning

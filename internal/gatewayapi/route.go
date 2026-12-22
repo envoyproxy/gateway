@@ -113,7 +113,8 @@ func (t *Translator) processHTTPRouteParentRefs(httpRoute *HTTPRouteContext, res
 		// Need to compute Route rules within the parentRef loop because
 		// any conditions that come out of it have to go on each RouteParentStatus,
 		// not on the Route as a whole.
-		routeRoutes, errs, unacceptedRules := t.processHTTPRouteRules(httpRoute, parentRef, resources, xdsIR)
+		pattern := getStatPattern(httpRoute, parentRef, t.GatewayControllerName)
+		routeRoutes, errs, unacceptedRules := t.processHTTPRouteRules(httpRoute, parentRef, resources, xdsIR, pattern)
 		if len(errs) > 0 {
 			routeStatus := GetRouteStatus(httpRoute)
 			// errs are already grouped by condition type in TypedErrorCollector
@@ -211,50 +212,30 @@ func (t *Translator) processHTTPRouteParentRefs(httpRoute *HTTPRouteContext, res
 			)
 		}
 
-		// Warn about dots in the HTTPRoute name or rule names. Envoy derives Prometheus
-		// stat labels by splitting cluster names on ".", so a dotted name is truncated at
-		// the first dot and can collide with another route into duplicate metric series.
-		// This is set after the Accepted condition so it doesn't suppress it (the block
-		// above only fires when no other condition is present).
-		// See https://github.com/envoyproxy/gateway/issues/9576.
-		if dotted := dottedRouteNames(httpRoute); len(dotted) > 0 {
+		// The default cluster name uses the route name and rule index.
+		// A custom stat name can omit the route name entirely.
+		if strings.Contains(httpRoute.Name, ".") && (pattern == "" || strings.Contains(pattern, egv1a1.StatFormatterRouteName)) {
 			status.SetRouteStatusCondition(GetRouteStatus(httpRoute),
 				parentRef.routeParentStatusIdx,
 				httpRoute.GetGeneration(),
 				status.RouteConditionWarning,
 				metav1.ConditionTrue,
 				status.RouteReasonNameContainsDots,
-				fmt.Sprintf("A dot in the HTTPRoute name or rule name(s) %v causes Envoy to truncate Prometheus metric labels at the first dot, which can produce duplicate metric series; avoid dots in HTTPRoute and rule names.", dotted),
+				fmt.Sprintf("Dots in HTTPRoute name %q can cause Envoy to truncate Prometheus cluster labels and produce duplicate metric series. Avoid dots in HTTPRoute names.", httpRoute.Name),
 			)
 		}
 	}
-}
-
-// dottedRouteNames returns the HTTPRoute name and any rule names that contain a dot.
-func dottedRouteNames(httpRoute *HTTPRouteContext) []string {
-	var names []string
-	if strings.Contains(httpRoute.GetName(), ".") {
-		names = append(names, httpRoute.GetName())
-	}
-	for _, rule := range httpRoute.Spec.Rules {
-		if rule.Name != nil && strings.Contains(string(*rule.Name), ".") {
-			names = append(names, string(*rule.Name))
-		}
-	}
-	return names
 }
 
 func formatDroppedRuleMessage(unacceptedRules []int, err status.Error) string {
 	return fmt.Sprintf("Dropped Rule(s) %v: %s", unacceptedRules, status.Error2ConditionMsg(err))
 }
 
-func (t *Translator) processHTTPRouteRules(httpRoute *HTTPRouteContext, parentRef *RouteParentContext, resources *resource.Resources, xdsIR resource.XdsIRMap) ([]*ir.HTTPRoute, []status.Error, []int) {
+func (t *Translator) processHTTPRouteRules(httpRoute *HTTPRouteContext, parentRef *RouteParentContext, resources *resource.Resources, xdsIR resource.XdsIRMap, pattern string) ([]*ir.HTTPRoute, []status.Error, []int) {
 	var (
 		irRoutes       []*ir.HTTPRoute
 		errorCollector = &status.TypedErrorCollector{}
 	)
-	pattern := getStatPattern(httpRoute, parentRef, t.GatewayControllerName)
-
 	// process each HTTPRouteRule, generate a unique Xds IR HTTPRoute per match of the rule
 	unacceptedRules := sets.NewInt()
 	for ruleIdx, rule := range httpRoute.Spec.Rules {
