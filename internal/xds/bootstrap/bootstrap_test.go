@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/api/resource"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
@@ -89,6 +90,42 @@ func TestGetRenderedBootstrapConfig(t *testing.T) {
 			},
 		},
 		{
+			name: "enable-prometheus-gzip-compression-with-settings",
+			opts: &RenderBootstrapConfigOptions{
+				ProxyMetrics: &egv1a1.ProxyMetrics{
+					Prometheus: &egv1a1.ProxyPrometheusProvider{
+						Compression: &egv1a1.Compression{
+							Type: egv1a1.GzipCompressorType,
+							Gzip: &egv1a1.GzipCompressor{
+								CompressionLevel:    new(uint32(1)),
+								CompressionStrategy: new(egv1a1.GzipCompressionStrategyRLE),
+								WindowBits:          new(uint32(15)),
+							},
+							MinContentLength: new(resource.MustParse("1Ki")),
+						},
+					},
+				},
+				SdsConfig: sds,
+			},
+		},
+		{
+			name: "enable-prometheus-brotli-compression-with-settings",
+			opts: &RenderBootstrapConfigOptions{
+				ProxyMetrics: &egv1a1.ProxyMetrics{
+					Prometheus: &egv1a1.ProxyPrometheusProvider{
+						Compression: &egv1a1.Compression{
+							Type: egv1a1.BrotliCompressorType,
+							Brotli: &egv1a1.BrotliCompressor{
+								Quality:     new(uint32(5)),
+								EncoderMode: new(egv1a1.BrotliEncoderModeText),
+							},
+						},
+					},
+				},
+				SdsConfig: sds,
+			},
+		},
+		{
 			name: "otel-metrics",
 			opts: &RenderBootstrapConfigOptions{
 				ProxyMetrics: &egv1a1.ProxyMetrics{
@@ -109,7 +146,10 @@ func TestGetRenderedBootstrapConfig(t *testing.T) {
 			},
 		},
 		{
-			name: "otel-metrics-backendref",
+			// A backendRef sink that isn't in ResolvedMetricSinks was rejected (or couldn't be
+			// resolved) by the translation layer, so it must not be exported to - neither via the
+			// backendRef itself nor via the deprecated host/port fallback.
+			name: "otel-metrics-backendref-unresolved",
 			opts: &RenderBootstrapConfigOptions{
 				ProxyMetrics: &egv1a1.ProxyMetrics{
 					Prometheus: &egv1a1.ProxyPrometheusProvider{
@@ -370,30 +410,48 @@ func TestGetRenderedBootstrapConfigErrors(t *testing.T) {
 		expectedError string
 	}{
 		{
-			name: "backendRef without port",
+			name: "invalid stats matcher regex",
 			opts: &RenderBootstrapConfigOptions{
 				ProxyMetrics: &egv1a1.ProxyMetrics{
-					Sinks: []egv1a1.ProxyMetricSink{
+					Matches: []egv1a1.StringMatch{
 						{
-							Type: egv1a1.MetricSinkTypeOpenTelemetry,
-							OpenTelemetry: &egv1a1.ProxyOpenTelemetrySink{
-								BackendCluster: egv1a1.BackendCluster{
-									BackendRefs: []egv1a1.BackendRef{
-										{
-											BackendObjectReference: gwapiv1.BackendObjectReference{
-												Name:      "otel-collector",
-												Namespace: new(gwapiv1.Namespace("monitoring")),
-												// Port is nil
-											},
-										},
-									},
-								},
+							Type:  new(egv1a1.StringMatchRegularExpression),
+							Value: "(",
+						},
+					},
+				},
+			},
+			expectedError: "regex \"(\" is invalid: error parsing regexp: missing closing ): `(`",
+		},
+		{
+			name: "prometheus compression minContentLength overflows uint32",
+			opts: &RenderBootstrapConfigOptions{
+				ProxyMetrics: &egv1a1.ProxyMetrics{
+					Prometheus: &egv1a1.ProxyPrometheusProvider{
+						Compression: &egv1a1.Compression{
+							Type:             egv1a1.GzipCompressorType,
+							MinContentLength: new(resource.MustParse("4Gi")),
+						},
+					},
+				},
+			},
+			expectedError: "invalid prometheus compression: minContentLength must be between 1 and 4294967295 bytes, got 4Gi",
+		},
+		{
+			name: "prometheus compression with unsupported settings",
+			opts: &RenderBootstrapConfigOptions{
+				ProxyMetrics: &egv1a1.ProxyMetrics{
+					Prometheus: &egv1a1.ProxyPrometheusProvider{
+						Compression: &egv1a1.Compression{
+							Type: egv1a1.GzipCompressorType,
+							Gzip: &egv1a1.GzipCompressor{
+								CompressionStrategy: new(egv1a1.GzipCompressionStrategy("Unknown")),
 							},
 						},
 					},
 				},
 			},
-			expectedError: "metrics sink backendRef otel-collector has no port",
+			expectedError: "unsupported gzip compression strategy: Unknown",
 		},
 	}
 

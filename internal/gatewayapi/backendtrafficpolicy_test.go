@@ -9,6 +9,7 @@ import (
 	"math"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,7 +17,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 	gwapiv1b1 "sigs.k8s.io/gateway-api/apis/v1beta1"
@@ -441,6 +444,7 @@ func TestBuildCompression(t *testing.T) {
 		compression []*egv1a1.Compression
 		compressor  []*egv1a1.Compression
 		expected    []*ir.Compression
+		expectErr   bool
 	}{
 		{
 			name:        "nil compression",
@@ -639,11 +643,44 @@ func TestBuildCompression(t *testing.T) {
 				},
 			},
 		},
+		{
+			name: "minContentLength at the uint32 boundary is kept",
+			compressor: []*egv1a1.Compression{
+				{
+					Type:             egv1a1.GzipCompressorType,
+					Gzip:             &egv1a1.GzipCompressor{},
+					MinContentLength: new(resource.MustParse("4294967295")),
+				},
+			},
+			expected: []*ir.Compression{
+				{
+					Type:             egv1a1.GzipCompressorType,
+					ChooseFirst:      true,
+					MinContentLength: new(uint32(math.MaxUint32)),
+				},
+			},
+		},
+		{
+			name: "minContentLength above uint32 is rejected instead of truncated",
+			compressor: []*egv1a1.Compression{
+				{
+					Type:             egv1a1.GzipCompressorType,
+					Gzip:             &egv1a1.GzipCompressor{},
+					MinContentLength: new(resource.MustParse("4Gi")),
+				},
+			},
+			expectErr: true,
+		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := buildCompression(tc.compression, tc.compressor)
+			got, err := buildCompression(tc.compression, tc.compressor)
+			if tc.expectErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
 			require.Equal(t, tc.expected, got)
 		})
 	}
@@ -657,7 +694,8 @@ func TestBuildCompression(t *testing.T) {
 				},
 			},
 		}
-		got := buildCompression(nil, compressor)
+		got, err := buildCompression(nil, compressor)
+		require.NoError(t, err)
 		require.Len(t, got, 1)
 		require.NotSame(t, compressor[0].Zstd, got[0].Zstd)
 		require.NotSame(t, compressor[0].Zstd.CompressionLevel, got[0].Zstd.CompressionLevel)
@@ -3233,6 +3271,7 @@ func TestBtpSpecHasClusterScopedFieldsExhaustive(t *testing.T) {
 		"FaultInjection":    false,
 		"AdmissionControl":  true,
 		"UseClientProtocol": true,
+		"HTTP1":             true,
 		"Compression":       false,
 		"Compressor":        false,
 		"ResponseOverride":  false,
@@ -3280,12 +3319,13 @@ func TestApplyGatewayPolicyToMergedClusterExhaustive(t *testing.T) {
 			"ProxyProtocol":     false,
 			"HealthCheck":       false,
 			"AdmissionControl":  false,
-			"CircuitBreaker":    false,
+			"CircuitBreaker":    true,
 			"Timeout":           false,
 			"TCPKeepalive":      false,
 			"BackendConnection": false,
 			"HTTP2":             false,
 			"HTTP3":             false,
+			"HTTP1":             false,
 			"DNS":               true,
 		},
 		ir.TCP: {
@@ -3296,9 +3336,10 @@ func TestApplyGatewayPolicyToMergedClusterExhaustive(t *testing.T) {
 			"CircuitBreaker":    true,
 			"Timeout":           true,
 			"TCPKeepalive":      true,
-			"BackendConnection": false,
+			"BackendConnection": true,
 			"HTTP2":             false,
 			"HTTP3":             false,
+			"HTTP1":             false,
 			"DNS":               true,
 		},
 		ir.HTTP: {
@@ -3312,6 +3353,7 @@ func TestApplyGatewayPolicyToMergedClusterExhaustive(t *testing.T) {
 			"BackendConnection": true,
 			"HTTP2":             true,
 			"HTTP3":             true,
+			"HTTP1":             true,
 			"DNS":               true,
 		},
 	}
@@ -3328,7 +3370,13 @@ func TestApplyGatewayPolicyToMergedClusterExhaustive(t *testing.T) {
 			}
 			t.Run(string(protocol)+"/"+name, func(t *testing.T) {
 				bc := mergedClusterForProtocol(protocol)
-				applyGatewayPolicyToMergedCluster(bc, structWithFieldSet[ir.TrafficFeatures](name), nil)
+				features := structWithFieldSet[ir.ClusterTrafficFeatures](name)
+				// An empty CircuitBreaker is nilled by UDPOnly(), so populate MaxConnections when
+				// testing that field - matching what a Gateway-targeted policy actually sets.
+				if name == "CircuitBreaker" {
+					features.CircuitBreaker.MaxConnections = new(uint32(1024))
+				}
+				applyGatewayPolicyToMergedCluster(bc, features, nil)
 				require.NotNil(t, bc.Traffic)
 				kept := !reflect.ValueOf(bc.Traffic).Elem().FieldByName(name).IsNil()
 				require.Equal(t, want, kept,
@@ -3365,28 +3413,107 @@ func TestApplyGatewayPolicyToMergedClusterUseClientProtocol(t *testing.T) {
 			// Pre-set it, so a protocol that must not carry it is seen to clear it rather than
 			// merely leave it alone.
 			bc.UseClientProtocol = new(true)
-			applyGatewayPolicyToMergedCluster(bc, &ir.TrafficFeatures{}, new(true))
+			applyGatewayPolicyToMergedCluster(bc, &ir.ClusterTrafficFeatures{}, new(true))
 			require.Equal(t, test.want, bc.UseClientProtocol)
 		})
 	}
 }
 
-func TestIsBackendTargetKind(t *testing.T) {
+func TestIsBackendGroupKind(t *testing.T) {
 	tests := []struct {
 		name string
-		kind gwapiv1.Kind
+		gk   schema.GroupKind
 		want bool
 	}{
-		{name: "Service", kind: gwapiv1.Kind(gwapiresource.KindService), want: true},
-		{name: "ServiceImport", kind: gwapiv1.Kind(gwapiresource.KindServiceImport), want: true},
-		{name: "Backend", kind: gwapiv1.Kind(gwapiresource.KindBackend), want: true},
-		{name: "Gateway", kind: gwapiv1.Kind(gwapiresource.KindGateway), want: false},
-		{name: "HTTPRoute", kind: gwapiv1.Kind(gwapiresource.KindHTTPRoute), want: false},
+		{
+			name: "core Service",
+			gk:   schema.GroupKind{Group: "", Kind: gwapiresource.KindService},
+			want: true,
+		},
+		{
+			name: "Service in the Gateway API group is not a backend",
+			gk:   schema.GroupKind{Group: gwapiv1.GroupName, Kind: gwapiresource.KindService},
+			want: false,
+		},
+		{
+			name: "ServiceImport in the multicluster group",
+			gk:   schema.GroupKind{Group: GroupMultiClusterService, Kind: gwapiresource.KindServiceImport},
+			want: true,
+		},
+		{
+			name: "ServiceImport in the core group is not a backend",
+			gk:   schema.GroupKind{Group: "", Kind: gwapiresource.KindServiceImport},
+			want: false,
+		},
+		{
+			name: "Backend in the Envoy Gateway group",
+			gk:   schema.GroupKind{Group: egv1a1.GroupName, Kind: gwapiresource.KindBackend},
+			want: true,
+		},
+		{
+			name: "Backend without a group is not a backend",
+			gk:   schema.GroupKind{Group: "", Kind: gwapiresource.KindBackend},
+			want: false,
+		},
+		{
+			name: "Gateway",
+			gk:   schema.GroupKind{Group: gwapiv1.GroupName, Kind: gwapiresource.KindGateway},
+			want: false,
+		},
+		{
+			name: "HTTPRoute",
+			gk:   schema.GroupKind{Group: gwapiv1.GroupName, Kind: gwapiresource.KindHTTPRoute},
+			want: false,
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			target := policyTargetReferenceWithSectionName{Kind: tc.kind}
-			require.Equal(t, tc.want, isBackendTargetKind(target))
+			require.Equal(t, tc.want, isBackendGroupKind(tc.gk))
+		})
+	}
+}
+
+func TestBackendGroupForKind(t *testing.T) {
+	tests := []struct {
+		name      string
+		kind      gwapiv1.Kind
+		wantGroup string
+		wantOK    bool
+	}{
+		{
+			name:      "Service",
+			kind:      gwapiresource.KindService,
+			wantGroup: "",
+			wantOK:    true,
+		},
+		{
+			name:      "ServiceImport",
+			kind:      gwapiresource.KindServiceImport,
+			wantGroup: GroupMultiClusterService,
+			wantOK:    true,
+		},
+		{
+			name:      "Backend",
+			kind:      gwapiresource.KindBackend,
+			wantGroup: egv1a1.GroupName,
+			wantOK:    true,
+		},
+		{
+			name:   "HTTPRoute is not a backend",
+			kind:   gwapiresource.KindHTTPRoute,
+			wantOK: false,
+		},
+		{
+			name:   "Gateway is not a backend",
+			kind:   gwapiresource.KindGateway,
+			wantOK: false,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			group, ok := backendGroupForKind(tc.kind)
+			require.Equal(t, tc.wantOK, ok)
+			require.Equal(t, tc.wantGroup, group)
 		})
 	}
 }
@@ -3394,19 +3521,19 @@ func TestIsBackendTargetKind(t *testing.T) {
 // TestApplyGatewayPolicyToMergedClusterDropsRouteScopedTimeout checks that the route-scoped timeout
 // members, which are never read from a cluster, stay off a merged cluster whatever its protocol.
 func TestApplyGatewayPolicyToMergedClusterDropsRouteScopedTimeout(t *testing.T) {
-	tf := &ir.TrafficFeatures{ClusterTrafficFeatures: ir.ClusterTrafficFeatures{
+	cf := &ir.ClusterTrafficFeatures{
 		Timeout: &ir.Timeout{HTTP: &ir.HTTPTimeout{
 			ClusterHTTPTimeout: ir.ClusterHTTPTimeout{
 				ConnectionIdleTimeout: new(metav1.Duration{Duration: 16 * time.Second}),
 			},
 			RequestTimeout: new(metav1.Duration{Duration: 18 * time.Second}),
 		}},
-	}}
+	}
 
 	for _, protocol := range []ir.AppProtocol{ir.TCP, ir.HTTP} {
 		t.Run(string(protocol), func(t *testing.T) {
 			bc := mergedClusterForProtocol(protocol)
-			applyGatewayPolicyToMergedCluster(bc, tf, nil)
+			applyGatewayPolicyToMergedCluster(bc, cf, nil)
 			require.NotNil(t, bc.Traffic.Timeout.HTTP)
 			require.Equal(t, 16*time.Second, bc.Traffic.Timeout.HTTP.ConnectionIdleTimeout.Duration)
 			require.Nil(t, bc.Traffic.Timeout.HTTP.RequestTimeout)
@@ -3540,7 +3667,7 @@ func TestApplyGatewayPolicyToMergedClusterHTTP3(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			bc := &ir.BackendCluster{Name: "bc-1", Setting: tc.setting}
-			reasons := applyGatewayPolicyToMergedCluster(bc, tf, nil)
+			reasons := applyGatewayPolicyToMergedCluster(bc, &tf.ClusterTrafficFeatures, nil)
 			require.Len(t, reasons, tc.wantReasons)
 			require.NotNil(t, bc.Traffic)
 			require.Equal(t, tc.wantHTTP3, bc.Traffic.HTTP3 != nil)
@@ -3641,8 +3768,10 @@ func newBackendTargetPolicy() *egv1a1.BackendTrafficPolicy {
 				},
 			},
 			MergeType: new(egv1a1.StrategicMerge),
-			ClusterSettings: egv1a1.ClusterSettings{
-				CircuitBreaker: &egv1a1.CircuitBreaker{MaxConnections: new(int64(100))},
+			BackendSettings: egv1a1.BackendSettings{
+				ClusterSettings: egv1a1.ClusterSettings{
+					CircuitBreaker: &egv1a1.CircuitBreaker{MaxConnections: new(int64(100))},
+				},
 			},
 		},
 	}
@@ -3656,15 +3785,16 @@ func TestProcessBackendTrafficPolicyForBackendEdgeCases(t *testing.T) {
 	matchMD := &ir.ResourceMetadata{Kind: "Service", Namespace: "default", Name: "svc-1"}
 	singleSetting := []*ir.DestinationSetting{{Metadata: matchMD}}
 
-	requireEmpty := func(t *testing.T, policy *egv1a1.BackendTrafficPolicy) {
+	requireEmpty := func(t *testing.T, policy *egv1a1.BackendTrafficPolicy, _ *ir.Xds) {
 		require.Empty(t, policy.Status.Ancestors)
 	}
 
 	tests := []struct {
-		name   string
-		x      *ir.Xds // nil means the gateway has no xdsIR entry at all
-		policy *egv1a1.BackendTrafficPolicy
-		check  func(t *testing.T, policy *egv1a1.BackendTrafficPolicy)
+		name             string
+		x                *ir.Xds // nil means the gateway has no xdsIR entry at all
+		policy           *egv1a1.BackendTrafficPolicy
+		gatewayPolicyMap map[NamespacedNameWithSection]*egv1a1.BackendTrafficPolicy // nil means none
+		check            func(t *testing.T, policy *egv1a1.BackendTrafficPolicy, x *ir.Xds)
 	}{
 		{
 			name:   "gateway with no xdsIR entry is skipped",
@@ -3709,12 +3839,14 @@ func TestProcessBackendTrafficPolicyForBackendEdgeCases(t *testing.T) {
 						},
 					},
 					MergeType: new(egv1a1.StrategicMerge),
-					ClusterSettings: egv1a1.ClusterSettings{
-						CircuitBreaker: &egv1a1.CircuitBreaker{MaxConnections: new(int64(100))},
+					BackendSettings: egv1a1.BackendSettings{
+						ClusterSettings: egv1a1.ClusterSettings{
+							CircuitBreaker: &egv1a1.CircuitBreaker{MaxConnections: new(int64(100))},
+						},
 					},
 				},
 			},
-			check: func(t *testing.T, policy *egv1a1.BackendTrafficPolicy) {
+			check: func(t *testing.T, policy *egv1a1.BackendTrafficPolicy, _ *ir.Xds) {
 				require.Len(t, policy.Status.Ancestors, 1)
 				var sawWarning bool
 				for _, cond := range policy.Status.Ancestors[0].Conditions {
@@ -3723,6 +3855,27 @@ func TestProcessBackendTrafficPolicyForBackendEdgeCases(t *testing.T) {
 					}
 				}
 				require.True(t, sawWarning, "expected a DeprecatedField warning for using the deprecated singular targetRef")
+			},
+		},
+		{
+			// gwPolicy's RateLimit is route-scoped and broken; this policy's own CircuitBreaker is
+			// cluster-scoped and valid, so it must still apply despite the merge's combined error.
+			name:   "gwPolicy's broken RateLimit doesn't block this policy's cluster-scoped CircuitBreaker",
+			x:      &ir.Xds{BackendClusters: []*ir.BackendCluster{mergedClusterForProtocol(ir.HTTP)}},
+			policy: newBackendTargetPolicy(),
+			gatewayPolicyMap: map[NamespacedNameWithSection]*egv1a1.BackendTrafficPolicy{
+				{NamespacedName: types.NamespacedName{Namespace: "default", Name: "gw-1"}}: {
+					ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "gw-btp"},
+					Spec: egv1a1.BackendTrafficPolicySpec{
+						RateLimit: &egv1a1.RateLimitSpec{Type: new(egv1a1.LocalRateLimitType)},
+					},
+				},
+			},
+			check: func(t *testing.T, _ *egv1a1.BackendTrafficPolicy, x *ir.Xds) {
+				bc := x.BackendClusters[0]
+				require.NotNil(t, bc.Traffic)
+				require.NotNil(t, bc.Traffic.CircuitBreaker)
+				require.Equal(t, uint32(100), *bc.Traffic.CircuitBreaker.MaxConnections)
 			},
 		},
 	}
@@ -3734,14 +3887,25 @@ func TestProcessBackendTrafficPolicyForBackendEdgeCases(t *testing.T) {
 			xdsIR := gwapiresource.XdsIRMap{}
 			if tc.x != nil {
 				xdsIR[tr.getIRKey(gw.Gateway)] = tc.x
+				matchMD := &ir.ResourceMetadata{Kind: "Service", Namespace: "default", Name: "svc-1"}
+				for _, bc := range tc.x.BackendClusters {
+					if bc.Metadata == nil {
+						bc.Metadata = matchMD
+					}
+				}
+			}
+
+			gatewayPolicyMap := tc.gatewayPolicyMap
+			if gatewayPolicyMap == nil {
+				gatewayPolicyMap = map[NamespacedNameWithSection]*egv1a1.BackendTrafficPolicy{}
 			}
 
 			require.NotPanics(t, func() {
 				tr.processBackendTrafficPolicyForBackend(xdsIR, []*GatewayContext{gw},
-					map[NamespacedNameWithSection]*egv1a1.BackendTrafficPolicy{}, tc.policy, target,
+					gatewayPolicyMap, tc.policy, target,
 					map[backendPolicyKey]*egv1a1.BackendTrafficPolicy{})
 			})
-			tc.check(t, tc.policy)
+			tc.check(t, tc.policy, tc.x)
 		})
 	}
 }
@@ -3809,112 +3973,520 @@ func TestProcessBackendTrafficPolicyForBackendUseClientProtocol(t *testing.T) {
 	}
 }
 
-func TestPolicyHasBackendTargetSelectors(t *testing.T) {
-	tests := []struct {
-		name   string
-		policy *egv1a1.BackendTrafficPolicy
-		want   bool
-	}{
-		{
-			name:   "no target selectors",
-			policy: &egv1a1.BackendTrafficPolicy{},
-			want:   false,
-		},
-		{
-			name: "selector targets Gateway only",
-			policy: &egv1a1.BackendTrafficPolicy{Spec: egv1a1.BackendTrafficPolicySpec{
-				PolicyTargetReferences: egv1a1.PolicyTargetReferences{
-					TargetSelectors: []egv1a1.TargetSelector{{Kind: gwapiv1.Kind("Gateway")}},
+// TestTranslateBackendTrafficPolicyForListenersClusterErrorIsolation is the whole-Gateway counterpart to TestProcessBackendTrafficPolicyForBackendEdgeCases' RateLimit case.
+func TestTranslateBackendTrafficPolicyForListenersClusterErrorIsolation(t *testing.T) {
+	policy := &egv1a1.BackendTrafficPolicy{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "gw-btp"},
+		Spec: egv1a1.BackendTrafficPolicySpec{
+			RateLimit: &egv1a1.RateLimitSpec{Type: new(egv1a1.LocalRateLimitType)},
+			BackendSettings: egv1a1.BackendSettings{
+				ClusterSettings: egv1a1.ClusterSettings{
+					CircuitBreaker: &egv1a1.CircuitBreaker{MaxConnections: new(int64(100))},
 				},
-			}},
-			want: false,
-		},
-		{
-			name: "selector targets Service",
-			policy: &egv1a1.BackendTrafficPolicy{Spec: egv1a1.BackendTrafficPolicySpec{
-				PolicyTargetReferences: egv1a1.PolicyTargetReferences{
-					TargetSelectors: []egv1a1.TargetSelector{{Kind: gwapiv1.Kind("Service")}},
-				},
-			}},
-			want: true,
-		},
-		{
-			name: "selector targets ServiceImport",
-			policy: &egv1a1.BackendTrafficPolicy{Spec: egv1a1.BackendTrafficPolicySpec{
-				PolicyTargetReferences: egv1a1.PolicyTargetReferences{
-					TargetSelectors: []egv1a1.TargetSelector{{Kind: gwapiv1.Kind("ServiceImport")}},
-				},
-			}},
-			want: true,
-		},
-		{
-			name: "selector targets Backend",
-			policy: &egv1a1.BackendTrafficPolicy{Spec: egv1a1.BackendTrafficPolicySpec{
-				PolicyTargetReferences: egv1a1.PolicyTargetReferences{
-					TargetSelectors: []egv1a1.TargetSelector{{Kind: gwapiv1.Kind("Backend")}},
-				},
-			}},
-			want: true,
-		},
-		{
-			name: "mixed selectors, one is a backend kind",
-			policy: &egv1a1.BackendTrafficPolicy{Spec: egv1a1.BackendTrafficPolicySpec{
-				PolicyTargetReferences: egv1a1.PolicyTargetReferences{
-					TargetSelectors: []egv1a1.TargetSelector{
-						{Kind: gwapiv1.Kind("HTTPRoute")},
-						{Kind: gwapiv1.Kind("Backend")},
-					},
-				},
-			}},
-			want: true,
+			},
 		},
 	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			require.Equal(t, test.want, policyHasBackendTargetSelectors(test.policy))
+
+	bc := mergedClusterForProtocol(ir.HTTP)
+
+	tr := &Translator{GatewayControllerName: "test-controller"}
+	gw := &GatewayContext{Gateway: &gwapiv1.Gateway{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "gw-1"}}}
+	xdsIR := gwapiresource.XdsIRMap{}
+	xdsIR[tr.getIRKey(gw.Gateway)] = &ir.Xds{BackendClusters: []*ir.BackendCluster{bc}}
+
+	_, errs := tr.translateBackendTrafficPolicyForListeners(policy, gw, nil, true, xdsIR)
+
+	require.Error(t, errs, "the broken RateLimit must still surface as a translation error")
+	require.NotNil(t, bc.Traffic)
+	require.NotNil(t, bc.Traffic.CircuitBreaker)
+	require.Equal(t, uint32(100), *bc.Traffic.CircuitBreaker.MaxConnections)
+}
+
+func TestSetNotMergedStatusForBackendTargets(t *testing.T) {
+	gw1 := types.NamespacedName{Namespace: "default", Name: "gw-1"}
+	gw2 := types.NamespacedName{Namespace: "default", Name: "gw-2"}
+
+	tests := []struct {
+		name             string
+		notMergedTargets map[types.NamespacedName][]string
+		applied          sets.Set[types.NamespacedName]
+		want             map[string][]string
+	}{
+		{
+			name: "unmerged and not applied on the gateway is not accepted",
+			notMergedTargets: map[types.NamespacedName][]string{
+				gw1: {"Service svc-1"},
+			},
+			applied: sets.New[types.NamespacedName](),
+			want: map[string][]string{
+				"gw-1": {"Accepted/False/NotMerged"},
+			},
+		},
+		{
+			name: "unmerged but applied through another target only warns",
+			notMergedTargets: map[types.NamespacedName][]string{
+				gw1: {"Service svc-1"},
+			},
+			applied: sets.New(gw1),
+			want: map[string][]string{
+				"gw-1": {"Warning/True/NotMerged"},
+			},
+		},
+		{
+			name: "gateway without unmerged targets is untouched",
+			notMergedTargets: map[types.NamespacedName][]string{
+				gw1: {"Service svc-1", "Service svc-2"},
+			},
+			applied: sets.New(gw2),
+			want: map[string][]string{
+				"gw-1": {"Accepted/False/NotMerged"},
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := &Translator{GatewayControllerName: "test-controller"}
+			gateways := []*GatewayContext{
+				{Gateway: &gwapiv1.Gateway{ObjectMeta: metav1.ObjectMeta{Namespace: gw1.Namespace, Name: gw1.Name}}},
+				{Gateway: &gwapiv1.Gateway{ObjectMeta: metav1.ObjectMeta{Namespace: gw2.Namespace, Name: gw2.Name}}},
+			}
+			policy := &egv1a1.BackendTrafficPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "btp-1"}}
+
+			tr.setNotMergedStatusForBackendTargets(policy, gateways, tc.notMergedTargets, tc.applied)
+
+			got := map[string][]string{}
+			for _, ancestor := range policy.Status.Ancestors {
+				for _, c := range ancestor.Conditions {
+					got[string(ancestor.AncestorRef.Name)] = append(got[string(ancestor.AncestorRef.Name)], c.Type+"/"+string(c.Status)+"/"+c.Reason)
+				}
+			}
+			require.Equal(t, tc.want, got)
 		})
 	}
 }
 
-func TestRejectBackendTargetSelectors(t *testing.T) {
+func TestClassifyBackendPolicy(t *testing.T) {
+	ref := func(group, kind string) gwapiv1.LocalPolicyTargetReferenceWithSectionName {
+		return gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+			LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+				Group: gwapiv1.Group(group),
+				Kind:  gwapiv1.Kind(kind),
+				Name:  "target",
+			},
+		}
+	}
+	coreServiceSelector := egv1a1.TargetSelector{Group: new(gwapiv1.Group("")), Kind: gwapiv1.Kind("Service")}
+	defaultServiceSelector := egv1a1.TargetSelector{Kind: gwapiv1.Kind("Service")}
+	routeSelector := egv1a1.TargetSelector{Kind: gwapiv1.Kind("HTTPRoute")}
+
+	tests := []struct {
+		name string
+		refs egv1a1.PolicyTargetReferences
+		want backendPolicyRejection
+	}{
+		{
+			name: "backend refs only is valid",
+			refs: egv1a1.PolicyTargetReferences{
+				TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+					ref("", "Service"),
+					ref("gateway.envoyproxy.io", "Backend"),
+				},
+			},
+			want: rejectionNone,
+		},
+		{
+			name: "non-backend refs only is not a backend policy",
+			refs: egv1a1.PolicyTargetReferences{
+				TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+					ref("gateway.networking.k8s.io", "HTTPRoute"),
+				},
+			},
+			want: rejectionNone,
+		},
+		{
+			name: "route ref plus default-group Service selector is a selector rejection",
+			refs: egv1a1.PolicyTargetReferences{
+				TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+					ref("gateway.networking.k8s.io", "HTTPRoute"),
+				},
+				TargetSelectors: []egv1a1.TargetSelector{defaultServiceSelector},
+			},
+			want: rejectionSelector,
+		},
+		{
+			name: "backend ref plus non-backend ref is mixed",
+			refs: egv1a1.PolicyTargetReferences{
+				TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+					ref("", "Service"),
+					ref("gateway.networking.k8s.io", "HTTPRoute"),
+				},
+			},
+			want: rejectionMixed,
+		},
+		{
+			name: "backend ref plus route selector is mixed",
+			refs: egv1a1.PolicyTargetReferences{
+				TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+					ref("", "Service"),
+				},
+				TargetSelectors: []egv1a1.TargetSelector{routeSelector},
+			},
+			want: rejectionMixed,
+		},
+		{
+			name: "backend selector only is selector rejection",
+			refs: egv1a1.PolicyTargetReferences{
+				TargetSelectors: []egv1a1.TargetSelector{coreServiceSelector},
+			},
+			want: rejectionSelector,
+		},
+		{
+			name: "backend ref plus backend selector is selector rejection",
+			refs: egv1a1.PolicyTargetReferences{
+				TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+					ref("", "Service"),
+				},
+				TargetSelectors: []egv1a1.TargetSelector{coreServiceSelector},
+			},
+			want: rejectionSelector,
+		},
+		{
+			name: "singular route targetRef plus backend targetRefs is mixed",
+			refs: egv1a1.PolicyTargetReferences{
+				TargetRef: &gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+					LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+						Group: gwapiv1.Group("gateway.networking.k8s.io"),
+						Kind:  gwapiv1.Kind("HTTPRoute"),
+						Name:  "target",
+					},
+				},
+				TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+					ref("", "Service"),
+				},
+			},
+			want: rejectionMixed,
+		},
+		{
+			name: "singular backend targetRef plus route targetRefs is mixed",
+			refs: egv1a1.PolicyTargetReferences{
+				TargetRef: &gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+					LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+						Group: gwapiv1.Group(""),
+						Kind:  gwapiv1.Kind("Service"),
+						Name:  "target",
+					},
+				},
+				TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+					ref("gateway.networking.k8s.io", "HTTPRoute"),
+				},
+			},
+			want: rejectionMixed,
+		},
+		{
+			name: "deprecated singular backend targetRef plus route selector is mixed",
+			refs: egv1a1.PolicyTargetReferences{
+				TargetRef: &gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+					LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+						Group: gwapiv1.Group(""),
+						Kind:  gwapiv1.Kind("Service"),
+						Name:  "target",
+					},
+				},
+				TargetSelectors: []egv1a1.TargetSelector{routeSelector},
+			},
+			want: rejectionMixed,
+		},
+		{
+			name: "backend selector takes precedence over mixing",
+			refs: egv1a1.PolicyTargetReferences{
+				TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+					ref("gateway.networking.k8s.io", "HTTPRoute"),
+				},
+				TargetSelectors: []egv1a1.TargetSelector{coreServiceSelector},
+			},
+			want: rejectionSelector,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			policy := &egv1a1.BackendTrafficPolicy{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "btp-1"},
+				Spec:       egv1a1.BackendTrafficPolicySpec{PolicyTargetReferences: tc.refs},
+			}
+			require.Equal(t, tc.want, classifyBackendPolicy(policy))
+		})
+	}
+}
+
+func TestReportRejectedBackendPolicy(t *testing.T) {
 	matchingService := &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{
-			Name: "svc-1", Namespace: "default", Labels: map[string]string{"pick": "me"},
+			Name:      "svc-1",
+			Namespace: "default",
+			Labels:    map[string]string{"pick": "me"},
 		},
 		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Service"},
 	}
 	matchMD := &ir.ResourceMetadata{Kind: "Service", Namespace: "default", Name: "svc-1"}
 
-	newPolicy := func() *egv1a1.BackendTrafficPolicy {
-		return &egv1a1.BackendTrafficPolicy{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "btp-selector"},
-			Spec: egv1a1.BackendTrafficPolicySpec{
-				PolicyTargetReferences: egv1a1.PolicyTargetReferences{
-					TargetSelectors: []egv1a1.TargetSelector{
-						{Kind: gwapiv1.Kind("Service"), Group: new(gwapiv1.Group("")), MatchLabels: map[string]string{"pick": "me"}},
+	selectorPolicy := &egv1a1.BackendTrafficPolicy{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "btp-selector"},
+		Spec: egv1a1.BackendTrafficPolicySpec{
+			PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+				TargetSelectors: []egv1a1.TargetSelector{
+					{Kind: gwapiv1.Kind("Service"), MatchLabels: map[string]string{"pick": "me"}},
+				},
+			},
+			MergeType: new(egv1a1.StrategicMerge),
+		},
+	}
+	refPolicy := &egv1a1.BackendTrafficPolicy{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "btp-ref"},
+		Spec: egv1a1.BackendTrafficPolicySpec{
+			PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+				TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+					{
+						LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+							Group: gwapiv1.Group(""),
+							Kind:  gwapiv1.Kind("Service"),
+							Name:  gwapiv1.ObjectName("svc-1"),
+						},
 					},
 				},
-				MergeType: new(egv1a1.StrategicMerge),
 			},
-		}
+			MergeType: new(egv1a1.StrategicMerge),
+		},
 	}
 
-	tr := &Translator{GatewayControllerName: "test-controller", MergeBackends: &MergeBackendsConfig{}, TranslatorContext: &TranslatorContext{}}
-	gwReferencing := &GatewayContext{Gateway: &gwapiv1.Gateway{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "gw-referencing"}}}
-	gwUnrelated := &GatewayContext{Gateway: &gwapiv1.Gateway{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "gw-unrelated"}}}
+	tests := []struct {
+		name          string
+		policy        *egv1a1.BackendTrafficPolicy
+		reason        backendPolicyRejection
+		mergeBackends *MergeBackendsConfig
+		wantReason    string
+		message       string
+	}{
+		{
+			name:          "selector rejection reports on the gateway using the matched backend",
+			policy:        selectorPolicy,
+			reason:        rejectionSelector,
+			mergeBackends: &MergeBackendsConfig{},
+			wantReason:    string(gwapiv1.PolicyReasonInvalid),
+			message:       "targetSelectors is not supported for Service, ServiceImport, or Backend kinds; use targetRef or targetRefs instead",
+		},
+		{
+			name:          "mixed rejection reports on the gateway using the backend ref",
+			policy:        refPolicy,
+			reason:        rejectionMixed,
+			mergeBackends: &MergeBackendsConfig{},
+			wantReason:    string(gwapiv1.PolicyReasonInvalid),
+			message:       "Service, ServiceImport, and Backend targets cannot be combined with other target kinds in the same BackendTrafficPolicy",
+		},
+		{
+			name:       "selector rejection reports Disabled when mergeBackends is off",
+			policy:     selectorPolicy,
+			reason:     rejectionSelector,
+			wantReason: string(egv1a1.PolicyReasonDisabled),
+			message:    backendTargetingDisabledMessage,
+		},
+		{
+			name:       "mixed rejection reports Disabled when mergeBackends is off",
+			policy:     refPolicy,
+			reason:     rejectionMixed,
+			wantReason: string(egv1a1.PolicyReasonDisabled),
+			message:    backendTargetingDisabledMessage,
+		},
+	}
 
-	xdsIR := gwapiresource.XdsIRMap{}
-	xdsIR[tr.getIRKey(gwReferencing.Gateway)] = &ir.Xds{BackendClusters: []*ir.BackendCluster{{Metadata: matchMD}}}
-	xdsIR[tr.getIRKey(gwUnrelated.Gateway)] = &ir.Xds{}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := &Translator{GatewayControllerName: "test-controller", MergeBackends: tc.mergeBackends, TranslatorContext: &TranslatorContext{}}
+			tc.policy.Status = gwapiv1.PolicyStatus{}
+			gwReferencing := &GatewayContext{Gateway: &gwapiv1.Gateway{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "gw-referencing"}}}
+			gwUnrelated := &GatewayContext{Gateway: &gwapiv1.Gateway{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "gw-unrelated"}}}
 
-	resources := &gwapiresource.Resources{Services: []*corev1.Service{matchingService}}
+			xdsIR := gwapiresource.XdsIRMap{}
+			xdsIR[tr.getIRKey(gwReferencing.Gateway)] = &ir.Xds{BackendClusters: []*ir.BackendCluster{{Metadata: matchMD}}}
+			xdsIR[tr.getIRKey(gwUnrelated.Gateway)] = &ir.Xds{}
 
-	policy := newPolicy()
-	tr.rejectBackendTargetSelectors(xdsIR, []*GatewayContext{gwReferencing, gwUnrelated}, resources, policy)
+			resources := &gwapiresource.Resources{Services: []*corev1.Service{matchingService}}
 
-	require.Len(t, policy.Status.Ancestors, 1)
-	ancestor := policy.Status.Ancestors[0]
-	require.Equal(t, "gw-referencing", string(ancestor.AncestorRef.Name))
-	require.Len(t, ancestor.Conditions, 1)
-	require.Equal(t, string(gwapiv1.PolicyReasonInvalid), ancestor.Conditions[0].Reason)
+			tr.reportRejectedBackendPolicy(xdsIR, []*GatewayContext{gwReferencing, gwUnrelated}, resources, tc.policy, tc.reason)
+
+			require.Len(t, tc.policy.Status.Ancestors, 1)
+			ancestor := tc.policy.Status.Ancestors[0]
+			require.Equal(t, "gw-referencing", string(ancestor.AncestorRef.Name))
+			require.Len(t, ancestor.Conditions, 1)
+			require.Equal(t, tc.wantReason, ancestor.Conditions[0].Reason)
+			require.Equal(t, tc.message, ancestor.Conditions[0].Message)
+		})
+	}
+}
+
+func TestValidateBackendTrafficPolicyForRoute(t *testing.T) {
+	tests := []struct {
+		name        string
+		routeKind   string
+		spec        egv1a1.BackendTrafficPolicySpec
+		wantErr     bool
+		errContains string
+	}{
+		// GRPCRoute: http1 is rejected, everything else is allowed
+		{
+			name:        "GRPCRoute with http1 is rejected",
+			routeKind:   gwapiresource.KindGRPCRoute,
+			spec:        egv1a1.BackendTrafficPolicySpec{BackendSettings: egv1a1.BackendSettings{ClusterSettings: egv1a1.ClusterSettings{HTTP1: &egv1a1.BackendHTTP1Settings{}}}},
+			wantErr:     true,
+			errContains: "HTTP/1",
+		},
+		{
+			name:      "GRPCRoute with http2 is allowed",
+			routeKind: gwapiresource.KindGRPCRoute,
+			spec:      egv1a1.BackendTrafficPolicySpec{BackendSettings: egv1a1.BackendSettings{ClusterSettings: egv1a1.ClusterSettings{HTTP2: &egv1a1.HTTP2Settings{}}}},
+			wantErr:   false,
+		},
+		// HTTPRoute: http1 is allowed
+		{
+			name:      "HTTPRoute with http1 is allowed",
+			routeKind: gwapiresource.KindHTTPRoute,
+			spec:      egv1a1.BackendTrafficPolicySpec{BackendSettings: egv1a1.BackendSettings{ClusterSettings: egv1a1.ClusterSettings{HTTP1: &egv1a1.BackendHTTP1Settings{}}}},
+			wantErr:   false,
+		},
+		// TCPRoute: http1 is rejected
+		{
+			name:        "TCPRoute with http1 is rejected",
+			routeKind:   gwapiresource.KindTCPRoute,
+			spec:        egv1a1.BackendTrafficPolicySpec{BackendSettings: egv1a1.BackendSettings{ClusterSettings: egv1a1.ClusterSettings{HTTP1: &egv1a1.BackendHTTP1Settings{}}}},
+			wantErr:     true,
+			errContains: "HTTP/1",
+		},
+		{
+			name:      "TCPRoute without http1 is allowed",
+			routeKind: gwapiresource.KindTCPRoute,
+			spec:      egv1a1.BackendTrafficPolicySpec{BackendSettings: egv1a1.BackendSettings{ClusterSettings: egv1a1.ClusterSettings{CircuitBreaker: &egv1a1.CircuitBreaker{}}}},
+			wantErr:   false,
+		},
+		// TLSRoute: http1 is rejected
+		{
+			name:        "TLSRoute with http1 is rejected",
+			routeKind:   gwapiresource.KindTLSRoute,
+			spec:        egv1a1.BackendTrafficPolicySpec{BackendSettings: egv1a1.BackendSettings{ClusterSettings: egv1a1.ClusterSettings{HTTP1: &egv1a1.BackendHTTP1Settings{}}}},
+			wantErr:     true,
+			errContains: "HTTP/1",
+		},
+		// UDPRoute: http1 is rejected
+		{
+			name:        "UDPRoute with http1 is rejected",
+			routeKind:   gwapiresource.KindUDPRoute,
+			spec:        egv1a1.BackendTrafficPolicySpec{BackendSettings: egv1a1.BackendSettings{ClusterSettings: egv1a1.ClusterSettings{HTTP1: &egv1a1.BackendHTTP1Settings{}}}},
+			wantErr:     true,
+			errContains: "HTTP/1",
+		},
+		{
+			name:      "UDPRoute without http1 is allowed",
+			routeKind: gwapiresource.KindUDPRoute,
+			spec:      egv1a1.BackendTrafficPolicySpec{BackendSettings: egv1a1.BackendSettings{ClusterSettings: egv1a1.ClusterSettings{LoadBalancer: &egv1a1.LoadBalancer{}}}},
+			wantErr:   false,
+		},
+		{
+			name:      "UDPRoute with UDP health checker is allowed",
+			routeKind: gwapiresource.KindUDPRoute,
+			spec: egv1a1.BackendTrafficPolicySpec{BackendSettings: egv1a1.BackendSettings{HealthCheck: &egv1a1.HealthCheck{
+				Active: &egv1a1.ActiveHealthCheck{Type: egv1a1.ActiveHealthCheckerTypeUDP},
+			}}},
+			wantErr: false,
+		},
+		{
+			name:      "TCPRoute with UDP health checker is warned",
+			routeKind: gwapiresource.KindTCPRoute,
+			spec: egv1a1.BackendTrafficPolicySpec{BackendSettings: egv1a1.BackendSettings{HealthCheck: &egv1a1.HealthCheck{
+				Active: &egv1a1.ActiveHealthCheck{Type: egv1a1.ActiveHealthCheckerTypeUDP},
+			}}},
+			wantErr:     true,
+			errContains: "only works with a UDPRoute",
+		},
+		{
+			name:      "HTTPRoute with UDP health checker is warned",
+			routeKind: gwapiresource.KindHTTPRoute,
+			spec: egv1a1.BackendTrafficPolicySpec{BackendSettings: egv1a1.BackendSettings{HealthCheck: &egv1a1.HealthCheck{
+				Active: &egv1a1.ActiveHealthCheck{Type: egv1a1.ActiveHealthCheckerTypeUDP},
+			}}},
+			wantErr:     true,
+			errContains: "only works with a UDPRoute",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			policy := &egv1a1.BackendTrafficPolicy{Spec: tc.spec}
+			err := validateBackendTrafficPolicyForRoute(policy, tc.routeKind)
+			if tc.wantErr {
+				require.Error(t, err)
+				if tc.errContains != "" {
+					require.Contains(t, err.Error(), tc.errContains)
+				}
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestValidateHealthCheckPayloads(t *testing.T) {
+	udpCheck := func(send, receive egv1a1.ActiveHealthCheckPayload) *egv1a1.HealthCheck {
+		return &egv1a1.HealthCheck{Active: &egv1a1.ActiveHealthCheck{
+			Type: egv1a1.ActiveHealthCheckerTypeUDP,
+			UDP:  &egv1a1.UDPActiveHealthChecker{Send: send, Receive: receive},
+		}}
+	}
+	httpCheck := func(expected egv1a1.ActiveHealthCheckPayload) *egv1a1.HealthCheck {
+		return &egv1a1.HealthCheck{Active: &egv1a1.ActiveHealthCheck{
+			Type: egv1a1.ActiveHealthCheckerTypeHTTP,
+			HTTP: &egv1a1.HTTPActiveHealthChecker{Path: "/", ExpectedResponse: &expected},
+		}}
+	}
+	sized := func(n int) egv1a1.ActiveHealthCheckPayload {
+		return egv1a1.ActiveHealthCheckPayload{Type: egv1a1.ActiveHealthCheckPayloadTypeBinary, Binary: make([]byte, n)}
+	}
+	text := func(s string) egv1a1.ActiveHealthCheckPayload {
+		return egv1a1.ActiveHealthCheckPayload{Type: egv1a1.ActiveHealthCheckPayloadTypeText, Text: new(s)}
+	}
+	// Text is measured in bytes: 21,836 three-byte characters are 65,508 bytes.
+	overLimitText := text(strings.Repeat("€", 21836))
+	tcpSend, tcpReceive := sized(100000), sized(100000)
+
+	cases := []struct {
+		name    string
+		hc      *egv1a1.HealthCheck
+		wantErr []string
+	}{
+		{name: "no health check", hc: nil},
+		{name: "no active health check", hc: &egv1a1.HealthCheck{}},
+		{name: "TCP checker has no limit", hc: &egv1a1.HealthCheck{Active: &egv1a1.ActiveHealthCheck{
+			Type: egv1a1.ActiveHealthCheckerTypeTCP,
+			TCP:  &egv1a1.TCPActiveHealthChecker{Send: &tcpSend, Receive: &tcpReceive},
+		}}},
+		{name: "UDP payloads at the limit", hc: udpCheck(sized(maxUDPHealthCheckPayloadSize), sized(maxUDPHealthCheckPayloadSize))},
+		{name: "UDP send over the limit", hc: udpCheck(sized(maxUDPHealthCheckPayloadSize+1), sized(1)), wantErr: []string{"UDP health check send payload is 65508 bytes"}},
+		{name: "UDP both over the limit", hc: udpCheck(sized(maxUDPHealthCheckPayloadSize+1), overLimitText), wantErr: []string{"send payload", "receive payload is 65508 bytes"}},
+		{name: "UDP empty text payload", hc: udpCheck(text(""), sized(1)), wantErr: []string{"UDP health check send payload is empty"}},
+		{name: "UDP empty binary payload", hc: udpCheck(sized(1), sized(0)), wantErr: []string{"UDP health check receive payload is empty"}},
+		{name: "HTTP expected response at the limit", hc: httpCheck(sized(maxHTTPHealthCheckExpectedResponseSize))},
+		{name: "HTTP expected response over the limit", hc: httpCheck(sized(maxHTTPHealthCheckExpectedResponseSize + 1)), wantErr: []string{"HTTP health check expected response payload is 1025 bytes"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateHealthCheckPayloads(tc.hc)
+			if len(tc.wantErr) == 0 {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			for _, want := range tc.wantErr {
+				require.ErrorContains(t, err, want)
+			}
+		})
+	}
 }

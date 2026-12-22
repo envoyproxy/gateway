@@ -17,6 +17,7 @@ import (
 
 	perr "github.com/pkg/errors"
 	corev1 "k8s.io/api/core/v1"
+	apiresource "k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -26,19 +27,22 @@ import (
 	gwapiv1b1 "sigs.k8s.io/gateway-api/apis/v1beta1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
-	egv1a1validation "github.com/envoyproxy/gateway/api/v1alpha1/validation"
+	"github.com/envoyproxy/gateway/internal/deprecation"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/status"
 	"github.com/envoyproxy/gateway/internal/ir"
 	"github.com/envoyproxy/gateway/internal/utils"
 	"github.com/envoyproxy/gateway/internal/utils/ratelimit"
 	"github.com/envoyproxy/gateway/internal/utils/regex"
+	egv1a1validation "github.com/envoyproxy/gateway/internal/validation"
 )
 
 const (
 	MaxConsistentHashTableSize = 5000011 // https://www.envoyproxy.io/docs/envoy/latest/api-v3/config/cluster/v3/cluster.proto#config-cluster-v3-cluster-maglevlbconfig
 	// ResponseBodyConfigMapKey is the key used in ConfigMaps to store custom response body data
 	ResponseBodyConfigMapKey = "response.body"
+
+	backendTargetingDisabledMessage = "Backend targeting in BackendTrafficPolicy requires mergeBackends to be enabled on the EnvoyProxy for this Gateway"
 )
 
 // BTPRoutingTypeIndex holds RoutingType values from BackendTrafficPolicies, keyed by attachment
@@ -100,7 +104,8 @@ func btpSpecHasClusterScopedFields(spec *egv1a1.BackendTrafficPolicySpec) bool {
 		spec.HTTP3 != nil ||
 		spec.DNS != nil ||
 		spec.AdmissionControl != nil ||
-		spec.UseClientProtocol != nil
+		spec.UseClientProtocol != nil ||
+		spec.HTTP1 != nil
 }
 
 // BTPClusterSettingsIndex holds, per route-rule/route/listener target, whether a
@@ -139,11 +144,12 @@ func (idx *BTPClusterSettingsIndex) HasClusterSettingsBelowGateway(
 	return hasClusterSettings || replacesParent
 }
 
-// BTPIndexes groups the two pre-computed BackendTrafficPolicy indexes BuildBTPIndexes builds
-// together in one pass over btps.
+// BTPIndexes groups the two pre-computed BackendTrafficPolicy indexes BuildBTPIndexes builds together
+// in one pass over btps, plus the policies it left out of them because they are rejected.
 type BTPIndexes struct {
-	RoutingType     *BTPRoutingTypeIndex
-	ClusterSettings *BTPClusterSettingsIndex
+	RoutingType      *BTPRoutingTypeIndex
+	ClusterSettings  *BTPClusterSettingsIndex
+	RejectedPolicies map[types.NamespacedName]backendPolicyRejection
 }
 
 // BuildBTPIndexes builds BTPIndexes, resolving each BackendTrafficPolicy's targets at most once.
@@ -168,7 +174,13 @@ func BuildBTPIndexes(
 		allTargets = append(allTargets, ls)
 	}
 
+	rejected := make(map[types.NamespacedName]backendPolicyRejection)
 	for _, btp := range btps {
+		if r := classifyBackendPolicy(btp); r != rejectionNone {
+			rejected[utils.NamespacedName(btp)] = r
+			continue
+		}
+
 		hasRoutingType := btp.Spec.RoutingType != nil
 		hasClusterScoped := btpSpecHasClusterScopedFields(&btp.Spec)
 
@@ -228,21 +240,10 @@ func BuildBTPIndexes(
 	}
 
 	return &BTPIndexes{
-		RoutingType:     routingTypeIdx,
-		ClusterSettings: clusterSettingsIdx,
+		RoutingType:      routingTypeIdx,
+		ClusterSettings:  clusterSettingsIdx,
+		RejectedPolicies: rejected,
 	}
-}
-
-// deprecatedFieldsUsedInBackendTrafficPolicy returns a map of deprecated field paths to their alternatives.
-func deprecatedFieldsUsedInBackendTrafficPolicy(policy *egv1a1.BackendTrafficPolicy) map[string]string {
-	deprecatedFields := make(map[string]string)
-	if policy.Spec.TargetRef != nil {
-		deprecatedFields["spec.targetRef"] = "spec.targetRefs"
-	}
-	if len(policy.Spec.Compression) > 0 {
-		deprecatedFields["spec.compression"] = "spec.compressor"
-	}
-	return deprecatedFields
 }
 
 func (t *Translator) ProcessBackendTrafficPolicies(
@@ -251,8 +252,11 @@ func (t *Translator) ProcessBackendTrafficPolicies(
 	routes []RouteContext,
 	xdsIR resource.XdsIRMap,
 ) []*egv1a1.BackendTrafficPolicy {
-	backendTrafficPolicies := resources.BackendTrafficPolicies
 	// BackendTrafficPolicies are already sorted by the provider layer
+	backendTrafficPolicies := slices.DeleteFunc(slices.Clone(resources.BackendTrafficPolicies), func(policy *egv1a1.BackendTrafficPolicy) bool {
+		_, rejected := t.BTPRejectedPolicies[utils.NamespacedName(policy)]
+		return rejected
+	})
 
 	routeMapSize := len(routes)
 	gatewayMapSize := len(gateways)
@@ -316,6 +320,36 @@ func (t *Translator) ProcessBackendTrafficPolicies(
 	t.buildGatewayPolicyMap(backendTrafficPolicies, gateways, gatewayMap, gatewayPolicyMap, resources.ReferenceGrants)
 	// Build ListenerSet policy maps, which are needed when processing the policies targeting xRoutes.
 	t.buildListenerSetBackendTrafficPolicyMap(backendTrafficPolicies, listenerSetMap, listenerSetPolicyMap, resources)
+	var mergeCache backendTrafficPolicyMergeCache
+
+	// Resolve once, then reuse these targets during route policy application.
+	// Count targets rather than policies because selectors can match many routes.
+	targetsByPolicy := make([][]policyTargetReferenceWithSectionName, policyMapSize)
+	httpRouteTargets := 0
+	for i, policy := range backendTrafficPolicies {
+		targetsByPolicy[i] = resolvePolicyTargets(policy.Spec.PolicyTargetReferences, routes,
+			resources.ReferenceGrants, egv1a1.GroupName, egv1a1.KindBackendTrafficPolicy, policy.Namespace, t.GetNamespace)
+		for _, target := range targetsByPolicy[i] {
+			if target.Kind != resource.KindHTTPRoute && target.Kind != resource.KindGRPCRoute {
+				continue
+			}
+			key := policyTargetRouteKey{
+				Kind:      string(target.Kind),
+				Namespace: string(target.Namespace),
+				Name:      string(target.Name),
+			}
+			if routeMap[key] != nil {
+				httpRouteTargets++
+			}
+		}
+	}
+	var httpRouteIndex backendTrafficPolicyHTTPRouteIndex
+	// Amortize index construction over a larger target set, even when each
+	// source route produces only one generated match and scanning is cheaper.
+	const minHTTPRouteIndexTargets = 128
+	if httpRouteTargets >= minHTTPRouteIndexTargets {
+		httpRouteIndex = make(backendTrafficPolicyHTTPRouteIndex)
+	}
 
 	// Process the policies targeting RouteRules
 	for i, currPolicy := range backendTrafficPolicies {
@@ -331,7 +365,7 @@ func (t *Translator) ProcessBackendTrafficPolicies(
 					res = append(res, policy)
 				}
 
-				t.processBackendTrafficPolicyForRoute(xdsIR,
+				t.processBackendTrafficPolicyForRoute(xdsIR, httpRouteIndex, &mergeCache,
 					routeMap, listenerSetMap, gatewayPolicyMap, listenerSetPolicyMap, overrides, merged, policy, currTarget)
 			}
 		}
@@ -340,15 +374,7 @@ func (t *Translator) ProcessBackendTrafficPolicies(
 	// Process the policies targeting Routes
 	for i, currPolicy := range backendTrafficPolicies {
 		policyName := utils.NamespacedName(currPolicy)
-		targetRefs := resolvePolicyTargets(
-			currPolicy.Spec.PolicyTargetReferences,
-			routes,
-			resources.ReferenceGrants,
-			egv1a1.GroupName,
-			egv1a1.KindBackendTrafficPolicy,
-			currPolicy.Namespace,
-			t.GetNamespace)
-		for _, currTarget := range targetRefs {
+		for _, currTarget := range targetsByPolicy[i] {
 			if isRoute(currTarget) {
 				policy, found := handledPolicies[policyName]
 				if !found {
@@ -357,7 +383,7 @@ func (t *Translator) ProcessBackendTrafficPolicies(
 					res = append(res, policy)
 				}
 
-				t.processBackendTrafficPolicyForRoute(xdsIR,
+				t.processBackendTrafficPolicyForRoute(xdsIR, httpRouteIndex, &mergeCache,
 					routeMap, listenerSetMap, gatewayPolicyMap, listenerSetPolicyMap, overrides, merged, policy, currTarget)
 			}
 		}
@@ -462,25 +488,32 @@ func (t *Translator) ProcessBackendTrafficPolicies(
 		policyName := utils.NamespacedName(currPolicy)
 		// Same-namespace only - backend targeting does not support cross-namespace ReferenceGrants.
 		targetRefs := resolvePolicyTargetsFromReferences(currPolicy.Spec.PolicyTargetReferences, currPolicy.Namespace)
+		applied := sets.New[types.NamespacedName]()
+		notMergedTargets := make(map[types.NamespacedName][]string)
 		for _, currTarget := range targetRefs {
-			if isBackendTargetKind(currTarget) {
+			if isBackendGroupKind(targetRefGroupKind(currTarget)) {
 				policy, found := handledPolicies[policyName]
 				if !found {
 					policy = backendTrafficPolicies[i]
 					handledPolicies[policyName] = policy
 					res = append(res, policy)
 				}
-				t.processBackendTrafficPolicyForBackend(xdsIR, gateways, gatewayPolicyMap, policy, currTarget, backendPolicyMap)
+				targetApplied, targetNotMerged := t.processBackendTrafficPolicyForBackend(xdsIR, gateways, gatewayPolicyMap, policy, currTarget, backendPolicyMap)
+				applied = applied.Union(targetApplied)
+				for _, gwNN := range targetNotMerged {
+					notMergedTargets[gwNN] = append(notMergedTargets[gwNN], fmt.Sprintf("%s %s", currTarget.Kind, currTarget.Name))
+				}
 			}
 		}
-		if policyHasBackendTargetSelectors(currPolicy) {
-			policy, found := handledPolicies[policyName]
-			if !found {
-				policy = backendTrafficPolicies[i]
-				handledPolicies[policyName] = policy
-				res = append(res, policy)
-			}
-			t.rejectBackendTargetSelectors(xdsIR, gateways, resources, policy)
+		if len(notMergedTargets) > 0 {
+			t.setNotMergedStatusForBackendTargets(handledPolicies[policyName], gateways, notMergedTargets, applied)
+		}
+	}
+
+	for _, policy := range resources.BackendTrafficPolicies {
+		if reason, ok := t.BTPRejectedPolicies[utils.NamespacedName(policy)]; ok {
+			t.reportRejectedBackendPolicy(xdsIR, gateways, resources, policy, reason)
+			res = append(res, policy)
 		}
 	}
 
@@ -494,7 +527,7 @@ func (t *Translator) ProcessBackendTrafficPolicies(
 }
 
 // gatewayReferencesBackend reports whether any BackendCluster or inline DestinationSetting in x
-// identifies the same backend as key, across merged clusters and every route kind.
+// identifies the same backend as key, across merged clusters and every route kind's backendRefs.
 func gatewayReferencesBackend(x *ir.Xds, key backendPolicyKey) bool {
 	for _, bc := range x.BackendClusters {
 		if backendPolicyKeyFromMetadata(bc.Metadata) == key {
@@ -539,11 +572,13 @@ func gatewayReferencesBackend(x *ir.Xds, key backendPolicyKey) bool {
 }
 
 // processBackendTrafficPolicyForBackend resolves policy's target (already confirmed to be a
-// Service/ServiceImport/Backend by isBackendTargetKind) against backendPolicyMap for conflict
+// Service/ServiceImport/Backend by isBackendGroupKind) against backendPolicyMap for conflict
 // detection, then applies it to the Traffic (and, for an HTTP/GRPC cluster, UseClientProtocol) of
 // every matching merged BackendCluster. A gateway with mergeBackends disabled only gets a Disabled
-// ancestor if it actually references the backend; otherwise it's skipped entirely. A backend that
-// never merges or doesn't resolve for other reasons gets no policy applied and no error.
+// ancestor if it actually references the backend; otherwise it's skipped entirely. It returns the
+// gateways the policy was applied on for this target and the gateways that reference the backend
+// without a merged cluster for it, so the caller can report the latter once every target of the
+// policy has been processed; a backend no gateway references gets no status.
 func (t *Translator) processBackendTrafficPolicyForBackend(
 	xdsIR resource.XdsIRMap,
 	gateways []*GatewayContext,
@@ -551,7 +586,7 @@ func (t *Translator) processBackendTrafficPolicyForBackend(
 	policy *egv1a1.BackendTrafficPolicy,
 	target policyTargetReferenceWithSectionName,
 	backendPolicyMap map[backendPolicyKey]*egv1a1.BackendTrafficPolicy,
-) {
+) (applied sets.Set[types.NamespacedName], notMerged []types.NamespacedName) {
 	key := backendPolicyKeyFromTarget(target)
 
 	ancestorRefs := make([]*gwapiv1.ParentReference, 0, len(gateways))
@@ -569,7 +604,7 @@ func (t *Translator) processBackendTrafficPolicyForBackend(
 				Reason:  gwapiv1.PolicyReasonConflicted,
 				Message: fmt.Sprintf("Unable to target %s %s, another BackendTrafficPolicy has already attached to it", string(target.Kind), string(target.Name)),
 			})
-		return
+		return nil, nil
 	}
 	backendPolicyMap[key] = policy
 
@@ -590,7 +625,7 @@ func (t *Translator) processBackendTrafficPolicyForBackend(
 			status.SetResolveErrorForPolicyAncestor(&policy.Status, &ref, t.GatewayControllerName, policy.Generation,
 				&status.PolicyResolveError{
 					Reason:  egv1a1.PolicyReasonDisabled,
-					Message: "Backend targeting in BackendTrafficPolicy requires mergeBackends to be enabled on the EnvoyProxy for this Gateway",
+					Message: backendTargetingDisabledMessage,
 				})
 			continue
 		}
@@ -600,19 +635,22 @@ func (t *Translator) processBackendTrafficPolicyForBackend(
 			gwPolicy = p
 		}
 		h3Warnings := http3Warnings{}
+		hasMergedCluster := false
 		for _, bc := range x.BackendClusters {
 			if backendPolicyKeyFromMetadata(bc.Metadata) != key {
 				continue
 			}
-			mergedPolicy, owners, err := t.mergeBackendTrafficPolicy(policy, gwPolicy)
+			hasMergedCluster = true
+			mergedPolicy, _, err := t.mergeBackendTrafficPolicy(policy, gwPolicy)
 			if err != nil {
 				ref := getAncestorRefForPolicy(gwNN, nil)
 				status.SetResolveErrorForPolicyAncestor(&policy.Status, &ref, t.GatewayControllerName, policy.Generation,
 					&status.PolicyResolveError{Reason: egv1a1.PolicyReasonInvalid, Message: fmt.Sprintf("error merging policies: %v", err)})
 				continue
 			}
-			tf, err := t.buildTrafficFeatures(mergedPolicy, owners)
-			if err != nil || tf == nil {
+			// A route-scoped field failing on gwPolicy must not block this cluster-scoped result.
+			cf, err := t.buildClusterTrafficFeatures(mergedPolicy)
+			if err != nil || cf == nil {
 				if err != nil {
 					ref := getAncestorRefForPolicy(gwNN, nil)
 					status.SetTranslationErrorForPolicyAncestor(&policy.Status, &ref, t.GatewayControllerName, policy.Generation,
@@ -621,7 +659,7 @@ func (t *Translator) processBackendTrafficPolicyForBackend(
 				continue
 			}
 			// Reuse the gateway-BTP path's protocol subsetting to keep HTTP-only fields off UDP/TCP clusters.
-			warnings := applyGatewayPolicyToMergedCluster(bc, tf, mergedPolicy.Spec.UseClientProtocol)
+			warnings := applyGatewayPolicyToMergedCluster(bc, cf, mergedPolicy.Spec.UseClientProtocol)
 			h3Warnings.addMergedCluster(bc, warnings)
 
 			matchedGWs.Insert(gwNN)
@@ -633,6 +671,10 @@ func (t *Translator) processBackendTrafficPolicyForBackend(
 			ref := getAncestorRefForPolicy(gwNN, nil)
 			status.SetWarningForPolicyAncestor(&policy.Status, &ref, t.GatewayControllerName,
 				status.PolicyReasonUnsupportedHTTP3Backend, msg, policy.Generation)
+		}
+
+		if !hasMergedCluster && gatewayReferencesBackend(x, key) {
+			notMerged = append(notMerged, gwNN)
 		}
 	}
 
@@ -652,32 +694,157 @@ func (t *Translator) processBackendTrafficPolicyForBackend(
 		}
 	}
 
-	if deprecatedFields := deprecatedFieldsUsedInBackendTrafficPolicy(policy); len(deprecatedFields) > 0 {
+	if deprecatedFields := deprecation.BackendTrafficPolicy(policy); len(deprecatedFields) > 0 {
 		status.SetDeprecatedFieldsWarningForPolicyAncestors(&policy.Status, ancestorRefs, t.GatewayControllerName, policy.Generation, deprecatedFields)
 	}
-}
-
-// policyHasBackendTargetSelectors reports a targetSelectors entry naming a kind translation never resolves.
-func policyHasBackendTargetSelectors(policy *egv1a1.BackendTrafficPolicy) bool {
-	for _, sel := range policy.Spec.TargetSelectors {
-		if isBackendTargetKind(policyTargetReferenceWithSectionName{Kind: sel.Kind}) {
-			return true
+	if err := validateHealthCheckPayloads(policy.Spec.HealthCheck); err != nil {
+		for _, ancestorRef := range ancestorRefs {
+			status.SetWarningForPolicyAncestor(&policy.Status, ancestorRef, t.GatewayControllerName,
+				status.PolicyReasonUnsupportedField, healthCheckIgnoredPrefix+err.Error(), policy.Generation)
 		}
 	}
-	return false
+	return matchedGWs, notMerged
 }
 
-// rejectBackendTargetSelectors reports a resolve error for every ancestor a selector-based backend
-// target would otherwise silently have no effect on; the match itself is never applied.
-func (t *Translator) rejectBackendTargetSelectors(
-	xdsIR resource.XdsIRMap,
-	gateways []*GatewayContext,
-	resources *resource.Resources,
+func (t *Translator) setNotMergedStatusForBackendTargets(
 	policy *egv1a1.BackendTrafficPolicy,
+	gateways []*GatewayContext,
+	notMergedTargets map[types.NamespacedName][]string,
+	applied sets.Set[types.NamespacedName],
 ) {
+	for _, gw := range gateways {
+		gwNN := utils.NamespacedName(gw)
+		targets, ok := notMergedTargets[gwNN]
+		if !ok {
+			continue
+		}
+		ref := getAncestorRefForPolicy(gwNN, nil)
+		message := "The following targets were not merged into a cluster on this Gateway, so the policy was not applied to them: " + strings.Join(targets, ", ")
+		if applied.Has(gwNN) {
+			status.SetWarningForPolicyAncestor(&policy.Status, &ref, t.GatewayControllerName, egv1a1.PolicyReasonNotMerged, message, policy.Generation)
+		} else {
+			status.SetNotMergedForPolicyAncestor(&policy.Status, &ref, t.GatewayControllerName, policy.Generation, message)
+		}
+	}
+}
+
+// backendPolicyRejection is why a backend policy is rejected; rejectionNone means valid or not a backend policy.
+type backendPolicyRejection int
+
+const (
+	// rejectionNone: a valid backend policy (backend targetRef/targetRefs only), or not a backend policy at all.
+	rejectionNone backendPolicyRejection = iota
+	// rejectionSelector: a targetSelectors entry names a backend kind, which backend targeting does not support.
+	rejectionSelector
+	// rejectionMixed: a backend target is combined with a non-backend target in the same policy.
+	rejectionMixed
+)
+
+// allPolicyTargetRefs resolves targetRef and targetRefs together; GetTargetRefs drops targetRefs when the singular targetRef is set.
+func allPolicyTargetRefs(policy *egv1a1.BackendTrafficPolicy) []policyTargetReferenceWithSectionName {
+	raw := make([]gwapiv1.LocalPolicyTargetReferenceWithSectionName, 0, len(policy.Spec.TargetRefs)+1)
+	if policy.Spec.TargetRef != nil {
+		raw = append(raw, *policy.Spec.TargetRef)
+	}
+	raw = append(raw, policy.Spec.TargetRefs...)
+
+	var empty gwapiv1.LocalPolicyTargetReferenceWithSectionName
+	refs := make([]policyTargetReferenceWithSectionName, 0, len(raw))
+	for _, v := range raw {
+		if v == empty {
+			continue
+		}
+		refs = append(refs, policyTargetReferenceWithSectionName{
+			Group:       v.Group,
+			Kind:        v.Kind,
+			Name:        v.Name,
+			Namespace:   gwapiv1.Namespace(policy.Namespace),
+			SectionName: v.SectionName,
+		})
+	}
+	return refs
+}
+
+// classifyBackendPolicy gates backend policies by target group+kind (refs) and kind (selectors) only, so it is safe before route translation.
+func classifyBackendPolicy(policy *egv1a1.BackendTrafficPolicy) backendPolicyRejection {
+	var hasBackendRef, hasBackendSelector, hasOther bool
+	for _, ref := range allPolicyTargetRefs(policy) {
+		if isBackendGroupKind(targetRefGroupKind(ref)) {
+			hasBackendRef = true
+		} else {
+			hasOther = true
+		}
+	}
+	for _, sel := range policy.Spec.TargetSelectors {
+		if _, ok := backendGroupForKind(sel.Kind); ok {
+			hasBackendSelector = true
+		} else {
+			hasOther = true
+		}
+	}
+	switch {
+	case !hasBackendRef && !hasBackendSelector:
+		return rejectionNone
+	case hasBackendSelector:
+		return rejectionSelector
+	case hasOther:
+		return rejectionMixed
+	default:
+		return rejectionNone
+	}
+}
+
+// backendTargets returns every Service, ServiceImport and Backend the policy targets, by reference
+// or by selector.
+func (t *Translator) backendTargets(resources *resource.Resources, policy *egv1a1.BackendTrafficPolicy) []policyTargetReferenceWithSectionName {
+	var targets []policyTargetReferenceWithSectionName
+	for _, ref := range allPolicyTargetRefs(policy) {
+		if isBackendGroupKind(targetRefGroupKind(ref)) {
+			targets = append(targets, ref)
+		}
+	}
+	for _, match := range t.backendSelectorMatches(resources, policy) {
+		targets = append(targets, match.policyTargetReferenceWithSectionName)
+	}
+	return targets
+}
+
+// reportRejectedBackendPolicy marks the policy Invalid on each gateway using a backend target; nothing is applied.
+func (t *Translator) reportRejectedBackendPolicy(xdsIR resource.XdsIRMap, gateways []*GatewayContext, resources *resource.Resources, policy *egv1a1.BackendTrafficPolicy, reason backendPolicyRejection) {
+	message := backendRejectionMessage(reason)
+	for _, target := range t.backendTargets(resources, policy) {
+		key := backendPolicyKeyFromTarget(target)
+		for _, gw := range gateways {
+			if x, ok := xdsIR[t.getIRKey(gw.Gateway)]; !ok || !gatewayReferencesBackend(x, key) {
+				continue
+			}
+			ref := getAncestorRefForPolicy(utils.NamespacedName(gw), nil)
+			resolveErr := &status.PolicyResolveError{Reason: egv1a1.PolicyReasonInvalid, Message: message}
+			if !t.isMergeBackendsEnabledForGateway(gw) {
+				resolveErr = &status.PolicyResolveError{Reason: egv1a1.PolicyReasonDisabled, Message: backendTargetingDisabledMessage}
+			}
+			status.SetResolveErrorForPolicyAncestor(&policy.Status, &ref, t.GatewayControllerName, policy.Generation, resolveErr)
+		}
+	}
+}
+
+func backendRejectionMessage(reason backendPolicyRejection) string {
+	switch reason {
+	case rejectionSelector:
+		return "targetSelectors is not supported for Service, ServiceImport, or Backend kinds; use targetRef or targetRefs instead"
+	case rejectionMixed:
+		return "Service, ServiceImport, and Backend targets cannot be combined with other target kinds in the same BackendTrafficPolicy"
+	}
+	return ""
+}
+
+// backendSelectorMatches returns the Services, ServiceImports and Backends matched by the policy's
+// backend-kind targetSelectors.
+func (t *Translator) backendSelectorMatches(resources *resource.Resources, policy *egv1a1.BackendTrafficPolicy) []targetRefWithTimestamp {
 	var backendSelectors []egv1a1.TargetSelector
 	for _, sel := range policy.Spec.TargetSelectors {
-		if isBackendTargetKind(policyTargetReferenceWithSectionName{Kind: sel.Kind}) {
+		if group, ok := backendGroupForKind(sel.Kind); ok {
+			sel.Group = new(gwapiv1.Group(group))
 			backendSelectors = append(backendSelectors, sel)
 		}
 	}
@@ -696,29 +863,7 @@ func (t *Translator) rejectBackendTargetSelectors(
 	matched = append(matched, svcMatches...)
 	matched = append(matched, siMatches...)
 	matched = append(matched, beMatches...)
-
-	resolveErr := &status.PolicyResolveError{
-		Reason:  egv1a1.PolicyReasonInvalid,
-		Message: "targetSelectors is not supported for Service, ServiceImport, or Backend kinds; use targetRef or targetRefs instead",
-	}
-
-	seen := sets.New[types.NamespacedName]()
-	for _, target := range matched {
-		key := backendPolicyKeyFromTarget(target.policyTargetReferenceWithSectionName)
-		for _, gw := range gateways {
-			x, ok := xdsIR[t.getIRKey(gw.Gateway)]
-			if !ok || !gatewayReferencesBackend(x, key) {
-				continue
-			}
-			gwNN := utils.NamespacedName(gw)
-			if seen.Has(gwNN) {
-				continue
-			}
-			seen.Insert(gwNN)
-			ref := getAncestorRefForPolicy(gwNN, nil)
-			status.SetResolveErrorForPolicyAncestor(&policy.Status, &ref, t.GatewayControllerName, policy.Generation, resolveErr)
-		}
-	}
+	return matched
 }
 
 func (t *Translator) buildGatewayPolicyMap(
@@ -831,6 +976,8 @@ func (t *Translator) buildListenerSetBackendTrafficPolicyMap(
 
 func (t *Translator) processBackendTrafficPolicyForRoute(
 	xdsIR resource.XdsIRMap,
+	httpRouteIndex backendTrafficPolicyHTTPRouteIndex,
+	mergeCache *backendTrafficPolicyMergeCache,
 	routeMap map[policyTargetRouteKey]*policyRouteTargetContext,
 	listenerSetMap map[types.NamespacedName]*policyListenerSetTargetContext,
 	gatewayPolicyMap map[NamespacedNameWithSection]*egv1a1.BackendTrafficPolicy,
@@ -926,11 +1073,32 @@ func (t *Translator) processBackendTrafficPolicyForRoute(
 			policy.Generation,
 			resolveErr,
 		)
+		// The policy is still admitted, so report its deprecated fields too.
+		if deprecatedFields := deprecation.BackendTrafficPolicy(policy); len(deprecatedFields) > 0 {
+			status.SetDeprecatedFieldsWarningForPolicyAncestors(&policy.Status, ancestorRefs, t.GatewayControllerName, policy.Generation, deprecatedFields)
+		}
 		return
 	}
 
+	// Protocol-specific validation: some BTP fields are HTTP-only and have no
+	// effect when targeting TCP/TLS/UDP routes or a GRPCRoute. Emit a warning so
+	// the user is informed, but continue translation — other fields (e.g. routingType)
+	// are still valid and must be applied.
+	if err := validateBackendTrafficPolicyForRoute(policy, string(targetedRoute.GetRouteType())); err != nil {
+		for _, ancestorRef := range ancestorRefs {
+			status.SetWarningForPolicyAncestor(&policy.Status,
+				ancestorRef,
+				t.GatewayControllerName,
+				status.PolicyReasonUnsupportedField,
+				err.Error(),
+				policy.Generation,
+			)
+		}
+		// do NOT return — translation continues so other fields remain effective
+	}
+
 	if policy.Spec.MergeType == nil {
-		h3WarningsByListener, buildErr := t.translateBackendTrafficPolicyForRoute(policy, targetedRoute, currTarget, xdsIR, nil)
+		h3WarningsByListener, buildErr := t.translateBackendTrafficPolicyForRoute(policy, targetedRoute, currTarget, xdsIR, httpRouteIndex, nil)
 		// Set each listener's warnings on the ancestor of the parentRef. A parentRef naming a whole Gateway or ListenerSet
 		// reaches several listeners; their repeated warnings merge into one message on that ancestor in SetWarningForPolicyAncestor.
 		for _, parent := range parentRefCtxs {
@@ -949,6 +1117,12 @@ func (t *Translator) processBackendTrafficPolicyForRoute(
 			)
 		}
 	} else {
+		// A single target on one listener cannot reuse a merge. Selectors may
+		// resolve to multiple targets, so keep the cache for those policies.
+		if len(policy.Spec.TargetRefs) <= 1 && len(policy.Spec.TargetSelectors) == 0 &&
+			len(parentRefCtxs) == 1 && len(parentRefCtxs[0].listeners) == 1 {
+			mergeCache = nil
+		}
 		// Merge with the closest policy in the Route's attachment hierarchy.
 		// Gateway listeners check the Gateway listener policy first, then the
 		// Gateway policy. ListenerSet listeners check the ListenerSet listener
@@ -958,21 +1132,21 @@ func (t *Translator) processBackendTrafficPolicyForRoute(
 		h3WarningsByListener := map[string]http3Warnings{}
 		listenerErrs := map[string]error{}
 		for _, parent := range parentRefCtxs {
+			// The listeners can merge with different parent policies, and fail on some of them
+			// only, so collect their results and report them once for the parentRef.
+			errMsgs, mergedWith := sets.New[string](), sets.New[string]()
 			for _, listener := range parent.listeners {
 				gwNN := utils.NamespacedName(listener.gateway.Gateway)
 				var (
-					ancestorRef  gwapiv1.ParentReference
 					parentPolicy *egv1a1.BackendTrafficPolicy
 					parentScope  policyScope
 				)
 
-				ancestorRef = listener.PolicyAncestorRef()
 				if listener.isFromListenerSet() {
 					lsNN := types.NamespacedName{
 						Name:      listener.listenerSet.Name,
 						Namespace: listener.listenerSet.Namespace,
 					}
-
 					lsListenerKey := NamespacedNameWithSection{NamespacedName: lsNN, SectionName: listener.Name}
 					lsKey := NamespacedNameWithSection{NamespacedName: lsNN}
 					gwKey := NamespacedNameWithSection{NamespacedName: gwNN}
@@ -1000,22 +1174,15 @@ func (t *Translator) processBackendTrafficPolicyForRoute(
 					h3Warnings, applied := h3WarningsByListener[name]
 					// a listener may occur multiple times in the parentRefCtxs, so we only need to translate once per listener
 					if !applied {
-						h3WarningsByListener, err := t.translateBackendTrafficPolicyForRoute(policy, targetedRoute, currTarget, xdsIR, listener)
+						h3WarningsByListener, err := t.translateBackendTrafficPolicyForRoute(policy, targetedRoute, currTarget, xdsIR, httpRouteIndex, listener)
 						h3Warnings = h3WarningsByListener[name]
 						h3WarningsByListener[name], listenerErrs[name] = h3Warnings, err
 					}
 
-					// If a policy failed to build, mark it Invalid on this route's ancestor;
+					// If a policy failed to build, report it on this parentRef's ancestor;
 					// the error is cached so every parent reaching the listener reports it.
 					if ownBuildErr := listenerErrs[name]; ownBuildErr != nil {
-						status.SetConditionForPolicyAncestor(&policy.Status,
-							&ancestorRef,
-							t.GatewayControllerName,
-							gwapiv1.PolicyConditionAccepted, metav1.ConditionFalse,
-							egv1a1.PolicyReasonInvalid,
-							status.Error2ConditionMsg(ownBuildErr),
-							policy.Generation,
-						)
+						errMsgs.Insert(status.Error2ConditionMsg(ownBuildErr))
 					}
 
 					// Report the listener's HTTP/3 warnings (disabled, or a setting ignored) on the parentRef's
@@ -1031,17 +1198,10 @@ func (t *Translator) processBackendTrafficPolicyForRoute(
 				if !applied {
 					var err error
 					h3Warnings, err = t.translateBackendTrafficPolicyForRouteWithMerge(
-						policy, parentPolicy, currTarget, listener, targetedRoute, xdsIR,
+						policy, parentPolicy, currTarget, listener, targetedRoute, xdsIR, httpRouteIndex, mergeCache,
 					)
 					if err != nil {
-						status.SetConditionForPolicyAncestor(&policy.Status,
-							&ancestorRef,
-							t.GatewayControllerName,
-							gwapiv1.PolicyConditionAccepted, metav1.ConditionFalse,
-							egv1a1.PolicyReasonInvalid,
-							status.Error2ConditionMsg(err),
-							policy.Generation,
-						)
+						errMsgs.Insert(status.Error2ConditionMsg(err))
 						continue
 					}
 					h3WarningsByListener[irListenerName(listener)] = h3Warnings
@@ -1052,17 +1212,10 @@ func (t *Translator) processBackendTrafficPolicyForRoute(
 				// Record the merged route under the parent scope so the parent's
 				// status can list the routes that were merged into it.
 				merged.Add(parentScope, routeAsChildScope)
-
-				status.SetConditionForPolicyAncestor(&policy.Status,
-					&ancestorRef,
-					t.GatewayControllerName,
-					egv1a1.PolicyConditionMerged,
-					metav1.ConditionTrue,
-					egv1a1.PolicyReasonMerged,
-					fmt.Sprintf("Merged with policy %s/%s", parentPolicy.Namespace, parentPolicy.Name),
-					policy.Generation,
-				)
+				mergedWith.Insert(utils.NamespacedName(parentPolicy).String())
 			}
+
+			status.SetMergeResultForPolicyAncestor(&policy.Status, new(parent.PolicyAncestorRef()), t.GatewayControllerName, policy.Generation, errMsgs, mergedWith)
 		}
 	}
 
@@ -1070,8 +1223,14 @@ func (t *Translator) processBackendTrafficPolicyForRoute(
 	status.SetAcceptedForPolicyAncestors(&policy.Status, ancestorRefs, t.GatewayControllerName, policy.Generation)
 
 	// Check for deprecated fields and set warning if any are found
-	if deprecatedFields := deprecatedFieldsUsedInBackendTrafficPolicy(policy); len(deprecatedFields) > 0 {
+	if deprecatedFields := deprecation.BackendTrafficPolicy(policy); len(deprecatedFields) > 0 {
 		status.SetDeprecatedFieldsWarningForPolicyAncestors(&policy.Status, ancestorRefs, t.GatewayControllerName, policy.Generation, deprecatedFields)
+	}
+	if err := validateHealthCheckPayloads(policy.Spec.HealthCheck); err != nil {
+		for _, ancestorRef := range ancestorRefs {
+			status.SetWarningForPolicyAncestor(&policy.Status, ancestorRef, t.GatewayControllerName,
+				status.PolicyReasonUnsupportedField, healthCheckIgnoredPrefix+err.Error(), policy.Generation)
+		}
 	}
 
 	// Check if this policy is overridden by other policies targeting at route rule levels
@@ -1142,6 +1301,10 @@ func (t *Translator) processBackendTrafficPolicyForListenerSet(
 			policy.Generation,
 			resolveErr,
 		)
+		// The policy is still admitted, so report its deprecated fields too.
+		if deprecatedFields := deprecation.BackendTrafficPolicy(policy); len(deprecatedFields) > 0 {
+			status.SetDeprecatedFieldsWarningForPolicyAncestor(&policy.Status, &ancestorRef, t.GatewayControllerName, policy.Generation, deprecatedFields)
+		}
 		return
 	}
 
@@ -1208,8 +1371,12 @@ func (t *Translator) processBackendTrafficPolicyForListenerSet(
 	}
 
 	// Check for deprecated fields and set warning if any are found
-	if deprecatedFields := deprecatedFieldsUsedInBackendTrafficPolicy(policy); len(deprecatedFields) > 0 {
+	if deprecatedFields := deprecation.BackendTrafficPolicy(policy); len(deprecatedFields) > 0 {
 		status.SetDeprecatedFieldsWarningForPolicyAncestor(&policy.Status, &ancestorRef, t.GatewayControllerName, policy.Generation, deprecatedFields)
+	}
+	if err := validateHealthCheckPayloads(policy.Spec.HealthCheck); err != nil {
+		status.SetWarningForPolicyAncestor(&policy.Status, &ancestorRef, t.GatewayControllerName,
+			status.PolicyReasonUnsupportedField, healthCheckIgnoredPrefix+err.Error(), policy.Generation)
 	}
 }
 
@@ -1244,6 +1411,10 @@ func (t *Translator) processBackendTrafficPolicyForGateway(
 			policy.Generation,
 			resolveErr,
 		)
+		// The policy is still admitted, so report its deprecated fields too.
+		if deprecatedFields := deprecation.BackendTrafficPolicy(policy); len(deprecatedFields) > 0 {
+			status.SetDeprecatedFieldsWarningForPolicyAncestor(&policy.Status, &ancestorRef, t.GatewayControllerName, policy.Generation, deprecatedFields)
+		}
 		return
 	}
 
@@ -1270,8 +1441,12 @@ func (t *Translator) processBackendTrafficPolicyForGateway(
 	status.SetAcceptedForPolicyAncestor(&policy.Status, &ancestorRef, t.GatewayControllerName, policy.Generation)
 
 	// Check for deprecated fields and set warning if any are found
-	if deprecatedFields := deprecatedFieldsUsedInBackendTrafficPolicy(policy); len(deprecatedFields) > 0 {
+	if deprecatedFields := deprecation.BackendTrafficPolicy(policy); len(deprecatedFields) > 0 {
 		status.SetDeprecatedFieldsWarningForPolicyAncestor(&policy.Status, &ancestorRef, t.GatewayControllerName, policy.Generation, deprecatedFields)
+	}
+	if err := validateHealthCheckPayloads(policy.Spec.HealthCheck); err != nil {
+		status.SetWarningForPolicyAncestor(&policy.Status, &ancestorRef, t.GatewayControllerName,
+			status.PolicyReasonUnsupportedField, healthCheckIgnoredPrefix+err.Error(), policy.Generation)
 	}
 
 	// Determine this policy's own scope so we can look up merged and overriding
@@ -1505,6 +1680,7 @@ func (t *Translator) translateBackendTrafficPolicyForRoute(
 	route RouteContext,
 	target policyTargetReferenceWithSectionName,
 	xdsIR resource.XdsIRMap,
+	httpRouteIndex backendTrafficPolicyHTTPRouteIndex,
 	policyTargetListener *ListenerContext,
 ) (map[string]http3Warnings, error) {
 	h3Warnings := map[string]http3Warnings{}
@@ -1526,10 +1702,19 @@ func (t *Translator) translateBackendTrafficPolicyForRoute(
 			// Skip if not the gateway wanted
 			continue
 		}
-		t.applyTrafficFeatureToRoute(route, tf, errs, policy, target, x, targetListenerName, h3Warnings)
+		t.applyTrafficFeatureToRoute(route, tf, errs, policy, target, x, httpRouteIndex, targetListenerName, h3Warnings)
 	}
 
 	return h3Warnings, errs
+}
+
+// Reuse consecutive merges of the same policy pair within one policy pass.
+// A single entry avoids a map and retaining every merged policy until the pass ends.
+type backendTrafficPolicyMergeCache struct {
+	key    [2]*egv1a1.BackendTrafficPolicy
+	policy *egv1a1.BackendTrafficPolicy
+	owners *backendTrafficPolicyOwners
+	err    error
 }
 
 func (t *Translator) translateBackendTrafficPolicyForRouteWithMerge(
@@ -1537,8 +1722,24 @@ func (t *Translator) translateBackendTrafficPolicyForRouteWithMerge(
 	target policyTargetReferenceWithSectionName,
 	policyTargetListener *ListenerContext, route RouteContext,
 	xdsIR resource.XdsIRMap,
+	httpRouteIndex backendTrafficPolicyHTTPRouteIndex,
+	mergeCache *backendTrafficPolicyMergeCache,
 ) (http3Warnings, error) {
-	mergedPolicy, owners, err := t.mergeBackendTrafficPolicy(policy, parentPolicy)
+	var (
+		mergedPolicy *egv1a1.BackendTrafficPolicy
+		owners       *backendTrafficPolicyOwners
+		err          error
+	)
+	if mergeCache == nil {
+		mergedPolicy, owners, err = t.mergeBackendTrafficPolicy(policy, parentPolicy)
+	} else {
+		key := [2]*egv1a1.BackendTrafficPolicy{policy, parentPolicy}
+		if mergeCache.key != key {
+			mergedPolicy, owners, err = t.mergeBackendTrafficPolicy(policy, parentPolicy)
+			*mergeCache = backendTrafficPolicyMergeCache{key: key, policy: mergedPolicy, owners: owners, err: err}
+		}
+		mergedPolicy, owners, err = mergeCache.policy, mergeCache.owners, mergeCache.err
+	}
 	if err != nil {
 		return nil, fmt.Errorf("error merging policies: %w", err)
 	}
@@ -1588,9 +1789,44 @@ func (t *Translator) translateBackendTrafficPolicyForRouteWithMerge(
 		return nil, nil
 	}
 	h3Warnings := map[string]http3Warnings{}
-	t.applyTrafficFeatureToRoute(route, tf, buildErr, mergedPolicy, target, x, irListenerName(policyTargetListener), h3Warnings)
+	t.applyTrafficFeatureToRoute(route, tf, buildErr, mergedPolicy, target, x, httpRouteIndex, irListenerName(policyTargetListener), h3Warnings)
 
 	return h3Warnings[irListenerName(policyTargetListener)], buildErr
+}
+
+// The index lives for one policy pass. A listener's first lookup uses the
+// existing scan; only repeated lookups pay the cost of building an index.
+type backendTrafficPolicyHTTPRouteIndex map[*ir.HTTPListener]map[policyTargetRouteKey][]*ir.HTTPRoute
+
+func (idx backendTrafficPolicyHTTPRouteIndex) routesFor(listener *ir.HTTPListener, route RouteContext) []*ir.HTTPRoute {
+	if idx == nil {
+		return listener.Routes
+	}
+	routes, ok := idx[listener]
+	if !ok {
+		idx[listener] = nil
+		return listener.Routes
+	}
+	if routes == nil {
+		routes = make(map[policyTargetRouteKey][]*ir.HTTPRoute)
+		for _, r := range listener.Routes {
+			if r.Metadata == nil {
+				continue
+			}
+			key := policyTargetRouteKey{
+				Kind:      r.Metadata.Kind,
+				Namespace: r.Metadata.Namespace,
+				Name:      r.Metadata.Name,
+			}
+			routes[key] = append(routes[key], r)
+		}
+		idx[listener] = routes
+	}
+	return routes[policyTargetRouteKey{
+		Kind:      string(route.GetRouteType()),
+		Namespace: route.GetNamespace(),
+		Name:      route.GetName(),
+	}]
 }
 
 // applyTrafficFeatureToRoute applies tf to the route's IR entries in x. A non-nil buildErr
@@ -1601,6 +1837,7 @@ func (t *Translator) applyTrafficFeatureToRoute(route RouteContext,
 	policy *egv1a1.BackendTrafficPolicy,
 	target policyTargetReferenceWithSectionName,
 	x *ir.Xds,
+	httpRouteIndex backendTrafficPolicyHTTPRouteIndex,
 	policyTargetListenerName string,
 	h3Warnings map[string]http3Warnings,
 ) {
@@ -1626,7 +1863,7 @@ func (t *Translator) applyTrafficFeatureToRoute(route RouteContext,
 				// specific policy
 				setIfNil(&r.LoadBalancer, tf.LoadBalancer)
 				setIfNil(&r.ProxyProtocol, tf.ProxyProtocol)
-				setIfNil(&r.HealthCheck, tf.HealthCheck)
+				setIfNil(&r.HealthCheck, nonUDPHealthCheck(tf.HealthCheck))
 				setIfNil(&r.CircuitBreaker, tf.CircuitBreaker)
 				setIfNil(&r.TCPKeepalive, tf.TCPKeepalive)
 				setIfNil(&r.Timeout, tf.Timeout)
@@ -1654,7 +1891,9 @@ func (t *Translator) applyTrafficFeatureToRoute(route RouteContext,
 				// only set attributes which weren't already set by a more
 				// specific policy
 				setIfNil(&r.LoadBalancer, tf.LoadBalancer)
+				setIfNil(&r.HealthCheck, udpHealthCheck(tf.HealthCheck))
 				setIfNil(&r.DNS, tf.DNS)
+				setIfNil(&r.CircuitBreaker, tf.CircuitBreaker.UDPOnly())
 			}
 		}
 	}
@@ -1671,7 +1910,7 @@ func (t *Translator) applyTrafficFeatureToRoute(route RouteContext,
 			perListener = http3Warnings{}
 			h3Warnings[http.Name] = perListener
 		}
-		for _, r := range http.Routes {
+		for _, r := range httpRouteIndex.routesFor(http, route) {
 			// If specified the sectionName in policy target, must match route rule from ir route metadata.
 			if target.SectionName != nil && string(*target.SectionName) != r.Metadata.SectionName {
 				continue
@@ -1695,6 +1934,9 @@ func (t *Translator) applyTrafficFeatureToRoute(route RouteContext,
 				}
 
 				r.Traffic = tf.DeepCopy()
+				if r.Traffic != nil {
+					r.Traffic.HealthCheck = nonUDPHealthCheck(r.Traffic.HealthCheck)
+				}
 
 				if r.Traffic != nil && r.Traffic.LoadBalancer != nil &&
 					r.Traffic.LoadBalancer.BackendUtilization != nil &&
@@ -1750,68 +1992,39 @@ func (t *Translator) mergeBackendTrafficPolicy(routePolicy, gwPolicy *egv1a1.Bac
 	return mergedPolicy, buildBackendTrafficPolicyOwners(routePolicy, gwPolicy), nil
 }
 
-// buildTrafficFeatures builds IR traffic features from a BackendTrafficPolicy. owners is
-// the per-field owners for a merged policy, or nil to resolve references against the
-// policy's own namespace.
-func (t *Translator) buildTrafficFeatures(policy *egv1a1.BackendTrafficPolicy, owners *backendTrafficPolicyOwners) (*ir.TrafficFeatures, error) {
+// buildClusterTrafficFeatures builds the cluster-scoped subset so a route-scoped field error can't block it.
+func (t *Translator) buildClusterTrafficFeatures(policy *egv1a1.BackendTrafficPolicy) (*ir.ClusterTrafficFeatures, error) {
 	var (
-		rl          *ir.RateLimit
-		bl          *ir.BandwidthLimit
-		lb          *ir.LoadBalancer
-		pp          *ir.ProxyProtocol
-		hc          *ir.HealthCheck
-		cb          *ir.CircuitBreaker
-		fi          *ir.FaultInjection
-		ac          *ir.AdmissionControl
-		to          *ir.Timeout
-		ka          *ir.TCPKeepalive
-		rt          *ir.Retry
-		bc          *ir.BackendConnection
-		ds          *ir.DNS
-		h2          *ir.HTTP2Settings
-		ro          *ir.ResponseOverride
-		rb          *ir.RequestBuffer
-		rbbl        *uint64
-		cp          []*ir.Compression
-		httpUpgrade []ir.HTTPUpgradeConfig
-		err, errs   error
+		lb        *ir.LoadBalancer
+		pp        *ir.ProxyProtocol
+		hc        *ir.HealthCheck
+		ac        *ir.AdmissionControl
+		cb        *ir.CircuitBreaker
+		to        *ir.Timeout
+		ka        *ir.TCPKeepalive
+		bc        *ir.BackendConnection
+		ds        *ir.DNS
+		h1        *ir.HTTP1Settings
+		h2        *ir.HTTP2Settings
+		err, errs error
 	)
 
-	if policy.Spec.RateLimit != nil {
-		if rl, err = t.buildRateLimit(policy); err != nil {
-			err = perr.WithMessage(err, "RateLimit")
-			errs = errors.Join(errs, err)
-		}
-	}
-	if policy.Spec.BandwidthLimit != nil {
-		if bl, err = buildBandwidthLimit(policy.Spec.BandwidthLimit); err != nil {
-			err = perr.WithMessage(err, "BandwidthLimit")
-			errs = errors.Join(errs, err)
-		}
-	}
 	if lb, err = buildLoadBalancer(&policy.Spec.BackendSettings); err != nil {
 		err = perr.WithMessage(err, "LoadBalancer")
 		errs = errors.Join(errs, err)
 	}
 	pp = buildProxyProtocol(&policy.Spec.BackendSettings)
-	hc = buildHealthCheck(&policy.Spec.BackendSettings)
+	// An invalid payload only drops the active check here; the callers report it as a warning.
+	hc, _ = buildHealthCheck(&policy.Spec.BackendSettings)
 	if cb, err = buildCircuitBreaker(&policy.Spec.BackendSettings); err != nil {
 		err = perr.WithMessage(err, "CircuitBreaker")
 		errs = errors.Join(errs, err)
-	}
-	if policy.Spec.FaultInjection != nil {
-		fi = t.buildFaultInjection(policy)
 	}
 	if policy.Spec.AdmissionControl != nil {
 		ac = t.buildAdmissionControl(policy)
 	}
 	if ka, err = buildTCPKeepAlive(&policy.Spec.BackendSettings); err != nil {
 		err = perr.WithMessage(err, "TCPKeepalive")
-		errs = errors.Join(errs, err)
-	}
-
-	if rt, err = buildRetry(policy.Spec.Retry); err != nil {
-		err = perr.WithMessage(err, "Retry")
 		errs = errors.Join(errs, err)
 	}
 
@@ -1830,6 +2043,66 @@ func (t *Translator) buildTrafficFeatures(policy *egv1a1.BackendTrafficPolicy, o
 		errs = errors.Join(errs, err)
 	}
 
+	ds = translateDNS(&policy.Spec.BackendSettings, utils.NamespacedName(policy).String())
+
+	h1 = translateBackendHTTP1Settings(policy.Spec.HTTP1)
+
+	return &ir.ClusterTrafficFeatures{
+		LoadBalancer:      lb,
+		ProxyProtocol:     pp,
+		HealthCheck:       hc,
+		AdmissionControl:  ac,
+		CircuitBreaker:    cb,
+		Timeout:           to,
+		TCPKeepalive:      ka,
+		BackendConnection: bc,
+		HTTP1:             h1,
+		HTTP2:             h2,
+		HTTP3:             buildIRBackendHTTP3Settings(policy.Spec.HTTP3),
+		DNS:               ds,
+	}, errs
+}
+
+// buildTrafficFeatures builds IR traffic features from a BackendTrafficPolicy. owners is
+// the per-field owners for a merged policy, or nil to resolve references against the
+// policy's own namespace.
+func (t *Translator) buildTrafficFeatures(policy *egv1a1.BackendTrafficPolicy, owners *backendTrafficPolicyOwners) (*ir.TrafficFeatures, error) {
+	cf, errs := t.buildClusterTrafficFeatures(policy)
+
+	var (
+		rl          *ir.RateLimit
+		bl          *ir.BandwidthLimit
+		fi          *ir.FaultInjection
+		rt          *ir.Retry
+		ro          *ir.ResponseOverride
+		rb          *ir.RequestBuffer
+		rbbl        *uint64
+		cp          []*ir.Compression
+		httpUpgrade []ir.HTTPUpgradeConfig
+		err         error
+	)
+
+	if policy.Spec.RateLimit != nil {
+		if rl, err = t.buildRateLimit(policy); err != nil {
+			err = perr.WithMessage(err, "RateLimit")
+			errs = errors.Join(errs, err)
+		}
+	}
+	if policy.Spec.BandwidthLimit != nil {
+		if bl, err = buildBandwidthLimit(policy.Spec.BandwidthLimit); err != nil {
+			err = perr.WithMessage(err, "BandwidthLimit")
+			errs = errors.Join(errs, err)
+		}
+	}
+	if policy.Spec.FaultInjection != nil {
+		fi = t.buildFaultInjection(policy)
+	}
+
+	if rt, err = buildRetry(policy.Spec.Retry); err != nil {
+		err = perr.WithMessage(err, "Retry")
+		errs = errors.Join(errs, err)
+	}
+
 	if ro, err = t.buildResponseOverride(policy, owners); err != nil {
 		err = perr.WithMessage(err, "ResponseOverride")
 		errs = errors.Join(errs, err)
@@ -1845,7 +2118,10 @@ func (t *Translator) buildTrafficFeatures(policy *egv1a1.BackendTrafficPolicy, o
 		errs = errors.Join(errs, err)
 	}
 
-	cp = buildCompression(policy.Spec.Compression, policy.Spec.Compressor)
+	if cp, err = buildCompression(policy.Spec.Compression, policy.Spec.Compressor); err != nil {
+		err = perr.WithMessage(err, "Compression")
+		errs = errors.Join(errs, err)
+	}
 	httpUpgrade = buildHTTPProtocolUpgradeConfig(policy.Spec.HTTPUpgrade)
 	if rb != nil && len(httpUpgrade) > 0 {
 		err = errors.New("requestBuffer with mode BufferAndLimit cannot be used together with httpUpgrade")
@@ -1853,22 +2129,8 @@ func (t *Translator) buildTrafficFeatures(policy *egv1a1.BackendTrafficPolicy, o
 		errs = errors.Join(errs, err)
 	}
 
-	ds = translateDNS(&policy.Spec.BackendSettings, utils.NamespacedName(policy).String())
-
 	return &ir.TrafficFeatures{
-		ClusterTrafficFeatures: ir.ClusterTrafficFeatures{
-			LoadBalancer:      lb,
-			ProxyProtocol:     pp,
-			HealthCheck:       hc,
-			AdmissionControl:  ac,
-			CircuitBreaker:    cb,
-			Timeout:           to,
-			TCPKeepalive:      ka,
-			BackendConnection: bc,
-			HTTP2:             h2,
-			HTTP3:             buildIRBackendHTTP3Settings(policy.Spec.HTTP3),
-			DNS:               ds,
-		},
+		ClusterTrafficFeatures: *cf,
 		RateLimit:              rl,
 		BandwidthLimit:         bl,
 		FaultInjection:         fi,
@@ -1985,10 +2247,11 @@ func (t *Translator) translateBackendTrafficPolicyForListeners(
 			// specific policy
 			setIfNil(&r.LoadBalancer, tf.LoadBalancer)
 			setIfNil(&r.ProxyProtocol, tf.ProxyProtocol)
-			setIfNil(&r.HealthCheck, tf.HealthCheck)
+			setIfNil(&r.HealthCheck, nonUDPHealthCheck(tf.HealthCheck))
 			setIfNil(&r.CircuitBreaker, tf.CircuitBreaker)
 			setIfNil(&r.TCPKeepalive, tf.TCPKeepalive)
 			setIfNil(&r.Timeout, tf.Timeout)
+			setIfNil(&r.BackendConnection, tf.BackendConnection)
 			setIfNil(&r.DNS, tf.DNS)
 			setIfNil(&r.StatName, buildRouteStatName(routeStatName, r.Metadata))
 			appendTrafficPolicyMetadata(r.Metadata, policy)
@@ -2009,7 +2272,9 @@ func (t *Translator) translateBackendTrafficPolicyForListeners(
 		// only set attributes which weren't already set by a more
 		// specific policy
 		setIfNil(&route.LoadBalancer, tf.LoadBalancer)
+		setIfNil(&route.HealthCheck, udpHealthCheck(tf.HealthCheck))
 		setIfNil(&route.DNS, tf.DNS)
+		setIfNil(&route.CircuitBreaker, tf.CircuitBreaker.UDPOnly())
 	}
 
 	routesWithDirectResponse := sets.New[string]()
@@ -2038,6 +2303,7 @@ func (t *Translator) translateBackendTrafficPolicyForListeners(
 			}
 
 			r.Traffic = tf.DeepCopy()
+			r.Traffic.HealthCheck = nonUDPHealthCheck(r.Traffic.HealthCheck)
 			if localTo, err := buildBackendSettingsTimeout(&policy.Spec.BackendSettings); err == nil {
 				r.Traffic.Timeout = localTo
 			}
@@ -2062,10 +2328,13 @@ func (t *Translator) translateBackendTrafficPolicyForListeners(
 	// BackendTrafficPolicy that would conflict is already excluded from merging via
 	// hasClusterSettingsBelowGateway, so it never reaches x.BackendClusters here. What each cluster
 	// takes from it still depends on the protocol it serves.
-	if applyToBackendClusters && buildErr == nil {
-		for _, bc := range x.BackendClusters {
-			warnings := applyGatewayPolicyToMergedCluster(bc, tf, policy.Spec.UseClientProtocol)
-			h3Warnings.addMergedCluster(bc, warnings)
+	// Gate on the cluster-scoped subset's own error, not buildErr - a route-scoped field failure shouldn't block it.
+	if applyToBackendClusters {
+		if _, clusterErrs := t.buildClusterTrafficFeatures(policy); clusterErrs == nil {
+			for _, bc := range x.BackendClusters {
+				warnings := applyGatewayPolicyToMergedCluster(bc, &tf.ClusterTrafficFeatures, policy.Spec.UseClientProtocol)
+				h3Warnings.addMergedCluster(bc, warnings)
+			}
 		}
 	}
 
@@ -2184,12 +2453,12 @@ func applyRouteHTTP3(r *ir.HTTPRoute, warnings http3Warnings) {
 //
 // Without MergeBackends a TCP/UDP backend's cluster is built from ir.TCPRoute / ir.UDPRoute, which
 // carry a deliberately narrower feature set than an HTTP route's - ir.UDPRoute, for instance, only
-// has LoadBalancer and DNS, so a health check can never reach the cluster udp_proxy routes to.
+// has LoadBalancer, the UDP subset of HealthCheck, DNS and the UDP subset of CircuitBreaker.
 // Deduplicating clusters must not change that, so the subsets below mirror exactly what the TCP
 // and UDP loops in translateBackendTrafficPolicyForListeners set on their routes; keep them in
 // sync with those loops.
-func applyGatewayPolicyToMergedCluster(bc *ir.BackendCluster, tf *ir.TrafficFeatures, useClientProtocol *bool) (http3Warnings []string) {
-	if bc == nil || tf == nil {
+func applyGatewayPolicyToMergedCluster(bc *ir.BackendCluster, cf *ir.ClusterTrafficFeatures, useClientProtocol *bool) (http3Warnings []string) {
+	if bc == nil || cf == nil {
 		return nil
 	}
 
@@ -2200,26 +2469,30 @@ func applyGatewayPolicyToMergedCluster(bc *ir.BackendCluster, tf *ir.TrafficFeat
 	switch bc.Protocol() {
 	case ir.UDP:
 		bc.Traffic = &ir.ClusterTrafficFeatures{
-			LoadBalancer: tf.LoadBalancer.DeepCopy(),
-			DNS:          tf.DNS.DeepCopy(),
+			LoadBalancer:   cf.LoadBalancer.DeepCopy(),
+			HealthCheck:    udpHealthCheck(cf.HealthCheck),
+			DNS:            cf.DNS.DeepCopy(),
+			CircuitBreaker: cf.CircuitBreaker.UDPOnly(),
 		}
 	case ir.TCP:
 		bc.Traffic = &ir.ClusterTrafficFeatures{
-			LoadBalancer:   tf.LoadBalancer.DeepCopy(),
-			ProxyProtocol:  tf.ProxyProtocol.DeepCopy(),
-			HealthCheck:    tf.HealthCheck.DeepCopy(),
-			CircuitBreaker: tf.CircuitBreaker.DeepCopy(),
-			TCPKeepalive:   tf.TCPKeepalive.DeepCopy(),
+			LoadBalancer:   cf.LoadBalancer.DeepCopy(),
+			ProxyProtocol:  cf.ProxyProtocol.DeepCopy(),
+			HealthCheck:    nonUDPHealthCheck(cf.HealthCheck),
+			CircuitBreaker: cf.CircuitBreaker.DeepCopy(),
+			TCPKeepalive:   cf.TCPKeepalive.DeepCopy(),
 			// Drop the route-scoped timeout members, exactly as TCPRouteTranslator does when it
 			// builds the same cluster from an ir.TCPRoute.
-			Timeout: tf.Timeout.ClusterOnly().AsTimeout(),
-			DNS:     tf.DNS.DeepCopy(),
+			Timeout:           cf.Timeout.ClusterOnly().AsTimeout(),
+			BackendConnection: cf.BackendConnection.DeepCopy(),
+			DNS:               cf.DNS.DeepCopy(),
 		}
 	default:
-		bc.Traffic = tf.ClusterTrafficFeatures.DeepCopy()
+		bc.Traffic = cf.DeepCopy()
+		bc.Traffic.HealthCheck = nonUDPHealthCheck(bc.Traffic.HealthCheck)
 		// Drop the route-scoped timeout members: they are never read from a cluster, and a
 		// merged cluster must not advertise settings it cannot honor.
-		bc.Traffic.Timeout = tf.Timeout.ClusterOnly().AsTimeout()
+		bc.Traffic.Timeout = cf.Timeout.ClusterOnly().AsTimeout()
 		bc.UseClientProtocol = useClientProtocol
 		// Drop HTTP/3 from the cluster if any of its backends cannot use it, and report why so the
 		// caller can add a Warning condition to the Gateway.
@@ -2233,6 +2506,17 @@ func applyGatewayPolicyToMergedCluster(bc *ir.BackendCluster, tf *ir.TrafficFeat
 		}
 	}
 	return nil
+}
+
+// translateBackendHTTP1Settings converts BTP BackendHTTP1Settings to the IR representation.
+func translateBackendHTTP1Settings(s *egv1a1.BackendHTTP1Settings) *ir.HTTP1Settings {
+	if s == nil {
+		return nil
+	}
+	return &ir.HTTP1Settings{
+		EnableTrailers:     ptr.Deref(s.EnableTrailers, false),
+		PreserveHeaderCase: ptr.Deref(s.PreserveHeaderCase, false),
+	}
 }
 
 // appendTrafficPolicyMetadata records the policy on the route once. A policy with mergeType is
@@ -2492,9 +2776,12 @@ func buildRateLimitRule(rule *egv1a1.RateLimitRule) (*ir.RateLimitRule, error) {
 					}
 				}
 			case gwapiv1.PathMatchExact:
+				// The rate limit HeaderMatcher runs on :path, which includes the query string,
+				// so a plain exact match would miss "/path?x=y". Use a regex that ignores it,
+				// like the route-level Exact match does.
 				irRule.PathMatch = &ir.StringMatch{
-					Exact:  new(match.Path.Value),
-					Invert: match.Path.Invert,
+					SafeRegex: new(regex.PathExactRegex(match.Path.Value)),
+					Invert:    match.Path.Invert,
 				}
 			case gwapiv1.PathMatchRegularExpression:
 				if err := regex.Validate(match.Path.Value); err != nil {
@@ -2592,7 +2879,10 @@ func buildRateLimitRule(rule *egv1a1.RateLimitRule) (*ir.RateLimitRule, error) {
 		if cost.Request != nil {
 			irRule.RequestCost = translateRateLimitCost(cost.Request)
 		}
-		if cost.Response != nil {
+		if ptr.Deref(cost.RefundOnResponse, false) && cost.Request != nil {
+			irRule.ResponseCost = translateRateLimitCost(cost.Request)
+			irRule.ResponseCost.Negative = true
+		} else if cost.Response != nil {
 			irRule.ResponseCost = translateRateLimitCost(cost.Response)
 		}
 	}
@@ -2954,6 +3244,10 @@ func (t *Translator) buildResponseOverride(policy *egv1a1.BackendTrafficPolicy, 
 			}
 		}
 
+		for _, h := range ro.Match.RequestHeaders {
+			match.RequestHeaders = append(match.RequestHeaders, *irStringMatch(string(h.Name), h.Value))
+		}
+
 		for _, h := range ro.Match.ResponseHeaders {
 			match.ResponseHeaders = append(match.ResponseHeaders, *irStringMatch(string(h.Name), h.Value))
 		}
@@ -3103,7 +3397,7 @@ func defaultResponseOverrideRuleName(policy *egv1a1.BackendTrafficPolicy, index 
 		strconv.Itoa(index))
 }
 
-func buildCompression(compression, compressor []*egv1a1.Compression) []*ir.Compression {
+func buildCompression(compression, compressor []*egv1a1.Compression) ([]*ir.Compression, error) {
 	// Handle the Compressor field first (higher priority)
 	if len(compressor) > 0 {
 		result := make([]*ir.Compression, 0, len(compressor))
@@ -3125,21 +3419,20 @@ func buildCompression(compression, compressor []*egv1a1.Compression) []*ir.Compr
 					ChooseFirst: i == 0, // only the first compressor is marked as ChooseFirst
 				}
 				setCompressorSettings(&irCompression, c)
-				if c.MinContentLength != nil {
-					minContentLength, ok := c.MinContentLength.AsInt64()
-					if ok {
-						irCompression.MinContentLength = new(uint32(minContentLength))
-					}
+				minContentLength, err := minContentLengthToUint32(c.MinContentLength)
+				if err != nil {
+					return nil, err
 				}
+				irCompression.MinContentLength = minContentLength
 				result = append(result, &irCompression)
 			}
 		}
-		return result
+		return result, nil
 	}
 
 	// Fallback to the deprecated Compression field
 	if compression == nil {
-		return nil
+		return nil, nil
 	}
 	result := make([]*ir.Compression, 0, len(compression))
 	types := sets.New[egv1a1.CompressorType]()
@@ -3154,16 +3447,32 @@ func buildCompression(compression, compressor []*egv1a1.Compression) []*ir.Compr
 			ChooseFirst: i == 0, // only the first compressor is marked as ChooseFirst
 		}
 		setCompressorSettings(&irCompression, c)
-		if c.MinContentLength != nil {
-			minContentLength, ok := c.MinContentLength.AsInt64()
-			if ok {
-				irCompression.MinContentLength = new(uint32(minContentLength))
-			}
+		minContentLength, err := minContentLengthToUint32(c.MinContentLength)
+		if err != nil {
+			return nil, err
 		}
+		irCompression.MinContentLength = minContentLength
 		result = append(result, &irCompression)
 	}
 
-	return result
+	return result, nil
+}
+
+// minContentLengthToUint32 converts the CRD quantity to the uint32 Envoy expects.
+// It rejects out-of-range values.
+func minContentLengthToUint32(q *apiresource.Quantity) (*uint32, error) {
+	if q == nil {
+		return nil, nil
+	}
+	v, ok := q.AsInt64()
+	if !ok {
+		return nil, fmt.Errorf("invalid minContentLength value %s", q.String())
+	}
+	ui32, ok := int64ToUint32(v)
+	if !ok {
+		return nil, fmt.Errorf("invalid minContentLength value %d", v)
+	}
+	return &ui32, nil
 }
 
 // setCompressorSettings copies the settings of the compressor library matching the compressor
@@ -3234,4 +3543,76 @@ func buildRouteStatName(routeStatName string, metadata *ir.ResourceMetadata) *st
 	}
 
 	return &statName
+}
+
+// udpHealthCheck returns the part of hc that a UDP cluster can use. Only the UDP active checker
+// is kept, so existing policies with other checkers, which never reached UDPRoute before, don't
+// start probing UDP backends. Passive checks are dropped since udp_proxy only reports outlier
+// results for tunneled sessions. The panic threshold applies, as udp_proxy uses the cluster's LB.
+func udpHealthCheck(hc *ir.HealthCheck) *ir.HealthCheck {
+	if hc == nil {
+		return nil
+	}
+	out := &ir.HealthCheck{PanicThreshold: hc.PanicThreshold}
+	if hc.Active != nil && hc.Active.UDP != nil {
+		out.Active = hc.Active.DeepCopy()
+	}
+	if out.Active == nil && out.PanicThreshold == nil {
+		return nil
+	}
+	return out
+}
+
+// nonUDPHealthCheck returns the part of hc that an HTTP, gRPC, TCP or TLS cluster can use: the
+// UDP active checker only applies to UDPRoute, so it's dropped here.
+func nonUDPHealthCheck(hc *ir.HealthCheck) *ir.HealthCheck {
+	if hc == nil || hc.Active == nil || hc.Active.UDP == nil {
+		return hc.DeepCopy()
+	}
+	out := hc.DeepCopy()
+	out.Active = nil
+	if out.Passive == nil && out.PanicThreshold == nil {
+		return nil
+	}
+	return out
+}
+
+// validateBackendTrafficPolicyForRoute returns an error when the policy carries
+// settings that are silently ignored for the given route kind:
+//
+//   - GRPCRoute: http1 is meaningless (gRPC always uses HTTP/2).
+//   - TCPRoute, TLSRoute, UDPRoute: go through the TCP/UDP path; http1 has no effect.
+//   - UDPRoute: only the UDP active health checker applies, and passive checks have no effect.
+//   - Other routes: the UDP active health checker has no effect.
+func validateBackendTrafficPolicyForRoute(p *egv1a1.BackendTrafficPolicy, routeKind string) error {
+	var msgs []string
+	switch routeKind {
+	case resource.KindGRPCRoute:
+		if p.Spec.HTTP1 != nil {
+			msgs = append(msgs, "HTTP/1 settings have no effect when targeting a GRPCRoute (gRPC always uses HTTP/2)")
+		}
+	case resource.KindTCPRoute, resource.KindTLSRoute, resource.KindUDPRoute:
+		if p.Spec.HTTP1 != nil {
+			msgs = append(msgs, fmt.Sprintf("HTTP/1 settings have no effect when targeting a %s", routeKind))
+		}
+	}
+
+	if hc := p.Spec.HealthCheck; hc != nil {
+		isUDP := routeKind == resource.KindUDPRoute
+		if isUDP && hc.Active != nil && hc.Active.Type != egv1a1.ActiveHealthCheckerTypeUDP {
+			msgs = append(msgs, fmt.Sprintf("only the UDP active health checker works with a UDPRoute, so the %s health checker is ignored", hc.Active.Type))
+		}
+		if !isUDP && hc.Active != nil && hc.Active.Type == egv1a1.ActiveHealthCheckerTypeUDP {
+			msgs = append(msgs, fmt.Sprintf("the UDP active health checker only works with a UDPRoute, so it is ignored for a %s", routeKind))
+		}
+		// udp_proxy only reports outlier detection results for tunneled sessions, which EG doesn't configure.
+		if isUDP && hc.Passive != nil {
+			msgs = append(msgs, "passive health checks have no effect when targeting a UDPRoute")
+		}
+	}
+
+	if len(msgs) == 0 {
+		return nil
+	}
+	return errors.New(strings.Join(msgs, "; "))
 }

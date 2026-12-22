@@ -9,8 +9,10 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
+	kresource "k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
@@ -22,20 +24,105 @@ import (
 
 func TestCtpSpecHasClusterScopedFields(t *testing.T) {
 	tests := []struct {
-		name string
-		spec *egv1a1.ClientTrafficPolicySpec
-		want bool
+		name                string
+		spec                *egv1a1.ClientTrafficPolicySpec
+		ctpHTTP1ClientScope bool
+		want                bool
 	}{
 		{name: "nil spec", spec: nil, want: false},
 		{name: "empty spec", spec: &egv1a1.ClientTrafficPolicySpec{}, want: false},
 		{name: "HTTP1 set", spec: &egv1a1.ClientTrafficPolicySpec{HTTP1: &egv1a1.HTTP1Settings{}}, want: true},
+		{name: "HTTP1.EnableTrailers set, flag off", spec: &egv1a1.ClientTrafficPolicySpec{HTTP1: &egv1a1.HTTP1Settings{EnableTrailers: new(bool)}}, want: true},
+		{name: "HTTP1.EnableTrailers set, flag on", spec: &egv1a1.ClientTrafficPolicySpec{HTTP1: &egv1a1.HTTP1Settings{EnableTrailers: new(bool)}}, ctpHTTP1ClientScope: true, want: false},
+		{name: "HTTP1.PreserveHeaderCase set, flag off", spec: &egv1a1.ClientTrafficPolicySpec{HTTP1: &egv1a1.HTTP1Settings{PreserveHeaderCase: new(bool)}}, want: true},
+		{name: "HTTP1.PreserveHeaderCase set, flag on", spec: &egv1a1.ClientTrafficPolicySpec{HTTP1: &egv1a1.HTTP1Settings{PreserveHeaderCase: new(bool)}}, ctpHTTP1ClientScope: true, want: false},
+		{name: "HTTP1.HTTP10 set, flag off", spec: &egv1a1.ClientTrafficPolicySpec{HTTP1: &egv1a1.HTTP1Settings{HTTP10: &egv1a1.HTTP10Settings{}}}, want: true},
+		{name: "HTTP1.HTTP10 set, flag on", spec: &egv1a1.ClientTrafficPolicySpec{HTTP1: &egv1a1.HTTP1Settings{HTTP10: &egv1a1.HTTP10Settings{}}}, ctpHTTP1ClientScope: true, want: false},
+		{name: "HTTP1.DisableSafeMaxConnectionDuration set, flag off", spec: &egv1a1.ClientTrafficPolicySpec{HTTP1: &egv1a1.HTTP1Settings{DisableSafeMaxConnectionDuration: new(bool)}}, want: true},
+		{name: "HTTP1.DisableSafeMaxConnectionDuration set, flag on", spec: &egv1a1.ClientTrafficPolicySpec{HTTP1: &egv1a1.HTTP1Settings{DisableSafeMaxConnectionDuration: new(bool)}}, ctpHTTP1ClientScope: true, want: false},
 		{name: "HTTP2 set, no HTTP1", spec: &egv1a1.ClientTrafficPolicySpec{HTTP2: &egv1a1.HTTP2Settings{}}, want: false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			require.Equal(t, tc.want, ctpSpecHasClusterScopedFields(tc.spec))
+			require.Equal(t, tc.want, ctpSpecHasClusterScopedFields(tc.spec, tc.ctpHTTP1ClientScope))
 		})
 	}
+}
+
+func TestHttp1BehaviorChangeWarningMessage(t *testing.T) {
+	trueVal := new(bool)
+	*trueVal = true
+
+	tests := []struct {
+		name         string
+		policy       *egv1a1.ClientTrafficPolicy
+		wantEmpty    bool
+		wantKeys     []string
+		wantContains map[string]string
+	}{
+		{
+			name:      "no http1",
+			policy:    &egv1a1.ClientTrafficPolicy{},
+			wantEmpty: true,
+		},
+		{
+			name: "enableTrailers set — entry present",
+			policy: &egv1a1.ClientTrafficPolicy{Spec: egv1a1.ClientTrafficPolicySpec{
+				HTTP1: &egv1a1.HTTP1Settings{EnableTrailers: trueVal},
+			}},
+			wantKeys: []string{"spec.http1.enableTrailers"},
+			wantContains: map[string]string{
+				"spec.http1.enableTrailers": "use BackendTrafficPolicy.http1.enableTrailers for backend settings",
+			},
+		},
+		{
+			name: "multiple fields — all keys present",
+			policy: &egv1a1.ClientTrafficPolicy{Spec: egv1a1.ClientTrafficPolicySpec{
+				HTTP1: &egv1a1.HTTP1Settings{EnableTrailers: trueVal, PreserveHeaderCase: trueVal},
+			}},
+			wantKeys: []string{"spec.http1.enableTrailers", "spec.http1.preserveHeaderCase"},
+		},
+		{
+			name: "disableSafeMaxConnectionDuration only — no entry (listener-scoped)",
+			policy: &egv1a1.ClientTrafficPolicy{Spec: egv1a1.ClientTrafficPolicySpec{
+				HTTP1: &egv1a1.HTTP1Settings{DisableSafeMaxConnectionDuration: trueVal},
+			}},
+			wantEmpty: true,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := behaviorChangedFieldsUsedInClientTrafficPolicy(tc.policy)
+			if tc.wantEmpty {
+				require.Empty(t, got)
+				return
+			}
+			for _, k := range tc.wantKeys {
+				require.Contains(t, got, k)
+			}
+			for k, substr := range tc.wantContains {
+				require.Contains(t, got[k], substr)
+			}
+		})
+	}
+}
+
+func TestValidatePortOverlapForClientTrafficPolicyGatewayNamePrefix(t *testing.T) {
+	gateway := &GatewayContext{
+		Gateway: &gwapiv1.Gateway{ObjectMeta: metav1.ObjectMeta{Namespace: "envoy-gateway", Name: "gw"}},
+	}
+	listener := &ListenerContext{
+		Listener: &gwapiv1.Listener{Name: "http"},
+		gateway:  gateway,
+	}
+	xds := &ir.Xds{HTTP: []*ir.HTTPListener{
+		{CoreListenerDetails: ir.CoreListenerDetails{Name: "envoy-gateway/gw/http", Port: 8081}},
+		{CoreListenerDetails: ir.CoreListenerDetails{Name: "envoy-gateway/gw/http-2", Port: 8081}},
+		{CoreListenerDetails: ir.CoreListenerDetails{Name: "envoy-gateway/gw-b/http", Port: 8081}},
+	}}
+
+	err := validatePortOverlapForClientTrafficPolicy(listener, xds, scopeEntireGateway)
+	require.EqualError(t, err, "ClientTrafficPolicy is being applied to multiple http (non https) listeners (envoy-gateway/gw-b/http) on the same port, which is not allowed")
 }
 
 func TestCTPClusterSettingsIndex(t *testing.T) {
@@ -75,7 +162,7 @@ func TestCTPClusterSettingsIndex(t *testing.T) {
 						},
 					},
 				},
-				HTTP1: &egv1a1.HTTP1Settings{},
+				HTTP1: &egv1a1.HTTP1Settings{PreserveHeaderCase: new(bool)},
 			},
 		},
 		{
@@ -92,7 +179,7 @@ func TestCTPClusterSettingsIndex(t *testing.T) {
 						},
 					},
 				},
-				HTTP1: &egv1a1.HTTP1Settings{},
+				HTTP1: &egv1a1.HTTP1Settings{PreserveHeaderCase: new(bool)},
 			},
 		},
 		{
@@ -110,7 +197,7 @@ func TestCTPClusterSettingsIndex(t *testing.T) {
 						},
 					},
 				},
-				HTTP1: &egv1a1.HTTP1Settings{},
+				HTTP1: &egv1a1.HTTP1Settings{PreserveHeaderCase: new(bool)},
 			},
 		},
 		{
@@ -127,7 +214,7 @@ func TestCTPClusterSettingsIndex(t *testing.T) {
 						},
 					},
 				},
-				HTTP1: &egv1a1.HTTP1Settings{},
+				HTTP1: &egv1a1.HTTP1Settings{PreserveHeaderCase: new(bool)},
 			},
 		},
 		{
@@ -232,7 +319,7 @@ func TestCTPClusterSettingsIndex(t *testing.T) {
 		{"oldest accepted ListenerSet-wide CTP with no HTTP1 blocks a younger conflicting one", gwNN("gateway-2"), lsListener(lsWideOldest, "any-listener"), false},
 	}
 
-	idx := BuildCTPClusterSettingsIndex(ctps, []*GatewayContext{gateway1, gateway2, gateway3}, []*gwapiv1.ListenerSet{lsSection, lsWide, lsWideOldest}, nil, nil, true)
+	idx := BuildCTPClusterSettingsIndex(ctps, []*GatewayContext{gateway1, gateway2, gateway3}, []*gwapiv1.ListenerSet{lsSection, lsWide, lsWideOldest}, nil, nil, true, false)
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			require.Equal(t, tc.want, idx.HasClusterSettingsBelowGateway(tc.gatewayNN, tc.listener))
@@ -241,7 +328,7 @@ func TestCTPClusterSettingsIndex(t *testing.T) {
 
 	// mergeBackendsEnabled: false must produce an empty, non-nil index - no lookups should
 	// ever return true.
-	emptyIdx := BuildCTPClusterSettingsIndex(ctps, []*GatewayContext{gateway1}, []*gwapiv1.ListenerSet{lsSection, lsWide}, nil, nil, false)
+	emptyIdx := BuildCTPClusterSettingsIndex(ctps, []*GatewayContext{gateway1}, []*gwapiv1.ListenerSet{lsSection, lsWide}, nil, nil, false, false)
 	require.False(t, emptyIdx.HasClusterSettingsBelowGateway(gwNN("gateway-1"), gwDirectListener("http-1")))
 }
 
@@ -258,7 +345,7 @@ func TestCtpSpecHasClusterScopedFieldsExhaustive(t *testing.T) {
 		"Headers":             false,
 		"Timeout":             false,
 		"Connection":          false,
-		"HTTP1":               true,
+		"HTTP1":               true, // any http1 block on a listener-level CTP masks whatever a gateway-wide CTP set
 		"HTTP2":               false,
 		"HTTP3":               false,
 		"GRPC":                false,
@@ -278,7 +365,7 @@ func TestCtpSpecHasClusterScopedFieldsExhaustive(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			spec := structWithFieldSet[egv1a1.ClientTrafficPolicySpec](name)
-			require.Equal(t, want, ctpSpecHasClusterScopedFields(spec),
+			require.Equal(t, want, ctpSpecHasClusterScopedFields(spec, false),
 				"ctpSpecHasClusterScopedFields's behavior for field %q doesn't match this test's classification map", name)
 		})
 	}
@@ -485,6 +572,75 @@ func TestTranslateHeaderModifierMutations(t *testing.T) {
 				require.NoError(t, err)
 			}
 			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
+// UDP ignores connection settings but must still report errors in its own timeout.
+func TestTranslateUDPClientTrafficPolicyErrors(t *testing.T) {
+	cases := []struct {
+		name       string
+		udpTimeout *gwapiv1.Duration
+		tcpTimeout *gwapiv1.Duration
+		wantError  string
+	}{
+		{
+			name:       "valid UDP timeout ignores invalid connection settings",
+			udpTimeout: new(gwapiv1.Duration("30s")),
+		},
+		{
+			name: "default UDP timeout ignores invalid connection settings",
+		},
+		{
+			name:       "invalid UDP timeout is reported even with invalid TCP timeout",
+			udpTimeout: new(gwapiv1.Duration("invalid-udp")),
+			tcpTimeout: new(gwapiv1.Duration("invalid-tcp")),
+			wantError:  "Timeout: invalid UDP IdleTimeout value invalid-udp",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gateway := &GatewayContext{
+				Gateway: &gwapiv1.Gateway{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "gateway"}},
+			}
+			listener := &ListenerContext{
+				Listener: &gwapiv1.Listener{Name: "udp", Protocol: gwapiv1.UDPProtocolType, Port: 80},
+				gateway:  gateway,
+			}
+			route := &ir.UDPRoute{Name: "udp-route"}
+			udpIR := &ir.UDPListener{
+				CoreListenerDetails: ir.CoreListenerDetails{Name: irListenerName(listener)},
+				Route:               route,
+			}
+			policy := &egv1a1.ClientTrafficPolicy{
+				Spec: egv1a1.ClientTrafficPolicySpec{
+					Connection: &egv1a1.ClientConnection{BufferLimit: new(kresource.MustParse("8Gi"))},
+				},
+			}
+			if tc.udpTimeout != nil || tc.tcpTimeout != nil {
+				policy.Spec.Timeout = &egv1a1.ClientTimeout{
+					UDP: &egv1a1.UDPClientTimeout{IdleTimeout: tc.udpTimeout},
+					TCP: &egv1a1.TCPClientTimeout{IdleTimeout: tc.tcpTimeout},
+				}
+			}
+			translator := &Translator{}
+			xdsIR := resource.XdsIRMap{
+				translator.getIRKey(gateway.Gateway): &ir.Xds{UDP: []*ir.UDPListener{udpIR}},
+			}
+			err := translator.translateClientTrafficPolicyForListener(policy, listener, xdsIR, nil, nil)
+			if tc.wantError != "" {
+				require.EqualError(t, err, tc.wantError)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Same(t, route, udpIR.Route)
+			if tc.udpTimeout != nil && tc.wantError == "" {
+				require.NotNil(t, udpIR.Timeout)
+				require.NotNil(t, udpIR.Timeout.UDP)
+				require.Equal(t, ir.MetaV1DurationPtr(30*time.Second), udpIR.Timeout.UDP.IdleTimeout)
+			} else {
+				require.Nil(t, udpIR.Timeout)
+			}
 		})
 	}
 }

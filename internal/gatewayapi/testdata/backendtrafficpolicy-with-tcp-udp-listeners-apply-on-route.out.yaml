@@ -41,8 +41,8 @@ backendTrafficPolicies:
       type: ConsistentHash
     proxyProtocol:
       version: V2
-    targetRef:
-      group: gateway.networking.k8s.io
+    targetRefs:
+    - group: gateway.networking.k8s.io
       kind: UDPRoute
       name: udp-app-1
     tcpKeepalive:
@@ -65,15 +65,17 @@ backendTrafficPolicies:
         sectionName: foo
       conditions:
       - lastTransitionTime: null
+        message: only the UDP active health checker works with a UDPRoute, so the
+          HTTP health checker is ignored; passive health checks have no effect when
+          targeting a UDPRoute
+        reason: UnsupportedField
+        status: "True"
+        type: Warning
+      - lastTransitionTime: null
         message: Policy has been accepted.
         reason: Accepted
         status: "True"
         type: Accepted
-      - lastTransitionTime: null
-        message: spec.targetRef is deprecated, use spec.targetRefs instead
-        reason: DeprecatedField
-        status: "True"
-        type: Warning
       controllerName: gateway.envoyproxy.io/gatewayclass-controller
 - apiVersion: gateway.envoyproxy.io/v1alpha1
   kind: BackendTrafficPolicy
@@ -117,8 +119,8 @@ backendTrafficPolicies:
       type: ConsistentHash
     proxyProtocol:
       version: V2
-    targetRef:
-      group: gateway.networking.k8s.io
+    targetRefs:
+    - group: gateway.networking.k8s.io
       kind: TCPRoute
       name: tcp-app-1
     tcpKeepalive:
@@ -145,11 +147,6 @@ backendTrafficPolicies:
         reason: Accepted
         status: "True"
         type: Accepted
-      - lastTransitionTime: null
-        message: spec.targetRef is deprecated, use spec.targetRefs instead
-        reason: DeprecatedField
-        status: "True"
-        type: Warning
       controllerName: gateway.envoyproxy.io/gatewayclass-controller
 gateways:
 - apiVersion: gateway.networking.k8s.io/v1
@@ -432,6 +429,8 @@ xdsIR:
       name: default/tcp-gateway/foo
       port: 8162
       route:
+        circuitBreaker:
+          maxConnections: 2048
         destination:
           metadata:
             kind: UDPRoute

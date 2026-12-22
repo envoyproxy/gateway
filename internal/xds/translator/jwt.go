@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"net/netip"
 	"strings"
 
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
@@ -120,12 +121,11 @@ func buildJWTAuthn(irListener *ir.HTTPListener, jwtAuthn *jwtauthnv3.JwtAuthenti
 			jwtAuthn.Providers[providerKey] = jwtProvider
 		}
 
-		requirement := buildJWTRequirement(reqs)
-		requirementName, err := jwtRequirementName(route.Security.JWT, requirement)
+		requirementName, err := jwtRequirementName(route.Security.JWT)
 		if err != nil {
 			return err
 		}
-		jwtAuthn.RequirementMap[requirementName] = requirement
+		jwtAuthn.RequirementMap[requirementName] = buildJWTRequirement(reqs)
 	}
 	return nil
 }
@@ -289,10 +289,10 @@ func buildJWTRequirement(reqs []*jwtauthnv3.JwtRequirement) *jwtauthnv3.JwtRequi
 	}
 }
 
-// maxJWTNameLength bounds the length of generated JWT provider and requirement
-// names. The readable prefix is derived from user-controlled provider names and,
-// for requirements, grows with the number of combined providers, so without a
-// cap the generated name could become long enough to fail Envoy xDS validation.
+// maxJWTNameLength bounds the length of generated JWT provider
+// names. The readable prefix is derived from user-controlled provider names, so
+// without a cap the generated name could become long enough to fail Envoy xDS
+// validation.
 const maxJWTNameLength = 256
 
 // boundedJWTName joins a human-readable prefix with a content-derived hash,
@@ -319,27 +319,19 @@ func jwtProviderName(providerName string, provider *jwtauthnv3.JwtProvider) (str
 	return boundedJWTName(providerName, hash), nil
 }
 
-// jwtRequirementName returns a deterministic name for a JWT requirement. The
-// name combines the referenced IR provider names (plus "missing" or
-// "missing-or-failed" when such tokens are tolerated) with a hash of the
-// generated Envoy requirement config, so identical requirements are
-// deduplicated while the name stays human readable.
-func jwtRequirementName(jwt *ir.JWT, requirement *jwtauthnv3.JwtRequirement) (string, error) {
-	hash, err := protoHash(requirement)
-	if err != nil {
-		return "", err
+// jwtRequirementName returns the name of a JWT requirement, which the IR JWT
+// carries. Envoy applies the listener (requirement_map) and the route
+// configuration (requirement_name) as separate updates, and connections already
+// open keep their listener's requirement_map until they drain. A name that does
+// not depend on the content survives an edit of the JWT config, so only the
+// content of the requirement_map entry changes, and requests on those connections
+// are verified against the old config instead of being refused with
+// "Wrong requirement_name".
+func jwtRequirementName(jwt *ir.JWT) (string, error) {
+	if jwt.Name == "" {
+		return "", errors.New("jwt name is empty")
 	}
-	names := make([]string, 0, len(jwt.Providers)+1)
-	for i := range jwt.Providers {
-		names = append(names, jwt.Providers[i].Name)
-	}
-	switch {
-	case jwt.AllowMissingOrFailed:
-		names = append(names, "missing-or-failed")
-	case jwt.AllowMissing:
-		names = append(names, "missing")
-	}
-	return boundedJWTName(strings.Join(names, "-or-"), hash), nil
+	return jwt.Name, nil
 }
 
 // protoHash returns the first 16 hex characters of the SHA-256 digest of the
@@ -354,12 +346,15 @@ func protoHash(message gproto.Message) (string, error) {
 	return hex.EncodeToString(sum[:8]), nil
 }
 
-// buildXdsUpstreamTLSSocket returns an xDS TransportSocket that uses the system trust store
-// as the CA to authenticate server certificates.
+// buildXdsUpstreamTLSSocket authenticates the URL host using the system trust store.
 // TODO huabing: add support for custom CA and client certificate.
-func buildXdsUpstreamTLSSocket(sni string) (*corev3.TransportSocket, error) {
+func buildXdsUpstreamTLSSocket(hostname string) (*corev3.TransportSocket, error) {
+	hostname = strings.TrimSuffix(hostname, ".")
+	if hostname == "" {
+		return nil, errors.New("HTTPS upstream URL must have a hostname")
+	}
 	tlsCtxProto := &tlsv3.UpstreamTlsContext{
-		Sni: sni,
+		Sni: hostname,
 		CommonTlsContext: &tlsv3.CommonTlsContext{
 			TlsParams: &tlsv3.TlsParameters{
 				TlsMaximumProtocolVersion: tlsv3.TlsParameters_TLSv1_3,
@@ -374,6 +369,17 @@ func buildXdsUpstreamTLSSocket(sni string) (*corev3.TransportSocket, error) {
 				},
 			},
 		},
+	}
+
+	if addr, err := netip.ParseAddr(hostname); err == nil {
+		// AutoSniSanValidation matches DNS SANs, so IP literals need an IP address matcher.
+		validation := tlsCtxProto.CommonTlsContext.GetValidationContext()
+		validation.MatchTypedSubjectAltNames = []*tlsv3.SubjectAltNameMatcher{{
+			SanType: tlsv3.SubjectAltNameMatcher_IP_ADDRESS,
+			Matcher: buildXdsStringMatcher(&ir.StringMatch{Exact: new(addr.WithZone("").String())}),
+		}}
+	} else {
+		tlsCtxProto.AutoSniSanValidation = true
 	}
 
 	tlsCtxAny, err := proto.ToAnyWithValidation(tlsCtxProto)
@@ -405,11 +411,7 @@ func (*jwt) patchRoute(route *routev3.Route, irRoute *ir.HTTPRoute, _ *ir.HTTPLi
 			return nil
 		}
 
-		_, reqs, err := buildJWTRequirements(irRoute.Security.JWT)
-		if err != nil {
-			return err
-		}
-		requirementName, err := jwtRequirementName(irRoute.Security.JWT, buildJWTRequirement(reqs))
+		requirementName, err := jwtRequirementName(irRoute.Security.JWT)
 		if err != nil {
 			return err
 		}
@@ -457,7 +459,7 @@ func (*jwt) patchResources(tCtx *types.ResourceVersionTable, routes []*ir.HTTPRo
 					jwks.Destination, jwks.Traffic, tCtx); err != nil {
 					errs = errors.Join(errs, err)
 				}
-				if err := processClientCertificates(tCtx, jwks.Destination.Settings); err != nil {
+				if err := processClientCertificates(tCtx, jwks.Destination.Settings, nil); err != nil {
 					errs = errors.Join(errs, err)
 				}
 			} else {

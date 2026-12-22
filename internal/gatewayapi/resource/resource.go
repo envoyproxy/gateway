@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel/trace"
-	certificatesv1b1 "k8s.io/api/certificates/v1beta1"
+	certificatesv1 "k8s.io/api/certificates/v1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -23,6 +23,7 @@ import (
 	mcsapiv1a1 "sigs.k8s.io/mcs-api/pkg/apis/v1alpha1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/endpoint"
 	"github.com/envoyproxy/gateway/internal/ir"
 	labelsutil "github.com/envoyproxy/gateway/internal/utils/labels"
 )
@@ -47,19 +48,26 @@ type Resources struct {
 	// This serves as the lowest priority fallback when no GatewayClass or Gateway level EnvoyProxy is specified.
 	EnvoyProxyDefaultSpec *egv1a1.EnvoyProxySpec `json:"envoyProxyDefaultSpec,omitempty" yaml:"envoyProxyDefaultSpec,omitempty"`
 
-	GatewayClass            *gwapiv1.GatewayClass          `json:"gatewayClass,omitempty" yaml:"gatewayClass,omitempty"`
-	Gateways                []*gwapiv1.Gateway             `json:"gateways,omitempty" yaml:"gateways,omitempty"`
-	ListenerSets            []*gwapiv1.ListenerSet         `json:"listenerSets,omitempty" yaml:"listenerSets,omitempty"`
-	HTTPRoutes              []*gwapiv1.HTTPRoute           `json:"httpRoutes,omitempty" yaml:"httpRoutes,omitempty"`
-	GRPCRoutes              []*gwapiv1.GRPCRoute           `json:"grpcRoutes,omitempty" yaml:"grpcRoutes,omitempty"`
-	TLSRoutes               []*gwapiv1.TLSRoute            `json:"tlsRoutes,omitempty" yaml:"tlsRoutes,omitempty"`
-	TCPRoutes               []*gwapiv1.TCPRoute            `json:"tcpRoutes,omitempty" yaml:"tcpRoutes,omitempty"`
-	UDPRoutes               []*gwapiv1.UDPRoute            `json:"udpRoutes,omitempty" yaml:"udpRoutes,omitempty"`
-	ReferenceGrants         []*gwapiv1b1.ReferenceGrant    `json:"referenceGrants,omitempty" yaml:"referenceGrants,omitempty"`
-	Namespaces              []*corev1.Namespace            `json:"namespaces,omitempty" yaml:"namespaces,omitempty"`
-	Services                []*corev1.Service              `json:"services,omitempty" yaml:"services,omitempty"`
-	ServiceImports          []*mcsapiv1a1.ServiceImport    `json:"serviceImports,omitempty" yaml:"serviceImports,omitempty"`
-	EndpointSlices          []*discoveryv1.EndpointSlice   `json:"endpointSlices,omitempty" yaml:"endpointSlices,omitempty"`
+	GatewayClass    *gwapiv1.GatewayClass       `json:"gatewayClass,omitempty" yaml:"gatewayClass,omitempty"`
+	Gateways        []*gwapiv1.Gateway          `json:"gateways,omitempty" yaml:"gateways,omitempty"`
+	ListenerSets    []*gwapiv1.ListenerSet      `json:"listenerSets,omitempty" yaml:"listenerSets,omitempty"`
+	HTTPRoutes      []*gwapiv1.HTTPRoute        `json:"httpRoutes,omitempty" yaml:"httpRoutes,omitempty"`
+	GRPCRoutes      []*gwapiv1.GRPCRoute        `json:"grpcRoutes,omitempty" yaml:"grpcRoutes,omitempty"`
+	TLSRoutes       []*gwapiv1.TLSRoute         `json:"tlsRoutes,omitempty" yaml:"tlsRoutes,omitempty"`
+	TCPRoutes       []*gwapiv1.TCPRoute         `json:"tcpRoutes,omitempty" yaml:"tcpRoutes,omitempty"`
+	UDPRoutes       []*gwapiv1.UDPRoute         `json:"udpRoutes,omitempty" yaml:"udpRoutes,omitempty"`
+	ReferenceGrants []*gwapiv1b1.ReferenceGrant `json:"referenceGrants,omitempty" yaml:"referenceGrants,omitempty"`
+	Namespaces      []*corev1.Namespace         `json:"namespaces,omitempty" yaml:"namespaces,omitempty"`
+	Services        []*corev1.Service           `json:"services,omitempty" yaml:"services,omitempty"`
+	ServiceImports  []*mcsapiv1a1.ServiceImport `json:"serviceImports,omitempty" yaml:"serviceImports,omitempty"`
+	// EndpointSlices supports full translation without BackendEndpoints and admin views.
+	// With the fast path enabled, it is a deduplicated view of the slices in BackendEndpoints.
+	// TODO(robin): Remove this field and use BackendEndpoints only: https://github.com/envoyproxy/gateway/issues/10712
+	EndpointSlices []*discoveryv1.EndpointSlice `json:"endpointSlices,omitempty" yaml:"endpointSlices,omitempty"`
+	// BackendEndpoints contains each backend's endpoints and revision captured
+	// for full translation. The xDS publisher uses the revisions to compare
+	// full-path endpoint data with fast-path updates.
+	BackendEndpoints        []endpoint.BackendEndpoints    `json:"-" yaml:"-"`
 	Secrets                 []*corev1.Secret               `json:"secrets,omitempty" yaml:"secrets,omitempty"`
 	ConfigMaps              []*corev1.ConfigMap            `json:"configMaps,omitempty" yaml:"configMaps,omitempty"`
 	ExtensionRefFilters     []unstructured.Unstructured    `json:"extensionRefFilters,omitempty" yaml:"extensionRefFilters,omitempty"`
@@ -70,10 +78,11 @@ type Resources struct {
 	BackendTLSPolicies      []*gwapiv1.BackendTLSPolicy    `json:"backendTLSPolicies,omitempty" yaml:"backendTLSPolicies,omitempty"`
 	EnvoyExtensionPolicies  []*egv1a1.EnvoyExtensionPolicy `json:"envoyExtensionPolicies,omitempty" yaml:"envoyExtensionPolicies,omitempty"`
 	ExtensionServerPolicies []unstructured.Unstructured    `json:"extensionServerPolicies,omitempty" yaml:"extensionServerPolicies,omitempty"`
+	ExtensionSecrets        []unstructured.Unstructured    `json:"extensionSecrets,omitempty" yaml:"extensionSecrets,omitempty"`
 	Backends                []*egv1a1.Backend              `json:"backends,omitempty" yaml:"backends,omitempty"`
 	HTTPRouteFilters        []*egv1a1.HTTPRouteFilter      `json:"httpFilters,omitempty" yaml:"httpFilters,omitempty"`
 
-	ClusterTrustBundles []*certificatesv1b1.ClusterTrustBundle `json:"clusterTrustBundles,omitempty" yaml:"clusterTrustBundles,omitempty"`
+	ClusterTrustBundles []*certificatesv1.ClusterTrustBundle `json:"clusterTrustBundles,omitempty" yaml:"clusterTrustBundles,omitempty"`
 }
 
 func NewResources() *Resources {
@@ -97,6 +106,7 @@ func NewResources() *Resources {
 		BackendTLSPolicies:      []*gwapiv1.BackendTLSPolicy{},
 		EnvoyExtensionPolicies:  []*egv1a1.EnvoyExtensionPolicy{},
 		ExtensionServerPolicies: []unstructured.Unstructured{},
+		ExtensionSecrets:        []unstructured.Unstructured{},
 		Backends:                []*egv1a1.Backend{},
 		HTTPRouteFilters:        []*egv1a1.HTTPRouteFilter{},
 	}
@@ -121,6 +131,20 @@ func (r *Resources) GetServiceByLabels(labels map[string]string, namespace strin
 		match, _ := labelsutil.Matches(labels, svc.Labels)
 		if match {
 			return svc
+		}
+	}
+	return nil
+}
+
+// GetExtensionSecret returns the extension secret resource with the given group, kind,
+// namespace and name, or nil if absent.
+func (r *Resources) GetExtensionSecret(group, kind, namespace, name string) *unstructured.Unstructured {
+	for i := range r.ExtensionSecrets {
+		obj := &r.ExtensionSecrets[i]
+		gvk := obj.GroupVersionKind()
+		if gvk.Group == group && gvk.Kind == kind &&
+			obj.GetNamespace() == namespace && obj.GetName() == name {
+			return obj
 		}
 	}
 	return nil
@@ -529,6 +553,19 @@ func (r *Resources) Sort() {
 				return r.ExtensionServerPolicies[i].GetNamespace() < r.ExtensionServerPolicies[j].GetNamespace()
 			}
 			return r.ExtensionServerPolicies[i].GetName() < r.ExtensionServerPolicies[j].GetName()
+		}
+		return tsI.Before(&tsJ)
+	})
+
+	// Sort ExtensionSecrets by creation timestamp, then namespace/name (unstructured resources)
+	sort.Slice(r.ExtensionSecrets, func(i, j int) bool {
+		tsI := r.ExtensionSecrets[i].GetCreationTimestamp()
+		tsJ := r.ExtensionSecrets[j].GetCreationTimestamp()
+		if tsI.Equal(&tsJ) {
+			if r.ExtensionSecrets[i].GetNamespace() != r.ExtensionSecrets[j].GetNamespace() {
+				return r.ExtensionSecrets[i].GetNamespace() < r.ExtensionSecrets[j].GetNamespace()
+			}
+			return r.ExtensionSecrets[i].GetName() < r.ExtensionSecrets[j].GetName()
 		}
 		return tsI.Before(&tsJ)
 	})

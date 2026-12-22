@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"time"
 
 	clusterv3 "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
 	endpointv3 "github.com/envoyproxy/go-control-plane/envoy/config/endpoint/v3"
@@ -23,12 +24,13 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/apihelpers"
 	extensionTypes "github.com/envoyproxy/gateway/internal/extension/types"
 	"github.com/envoyproxy/gateway/internal/ir"
 	"github.com/envoyproxy/gateway/internal/xds/types"
 )
 
-func processExtensionPostRouteHook(route *routev3.Route, vHost *routev3.VirtualHost, irRoute *ir.HTTPRoute, em *extensionTypes.Manager, idx extensionResourceIndex) error {
+func processExtensionPostRouteHook(route *routev3.Route, vHost *routev3.VirtualHost, irRoute *ir.HTTPRoute, em *extensionTypes.Manager, idx extensionResourceIndex, stats *ExtensionHookStats) error {
 	// Do nothing unless there is an extension manager and the ir.HTTPRoute has extension filters
 	if em == nil || (len(irRoute.ExtensionRefs) == 0 && len(irRoute.ExtensionServerPolicies) == 0) {
 		return nil
@@ -52,12 +54,17 @@ func processExtensionPostRouteHook(route *routev3.Route, vHost *routev3.VirtualH
 		unstructuredPolicies[refIdx] = resolveUnstructuredRef(ref, idx)
 	}
 
-	modifiedRoute, err := extRouteHookClient.PostRouteModifyHook(
+	start := time.Now()
+	modifiedRoute, hookResult, err := extRouteHookClient.PostRouteModifyHook(
 		route,
 		vHost.Domains,
 		unstructuredResources,
 		unstructuredPolicies,
 	)
+	if stats != nil {
+		stats.RouteCallCount += int64(hookResult.CallCount)
+		stats.RouteDuration += time.Since(start)
+	}
 	if err != nil {
 		// Maybe logging the error is better here, but this only happens when an extension is in-use
 		// so if modification fails then we should probably treat that as a serious problem.
@@ -138,7 +145,7 @@ func processExtensionPostEndpointsHook(loadAssignment *endpointv3.ClusterLoadAss
 	return nil
 }
 
-func processExtensionPostVHostHook(vHost *routev3.VirtualHost, em *extensionTypes.Manager) error {
+func processExtensionPostVHostHook(vHost *routev3.VirtualHost, extensionResources []*unstructured.Unstructured, em *extensionTypes.Manager, stats *ExtensionHookStats) error {
 	// Do nothing unless there is an extension manager
 	if em == nil {
 		return nil
@@ -153,7 +160,12 @@ func processExtensionPostVHostHook(vHost *routev3.VirtualHost, em *extensionType
 	if extVHHookClient == nil {
 		return nil
 	}
-	modifiedVH, err := extVHHookClient.PostVirtualHostModifyHook(vHost)
+	start := time.Now()
+	modifiedVH, hookResult, err := extVHHookClient.PostVirtualHostModifyHook(vHost, extensionResources)
+	if stats != nil {
+		stats.VHostCallCount += int64(hookResult.CallCount)
+		stats.VHostDuration += time.Since(start)
+	}
 	if err != nil {
 		// Maybe logging the error is better here, but this only happens when an extension is in-use
 		// so if modification fails then we should probably treat that as a serious problem.
@@ -170,7 +182,7 @@ func processExtensionPostVHostHook(vHost *routev3.VirtualHost, em *extensionType
 	return nil
 }
 
-func processExtensionPostListenerHook(tCtx *types.ResourceVersionTable, xdsListener *listenerv3.Listener, extensionRefs []*ir.UnstructuredRef, em *extensionTypes.Manager, idx extensionResourceIndex) error {
+func processExtensionPostListenerHook(tCtx *types.ResourceVersionTable, xdsListener *listenerv3.Listener, extensionRefs []*ir.UnstructuredRef, em *extensionTypes.Manager, idx extensionResourceIndex, stats *ExtensionHookStats) error {
 	// Do nothing unless there is an extension manager
 	if em == nil {
 		return nil
@@ -187,7 +199,12 @@ func processExtensionPostListenerHook(tCtx *types.ResourceVersionTable, xdsListe
 		for refIdx, ref := range extensionRefs {
 			unstructuredResources[refIdx] = resolveUnstructuredRef(ref, idx)
 		}
-		modifiedListener, err := extListenerHookClient.PostHTTPListenerModifyHook(xdsListener, unstructuredResources)
+		start := time.Now()
+		modifiedListener, hookResult, err := extListenerHookClient.PostHTTPListenerModifyHook(xdsListener, unstructuredResources)
+		if stats != nil {
+			stats.ListenerCallCount += int64(hookResult.CallCount)
+			stats.ListenerDuration += time.Since(start)
+		}
 		if err != nil {
 			return err
 		} else if modifiedListener != nil {
@@ -241,10 +258,10 @@ func processExtensionPostTranslationHook(tCtx *types.ResourceVersionTable, em *e
 	translationConfig := extManager.GetTranslationHookConfig()
 
 	// Determine which resources to include based on configuration
-	includeClusters := translationConfig.ShouldIncludeClusters()
-	includeSecrets := translationConfig.ShouldIncludeSecrets()
-	includeListeners := translationConfig.ShouldIncludeListeners()
-	includeRoutes := translationConfig.ShouldIncludeRoutes()
+	includeClusters := apihelpers.ShouldIncludeClusters(translationConfig)
+	includeSecrets := apihelpers.ShouldIncludeSecrets(translationConfig)
+	includeListeners := apihelpers.ShouldIncludeListeners(translationConfig)
+	includeRoutes := apihelpers.ShouldIncludeRoutes(translationConfig)
 
 	// Prepare resources based on configuration
 	var oldClusters []*clusterv3.Cluster

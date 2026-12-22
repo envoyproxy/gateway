@@ -9,13 +9,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"time"
 
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
-	"github.com/envoyproxy/gateway/api/v1alpha1/validation"
+	"github.com/envoyproxy/gateway/internal/apihelpers"
+	"github.com/envoyproxy/gateway/internal/deprecation"
 	"github.com/envoyproxy/gateway/internal/logging"
 	"github.com/envoyproxy/gateway/internal/utils/env"
+	"github.com/envoyproxy/gateway/internal/validation"
 	"github.com/envoyproxy/gateway/internal/xds/bootstrap"
 )
 
@@ -55,6 +60,9 @@ type Server struct {
 	Elected chan struct{}
 	// ProviderReady is closed once the Kubernetes provider cache is synced and the cached client is ready for consumers.
 	ProviderReady chan struct{}
+	// RunnersReady is closed once every runner has started. The readiness probe waits on it
+	// because a synced provider cache does not mean the xDS server is up yet.
+	RunnersReady chan struct{}
 	// Stdout is the writer for standard output.
 	Stdout io.Writer
 	// Stderr is the writer for error output.
@@ -66,6 +74,12 @@ type Server struct {
 
 type KubernetesClientHolder struct {
 	client client.Client
+	// apiReader is an uncached reader backed by the live API server. It is used
+	// for conflict checks that must see resources the label-filtered cache would
+	// miss (e.g. an unmanaged same-name Deployment/DaemonSet in GatewayNamespace
+	// mode). It is nil when no API reader is configured (e.g. in unit tests), in
+	// which case consumers fall back to the cached client.
+	apiReader client.Reader
 }
 
 func NewKubernetesClientHolder() *KubernetesClientHolder {
@@ -85,10 +99,25 @@ func (h *KubernetesClientHolder) Get() client.Client {
 	return h.client
 }
 
+// SetAPIReader stores an uncached reader backed by the live API server.
+func (h *KubernetesClientHolder) SetAPIReader(r client.Reader) {
+	if h != nil {
+		h.apiReader = r
+	}
+}
+
+// GetAPIReader returns the uncached API reader, or nil if none was set.
+func (h *KubernetesClientHolder) GetAPIReader() client.Reader {
+	if h == nil {
+		return nil
+	}
+	return h.apiReader
+}
+
 // New returns a Server with default parameters.
 func New(stdout, stderr io.Writer) (*Server, error) {
 	return &Server{
-		EnvoyGateway:                 egv1a1.DefaultEnvoyGateway(),
+		EnvoyGateway:                 apihelpers.DefaultEnvoyGateway(),
 		ControllerNamespace:          env.Lookup("ENVOY_GATEWAY_NAMESPACE", DefaultNamespace),
 		ControllerName:               EnvoyGatewayServiceName,
 		ControllerFullName:           env.Lookup("ENVOY_GATEWAY_FULLNAME", EnvoyGatewayServiceName),
@@ -99,6 +128,7 @@ func New(stdout, stderr io.Writer) (*Server, error) {
 		Stderr:                       stderr,
 		Elected:                      make(chan struct{}),
 		ProviderReady:                make(chan struct{}),
+		RunnersReady:                 make(chan struct{}),
 		KubernetesClient:             NewKubernetesClientHolder(),
 	}, nil
 }
@@ -115,7 +145,7 @@ func (s *Server) Validate() ([]string, error) {
 		return nil, err
 	}
 
-	warnings := validation.WarnEnvoyGateway(s.EnvoyGateway)
+	warnings := deprecation.WarnEnvoyGateway(s.EnvoyGateway)
 	return warnings, nil
 }
 
@@ -142,5 +172,96 @@ func ValidateEnvoyGateway(eg *egv1a1.EnvoyGateway) error {
 		}
 	}
 
+	// The CRD schema, including its CEL rules, is the single source of truth for
+	// ClusterSettings, so validate against it rather than duplicating each rule in Go.
+	if eg.RateLimit != nil {
+		fldPath := field.NewPath("rateLimit", "serviceSettings")
+		if err := ValidateClusterSettings(fldPath, eg.RateLimit.ServiceSettings); err != nil {
+			return fmt.Errorf("invalid rateLimit.serviceSettings: %w", err)
+		}
+		if err := validateRateLimitServiceSettings(fldPath, eg.RateLimit.ServiceSettings); err != nil {
+			return fmt.Errorf("invalid rateLimit.serviceSettings: %w", err)
+		}
+	}
+
 	return nil
+}
+
+// ApplyEnvoyGatewaySchemaDefaults applies the defaults declared in the CRD schemas to the parts
+// of eg that are borrowed from CRD types, as the API server would on admission. EnvoyGateway is
+// loaded as static configuration, so this runs once when it's loaded or reloaded, after
+// ValidateEnvoyGateway, rather than on every translation.
+func ApplyEnvoyGatewaySchemaDefaults(eg *egv1a1.EnvoyGateway) error {
+	if eg == nil || eg.RateLimit == nil || eg.RateLimit.ServiceSettings == nil {
+		return nil
+	}
+	cs, err := DefaultClusterSettings(eg.RateLimit.ServiceSettings)
+	if err != nil {
+		return fmt.Errorf("failed to default rateLimit.serviceSettings: %w", err)
+	}
+	eg.RateLimit.ServiceSettings = cs
+	return nil
+}
+
+// validateRateLimitServiceSettings rejects the ClusterSettings fields that can't be used for the
+// rate limit service cluster: it is a gRPC (HTTP/2) service reached over mTLS, with no associated route.
+func validateRateLimitServiceSettings(fldPath *field.Path, cs *egv1a1.ClusterSettings) error {
+	if cs == nil {
+		return nil
+	}
+
+	var errs field.ErrorList
+	if cs.HTTP1 != nil {
+		errs = append(errs, field.Forbidden(fldPath.Child("http1"), "the rate limit service only accepts gRPC over mTLS"))
+	}
+	if cs.HTTP3 != nil {
+		errs = append(errs, field.Forbidden(fldPath.Child("http3"), "the rate limit service only accepts gRPC over mTLS"))
+	}
+	if cs.ProxyProtocol != nil {
+		errs = append(errs, field.Forbidden(fldPath.Child("proxyProtocol"), "the rate limit service only accepts gRPC over mTLS"))
+	}
+	if cs.HealthCheck != nil && cs.HealthCheck.Active != nil && cs.HealthCheck.Active.Type == egv1a1.ActiveHealthCheckerTypeHTTP {
+		errs = append(errs, field.NotSupported(fldPath.Child("healthCheck", "active", "type"), cs.HealthCheck.Active.Type,
+			[]egv1a1.ActiveHealthCheckerType{egv1a1.ActiveHealthCheckerTypeGRPC, egv1a1.ActiveHealthCheckerTypeTCP}))
+	}
+	if cs.Timeout != nil && cs.Timeout.HTTP != nil && cs.Timeout.HTTP.RequestTimeout != nil {
+		errs = append(errs, field.Forbidden(fldPath.Child("timeout", "http", "requestTimeout"), "use rateLimit.timeout instead"))
+	}
+	if cs.LoadBalancer != nil && cs.LoadBalancer.Type == egv1a1.ConsistentHashLoadBalancerType {
+		errs = append(errs, field.Forbidden(fldPath.Child("loadBalancer", "type"), "there is no route to compute the hash from"))
+	}
+	// The schema admits zero durations that the IR rejects, which would only surface when the
+	// xDS translator builds the cluster and stall every xDS update.
+	if hc := cs.HealthCheck; hc != nil {
+		hcPath := fldPath.Child("healthCheck")
+		if hc.Active != nil {
+			errs = append(errs, validateNonZeroDuration(hcPath.Child("active", "timeout"), hc.Active.Timeout)...)
+			errs = append(errs, validateNonZeroDuration(hcPath.Child("active", "interval"), hc.Active.Interval)...)
+		}
+		if hc.Passive != nil {
+			errs = append(errs, validateNonZeroDuration(hcPath.Child("passive", "interval"), hc.Passive.Interval)...)
+			errs = append(errs, validateNonZeroDuration(hcPath.Child("passive", "baseEjectionTime"), hc.Passive.BaseEjectionTime)...)
+		}
+	}
+	return errs.ToAggregate()
+}
+
+func validateNonZeroDuration(fldPath *field.Path, d *gwapiv1.Duration) field.ErrorList {
+	if d == nil {
+		return nil
+	}
+	if parsed, err := time.ParseDuration(string(*d)); err == nil && parsed == 0 {
+		return field.ErrorList{field.Invalid(fldPath, *d, "must be greater than zero")}
+	}
+	return nil
+}
+
+// RunnersStarted returns an error until every runner has started.
+func (s *Server) RunnersStarted() error {
+	select {
+	case <-s.RunnersReady:
+		return nil
+	default:
+		return errors.New("runners not started yet")
+	}
 }
