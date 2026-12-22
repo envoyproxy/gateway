@@ -66,7 +66,7 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 							TypeMeta:   gc.TypeMeta,
 							ObjectMeta: gc.ObjectMeta,
 							Spec:       gc.Spec,
-							Status:     *valCopy,
+							Status:     status.MergeGatewayClassStatus(&gc.Status, valCopy),
 						}
 						return gcCopy
 					}),
@@ -339,7 +339,7 @@ func (r *gatewayAPIReconciler) updateStatusFromSubscriptions(ctx context.Context
 							TypeMeta:   xls.TypeMeta,
 							ObjectMeta: xls.ObjectMeta,
 							Spec:       xls.Spec,
-							Status:     *statusCopy,
+							Status:     status.MergeListenerSetStatus(&xls.Status, statusCopy),
 						}
 					}),
 				})
@@ -755,7 +755,7 @@ func mergeRouteParentStatus(ns string, controllerName gwapiv1.GatewayController,
 		if found >= 0 {
 			if !used[found] {
 				used[found] = true
-				merged = append(merged, new[found])
+				merged = append(merged, status.MergeRouteParentStatusEntry(&oldP, &new[found]))
 				// The incoming status may have been computed before a concurrent spec update
 				// removed this parentRef, so drop it again if it's no longer referenced.
 				if oldP.ControllerName == controllerName && !isReferencedBySpec(ns, oldP.ParentRef, specParentRefs) {
@@ -839,7 +839,7 @@ func mergePolicyAncestorStatus(ns string, controllerName gwapiv1.GatewayControll
 		case found >= 0:
 			if !used[found] {
 				used[found] = true
-				merged = append(merged, new[found])
+				merged = append(merged, status.MergePolicyAncestorStatusEntry(&oldA, &new[found]))
 			}
 		case oldA.ControllerName != controllerName:
 			merged = append(merged, oldA)
