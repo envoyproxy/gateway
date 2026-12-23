@@ -76,6 +76,39 @@ var GRPCExtAuthTest = suite.ConformanceTest{
 			http.MakeRequestAndExpectEventuallyConsistentResponse(t, suite.RoundTripper, suite.TimeoutConfig, gwAddr, expectedResponse)
 		})
 
+		t.Run("only headersToBackend are modified", func(t *testing.T) {
+			headersRouteNN := types.NamespacedName{Name: "http-with-ext-auth-headers-to-backend", Namespace: ns}
+			kubernetes.GatewayAndRoutesMustBeAccepted(t, suite.Client, suite.TimeoutConfig, suite.ControllerName, kubernetes.NewGatewayRef(gwNN), &gwapiv1.HTTPRoute{}, false, headersRouteNN)
+			SecurityPolicyMustBeAccepted(t, suite.Client, types.NamespacedName{Name: "ext-auth-headers-to-backend-test", Namespace: ns}, suite.ControllerName, ancestorRef)
+
+			expectedResponse := http.ExpectedResponse{
+				Request: http.Request{
+					Host: "www.example.com",
+					Path: "/headers-to-backend",
+					Headers: map[string]string{
+						"Authorization":  "Bearer token1",
+						"x-current-user": "spoofed",
+					},
+				},
+				ExpectedRequest: &http.ExpectedRequest{
+					Request: http.Request{
+						Host: "www.example.com",
+						Path: "/headers-to-backend",
+						Headers: map[string]string{
+							"x-current-user": "user1",
+						},
+					},
+					AbsentHeaders: []string{"x-eg-route-name"},
+				},
+				Response: http.Response{
+					StatusCodes: []int{200},
+				},
+				Namespace: ns,
+			}
+
+			http.MakeRequestAndExpectEventuallyConsistentResponse(t, suite.RoundTripper, suite.TimeoutConfig, gwAddr, expectedResponse)
+		})
+
 		t.Run("without Authorization header", func(t *testing.T) {
 			expectedResponse := http.ExpectedResponse{
 				Request: http.Request{

@@ -166,6 +166,25 @@ type ContextExtension struct {
 type GRPCExtAuthService struct {
 	// Only Service kind is supported for now.
 	BackendCluster `json:",inline"`
+
+	// HeadersToBackend are the request headers that the authorization service is
+	// allowed to modify before the request is sent to the backend server.
+	// Header names are matched exactly and case-insensitively.
+	// If not specified, all header modifications returned by the authorization
+	// service are applied.
+	//
+	// When specified, modifications to any other header are ignored. This includes
+	// headers_to_remove: if the authorization service removes a header that is not
+	// listed here, such as Authorization, the removal is ignored and the client's
+	// header is sent to the backend server. List the header here to allow its removal.
+	//
+	// Coexisting headers are overridden, unless the authorization service sets
+	// append to true, in which case the value is appended to the client's value.
+	// Removals are applied last, so a header that is both set and removed by the
+	// authorization service is not sent to the backend server.
+	// +optional
+	// +kubebuilder:validation:MinItems=1
+	HeadersToBackend []string `json:"headersToBackend,omitempty"`
 }
 
 // HTTPExtAuthService defines the HTTP External Authorization service

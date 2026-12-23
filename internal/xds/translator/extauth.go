@@ -9,7 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
+	"strings"
 
+	mutation_rulesv3 "github.com/envoyproxy/go-control-plane/envoy/config/common/mutation_rules/v3"
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	routev3 "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
 	extauthv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_authz/v3"
@@ -18,6 +21,7 @@ import (
 	typev3 "github.com/envoyproxy/go-control-plane/envoy/type/v3"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/durationpb"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/ir"
@@ -171,6 +175,7 @@ func extAuthConfig(extAuth *ir.ExtAuth) (*extauthv3.ExtAuthz, error) {
 		config.Services = &extauthv3.ExtAuthz_GrpcService{
 			GrpcService: service,
 		}
+		config.DecoderHeaderMutationRules = headerMutationAllowlist(extAuth.GRPC.HeadersToBackend)
 	}
 
 	if extAuth.StatusOnError != nil {
@@ -239,6 +244,31 @@ func grpcService(grpc *ir.GRPCExtAuthService) *corev3.GrpcService_EnvoyGrpc {
 	return &corev3.GrpcService_EnvoyGrpc{
 		ClusterName: grpc.Destination.Name,
 		Authority:   grpc.Authority,
+	}
+}
+
+// headerMutationAllowlist returns rules that only allow the ext_authz service to
+// modify the given request headers. It returns nil, which disables the checks,
+// if there are no headers.
+//
+// The gRPC service has no equivalent of the HTTP service's allowed_upstream_headers.
+// These rules apply to every operation, so they also block removals of other headers.
+func headerMutationAllowlist(headers []string) *mutation_rulesv3.HeaderMutationRules {
+	if len(headers) == 0 {
+		return nil
+	}
+
+	// Envoy lowercases header names before matching, and requires a full match.
+	patterns := make([]string, 0, len(headers))
+	for _, header := range headers {
+		patterns = append(patterns, regexp.QuoteMeta(strings.ToLower(header)))
+	}
+
+	return &mutation_rulesv3.HeaderMutationRules{
+		DisallowAll: wrapperspb.Bool(true),
+		AllowExpression: &matcherv3.RegexMatcher{
+			Regex: strings.Join(patterns, "|"),
+		},
 	}
 }
 
