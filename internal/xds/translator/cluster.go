@@ -1574,7 +1574,10 @@ func buildTypedExtensionProtocolOptions(args *xdsClusterArgs, requiresAutoHTTPCo
 		}
 	}
 
-	anyProtocolOptions, _ := proto.ToAnyWithValidation(&protocolOptions)
+	anyProtocolOptions, err := proto.ToAnyWithValidation(&protocolOptions)
+	if err != nil {
+		return nil, nil, err
+	}
 
 	extensionOptions := map[string]*anypb.Any{
 		extensionOptionsKey: anyProtocolOptions,
