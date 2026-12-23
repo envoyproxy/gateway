@@ -1,0 +1,48 @@
+# Who is on-call: the maintainers in `rotation`, for a week each from `start_date`, in turn.
+# Weeks start on Monday at 00:00 UTC, so `start_date` must be a Monday.
+#
+# `rotation` must list exactly the maintainers in OWNERS; `make lint` checks it. When a maintainer
+# joins or leaves, change it with `oncall add` or `oncall remove` rather than by hand: they keep
+# everyone's coming weeks where they can, and print the weeks that changed.
+#
+# `slack` maps GitHub logins to Slack member IDs, so the weekly post can mention people; anyone
+# without one is named by GitHub login. Every login in it must be a maintainer in OWNERS. To find
+# a member ID, open the Slack profile, then "More" > "Copy member ID".
+#
+# See who is on-call with `cd tools && go run ./src/oncall schedule`.
+
+start_date: 2027-01-04
+rotation:
+- arkodg
+- guydc
+- zirain
+- cnvergence
+- zhaohuabing
+- rudrakhp
+- kkk777-7
+- jukie
+- wweiwei-li
+- muwaqar
+# To swap, add overrides. They needn't start on a Monday or last a week, and
+# `oncall` may be any maintainer in OWNERS. Where two overlap, the later one wins.
+# For example, alice and bob swapping weeks:
+#
+# overrides:
+# - start_date: 2027-01-04
+#   duration_days: 7
+#   oncall: bob
+#   reason: swap with alice
+# - start_date: 2027-01-11
+#   duration_days: 7
+#   oncall: alice
+#   reason: swap with bob
+overrides: []
+slack:
+  arkodg: U0A1P1LSU4Q
+  cnvergence: U051H9JR76X
+  guydc: U02718GUVHQ
+  jukie: U07PHMZTZ34
+  kkk777-7: U08NFRU8B9T
+  rudrakhp: U07LQNE04UR
+  zhaohuabing: U8UL5JY1Y
+  zirain: U03KY1SBG48
