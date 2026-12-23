@@ -57,6 +57,7 @@ docs-gen: docs.clean helm-readme-gen docs-api copy-current-release-docs docs-syn
 	cd $(ROOT_DIR)/site && npm ci
 	cd $(ROOT_DIR)/site && PATH="$(ROOT_DIR)/$(tools.dart-sass.dir):$$PATH" npm run build:production
 	cp tools/hack/get-egctl.sh $(DOCS_OUTPUT_DIR)
+	cd tools && go run ./src/oncall ics > $(ROOT_DIR)/$(DOCS_OUTPUT_DIR)/oncall.ics
 
 .PHONY: docs
 docs: docs-gen docs-check ## Generate docs and verify no changes are needed
