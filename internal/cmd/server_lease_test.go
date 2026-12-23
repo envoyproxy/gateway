@@ -75,7 +75,11 @@ func (failingRunner) Start(context.Context) error { return errors.New("start fai
 func (failingRunner) Close() error                { return nil }
 
 func testServerConfig() *config.Server {
-	return &config.Server{Logger: logging.DefaultLogger(io.Discard, egv1a1.LogLevelInfo)}
+	// startRunners makes RunnersReady; these tests call runRunners directly, so the fixture makes it.
+	return &config.Server{
+		Logger:       logging.DefaultLogger(io.Discard, egv1a1.LogLevelInfo),
+		RunnersReady: make(chan struct{}),
+	}
 }
 
 // TestRunRunnersReleasesLeaseLast checks that the lease holder's context is canceled only after
