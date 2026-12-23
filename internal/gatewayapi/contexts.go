@@ -6,7 +6,7 @@
 package gatewayapi
 
 import (
-	certificatesv1b1 "k8s.io/api/certificates/v1beta1"
+	certificatesv1 "k8s.io/api/certificates/v1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -18,6 +18,7 @@ import (
 	mcsapiv1a1 "sigs.k8s.io/mcs-api/pkg/apis/v1alpha1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/endpoint"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/status"
 	"github.com/envoyproxy/gateway/internal/ir"
@@ -582,10 +583,6 @@ func (r *UDPRouteContext) SetRouteParentContext(forParentRef gwapiv1.ParentRefer
 	r.ParentRefs[forParentRef] = ctx
 }
 
-func (r *UDPRouteContext) GetParentRefs() map[gwapiv1.ParentReference]*RouteParentContext {
-	return r.ParentRefs
-}
-
 // TCPRouteContext wraps a TCPRoute and provides helper methods for
 // accessing the route's parents.
 type TCPRouteContext struct {
@@ -964,6 +961,13 @@ type CACertificateKey struct {
 	Digest       string
 }
 
+// ClientCertificateKey identifies a shared upstream client certificate within a gateway's IR
+// by its Secret's name.
+type ClientCertificateKey struct {
+	GatewayIRKey string
+	Name         string
+}
+
 // ResolvedCAKey identifies a resource whose CA was already resolved. It keys on the resource
 // rather than the CA's secret name, which a Backend and a BackendTLSPolicy of the same name
 // and namespace mint identically.
@@ -987,13 +991,15 @@ type TranslatorContext struct {
 	BackendMap              map[types.NamespacedName]*egv1a1.Backend
 	SecretMap               map[types.NamespacedName]*corev1.Secret
 	ConfigMapMap            map[types.NamespacedName]*corev1.ConfigMap
-	ClusterTrustBundleMap   map[types.NamespacedName]*certificatesv1b1.ClusterTrustBundle
+	ClusterTrustBundleMap   map[types.NamespacedName]*certificatesv1.ClusterTrustBundle
 	EndpointSliceMap        map[backendServiceKey][]*discoveryv1.EndpointSlice
+	BackendEndpointsByKey   map[ir.ServiceKey]*endpoint.BackendEndpoints
 	BackendClusterMap       map[BackendClusterKey]*ir.BackendCluster
 	ExtensionBackendMap     map[ExtensionBackendKey]*ir.ExtensionBackend
 	ExtensionResourceMap    map[ExtensionResourceKey]*ir.UnstructuredRef
 	CACertificateMap        map[CACertificateKey]*ir.CACertificateEntry
 	ResolvedCAMap           map[ResolvedCAKey]string
+	ClientCertificateMap    map[ClientCertificateKey]*ir.TLSCertificate
 	protoDescriptors        map[types.NamespacedName]*parsedProtoDescriptor
 	BTPRoutingTypeIndex     *BTPRoutingTypeIndex
 	BTPClusterSettingsIndex *BTPClusterSettingsIndex
@@ -1096,15 +1102,15 @@ func (t *TranslatorContext) SetConfigMaps(configMaps []*corev1.ConfigMap) {
 	t.ConfigMapMap = configMapMap
 }
 
-func (t *TranslatorContext) GetClusterTrustBundle(name string) *certificatesv1b1.ClusterTrustBundle {
+func (t *TranslatorContext) GetClusterTrustBundle(name string) *certificatesv1.ClusterTrustBundle {
 	if ctb, ok := t.ClusterTrustBundleMap[types.NamespacedName{Name: name}]; ok {
 		return ctb
 	}
 	return nil
 }
 
-func (t *TranslatorContext) SetClusterTrustBundles(ctbs []*certificatesv1b1.ClusterTrustBundle) {
-	ctbMap := make(map[types.NamespacedName]*certificatesv1b1.ClusterTrustBundle, len(ctbs))
+func (t *TranslatorContext) SetClusterTrustBundles(ctbs []*certificatesv1.ClusterTrustBundle) {
+	ctbMap := make(map[types.NamespacedName]*certificatesv1.ClusterTrustBundle, len(ctbs))
 	for _, ctb := range ctbs {
 		ctbMap[types.NamespacedName{Name: ctb.Name}] = ctb
 	}
@@ -1135,6 +1141,19 @@ func (t *TranslatorContext) SetEndpointSlicesForBackend(slices []*discoveryv1.En
 		if name, ok := slice.Labels[mcsapiv1a1.LabelServiceName]; ok {
 			t.addEndpointSliceForBackend(resource.KindServiceImport, name, slice)
 		}
+	}
+}
+
+// SetBackendEndpoints indexes the provider's captured endpoints by backend, so a
+// destination finds its backend's endpoints without a scan. The index stays nil
+// when there are none, which is the case unless EndpointFastPath is enabled.
+func (t *TranslatorContext) SetBackendEndpoints(backendEndpoints []endpoint.BackendEndpoints) {
+	if len(backendEndpoints) == 0 {
+		return
+	}
+	t.BackendEndpointsByKey = make(map[ir.ServiceKey]*endpoint.BackendEndpoints, len(backendEndpoints))
+	for i := range backendEndpoints {
+		t.BackendEndpointsByKey[backendEndpoints[i].Backend] = &backendEndpoints[i]
 	}
 }
 

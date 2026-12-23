@@ -122,7 +122,7 @@ _Appears in:_
 
 
 ActiveHealthCheck defines the active health check configuration.
-EG supports various types of active health checking including HTTP, TCP.
+EG supports various types of active health checking including HTTP, TCP, GRPC and UDP.
 
 _Appears in:_
 - [HealthCheck](#healthcheck)
@@ -134,11 +134,12 @@ _Appears in:_
 | `initialJitter` | _[Duration](https://gateway-api.sigs.k8s.io/reference/api-spec/1.5/spec/#duration)_ |  false  |  | InitialJitter defines the maximum time Envoy will wait before the first health check.<br />Envoy will randomly select a value between 0 and the initial jitter value. |
 | `unhealthyThreshold` | _integer_ |  false  | 3 | UnhealthyThreshold defines the number of unhealthy health checks required before a backend host is marked unhealthy.<br />Without RetriableStatuses configured, any health check failure results in the host being immediately<br />considered unhealthy. When RetriableStatuses is set, health checks returning those statuses are retried<br />up to this threshold before the host is marked unhealthy. |
 | `healthyThreshold` | _integer_ |  false  | 1 | HealthyThreshold defines the number of healthy health checks required before a backend host is marked healthy. |
-| `disableConnectionReuse` | _boolean_ |  false  |  | DisableConnectionReuse determines whether the active health check connection to a<br />backend host is closed after each health check probe. When set to true, Envoy opens a<br />new connection for each health check, which is useful for backends (such as<br />haproxy-style agent checks) that do not expect a reused connection.<br />Defaults to false, which reuses the connection across probes. |
+| `disableConnectionReuse` | _boolean_ |  false  |  | DisableConnectionReuse determines whether the active health check connection to a<br />backend host is closed after each health check probe. When set to true, Envoy opens a<br />new connection for each health check, which is useful for backends (such as<br />haproxy-style agent checks) that do not expect a reused connection.<br />Defaults to false, which reuses the connection across probes.<br />It cannot be set for the UDP health checker, which always uses a new socket per probe. |
 | `type` | _[ActiveHealthCheckerType](#activehealthcheckertype)_ |  true  |  | Type defines the type of health checker. |
 | `http` | _[HTTPActiveHealthChecker](#httpactivehealthchecker)_ |  false  |  | HTTP defines the configuration of http health checker.<br />It's required while the health checker type is HTTP. |
 | `tcp` | _[TCPActiveHealthChecker](#tcpactivehealthchecker)_ |  false  |  | TCP defines the configuration of tcp health checker.<br />It's required while the health checker type is TCP. |
 | `grpc` | _[GRPCActiveHealthChecker](#grpcactivehealthchecker)_ |  false  |  | GRPC defines the configuration of the GRPC health checker.<br />It's optional, and can only be used if the specified type is GRPC. |
+| `udp` | _[UDPActiveHealthChecker](#udpactivehealthchecker)_ |  false  |  | UDP defines the configuration of the UDP health checker.<br />It's required while the health checker type is UDP.<br />It only applies to UDPRoute backends. It's ignored for other routes and for the<br />backends of other resources, such as telemetry, ext-auth or ext-proc backends. |
 | `overrides` | _[HealthCheckOverrides](#healthcheckoverrides)_ |  false  |  | Overrides defines the configuration of the overriding health check settings for all endpoints<br />in the backend cluster. This allows customization of port and other settings that may differ<br />from the main service configuration. |
 | `healthCheckLog` | _[ProxyHealthCheckLog](#proxyhealthchecklog)_ |  false  |  | HealthCheckLog defines health check event logging configuration for this cluster.<br />When set, HC probe outcomes are logged to the configured sinks.<br />Takes precedence over the gateway-level EnvoyProxy.spec.telemetry.healthCheckLog. |
 
@@ -152,6 +153,7 @@ ActiveHealthCheckPayload defines the encoding of the payload bytes in the payloa
 _Appears in:_
 - [HTTPActiveHealthChecker](#httpactivehealthchecker)
 - [TCPActiveHealthChecker](#tcpactivehealthchecker)
+- [UDPActiveHealthChecker](#udpactivehealthchecker)
 
 | Field | Type | Required | Default | Description |
 | ---   | ---  | ---      | ---     | ---         |
@@ -189,6 +191,7 @@ _Appears in:_
 | `HTTP` | ActiveHealthCheckerTypeHTTP defines the HTTP type of health checking.<br /> | 
 | `TCP` | ActiveHealthCheckerTypeTCP defines the TCP type of health checking.<br /> | 
 | `GRPC` | ActiveHealthCheckerTypeGRPC defines the GRPC type of health checking.<br /> | 
+| `UDP` | ActiveHealthCheckerTypeUDP defines the UDP type of health checking.<br /> | 
 
 
 #### AdmissionControl
@@ -307,7 +310,7 @@ _Appears in:_
 
 | Field | Type | Required | Default | Description |
 | ---   | ---  | ---      | ---     | ---         |
-| `name` | _string_ |  false  |  | Name is a user-friendly name for the rule.<br />If not specified, Envoy Gateway will generate a unique name for the rule. |
+| `name` | _string_ |  false  |  | Name is a user-friendly name for the rule.<br />If not specified, Envoy Gateway will generate a unique name for the rule.<br />The name is reported as the matched policy in access logs and RBAC metadata,<br />so it should be unique within the policy. "default" is reported when no rule matches. |
 | `action` | _[AuthorizationAction](#authorizationaction)_ |  true  |  | Action defines the action to be taken if the rule matches. |
 | `operation` | _[Operation](#operation)_ |  false  |  | Operation specifies the operation of a request, such as HTTP methods.<br />If not specified, all operations are matched on. |
 | `principal` | _[Principal](#principal)_ |  false  |  | Principal specifies the client identity of a request.<br />If there are multiple principal types, all principals must match for the rule to match.<br />For example, if there are two principals: one for client IP and one for JWT claim,<br />the rule will match only if both the client IP and the JWT claim match. |
@@ -1011,7 +1014,7 @@ _Appears in:_
 
 | Field | Type | Required | Default | Description |
 | ---   | ---  | ---      | ---     | ---         |
-| `maxConnections` | _integer_ |  false  | 1024 | The maximum number of connections that Envoy will establish to the referenced backend defined within a xRoute rule. |
+| `maxConnections` | _integer_ |  false  | 1024 | The maximum number of connections that Envoy will establish to the referenced backend defined within a xRoute rule.<br />For a UDPRoute, this limits the number of concurrent UDP sessions. The other circuit breaker thresholds are ignored. |
 | `maxPendingRequests` | _integer_ |  false  | 1024 | The maximum number of pending requests that Envoy will queue to the referenced backend defined within a xRoute rule. |
 | `maxParallelRequests` | _integer_ |  false  | 1024 | The maximum number of parallel requests that Envoy will make to the referenced backend defined within a xRoute rule. |
 | `maxParallelRetries` | _integer_ |  false  | 1024 | The maximum number of parallel retries that Envoy will make to the referenced backend defined within a xRoute rule. |
@@ -1124,6 +1127,7 @@ _Appears in:_
 | ---   | ---  | ---      | ---     | ---         |
 | `tcp` | _[TCPClientTimeout](#tcpclienttimeout)_ |  false  |  | Timeout settings for TCP. |
 | `http` | _[HTTPClientTimeout](#httpclienttimeout)_ |  false  |  | Timeout settings for HTTP. |
+| `udp` | _[UDPClientTimeout](#udpclienttimeout)_ |  false  |  | Timeout settings for UDP listeners. These do not apply to HTTP/3 (QUIC)<br />traffic on HTTPS listeners. |
 
 
 #### ClientTrafficPolicy
@@ -1648,6 +1652,21 @@ into using the TCP peer address as the client IP.
 _Appears in:_
 - [ClientIPDetectionSettings](#clientipdetectionsettings)
 
+
+
+#### DrainStrategy
+
+_Underlying type:_ _string_
+
+DrainStrategy defines the strategy Envoy uses to drain listener connections.
+
+_Appears in:_
+- [ShutdownConfig](#shutdownconfig)
+
+| Value | Description |
+| ----- | ----------- |
+| `Gradual` | DrainStrategyGradual drains HTTP connections progressively within the drain timeout.<br /> | 
+| `Immediate` | DrainStrategyImmediate drains all HTTP connections once the drain process starts.<br /> | 
 
 
 #### DynamicModule
@@ -2513,6 +2532,7 @@ _Appears in:_
 
 | Field | Type | Required | Default | Description |
 | ---   | ---  | ---      | ---     | ---         |
+| `xds` | _[ProxyXDS](#proxyxds)_ |  false  |  | XDS configures the xDS resources generated for this proxy. |
 | `provider` | _[EnvoyProxyProvider](#envoyproxyprovider)_ |  false  |  | Provider defines the desired resource provider and provider-specific configuration.<br />If unspecified, the "Kubernetes" resource provider is used with default configuration<br />parameters. |
 | `logging` | _[ProxyLogging](#proxylogging)_ |  true  | \{ level:map[default:warn] \} | Logging defines logging parameters for managed proxies. |
 | `telemetry` | _[ProxyTelemetry](#proxytelemetry)_ |  false  |  | Telemetry defines telemetry parameters for managed proxies. |
@@ -2532,7 +2552,7 @@ _Appears in:_
 | `dynamicModules` | _[DynamicModuleEntry](#dynamicmoduleentry) array_ |  false  |  | DynamicModules defines the set of dynamic modules that are allowed to be<br />used by EnvoyExtensionPolicy resources and dynamic module load balancer<br />policies. Each entry registers a module by a logical name and specifies<br />the shared library that Envoy will load.<br />The EnvoyProxy owner is responsible for ensuring the module .so files are available<br />on the proxy container's filesystem (e.g., via init containers, custom images,<br />or shared volumes). |
 | `wasmModules` | _[WasmModuleEntry](#wasmmoduleentry) array_ |  false  |  | WasmModules defines the set of Wasm modules that are allowed to be used by<br />EnvoyExtensionPolicy resources. Each entry registers a module by a logical<br />name and a source (currently Local path).<br />When EnvoyExtensionPolicy.wasm[].code is omitted, wasm[].name is looked up<br />in this list.<br />The EnvoyProxy owner is responsible for ensuring Local modules are available<br />on the proxy container's filesystem (e.g., via init containers, custom images,<br />or shared volumes). EnvoyExtensionPolicy never carries a raw filesystem path. |
 | `geoIP` | _[EnvoyProxyGeoIP](#envoyproxygeoip)_ |  false  |  | GeoIP defines shared GeoIP provider configuration for this EnvoyProxy fleet. |
-| `mergeType` | _[MergeType](#mergetype)_ |  false  |  | MergeType controls how this EnvoyProxy merges with less specific configurations<br />in the hierarchy (EnvoyGateway defaults < GatewayClass < Gateway).<br />If unset, this EnvoyProxy completely replaces less specific settings.<br />Note: this field has no effect when set in EnvoyGateway's default EnvoyProxySpec. |
+| `mergeType` | _[MergeType](#mergetype)_ |  false  |  | MergeType controls how this EnvoyProxy merges with less specific configurations<br />in the hierarchy (EnvoyGateway defaults < GatewayClass < Gateway).<br />If unset, this EnvoyProxy completely replaces less specific settings.<br />When merging, if this EnvoyProxy sets envoyDeployment or envoyDaemonSet and a less<br />specific configuration sets the other, the less specific workload is converted to<br />the selected kind: its container, pod and name settings are kept, and settings that<br />only apply to the previous kind (including its patch, and envoyHpa when switching<br />to envoyDaemonSet) are dropped.<br />Note: this field has no effect when set in EnvoyGateway's default EnvoyProxySpec. |
 
 
 #### EnvoyProxyStatus
@@ -2607,7 +2627,7 @@ _Appears in:_
 | `failOpen` | _boolean_ |  false  | false | FailOpen is a switch used to control the behavior when failing to call the external processor.<br />If FailOpen is set to true, the system bypasses the ExtProc extension and<br />allows the traffic to pass through. If it is set to false or<br />not set (defaulting to false), the system blocks the traffic and returns<br />an HTTP 5xx error.<br />If set to true, the ExtProc extension will also be bypassed if the configuration is invalid. |
 | `processingMode` | _[ExtProcProcessingMode](#extprocprocessingmode)_ |  false  |  | ProcessingMode defines how request and response body is processed<br />Default: header and body are not sent to the external processor |
 | `shadowMode` | _boolean_ |  false  |  | ShadowMode sets if envoy gateway should treat this external processor as "send and go".<br />When enabled, Envoy forwards request/response data to the external processor but does<br />not wait for or apply any response from it. This maps to Envoy's `observability_mode`<br />on the ext_proc filter.<br />Defaults to false. |
-| `metadata` | _[ExtProcMetadata](#extprocmetadata)_ |  false  |  | Refer to Kubernetes API documentation for fields of `metadata`. |
+| `metadata` | _[ExtProcMetadata](#extprocmetadata)_ |  false  |  | Metadata defines options related to the sending and receiving of dynamic metadata.<br />These options define which metadata namespaces would be sent to the processor and which dynamic metadata<br />namespaces the processor would be permitted to emit metadata to.<br />Users can specify custom namespaces or well-known envoy metadata namespace (such as envoy.filters.http.ext_authz)<br />documented here: https://www.envoyproxy.io/docs/envoy/latest/configuration/advanced/well_known_dynamic_metadata#well-known-dynamic-metadata<br />Default: no metadata context is sent or received from the external processor |
 | `statusOnError` | _integer_ |  false  |  | Sets the HTTP status that is returned to the client when the external processor returns an error<br />or cannot be reached. Defaults to 500 Internal Server Error.<br />Only 4xx and 5xx status codes are supported. |
 
 
@@ -3002,6 +3022,22 @@ _Appears in:_
 | `printOptions` | _[JSONPrintOptions](#jsonprintoptions)_ |  false  |  | PrintOptions defines how the gRPC response is printed as JSON. |
 | `ignoreUnknownQueryParameters` | _boolean_ |  false  |  | IgnoreUnknownQueryParameters ignores the query parameters that can't be mapped to<br />a field of the gRPC request.<br />If false, a request with such a parameter is not transcoded and is sent to the<br />backend as is. |
 | `convertGRPCStatus` | _boolean_ |  false  |  | ConvertGRPCStatus converts the gRPC status of an error response to the HTTP<br />status code and a JSON body. |
+| `bodySize` | _[GRPCJSONTranscoderBodySize](#grpcjsontranscoderbodysize)_ |  false  |  | BodySize defines the maximum size of the request and response bodies to transcode. |
+
+
+#### GRPCJSONTranscoderBodySize
+
+
+
+GRPCJSONTranscoderBodySize defines the maximum size of the bodies to transcode.
+
+_Appears in:_
+- [GRPCJSONTranscoder](#grpcjsontranscoder)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `maxRequest` | _[Quantity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#quantity-resource-api)_ |  false  |  | MaxRequest is the maximum size of a request body to transcode. A larger body is rejected<br />with HTTP 413. A JSON body is checked per chunk unless requestBuffer buffers it first.<br />If not set, the stream buffer limit is used, 32Ki for HTTP/1.1 and 64Ki for HTTP/2 by default.<br />Must be at most 4294967295 bytes.<br />For example, 1Mi, 64Mi etc.<br />Note that when the suffix is not provided, the value is interpreted as bytes. |
+| `maxResponse` | _[Quantity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#quantity-resource-api)_ |  false  |  | MaxResponse is the maximum size of a gRPC response to transcode. A larger unary response<br />is replaced with HTTP 500. A server stream is reset when the data held at once exceeds it.<br />If not set, the stream buffer limit is used, 32Ki for HTTP/1.1 and 64Ki for HTTP/2 by default.<br />Must be at most 4294967295 bytes.<br />For example, 1Mi, 64Mi etc.<br />Note that when the suffix is not provided, the value is interpreted as bytes. |
 
 
 #### GRPCSettings
@@ -4076,6 +4112,24 @@ _Appears in:_
 | `addWhitespace` | _boolean_ |  false  |  | AddWhitespace adds spaces, line breaks and indentation to the JSON output. |
 | `alwaysPrintPrimitiveFields` | _boolean_ |  false  |  | AlwaysPrintPrimitiveFields prints the primitive fields even when they have<br />default values. |
 | `preserveProtoFieldNames` | _boolean_ |  false  |  | PreserveProtoFieldNames uses the field names in the proto file instead of<br />lowerCamelCase names. |
+| `alwaysPrintEnumsAsInts` | _boolean_ |  false  |  | AlwaysPrintEnumsAsInts prints enums as integers instead of names. |
+| `streamFormat` | _[JSONStreamFormat](#jsonstreamformat)_ |  false  |  | StreamFormat defines how the messages of a streaming response are printed.<br />Defaults to Array. |
+
+
+#### JSONStreamFormat
+
+_Underlying type:_ _string_
+
+JSONStreamFormat defines how the messages of a streaming response are printed.
+
+_Appears in:_
+- [JSONPrintOptions](#jsonprintoptions)
+
+| Value | Description |
+| ----- | ----------- |
+| `Array` | Print the messages as a JSON array, which the client can only parse when the<br />stream ends.<br /> | 
+| `NewlineDelimited` | Print one JSON message per line.<br /> | 
+| `SSE` | Print the messages as Server-Sent Events, each framed as `data: <message>`.<br /> | 
 
 
 #### JWT
@@ -4195,6 +4249,7 @@ _Appears in:_
 | `claimToHeaders` | _[ClaimToHeader](#claimtoheader) array_ |  false  |  | ClaimToHeaders is a list of JWT claims that must be extracted into HTTP request headers<br />For examples, following config:<br />The claim must be of type; string, int, double, bool. Array type claims are not supported |
 | `recomputeRoute` | _boolean_ |  false  |  | RecomputeRoute clears the route cache and recalculates the routing decision.<br />This field must be enabled if the headers generated from the claim are used for<br />route matching decisions. If the recomputation selects a new route, features targeting<br />the new matched route will be applied. |
 | `extractFrom` | _[JWTExtractor](#jwtextractor)_ |  false  |  | ExtractFrom defines different ways to extract the JWT token from HTTP request.<br />If empty, it defaults to extract JWT token from the Authorization HTTP request header using Bearer schema<br />or access_token from query parameters. |
+| `sanitize` | _boolean_ |  false  |  | Sanitize removes the JWT from the request after it is verified. The whole<br />header or query parameter that carried the token is removed, so filters<br />that run after JWT authentication (such as rate limiting or ext_proc) and<br />the backend no longer see it; headers set by ClaimToHeaders are still sent.<br />It cannot be used with cookie extraction, because Envoy does not remove<br />tokens from cookies. Defaults to false. |
 
 
 #### JWTScope
@@ -5270,6 +5325,18 @@ _Appears in:_
 | `backOff` | _[BackOffPolicy](#backoffpolicy)_ |  false  |  | Backoff is the backoff policy to be applied per retry attempt. gateway uses a fully jittered exponential<br />back-off algorithm for retries. For additional details,<br />see https://www.envoyproxy.io/docs/envoy/latest/configuration/http/http_filters/router_filter#config-http-filters-router-x-envoy-max-retries |
 
 
+#### PodMetadataConfig
+
+
+
+PodMetadataConfig configures the metadata included from the backing Pod.
+An empty configuration includes the Pod name and namespace.
+
+_Appears in:_
+- [ProxyXDSEndpointMetadata](#proxyxdsendpointmetadata)
+
+
+
 #### PolicyTargetReferences
 
 
@@ -5670,7 +5737,7 @@ _Appears in:_
 | `enableRequestResponseSizesStats` | _boolean_ |  false  |  | EnableRequestResponseSizesStats enables publishing of histograms tracking header and body sizes of requests and responses. |
 | `enableCircuitBreakerRemainingStats` | _boolean_ |  false  |  | EnableCircuitBreakerRemainingStats enables Envoy's circuit breaker `remaining_*` gauges,<br />which expose the number of resources remaining before each circuit breaker opens.<br />Enabling this adds 5 additional gauges per cluster, see:<br />https://www.envoyproxy.io/docs/envoy/latest/configuration/upstream/cluster_manager/cluster_stats#circuit-breakers-statistics |
 | `enableGRPCStats` | _boolean_ |  false  |  | EnableGRPCStats enables the gRPC stats filter on listeners.<br />This is enabled by default for GRPCRoute and opt-in for HTTPRoute.<br />In general, gRPC traffic should be handled via GRPCRoute, but there are cases where<br />users want to route gRPC using HTTPRoute for its richer matching capabilities.<br />Therefore, we enable this behavior only when it is explicitly opted in. |
-| `clusterStatName` | _string_ |  false  |  | ClusterStatName defines the value of cluster alt_stat_name, determining how cluster stats are named.<br />For more details, see envoy docs: https://www.envoyproxy.io/docs/envoy/latest/api-v3/config/cluster/v3/cluster.proto.html<br />The supported operators for this pattern are:<br />`%ROUTE_NAME%`: name of Gateway API xRoute resource<br />`%ROUTE_NAMESPACE%`: namespace of Gateway API xRoute resource<br />`%ROUTE_KIND%`: kind of Gateway API xRoute resource<br />`%ROUTE_RULE_NAME%`: name of the Gateway API xRoute section<br />`%ROUTE_RULE_NUMBER%`: name of the Gateway API xRoute section<br />`%BACKEND_REFS%`: names of all backends referenced in `<NAMESPACE>/<NAME>\|<NAMESPACE>/<NAME>\|...` format<br />Only xDS Clusters created for HTTPRoute and GRPCRoute are currently supported.<br />Default: `%ROUTE_KIND%/%ROUTE_NAMESPACE%/%ROUTE_NAME%/rule/%ROUTE_RULE_NUMBER%`<br />Example: `httproute/my-ns/my-route/rule/0` |
+| `clusterStatName` | _string_ |  false  |  | ClusterStatName defines the value of cluster alt_stat_name, determining how cluster stats are named.<br />For more details, see envoy docs: https://www.envoyproxy.io/docs/envoy/latest/api-v3/config/cluster/v3/cluster.proto.html<br />The supported operators for this pattern are:<br />`%ROUTE_NAME%`: name of Gateway API xRoute resource<br />`%ROUTE_NAMESPACE%`: namespace of Gateway API xRoute resource<br />`%ROUTE_KIND%`: kind of Gateway API xRoute resource<br />`%ROUTE_RULE_NAME%`: name of the Gateway API xRoute section<br />`%ROUTE_RULE_NUMBER%`: name of the Gateway API xRoute section<br />`%BACKEND_REFS%`: names of all backends referenced in `<NAMESPACE>/<NAME>\|<NAMESPACE>/<NAME>\|...` format<br />Only xDS Clusters created for HTTPRoute and GRPCRoute are currently supported.<br />A cluster shared by several routes through MergeBackends has no single route, so this<br />pattern isn't applied to it. Its stats are named `<NAMESPACE>/<NAME>` after the backend<br />instead, the value the `%BACKEND_REFS%` operator expands to for a rule with one backendRef.<br />Default: `%ROUTE_KIND%/%ROUTE_NAMESPACE%/%ROUTE_NAME%/rule/%ROUTE_RULE_NUMBER%`<br />Example: `httproute/my-ns/my-route/rule/0` |
 
 
 #### ProxyOpenTelemetrySink
@@ -5800,6 +5867,48 @@ _Appears in:_
 | `provider` | _[TracingProvider](#tracingprovider)_ |  true  |  | Provider defines the tracing provider. |
 
 
+#### ProxyXDS
+
+
+
+ProxyXDS configures xDS resources generated for an EnvoyProxy.
+
+_Appears in:_
+- [EnvoyProxySpec](#envoyproxyspec)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `metadata` | _[ProxyXDSMetadata](#proxyxdsmetadata)_ |  false  |  | Metadata configures the metadata included in xDS resources. |
+
+
+#### ProxyXDSEndpointMetadata
+
+
+
+ProxyXDSEndpointMetadata configures xDS metadata for upstream endpoints.
+
+_Appears in:_
+- [ProxyXDSMetadata](#proxyxdsmetadata)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `pod` | _[PodMetadataConfig](#podmetadataconfig)_ |  false  |  | Pod configures Pod metadata for Pod-backed upstream endpoints.<br />Enabling this increases the size of xDS endpoint resources.<br />When omitted, Pod metadata is disabled. |
+
+
+#### ProxyXDSMetadata
+
+
+
+ProxyXDSMetadata configures metadata included in xDS resources.
+
+_Appears in:_
+- [ProxyXDS](#proxyxds)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `endpoint` | _[ProxyXDSEndpointMetadata](#proxyxdsendpointmetadata)_ |  false  |  | Endpoint configures metadata included on individual load balancing endpoints. |
+
+
 #### QueryParam
 
 
@@ -5881,7 +5990,8 @@ _Appears in:_
 | Field | Type | Required | Default | Description |
 | ---   | ---  | ---      | ---     | ---         |
 | `request` | _[RateLimitCostSpecifier](#ratelimitcostspecifier)_ |  false  |  | Request specifies the number to reduce the rate limit counters<br />on the request path. If this is not specified, the default behavior<br />is to reduce the rate limit counters by 1.<br />When Envoy receives a request that matches the rule, it tries to reduce the<br />rate limit counters by the specified number. If the counter doesn't have<br />enough capacity, the request is rate limited. |
-| `response` | _[RateLimitCostSpecifier](#ratelimitcostspecifier)_ |  false  |  | Response specifies the number to reduce the rate limit counters<br />after the response is sent back to the client or the request stream is closed.<br />The cost is used to reduce the rate limit counters for the matching requests.<br />Since the reduction happens after the request stream is complete, the rate limit<br />won't be enforced for the current request, but for the subsequent matching requests.<br />This is optional and if not specified, the rate limit counters are not reduced<br />on the response path.<br />Currently, this is only supported for HTTP Global Rate Limits. |
+| `response` | _[RateLimitCostSpecifier](#ratelimitcostspecifier)_ |  false  |  | Response specifies the number to reduce the rate limit counters<br />after the response is sent back to the client or the request stream is closed.<br />The cost is used to reduce the rate limit counters for the matching requests.<br />Since the reduction happens after the request stream is complete, the rate limit<br />won't be enforced for the current request, but for the subsequent matching requests.<br />This is optional and if not specified, the rate limit counters are not reduced<br />on the response path. |
+| `refundOnResponse` | _boolean_ |  false  |  | RefundOnResponse gives the request cost back to the counters when the stream is closed<br />instead of consuming another cost. This tracks the number of requests in flight for<br />each descriptor, which can be used to limit concurrency.<br />This is only supported for a Number request cost and HTTP Global Rate Limits. |
 
 
 #### RateLimitCostFrom
@@ -5928,7 +6038,7 @@ _Appears in:_
 | ---   | ---  | ---      | ---     | ---         |
 | `from` | _[RateLimitCostFrom](#ratelimitcostfrom)_ |  true  |  | From specifies where to get the rate limit cost. Currently, only "Number" and "Metadata" are supported. |
 | `number` | _integer_ |  false  |  | Number specifies the fixed usage number to reduce the rate limit counters.<br />Using zero can be used to only check the rate limit counters without reducing them. |
-| `metadata` | _[RateLimitCostMetadata](#ratelimitcostmetadata)_ |  false  |  | Refer to Kubernetes API documentation for fields of `metadata`. |
+| `metadata` | _[RateLimitCostMetadata](#ratelimitcostmetadata)_ |  false  |  | Metadata specifies the per-request metadata to retrieve the usage number from. |
 
 
 #### RateLimitDatabaseBackend
@@ -6001,9 +6111,26 @@ _Appears in:_
 
 | Field | Type | Required | Default | Description |
 | ---   | ---  | ---      | ---     | ---         |
-| `url` | _string_ |  false  |  | URL of the Redis Database.<br />This can reference a single Redis host or a comma delimited list for Sentinel and Cluster deployments of Redis.<br />Mutually exclusive with URLRef. |
+| `url` | _string_ |  false  |  | URL of the Redis Database.<br />This can reference a single Redis host or a comma delimited list for Sentinel and Cluster deployments of Redis.<br />See Type for the format each deployment expects.<br />Mutually exclusive with URLRef. |
+| `type` | _[RateLimitRedisType](#ratelimitredistype)_ |  false  |  | Type is the kind of Redis deployment the rate limit service connects to.<br />Supported values are:<br />* Single: one Redis host, given as host:port.<br />* Cluster: a Redis Cluster, given as a comma delimited list of host:port seed nodes.<br />* Sentinel: the master name followed by a comma delimited list of sentinel<br />  host:port addresses, e.g. "mymaster,sentinel-0.redis.svc:26379,sentinel-1.redis.svc:26379".<br />Defaults to Single. |
 | `urlRef` | _[RedisURLSource](#redisurlsource)_ |  false  |  | URLRef sources the Redis URL from a Kubernetes Secret key. Use this for GitOps<br />flows where the Redis endpoint is provisioned by an external controller.<br />The referenced Secret must exist in the namespace of the Envoy Gateway rate limit<br />deployment. Mutually exclusive with URL. |
 | `tls` | _[RedisTLSSettings](#redistlssettings)_ |  false  |  | TLS defines TLS configuration for connecting to redis database. |
+
+
+#### RateLimitRedisType
+
+_Underlying type:_ _string_
+
+RateLimitRedisType is the kind of Redis deployment used by the rate limit service.
+
+_Appears in:_
+- [RateLimitRedisSettings](#ratelimitredissettings)
+
+| Value | Description |
+| ----- | ----------- |
+| `Single` | RateLimitRedisTypeSingle connects to a single Redis host.<br /> | 
+| `Cluster` | RateLimitRedisTypeCluster connects to a Redis Cluster.<br /> | 
+| `Sentinel` | RateLimitRedisTypeSentinel connects to Redis through Sentinel.<br /> | 
 
 
 #### RateLimitRule
@@ -6579,10 +6706,14 @@ _Appears in:_
 | ----- | ----------- |
 | `XDSNameSchemeV2` | XDSNameSchemeV2 indicates that the xds name scheme v2 is used.<br />* The listener name will be generated using the protocol and port of the listener.<br /> | 
 | `EndpointSliceIndex` | EndpointSliceIndex indicates that field indexes are used to look up EndpointSlices by backend.<br />It is enabled by default to reduce CPU usage for EndpointSlice lookups in large clusters.<br />If the additional controller memory usage for the indexes becomes a concern,<br />consider disabling this flag.<br /> | 
+| `EndpointFastPath` | EndpointFastPath enables publishing eligible Kubernetes endpoint changes without<br />waiting for full translation. Full reconciliation remains enabled. Disabled by default;<br />it is planned to be enabled by default in the next release.<br />It has no effect while an extension server registers the Endpoints hook, and it skips<br />any cluster whose endpoints an EnvoyPatchPolicy patches, since fast updates would<br />rebuild endpoints without calling the hook or applying the patch.<br /> | 
 | `PerResourceSystemCASecret` | PerResourceSystemCASecret restores the pre-1.x behavior of emitting one SDS secret per<br />BackendTLSPolicy or Backend resource that uses WellKnownCACertificates: System, instead<br />of sharing a single system_ca_certificates secret across all of them.<br />Disabled by default (i.e. the shared secret is used). Enable this flag to opt out during<br />upgrades — Envoy must warm the new system_ca_certificates secret before clusters can use<br />it, which may cause a brief disruption to new connections on first enable.<br /> | 
 | `EnvoyProxyPatch` | EnvoyProxyPatch enables applying the Kubernetes resource `patch` fields configured on<br />EnvoyProxy's Kubernetes provider settings. It is enabled by default to preserve<br />pre-existing behavior. Because EnvoyProxy is commonly namespace-scoped and<br />tenant-authored, a patch may grant arbitrary access to resources applied by Envoy<br />Gateway's more privileged ServiceAccount; disable this flag in multi-tenant clusters<br />where tenants can author their own EnvoyProxy resources.<br /> | 
 | `ApplyClientTrafficPolicyHTTP1SettingsToClientsOnly` | ApplyClientTrafficPolicyHTTP1SettingsToClientsOnly restricts the ClientTrafficPolicy http1 fields<br />(enableTrailers, preserveHeaderCase, http10) to client connections only.<br />When enabled, these fields no longer affect backend HTTP/1 protocol settings.<br />Use BackendTrafficPolicy.http1 to configure backend HTTP/1 protocol settings.<br />Disabled by default to preserve existing behavior. Users are encouraged to migrate<br />to BackendTrafficPolicy.http1 for backend settings and enable this flag to opt in<br />to the new behavior. This flag will be enabled by default in a future release.<br /> | 
 | `OIDCTokenCookieChunking` | OIDCTokenCookieChunking splits an OIDC access, ID or refresh token too large for one<br />browser cookie across several cookies, instead of the browser dropping it and the login<br />looping back to the OIDC provider. It is enabled by default. Envoy Proxy older than v1.40<br />can't read the split cookies, so a client that holds such a token in one cookie today, such<br />as a non-browser client, is sent back to the OIDC provider when it reaches an older proxy.<br />Disable this flag while proxies of an earlier Envoy Gateway release serve the same<br />hostnames, for example during an upgrade.<br /> | 
+| `DynamicResolverProtection` | DynamicResolverProtection blocks DynamicResolver backends from resolving to<br />loopback (127.0.0.0/8, ::1/128), unspecified (0.0.0.0/32, ::/128), link-local<br />(169.254.0.0/16, fe80::/10), Alibaba Cloud IMDS (100.100.100.200/32), and cloud<br />IPv6 instance metadata (fd00:ec2::254/128, fd20:ce::254/128, fd00:baba::254/128)<br />addresses, preventing server-side request forgery (SSRF) attacks.<br />Enabled by default. Disable only if you have a legitimate need to proxy to these ranges.<br /> | 
+| `DynamicResolverInternalProtection` | DynamicResolverInternalProtection blocks DynamicResolver backends from resolving to<br />RFC1918 private ranges (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16), IPv6 ULA (fc00::/7),<br />and CGNAT (100.64.0.0/10), preventing SSRF to in-cluster pods and services.<br />This flag is disabled by default because routing to in-cluster services is a common<br />use-case of DynamicResolver; enabling it restricts that to external destinations only.<br /> | 
+| `PermissiveTelemetryReferenceGrant` | PermissiveTelemetryReferenceGrant allows a cross-namespace EnvoyProxy Telemetry (accessLog/tracing/<br />metrics) backendRef to be used even when no ReferenceGrant permits it, logging a warning instead of<br />rejecting the Gateway. It is enabled by default in patch releases to preserve pre-existing<br />behavior. Disable this flag to reject such references, matching every other cross-namespace<br />backendRef in Envoy Gateway (GHSA-w8pq-w3vf-3w7r).<br /> | 
 
 
 #### RuntimeFlags
@@ -6659,13 +6790,13 @@ Gateway.
 
 SecurityPolicySpec defines the desired state of SecurityPolicy.
 
-NOTE: SecurityPolicy can target Gateway, ListenerSet, HTTPRoute, GRPCRoute, TCPRoute
-and UDPRoute.
-When a SecurityPolicy targets a TCPRoute or a UDPRoute, only client-IP CIDR based
+NOTE: SecurityPolicy can target Gateway, ListenerSet, HTTPRoute, GRPCRoute, TCPRoute,
+TLSRoute, and UDPRoute.
+When a SecurityPolicy targets a TCPRoute, TLSRoute, or UDPRoute, only client-IP CIDR based
 authorization (Authorization rules that use Principal.ClientCIDRs) is applied. Other
 authentication/authorization features such as JWT, API Key, Basic Auth,
 OIDC, External Authorization, or GeoIP based authorization are not applicable
-to TCPRoute or UDPRoute targets.
+to TCPRoute, TLSRoute, or UDPRoute targets.
 
 _Appears in:_
 - [SecurityPolicy](#securitypolicy)
@@ -6762,6 +6893,7 @@ _Appears in:_
 | `healthCheckFailureDelay` | _[Duration](https://gateway-api.sigs.k8s.io/reference/api-spec/1.5/spec/#duration)_ |  false  |  | HealthCheckFailureDelay defines the delay before failing health checks during the graceful drain process.<br />If unspecified, defaults to 0 seconds. |
 | `drainTimeout` | _[Duration](https://gateway-api.sigs.k8s.io/reference/api-spec/1.5/spec/#duration)_ |  false  |  | DrainTimeout defines the graceful drain timeout. This should be less than the pod's terminationGracePeriodSeconds.<br />If unspecified, defaults to 60 seconds. |
 | `minDrainDuration` | _[Duration](https://gateway-api.sigs.k8s.io/reference/api-spec/1.5/spec/#duration)_ |  false  |  | MinDrainDuration defines the minimum drain duration allowing time for endpoint deprogramming to complete.<br />If unspecified, defaults to 10 seconds. |
+| `drainStrategy` | _[DrainStrategy](#drainstrategy)_ |  false  |  | DrainStrategy defines how Envoy drains HTTP connections during the graceful drain process.<br />TCP and UDP proxy connections are not drained by either strategy.<br />If unspecified, defaults to "Immediate".<br />Switching to or from "Gradual" changes the listener configuration, which makes the running<br />Envoy proxies replace their listeners and drain the existing connections. |
 
 
 #### ShutdownManager
@@ -7305,6 +7437,36 @@ _Appears in:_
 | `unavailable` | The gRPC status code in the response headers is “unavailable”.<br /> | 
 
 
+#### UDPActiveHealthChecker
+
+
+
+UDPActiveHealthChecker defines the settings of the UDP health check.
+
+_Appears in:_
+- [ActiveHealthCheck](#activehealthcheck)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `send` | _[ActiveHealthCheckPayload](#activehealthcheckpayload)_ |  true  |  | Send defines the payload sent as one datagram on each probe. |
+| `receive` | _[ActiveHealthCheckPayload](#activehealthcheckpayload)_ |  true  |  | Receive defines the reply that marks the probe as successful.<br />The reply must match this payload exactly. |
+
+
+#### UDPClientTimeout
+
+
+
+UDPClientTimeout configures sessions on listeners whose protocol is UDP.
+It has no effect on other listeners, including HTTP/3 (QUIC) on HTTPS listeners.
+
+_Appears in:_
+- [ClientTimeout](#clienttimeout)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `idleTimeout` | _[Duration](https://gateway-api.sigs.k8s.io/reference/api-spec/1.5/spec/#duration)_ |  false  |  | IdleTimeout for a UDP session. Idle time is defined as a period in which<br />there are no datagrams sent or received on either the upstream or<br />downstream side of the session. When the timeout fires, the session is<br />removed and its upstream socket is released.<br />Default: 1 minute. |
+
+
 #### UnixSocket
 
 
@@ -7639,6 +7801,21 @@ _Appears in:_
 | `DraftVersion03` | XRateLimitHeadersOptionDraftVersion03 enables X-RateLimit headers using RFC draft version 03<br />for this rate limit rule, regardless of the global ClientTrafficPolicy setting.<br /> | 
 
 
+#### ZipkinTraceContextMode
+
+_Underlying type:_ _string_
+
+ZipkinTraceContextMode defines the trace context headers used by the Zipkin tracer.
+
+_Appears in:_
+- [ZipkinTracingProvider](#zipkintracingprovider)
+
+| Value | Description |
+| ----- | ----------- |
+| `UseB3` | ZipkinTraceContextModeUseB3 uses B3 headers only, for both extraction and injection.<br /> | 
+| `UseB3WithW3CPropagation` | ZipkinTraceContextModeUseB3WithW3CPropagation uses both B3 and W3C trace context headers.<br />Extraction: prefers B3 headers, falling back to the W3C traceparent header if B3 headers are absent.<br />Injection: emits both B3 and W3C traceparent headers.<br /> | 
+
+
 #### ZipkinTracingProvider
 
 
@@ -7652,6 +7829,7 @@ _Appears in:_
 | ---   | ---  | ---      | ---     | ---         |
 | `enable128BitTraceId` | _boolean_ |  false  |  | Enable128BitTraceID determines whether a 128bit trace id will be used<br />when creating a new trace instance. If set to false, a 64bit trace<br />id will be used. |
 | `disableSharedSpanContext` | _boolean_ |  false  |  | DisableSharedSpanContext determines whether the default Envoy behaviour of<br />client and server spans sharing the same span context should be disabled. |
+| `traceContextMode` | _[ZipkinTraceContextMode](#zipkintracecontextmode)_ |  false  |  | TraceContextMode determines which trace context headers are used to extract<br />the trace context from downstream requests and to inject it into upstream requests.<br />Defaults to UseB3. |
 
 
 #### ZoneAware

@@ -8,7 +8,9 @@ package runner
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -25,11 +27,13 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
 	ctrl "sigs.k8s.io/controller-runtime"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/apihelpers"
 	"github.com/envoyproxy/gateway/internal/crypto"
 	"github.com/envoyproxy/gateway/internal/envoygateway/config"
 	extension "github.com/envoyproxy/gateway/internal/extension/types"
@@ -37,9 +41,11 @@ import (
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/status"
 	"github.com/envoyproxy/gateway/internal/infrastructure/host"
+	infracommon "github.com/envoyproxy/gateway/internal/infrastructure/kubernetes/common"
 	"github.com/envoyproxy/gateway/internal/message"
 	"github.com/envoyproxy/gateway/internal/utils"
 	"github.com/envoyproxy/gateway/internal/wasm"
+	"github.com/envoyproxy/gateway/internal/xds/bootstrap"
 )
 
 const (
@@ -52,6 +58,10 @@ const (
 	hmacSecretKey  = "hmac-secret"
 
 	gatewayClassConcurrency = 2
+
+	// bootstrapValidationCacheSize counts distinct bootstraps, not EnvoyProxies.
+	// An entry takes a few hundred bytes.
+	bootstrapValidationCacheSize = 512
 )
 
 var tracer = otel.Tracer("envoy-gateway/gateway-api")
@@ -67,10 +77,20 @@ type Config struct {
 
 type Runner struct {
 	Config
+	// wasmCache is set by Start before the translation goroutine starts.
 	wasmCache wasm.Cache
+	// wasmCacheStartTimeout bounds how long Start retries loading the Wasm
+	// cache's TLS config.
+	wasmCacheStartTimeout time.Duration
+	// wasmCacheRetry forces retries outside Kubernetes, for tests.
+	wasmCacheRetry bool
+	// wasmListenAddr overrides the Wasm HTTP server address in tests.
+	wasmListenAddr string
 
 	// Key tracking for mark and sweep - avoids expensive LoadAll operations
 	keyCache *KeyCache
+
+	bootstrapValidator *bootstrap.ValidationCache
 
 	// Goroutine synchronization
 	done sync.WaitGroup
@@ -157,8 +177,10 @@ func mergeEnvoyProxyStatus(aggregated, incoming *egv1a1.EnvoyProxyStatus) *egv1a
 
 func New(cfg *Config) *Runner {
 	return &Runner{
-		Config:   *cfg,
-		keyCache: newKeyCache(),
+		Config:                *cfg,
+		keyCache:              newKeyCache(),
+		bootstrapValidator:    bootstrap.NewValidationCache(bootstrapValidationCacheSize),
+		wasmCacheStartTimeout: defaultWasmCacheStartTimeout,
 	}
 }
 
@@ -166,6 +188,19 @@ func New(cfg *Config) *Runner {
 func (r *Runner) Close() error {
 	r.done.Wait()
 	return nil
+}
+
+// xdsServiceAccount returns the service account of the proxy fleet the XdsIR of key is
+// served to in gateway namespace mode. The xDS server only serves a snapshot to the
+// account it was published for, so the account is taken from the same translation
+// as the XdsIR rather than from the separately published InfraIR.
+func xdsServiceAccount(key string, infraIR resource.InfraIRMap, patchDisabled bool) types.NamespacedName {
+	infra := infraIR[key]
+	if infra == nil {
+		return types.NamespacedName{}
+	}
+	account, _ := infracommon.ProxyServiceAccount(key, infra.Proxy, patchDisabled)
+	return account
 }
 
 // Name implements Runner interface.
@@ -176,9 +211,16 @@ func (r *Runner) Name() string {
 // Start starts the gateway-api translator runner
 func (r *Runner) Start(ctx context.Context) error {
 	r.Logger = r.Logger.WithName(r.Name()).WithValues("runner", r.Name())
-	r.done.Go(func() {
-		r.startWasmCache(ctx)
-	})
+	// The Wasm cache is required to translate EnvoyExtensionPolicies with HTTP or
+	// Image Wasm sources, so start it before translating anything. If it cannot
+	// be started, fail so the error shows up as a restarting pod.
+	if err := r.startWasmCache(ctx); err != nil {
+		if ctx.Err() != nil {
+			// Shutting down before the cache started; not a startup failure.
+			return nil
+		}
+		return fmt.Errorf("failed to start wasm cache: %w", err)
+	}
 	// Do not call .Subscribe() inside Goroutine since it is supposed to be called from the same
 	// Goroutine where Close() is called.
 	c := r.ProviderResources.GatewayAPIResources.Subscribe(ctx)
@@ -189,17 +231,65 @@ func (r *Runner) Start(ctx context.Context) error {
 	return nil
 }
 
-func (r *Runner) startWasmCache(ctx context.Context) {
+func (r *Runner) startWasmCache(ctx context.Context) error {
 	// Start the wasm cache server
 	// EG reuse the OIDC HMAC secret as a hash salt to generate an unguessable
 	// downloading path for the Wasm module.
-	tlsConfig, salt, err := r.loadTLSConfig(ctx)
-	if err != nil {
+	// On Kubernetes, loading the HMAC secret can fail transiently, e.g. when the
+	// API server is briefly unable to serve reads, so retry for a limited time.
+	// In host mode the secret and certs are local files, so a failure is final.
+	retry := r.wasmCacheRetry || apihelpers.IsRunningOnKubernetes(r.EnvoyGateway.Provider)
+	var (
+		tlsConfig *tls.Config
+		salt      []byte
+		attempt   int
+		lastErr   error
+	)
+	backoff := wait.Backoff{
+		Duration: time.Second,
+		Factor:   2,
+		Jitter:   0.1,
+		Steps:    math.MaxInt32,
+		Cap:      5 * time.Second,
+	}
+	retryCtx, cancel := context.WithTimeout(ctx, r.wasmCacheStartTimeout)
+	defer cancel()
+	err := backoff.DelayFunc().Until(retryCtx, true, false, func(ctx context.Context) (bool, error) {
+		attempt++
+		var loadErr error
+		if tlsConfig, salt, loadErr = r.loadTLSConfig(ctx); loadErr != nil {
+			if errors.Is(loadErr, errNoWasmCacheTLSConfig) || !retry {
+				// Retrying will not help.
+				return false, loadErr
+			}
+			// Keep the cause from an earlier attempt rather than the deadline
+			// that cut this one short.
+			if lastErr == nil || ctx.Err() == nil {
+				lastErr = loadErr
+			}
+			r.Logger.Error(loadErr, "failed to start wasm cache, retrying", "attempt", attempt)
+			return false, nil
+		}
+		return true, nil
+	})
+	if errors.Is(err, errNoWasmCacheTLSConfig) {
+		// This provider has no TLS config for the Wasm cache, so translate
+		// without it, as before.
 		r.Logger.Error(err, "failed to start wasm cache")
-		return
+		return nil
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			// Shutting down, so this is not a failure to start the cache.
+			return ctx.Err()
+		}
+		if lastErr != nil {
+			return fmt.Errorf("gave up after %d attempts: %w", attempt, lastErr)
+		}
+		return err
 	}
 	cacheOption := wasm.CacheOptions{}
-	if r.EnvoyGateway.Provider.IsRunningOnKubernetes() {
+	if apihelpers.IsRunningOnKubernetes(r.EnvoyGateway.Provider) {
 		cacheOption.CacheDir = "/var/lib/eg/wasm"
 	} else {
 		h, _ := os.UserHomeDir() // Assume we always get the home directory.
@@ -207,17 +297,19 @@ func (r *Runner) startWasmCache(ctx context.Context) {
 	}
 	// Create the file directory if it does not exist.
 	if err = os.MkdirAll(cacheOption.CacheDir, 0o755); err != nil {
-		r.Logger.Error(err, "Failed to create Wasm cache directory")
-		return
+		return fmt.Errorf("failed to create Wasm cache directory: %w", err)
 	}
-	r.wasmCache = wasm.NewHTTPServerWithFileCache(
+	wasmCache := wasm.NewHTTPServerWithFileCache(
 		// HTTP server options
 		wasm.ServerOptions{
-			Salt:      salt,
-			TLSConfig: tlsConfig,
+			Salt:       salt,
+			TLSConfig:  tlsConfig,
+			ListenAddr: r.wasmListenAddr,
 		},
-		cacheOption, r.ControllerNamespace, r.Logger)
-	r.wasmCache.Start(ctx)
+		cacheOption, r.ControllerNamespace, r.DNSDomain, r.Logger)
+	wasmCache.Start(ctx)
+	r.wasmCache = wasmCache
+	return nil
 }
 
 func (r *Runner) subscribeAndTranslate(sub <-chan watchable.Snapshot[string, *resource.ControllerResourcesContext]) {
@@ -322,31 +414,33 @@ func (r *Runner) subscribeAndTranslate(sub <-chan watchable.Snapshot[string, *re
 				traceLogger := r.Logger.WithTrace(translateGCCtx)
 				// Translate this class using worker-local state.
 				t := &gatewayapi.Translator{
-					GatewayControllerName:           r.EnvoyGateway.Gateway.ControllerName,
-					GatewayClassName:                gwapiv1.ObjectName(resources.GatewayClass.Name),
-					GlobalRateLimitEnabled:          r.EnvoyGateway.RateLimit != nil,
-					RateLimitClusterSettings:        r.EnvoyGateway.RateLimit.GetServiceSettings(),
-					EnvoyPatchPolicyEnabled:         r.EnvoyGateway.ExtensionAPIs != nil && r.EnvoyGateway.ExtensionAPIs.EnableEnvoyPatchPolicy,
-					EnvoyProxyPatchDisabled:         !r.EnvoyGateway.RuntimeFlags.IsEnabled(egv1a1.EnvoyProxyPatch),
-					CTPHTTP1ClientScopeOnly:         r.EnvoyGateway.RuntimeFlags.IsEnabled(egv1a1.ApplyClientTrafficPolicyHTTP1SettingsToClientsOnly),
-					OIDCTokenCookieChunkingDisabled: !r.EnvoyGateway.RuntimeFlags.IsEnabled(egv1a1.OIDCTokenCookieChunking),
-					BackendEnabled:                  r.EnvoyGateway.ExtensionAPIs != nil && r.EnvoyGateway.ExtensionAPIs.EnableBackend,
-					ExtensionBackendsEnabled:        r.EnvoyGateway.ExtensionAPIs != nil && r.EnvoyGateway.ExtensionAPIs.EnableExtensionBackends,
-					SDSSecretRefEnabled:             r.EnvoyGateway.ExtensionAPIs != nil && r.EnvoyGateway.ExtensionAPIs.EnableSDSSecretRef,
-					ControllerNamespace:             r.ControllerNamespace,
-					GatewayNamespaceMode:            r.EnvoyGateway.GatewayNamespaceMode(),
-					MergeGateways:                   gatewayapi.IsMergeGatewaysEnabled(resources),
-					MergeBackends:                   gatewayapi.ResolveMergeBackendsConfig(resources),
-					PerResourceSystemCASecret:       r.EnvoyGateway.RuntimeFlags.IsEnabled(egv1a1.PerResourceSystemCASecret),
-					WasmCache:                       r.wasmCache,
-					RunningOnHost:                   r.EnvoyGateway.Provider != nil && r.EnvoyGateway.Provider.IsRunningOnHost(),
-					InfraRemotelyManaged:            r.EnvoyGateway.Provider != nil && r.EnvoyGateway.Provider.IsInfraManagedRemotely(),
-					Logger:                          traceLogger,
-					LuaEnvoyExtensionPolicyDisabled: r.EnvoyGateway.ExtensionAPIs.LuaDisabled(),
+					GatewayControllerName:             r.EnvoyGateway.Gateway.ControllerName,
+					GatewayClassName:                  gwapiv1.ObjectName(resources.GatewayClass.Name),
+					GlobalRateLimitEnabled:            r.EnvoyGateway.RateLimit != nil,
+					RateLimitClusterSettings:          apihelpers.GetRateLimitServiceSettings(r.EnvoyGateway.RateLimit),
+					EnvoyPatchPolicyEnabled:           r.EnvoyGateway.ExtensionAPIs != nil && r.EnvoyGateway.ExtensionAPIs.EnableEnvoyPatchPolicy,
+					EnvoyProxyPatchDisabled:           !apihelpers.IsRuntimeFlagEnabled(r.EnvoyGateway.RuntimeFlags, egv1a1.EnvoyProxyPatch),
+					CTPHTTP1ClientScopeOnly:           apihelpers.IsRuntimeFlagEnabled(r.EnvoyGateway.RuntimeFlags, egv1a1.ApplyClientTrafficPolicyHTTP1SettingsToClientsOnly),
+					OIDCTokenCookieChunkingDisabled:   !apihelpers.IsRuntimeFlagEnabled(r.EnvoyGateway.RuntimeFlags, egv1a1.OIDCTokenCookieChunking),
+					BackendEnabled:                    r.EnvoyGateway.ExtensionAPIs != nil && r.EnvoyGateway.ExtensionAPIs.EnableBackend,
+					ExtensionBackendsEnabled:          r.EnvoyGateway.ExtensionAPIs != nil && r.EnvoyGateway.ExtensionAPIs.EnableExtensionBackends,
+					SDSSecretRefEnabled:               r.EnvoyGateway.ExtensionAPIs != nil && r.EnvoyGateway.ExtensionAPIs.EnableSDSSecretRef,
+					ControllerNamespace:               r.ControllerNamespace,
+					GatewayNamespaceMode:              apihelpers.GatewayNamespaceMode(r.EnvoyGateway),
+					MergeGateways:                     gatewayapi.IsMergeGatewaysEnabled(resources),
+					MergeBackends:                     gatewayapi.ResolveMergeBackendsConfig(resources),
+					PerResourceSystemCASecret:         apihelpers.IsRuntimeFlagEnabled(r.EnvoyGateway.RuntimeFlags, egv1a1.PerResourceSystemCASecret),
+					WasmCache:                         r.wasmCache,
+					BootstrapValidator:                r.bootstrapValidator,
+					RunningOnHost:                     r.EnvoyGateway.Provider != nil && apihelpers.IsRunningOnHost(r.EnvoyGateway.Provider),
+					InfraRemotelyManaged:              r.EnvoyGateway.Provider != nil && apihelpers.IsInfraManagedRemotely(r.EnvoyGateway.Provider),
+					Logger:                            traceLogger,
+					LuaEnvoyExtensionPolicyDisabled:   apihelpers.LuaDisabled(r.EnvoyGateway.ExtensionAPIs),
+					PermissiveTelemetryReferenceGrant: apihelpers.IsRuntimeFlagEnabled(r.EnvoyGateway.RuntimeFlags, egv1a1.PermissiveTelemetryReferenceGrant),
 				}
 
 				// If extensions are loaded, pass their supported groups/kinds to the translator
-				if extensions := r.EnvoyGateway.GetExtensionManagers(); len(extensions) > 0 {
+				if extensions := apihelpers.GetExtensionManagers(&r.EnvoyGateway.EnvoyGatewaySpec); len(extensions) > 0 {
 					var extGKs, extBackendGKs, extSecretGKs []schema.GroupKind
 					for i := range extensions {
 						em := &extensions[i]
@@ -421,6 +515,10 @@ func (r *Runner) subscribeAndTranslate(sub <-chan watchable.Snapshot[string, *re
 							XdsIR:    val,
 							Context:  translateGCCtx,
 							StoredAt: time.Now(),
+						}
+						if apihelpers.GatewayNamespaceMode(r.EnvoyGateway) {
+							m.ServiceAccount = xdsServiceAccount(key, result.InfraIR,
+								!apihelpers.IsRuntimeFlagEnabled(r.EnvoyGateway.RuntimeFlags, egv1a1.EnvoyProxyPatch))
 						}
 						r.XdsIR.Store(key, &m)
 						bookkeepingMu.Lock()
@@ -692,9 +790,16 @@ func (r *Runner) subscribeAndTranslate(sub <-chan watchable.Snapshot[string, *re
 	r.Logger.Info("shutting down")
 }
 
+// defaultWasmCacheStartTimeout covers a brief API server outage at startup.
+const defaultWasmCacheStartTimeout = 30 * time.Second
+
+// errNoWasmCacheTLSConfig is returned by loadTLSConfig when the provider has no
+// TLS config for the Wasm cache.
+var errNoWasmCacheTLSConfig = errors.New("no valid tls certificates")
+
 func (r *Runner) loadTLSConfig(ctx context.Context) (*tls.Config, []byte, error) {
 	switch {
-	case r.EnvoyGateway.Provider.IsRunningOnKubernetes():
+	case apihelpers.IsRunningOnKubernetes(r.EnvoyGateway.Provider):
 		salt, err := hmac(ctx, r.ControllerNamespace)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to get hmac secret: %w", err)
@@ -706,7 +811,7 @@ func (r *Runner) loadTLSConfig(ctx context.Context) (*tls.Config, []byte, error)
 		}
 		return tlsConfig, salt, nil
 
-	case r.EnvoyGateway.Provider.IsRunningOnHost():
+	case apihelpers.IsRunningOnHost(r.EnvoyGateway.Provider):
 		// Get config
 		var hostCfg *egv1a1.EnvoyGatewayHostInfrastructureProvider
 		if p := r.EnvoyGateway.Provider; p != nil && p.Custom != nil &&
@@ -738,7 +843,7 @@ func (r *Runner) loadTLSConfig(ctx context.Context) (*tls.Config, []byte, error)
 		return tlsConfig, salt, nil
 
 	default:
-		return nil, nil, fmt.Errorf("no valid tls certificates")
+		return nil, nil, errNoWasmCacheTLSConfig
 	}
 }
 

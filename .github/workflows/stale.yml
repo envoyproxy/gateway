@@ -9,6 +9,7 @@ permissions:
 jobs:
   prune_stale:
     permissions:
+      actions: write  # for actions/stale to replace its saved state between runs
       issues: write  # for actions/stale to close stale issues
       pull-requests: write  # for actions/stale to close stale PRs
     name: Prune Stale

@@ -17,12 +17,13 @@ import (
 	"github.com/telepresenceio/watchable"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/apihelpers"
 	"github.com/envoyproxy/gateway/internal/logging"
 )
 
 func TestCoalesceUpdates(t *testing.T) {
 	t.Parallel()
-	logger := logging.NewLogger(os.Stdout, egv1a1.DefaultEnvoyGatewayLogging())
+	logger := logging.NewLogger(os.Stdout, apihelpers.DefaultEnvoyGatewayLogging())
 	tests := []struct {
 		name     string
 		input    []watchable.Update[string, int]
@@ -69,7 +70,7 @@ func TestCoalesceUpdates(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			actual := coalesceUpdates(logger, tc.input)
+			actual := CoalesceUpdates(logger, tc.input)
 			require.Equal(t, tc.expected, actual)
 		})
 	}
@@ -82,7 +83,7 @@ func TestCoalesceUpdatesReleasesDiscardedValues(t *testing.T) {
 		old, latest := new([1024]byte), new([1024]byte)
 		latest[0] = 1
 		ref := weak.Make(old)
-		return coalesceUpdates(logger, []watchable.Update[string, *[1024]byte]{
+		return CoalesceUpdates(logger, []watchable.Update[string, *[1024]byte]{
 			{Key: "gateway", Value: old},
 			{Key: "gateway", Value: latest},
 		}), ref
@@ -111,7 +112,7 @@ func BenchmarkCoalesceUpdates(b *testing.B) {
 				b.ReportAllocs()
 				for b.Loop() {
 					updates := append([]watchable.Update[int, *int](nil), input...)
-					runtime.KeepAlive(coalesceUpdates(logger, updates))
+					runtime.KeepAlive(CoalesceUpdates(logger, updates))
 				}
 			})
 		}

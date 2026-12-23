@@ -94,6 +94,10 @@ backendTrafficPolicies:
           maxStreamDuration: 19s
       proxyProtocol:
         version: V2
+      connection:
+        bufferLimit: 64Ki
+        preconnect:
+          perEndpointPercent: 150
       useClientProtocol: true
       http2:
         initialStreamWindowSize: 64Ki

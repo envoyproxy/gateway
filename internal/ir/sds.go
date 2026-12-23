@@ -1,0 +1,146 @@
+// Copyright Envoy Gateway Authors
+// SPDX-License-Identifier: Apache-2.0
+// The full text of the Apache license is available in the LICENSE file at
+// the root of the repo.
+
+package ir
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"slices"
+	"strings"
+	"unicode/utf8"
+)
+
+// SDSClusterNameFromURL derives the Envoy cluster name Envoy Gateway uses for the SDS server at
+// url. The same url always yields the same cluster name, so multiple SDS references sharing a
+// server collapse onto a single cluster.
+func SDSClusterNameFromURL(url string) string {
+	address := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(url, "unix://"), "http://"), "https://")
+
+	// An http and an https reference to the same host:port are different Envoy clusters (one
+	// plaintext, one secured with TLS), so the scheme must stay part of the hashed identity for
+	// network-reachable SDS servers to avoid colliding. A Unix domain socket address has no such
+	// ambiguity, so its hash input stays just the socket path.
+	hashInput := address
+	if scheme, _, found := strings.Cut(url, "://"); found && scheme != "unix" {
+		hashInput = url
+	}
+	hash := sha256.Sum256([]byte(hashInput))
+	const maxReadablePrefixLength = 48
+
+	hashSuffix := hex.EncodeToString(hash[:16])
+	readablePrefix := strings.Trim(strings.ReplaceAll(address, "/", "_"), "_")
+	for len(readablePrefix) > maxReadablePrefixLength {
+		_, size := utf8.DecodeLastRuneInString(readablePrefix)
+		readablePrefix = readablePrefix[:len(readablePrefix)-size]
+	}
+	if readablePrefix != "" {
+		return fmt.Sprintf("sds_%s_%s", readablePrefix, hashSuffix)
+	}
+	return fmt.Sprintf("sds_%s", hashSuffix)
+}
+
+// SDSTLSSettingsEqual reports whether two SDS references agree on the TLS settings used to
+// secure the connection to their (shared) SDS server. Two SDS Secrets can legitimately share a
+// URL with different secretNames (e.g. a client cert and a CA cert served by the same external
+// SDS server), but since they collapse onto a single Envoy cluster, they must agree on how that
+// cluster's connection is secured.
+func SDSTLSSettingsEqual(a, b *SDSTLSSettings) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.CertificatePath == b.CertificatePath &&
+		a.PrivateKeyPath == b.PrivateKeyPath &&
+		a.CACertificatePath == b.CACertificatePath &&
+		a.SNI == b.SNI &&
+		slices.Equal(a.SubjectAltNames, b.SubjectAltNames)
+}
+
+// CollectSDSReferences scans xds for every SDS reference used to secure listener or backend
+// TLS, and returns the set of distinct SDS servers referenced, keyed by GetURL(). Two SDS
+// references sharing a URL collapse onto a single Envoy cluster, so when they disagree on TLS
+// settings for that connection, the reference backed by the oldest Secret wins (ties broken by
+// namespace then name) rather than failing translation — the same oldest-first precedence Envoy
+// Gateway already applies to other conflicting Gateway API resources (e.g.
+// BuildBackendTLSPolicyIndex).
+func CollectSDSReferences(xds *Xds) map[string]*SDSConfig {
+	sdsConfigs := make(map[string]*SDSConfig)
+
+	collectSDS := func(sds *SDSConfig) {
+		if sds == nil || sds.GetURL() == "" {
+			return
+		}
+		url := sds.GetURL()
+		// Resolve purely by age, even when the settings already agree: provenance must stay
+		// pinned to the true oldest Secret, since a later, genuinely older reference with
+		// different settings is compared against whatever is currently stored here.
+		if existing, ok := sdsConfigs[url]; ok && existing.olderThan(sds) {
+			return
+		}
+		sdsConfigs[url] = sds
+	}
+
+	collectSDSFromDestinations := func(dest []*DestinationSetting) {
+		for _, d := range dest {
+			if d.TLS == nil {
+				continue
+			}
+			if caCert := d.TLS.CACertificate; caCert != nil {
+				collectSDS(caCert.SDS)
+			}
+			for _, cert := range d.TLS.ClientCertificates {
+				collectSDS(cert.SDS)
+			}
+		}
+	}
+
+	for _, bc := range xds.BackendClusters {
+		collectSDSFromDestinations([]*DestinationSetting{bc.Setting})
+	}
+	for _, backend := range xds.ExtensionBackends {
+		collectSDSFromDestinations(backend.Settings)
+	}
+
+	for _, httpListener := range xds.HTTP {
+		if httpListener.TLS != nil {
+			for _, cert := range httpListener.TLS.Certificates {
+				collectSDS(cert.SDS)
+			}
+		}
+
+		for _, route := range httpListener.Routes {
+			if route.Destination != nil {
+				collectSDSFromDestinations(route.Destination.Settings)
+			}
+			for _, mirror := range route.Mirrors {
+				if mirror.Destination != nil {
+					collectSDSFromDestinations(mirror.Destination.Settings)
+				}
+			}
+			if route.EnvoyExtensions != nil {
+				for i := range route.EnvoyExtensions.ExtProcs {
+					collectSDSFromDestinations(route.EnvoyExtensions.ExtProcs[i].Destination.Settings)
+				}
+			}
+		}
+	}
+
+	for _, tcpListener := range xds.TCP {
+		for _, route := range tcpListener.Routes {
+			if route.TLS != nil && route.TLS.Terminate != nil {
+				for _, cert := range route.TLS.Terminate.Certificates {
+					collectSDS(cert.SDS)
+				}
+			}
+
+			if route.Destination != nil {
+				collectSDSFromDestinations(route.Destination.Settings)
+			}
+		}
+	}
+
+	return sdsConfigs
+}

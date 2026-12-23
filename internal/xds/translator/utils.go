@@ -138,6 +138,10 @@ func createExtServiceXDSCluster(rd *ir.RouteDestination, traffic *ir.TrafficFeat
 		tSocket      *corev3.TransportSocket
 	)
 
+	if len(rd.Settings) == 0 {
+		return fmt.Errorf("external service destination %s has no settings", rd.Name)
+	}
+
 	// Get the address type from the first setting.
 	// This is safe because no mixed address types in the settings.
 	addrTypeState := rd.Settings[0].AddressType

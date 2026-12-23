@@ -39,6 +39,7 @@ type Provider struct {
 	store        *resourcesStore
 	status       *StatusHandler
 	envoyGateway *egv1a1.EnvoyGateway
+	svr          *config.Server
 
 	// ready indicates whether the provider can start watching filesystem events.
 	ready atomic.Bool
@@ -70,6 +71,7 @@ func New(ctx context.Context, svr *config.Server, resources *message.ProviderRes
 		store:        newResourcesStore(svr.EnvoyGateway.Gateway.ControllerName, reconciler.Client, resources, logger),
 		status:       statusHandler,
 		envoyGateway: svr.EnvoyGateway,
+		svr:          svr,
 		errors:       errors,
 	}, nil
 }
@@ -88,7 +90,7 @@ func (p *Provider) Start(ctx context.Context) error {
 		if !p.ready.Load() {
 			return fmt.Errorf("file provider not ready yet")
 		}
-		return nil
+		return p.svr.RunnersStarted()
 	}
 	go p.startHealthProbeServer(ctx, readyzChecker)
 
@@ -99,9 +101,9 @@ func (p *Provider) Start(ctx context.Context) error {
 
 	// workers tracks the goroutines that write to shared state so Start can
 	// block until they've actually exited, rather than returning as soon as
-	// ctx is cancelled while they're still running.
+	// ctx is cancelled while they're still running. Wait only on the ctx.Done
+	// return: a deferred Wait would hold a panic in Start until shutdown.
 	var workers sync.WaitGroup
-	defer workers.Wait()
 	workers.Go(func() {
 		p.startReconciling(ctx, wg)
 	})
@@ -144,6 +146,7 @@ func (p *Provider) Start(ctx context.Context) error {
 	for {
 		select {
 		case <-ctx.Done():
+			workers.Wait()
 			return nil
 		case event := <-aggCh:
 			// Ignore the irrelevant event.

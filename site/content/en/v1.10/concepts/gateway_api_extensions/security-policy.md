@@ -33,7 +33,7 @@ title: "SecurityPolicy"
 
 SecurityPolicy can be attached to Gateway API resources using two targeting mechanisms:
 
-1. **Direct Reference (`targetRefs`)**: Explicitly reference specific resources by name and kind.
+1. **Direct Reference (`targetRefs`)**: Each entry must specify the API `group`, `kind`, and `name` of the target resource.
 2. **Label Selection (`targetSelectors`)**: Match resources based on their labels (see [targetSelectors API reference](../../api/extension_types#targetselector))
 
 The policy applies to all resources that match either targeting method. You can target various Gateway API resource types including `Gateway`, `ListenerSet`, `HTTPRoute`, `GRPCRoute`, `TCPRoute`, and `UDPRoute`.
@@ -86,11 +86,12 @@ metadata:
   creationTimestamp: "2023-01-01T10:00:00Z"
 spec:
   targetRefs:
-    - kind: HTTPRoute
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
       name: my-route
   cors:
     allowOrigins:
-      - exact: https://example.com
+      - "https://example.com"
 
 ---
 # Policy created later - lower precedence
@@ -101,11 +102,12 @@ metadata:
   creationTimestamp: "2023-01-01T11:00:00Z"
 spec:
   targetRefs:
-    - kind: HTTPRoute
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
       name: my-route
   cors:
     allowOrigins:
-      - exact: https://different.com
+      - "https://different.com"
 ```
 
 In this example, `alpha-policy` would take precedence due to its earlier creation time, so the HTTPRoute would use the CORS setting from `alpha-policy`.
@@ -133,13 +135,14 @@ kind: SecurityPolicy
 metadata:
   name: rule-policy
 spec:
-  targetRef:
-    kind: HTTPRoute
-    name: my-route
-    sectionName: rule-1  # Targets specific named rule
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: my-route
+      sectionName: rule-1  # Targets specific named rule
   cors:
     allowOrigins:
-    - exact: https://rule.example.com
+    - "https://rule.example.com"
 
 ---
 # Route-level policy (high precedence)
@@ -148,12 +151,13 @@ kind: SecurityPolicy
 metadata:
   name: route-policy
 spec:
-  targetRef:
-    kind: HTTPRoute
-    name: my-route  # No sectionName = entire route
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: my-route  # No sectionName = entire route
   cors:
     allowOrigins:
-    - exact: https://route.example.com
+    - "https://route.example.com"
 
 ---
 # Listener-level policy (medium precedence)
@@ -162,13 +166,14 @@ kind: SecurityPolicy
 metadata:
   name: listener-policy
 spec:
-  targetRef:
-    kind: Gateway
-    name: my-gateway
-    sectionName: https-listener  # Targets specific listener
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: my-gateway
+      sectionName: https-listener  # Targets specific listener
   cors:
     allowOrigins:
-    - exact: https://listener.example.com
+    - "https://listener.example.com"
 
 ---
 # Gateway-level policy (lowest precedence)
@@ -177,12 +182,13 @@ kind: SecurityPolicy
 metadata:
   name: gateway-policy
 spec:
-  targetRef:
-    kind: Gateway
-    name: my-gateway  # No sectionName = entire gateway
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: my-gateway  # No sectionName = entire gateway
   cors:
     allowOrigins:
-    - exact: https://gateway.example.com
+    - "https://gateway.example.com"
 ```
 
 In this example, the specific rule `rule-1` within HTTPRoute `my-route` would use the CORS settings from the route rule-level policy (`https://rule.example.com`), overriding the route-level, listener-level, and gateway-level settings.
@@ -198,12 +204,13 @@ metadata:
   namespace: default
 spec:
   targetRefs:
-    - kind: Gateway
+    - group: gateway.networking.k8s.io
+      kind: Gateway
       name: my-gateway
       sectionName: https  # Applies only to "https" listener
   cors:
     allowOrigins:
-      - exact: https://example.com
+      - "https://example.com"
 ---
 # Policy B: Applies to the entire gateway
 apiVersion: gateway.envoyproxy.io/v1alpha1
@@ -213,11 +220,12 @@ metadata:
   namespace: default
 spec:
   targetRefs:
-    - kind: Gateway
+    - group: gateway.networking.k8s.io
+      kind: Gateway
       name: my-gateway  # Applies to all listeners
   cors:
     allowOrigins:
-      - exact: https://default.com
+      - "https://default.com"
 ```
 
 In the example, policy A affects only the HTTPS listener, while policy B applies to the rest of the listeners in the gateway. Since Policy A is more specific, the system will show Overridden=True for Policy B on the https listener.
@@ -278,7 +286,7 @@ spec:
     name: my-route
   cors:
     allowOrigins:
-    - exact: https://example.com
+    - "https://example.com"
     allowMethods:
     - GET
     - POST

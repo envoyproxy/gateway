@@ -74,33 +74,6 @@ const (
 
 var newOIDCDiscoveryHTTPClient = newGuardedOIDCDiscoveryHTTPClient
 
-// deprecatedFieldsUsedInSecurityPolicy returns a map of deprecated field paths to their alternatives.
-func deprecatedFieldsUsedInSecurityPolicy(policy *egv1a1.SecurityPolicy) map[string]status.DeprecatedField {
-	deprecatedFields := make(map[string]status.DeprecatedField)
-	if policy.Spec.TargetRef != nil {
-		deprecatedFields["spec.targetRef"] = deprecatedFieldScheduledForRemoval("spec.targetRefs")
-	}
-	if policy.Spec.ExtAuth != nil {
-		if policy.Spec.ExtAuth.GRPC != nil {
-			deprecation.AddDeprecatedBackendClusterFields(deprecatedFields, "spec.extAuth.grpc", &policy.Spec.ExtAuth.GRPC.BackendCluster, nil)
-		}
-		if policy.Spec.ExtAuth.HTTP != nil {
-			deprecation.AddDeprecatedBackendClusterFields(deprecatedFields, "spec.extAuth.http", &policy.Spec.ExtAuth.HTTP.BackendCluster, nil)
-		}
-	}
-	if policy.Spec.JWT != nil {
-		for i := range policy.Spec.JWT.Providers {
-			if jwks := policy.Spec.JWT.Providers[i].RemoteJWKS; jwks != nil {
-				deprecation.AddDeprecatedBackendClusterFields(deprecatedFields, fmt.Sprintf("spec.jwt.providers[%d].remoteJWKS", i), &jwks.BackendCluster, nil)
-			}
-		}
-	}
-	if policy.Spec.OIDC != nil {
-		deprecation.AddDeprecatedBackendClusterFields(deprecatedFields, "spec.oidc.provider", &policy.Spec.OIDC.Provider.BackendCluster, nil)
-	}
-	return deprecatedFields
-}
-
 func (t *Translator) ProcessSecurityPolicies(
 	securityPolicies []*egv1a1.SecurityPolicy,
 	gateways []*GatewayContext,
@@ -536,7 +509,7 @@ func (t *Translator) processSecurityPolicyForRoute(
 			resolveErr,
 		)
 		// The policy is still admitted, so report its deprecated fields too.
-		if deprecatedFields := deprecatedFieldsUsedInSecurityPolicy(policy); len(deprecatedFields) > 0 {
+		if deprecatedFields := deprecation.SecurityPolicy(policy); len(deprecatedFields) > 0 {
 			status.SetDeprecatedFieldsWarningForPolicyAncestors(&policy.Status, ancestorRefs, t.GatewayControllerName, policy.Generation, deprecatedFields)
 		}
 		return
@@ -550,6 +523,9 @@ func (t *Translator) processSecurityPolicyForRoute(
 	case resource.KindTCPRoute:
 		validator = func(p *egv1a1.SecurityPolicy) error { return validateSecurityPolicyForL4(p, "TCP") }
 		errMsg = "invalid SecurityPolicy for TCP route"
+	case resource.KindTLSRoute:
+		validator = func(p *egv1a1.SecurityPolicy) error { return validateSecurityPolicyForL4(p, "TLS") }
+		errMsg = "invalid SecurityPolicy for TLS route"
 	case resource.KindUDPRoute:
 		validator = func(p *egv1a1.SecurityPolicy) error { return validateSecurityPolicyForL4(p, "UDP") }
 		errMsg = "invalid SecurityPolicy for UDP route"
@@ -561,7 +537,7 @@ func (t *Translator) processSecurityPolicyForRoute(
 			policy.Generation,
 			status.Error2ConditionMsg(fmt.Errorf("%s: %w", errMsg, err)),
 		)
-		if deprecatedFields := deprecatedFieldsUsedInSecurityPolicy(policy); len(deprecatedFields) > 0 {
+		if deprecatedFields := deprecation.SecurityPolicy(policy); len(deprecatedFields) > 0 {
 			status.SetDeprecatedFieldsWarningForPolicyAncestors(&policy.Status, ancestorRefs, t.GatewayControllerName, policy.Generation, deprecatedFields)
 		}
 		return
@@ -663,7 +639,7 @@ func (t *Translator) processSecurityPolicyForRoute(
 	status.SetAcceptedForPolicyAncestors(&policy.Status, ancestorRefs, t.GatewayControllerName, policy.Generation)
 
 	// Check for deprecated fields and set warning if any are found
-	if deprecatedFields := deprecatedFieldsUsedInSecurityPolicy(policy); len(deprecatedFields) > 0 {
+	if deprecatedFields := deprecation.SecurityPolicy(policy); len(deprecatedFields) > 0 {
 		status.SetDeprecatedFieldsWarningForPolicyAncestors(&policy.Status, ancestorRefs, t.GatewayControllerName, policy.Generation, deprecatedFields)
 	}
 
@@ -742,7 +718,7 @@ func (t *Translator) processSecurityPolicyForListenerSet(
 			resolveErr,
 		)
 		// The policy is still admitted, so report its deprecated fields too.
-		if deprecatedFields := deprecatedFieldsUsedInSecurityPolicy(policy); len(deprecatedFields) > 0 {
+		if deprecatedFields := deprecation.SecurityPolicy(policy); len(deprecatedFields) > 0 {
 			status.SetDeprecatedFieldsWarningForPolicyAncestor(&policy.Status, &ancestorRef, t.GatewayControllerName, policy.Generation, deprecatedFields)
 		}
 		return
@@ -808,7 +784,7 @@ func (t *Translator) processSecurityPolicyForListenerSet(
 	}
 
 	// Check for deprecated fields and set warning if any are found
-	if deprecatedFields := deprecatedFieldsUsedInSecurityPolicy(policy); len(deprecatedFields) > 0 {
+	if deprecatedFields := deprecation.SecurityPolicy(policy); len(deprecatedFields) > 0 {
 		status.SetDeprecatedFieldsWarningForPolicyAncestor(&policy.Status, &ancestorRef, t.GatewayControllerName, policy.Generation, deprecatedFields)
 	}
 }
@@ -850,7 +826,7 @@ func (t *Translator) processSecurityPolicyForGateway(
 			resolveErr,
 		)
 		// The policy is still admitted, so report its deprecated fields too.
-		if deprecatedFields := deprecatedFieldsUsedInSecurityPolicy(policy); len(deprecatedFields) > 0 {
+		if deprecatedFields := deprecation.SecurityPolicy(policy); len(deprecatedFields) > 0 {
 			status.SetDeprecatedFieldsWarningForPolicyAncestor(&policy.Status, &ancestorRef, t.GatewayControllerName, policy.Generation, deprecatedFields)
 		}
 		return
@@ -913,7 +889,7 @@ func (t *Translator) processSecurityPolicyForGateway(
 	}
 
 	// Check for deprecated fields and set warning if any are found
-	if deprecatedFields := deprecatedFieldsUsedInSecurityPolicy(policy); len(deprecatedFields) > 0 {
+	if deprecatedFields := deprecation.SecurityPolicy(policy); len(deprecatedFields) > 0 {
 		status.SetDeprecatedFieldsWarningForPolicyAncestor(&policy.Status, &ancestorRef, t.GatewayControllerName, policy.Generation, deprecatedFields)
 	}
 }
@@ -993,7 +969,7 @@ func validateSecurityPolicy(p *egv1a1.SecurityPolicy) error {
 }
 
 // validateSecurityPolicyForL4 ensures SecurityPolicy usage on an L4 protocol
-// (TCP or UDP) is compatible. proto names the protocol in the returned errors.
+// (TCP, TLS, or UDP) is compatible. proto names the protocol in the returned errors.
 //
 // L4 supports Authorization with ClientCIDRs ONLY, because there is no HTTP
 // request to inspect:
@@ -1417,7 +1393,7 @@ func (t *Translator) translateSecurityPolicyForRoute(
 
 		irKey := t.getIRKey(gtwCtx.Gateway)
 		switch route.GetRouteType() {
-		case resource.KindTCPRoute:
+		case resource.KindTCPRoute, resource.KindTLSRoute:
 			for _, listener := range parentRefCtx.listeners {
 				// If targetListener is set, only apply to that exact listener.
 				if targetListener != nil && targetListenerName != irListenerName(listener) {
@@ -1428,16 +1404,27 @@ func (t *Translator) translateSecurityPolicyForRoute(
 					continue
 				}
 				for _, r := range tl.Routes {
-					// Only the IR route built from the targeted TCPRoute may be
-					// modified. Several TCPRoutes can name the same listener while
-					// only one of them is attached, so without this check a policy
-					// targeting an unattached route would silently apply to
-					// whichever route is actually serving traffic.
-					if r.Name != irTCPRouteName(route) {
-						continue
+					// For TLSRoute: filter by route metadata to handle multiple routes per listener
+					if target.Kind == resource.KindTLSRoute {
+						if r.Metadata == nil ||
+							r.Metadata.Kind != string(target.Kind) ||
+							r.Metadata.Namespace != string(target.Namespace) ||
+							r.Metadata.Name != string(target.Name) {
+							continue
+						}
+					} else if target.Kind == resource.KindTCPRoute {
+						// Only the IR route built from the targeted TCPRoute may be
+						// modified. Several TCPRoutes can name the same listener while
+						// only one of them is attached, so without this check a policy
+						// targeting an unattached route would silently apply to
+						// whichever route is actually serving traffic.
+						if r.Name != irTCPRouteName(route) {
+							continue
+						}
 					}
+
 					// If target.SectionName is specified it must match the route-rule section name
-					// in the IR. For HTTP/GRPC routes this is r.Metadata.SectionName; for TCP
+					// in the IR. For HTTP/GRPC routes this is r.Metadata.SectionName; for TCP/TLS
 					// routes the section name is currently stored on r.Destination.Metadata.SectionName.
 					if target.SectionName != nil && string(*target.SectionName) != r.Destination.Metadata.SectionName {
 						continue
@@ -1446,7 +1433,7 @@ func (t *Translator) translateSecurityPolicyForRoute(
 					if r.Authorization != nil {
 						continue
 					}
-					// Only authorization for TCP
+					// Only authorization for TCP/TLS
 					if authorization != nil {
 						authCopy := *authorization
 						r.Authorization = &authCopy
@@ -1811,7 +1798,8 @@ func (t *Translator) translateSecurityPolicyForListeners(
 		l4Authorization = &authCopy
 	}
 
-	// Apply to TCP listeners (Authorization only).
+	// Apply to TCP/TLS listeners (Authorization only).
+	// Both TCPRoute and TLSRoute translate to TCP listeners in the IR.
 	if l4Authorization != nil {
 		for _, tl := range x.TCP {
 			if tl == nil || len(tl.Routes) == 0 {
@@ -1975,6 +1963,7 @@ func (t *Translator) buildJWT(
 			ClaimToHeaders: p.ClaimToHeaders,
 			RecomputeRoute: p.RecomputeRoute,
 			ExtractFrom:    p.ExtractFrom,
+			Sanitize:       p.Sanitize,
 		}
 		if p.RemoteJWKS != nil {
 			remoteJWKS, err := t.buildRemoteJWKS(jwtOwnerPolicy, p.RemoteJWKS, i, resources, gtwCtx)
@@ -2120,6 +2109,11 @@ func validateJWTProvider(providers []egv1a1.JWTProvider) error {
 			} else if _, err := url.ParseRequestURI(provider.RemoteJWKS.URI); err != nil {
 				errs = append(errs, fmt.Errorf("invalid remote JWKS URI: %w", err))
 			}
+		}
+
+		if ptr.Deref(provider.Sanitize, false) && provider.ExtractFrom != nil && len(provider.ExtractFrom.Cookies) > 0 {
+			errs = append(errs, fmt.Errorf(
+				"sanitize cannot be enabled when the JWT is extracted from cookies for jwt provider: %s", provider.Name))
 		}
 
 		if provider.LocalJWKS != nil {
@@ -2600,6 +2594,11 @@ func extractRedirectPath(redirectURL string) (string, error) {
 		return "", fmt.Errorf("invalid redirect URL %s", redirectURL)
 	}
 	path := redirectURL[schemeDelimiter+3+hostDelimiter:]
+	// Envoy matches the redirect path against the request path without its query and fragment,
+	// so a query in the redirect URL must not end up in the path matcher.
+	if i := strings.IndexAny(path, "?#"); i >= 0 {
+		path = path[:i]
+	}
 	if path == "/" {
 		return "", fmt.Errorf("invalid redirect URL %s", redirectURL)
 	}
@@ -3462,7 +3461,8 @@ func (t *Translator) backendRefAuthority(
 			// TODO: exists multi FQDN endpoints?
 			for _, ep := range backend.Spec.Endpoints {
 				if ep.FQDN != nil {
-					return net.JoinHostPort(ep.FQDN.Hostname, strconv.Itoa(int(ep.FQDN.Port)))
+					hostname := strings.TrimSuffix(ep.FQDN.Hostname, ".")
+					return net.JoinHostPort(hostname, strconv.Itoa(int(ep.FQDN.Port)))
 				}
 			}
 		}
