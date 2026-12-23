@@ -908,20 +908,24 @@ func TestBuildXdsClusterLogicalDNS(t *testing.T) {
 		name      string
 		dnsType   *egv1a1.DNSType
 		endpoints []*ir.DestinationEndpoint
-		logical   bool
+		// extraSettings are added after the setting that holds endpoints.
+		extraSettings []*ir.DestinationSetting
+		logical       bool
 	}{
 		{name: "default is strict", endpoints: []*ir.DestinationEndpoint{endpoint("a.example.com")}},
 		{name: "explicit strict", dnsType: new(egv1a1.StrictDNSType), endpoints: []*ir.DestinationEndpoint{endpoint("a.example.com")}},
 		{name: "logical with one endpoint", dnsType: new(egv1a1.LogicalDNSType), endpoints: []*ir.DestinationEndpoint{endpoint("a.example.com")}, logical: true},
 		// Envoy rejects a logical DNS cluster with more than one endpoint, so it stays strict.
 		{name: "logical with two endpoints falls back to strict", dnsType: new(egv1a1.LogicalDNSType), endpoints: []*ir.DestinationEndpoint{endpoint("a.example.com"), endpoint("b.example.com")}},
+		// An empty setting still becomes an empty locality, and Envoy wants exactly one.
+		{name: "logical with an extra empty setting falls back to strict", dnsType: new(egv1a1.LogicalDNSType), endpoints: []*ir.DestinationEndpoint{endpoint("a.example.com")}, extraSettings: []*ir.DestinationSetting{{Name: "dns-cluster/backend/1", AddressType: new(ir.FQDN)}}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			args := &xdsClusterArgs{
 				name:         "dns-cluster",
 				endpointType: EndpointTypeDNS,
-				settings:     []*ir.DestinationSetting{{Name: "dns-cluster/backend/0", Endpoints: tc.endpoints, AddressType: new(ir.FQDN)}},
+				settings:     append([]*ir.DestinationSetting{{Name: "dns-cluster/backend/0", Endpoints: tc.endpoints, AddressType: new(ir.FQDN)}}, tc.extraSettings...),
 				dns:          &ir.DNS{Type: tc.dnsType},
 			}
 			result, err := buildXdsCluster(args)
