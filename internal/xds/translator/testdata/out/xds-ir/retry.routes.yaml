@@ -13,6 +13,7 @@
         retryPolicy:
           hostSelectionRetryMaxAttempts: "5"
           numRetries: 3
+          perTryIdleTimeout: 60s
           retriableStatusCodes:
           - 500
           retryBackOff:
