@@ -56,14 +56,9 @@ type TracingProvider struct {
 	// +kubebuilder:validation:Enum=OpenTelemetry
 	// +kubebuilder:default=OpenTelemetry
 	Type TracingProviderType `json:"type"`
-	// Host define the provider service hostname.
-	Host string `json:"host"`
-	// Port defines the port the provider service is exposed on.
-	//
-	// +optional
-	// +kubebuilder:validation:Minimum=0
-	// +kubebuilder:default=4317
-	Port int32 `json:"port,omitempty"`
+	// BackendCluster holds the backendRefs of the destination.
+	// A cross-namespace backendRef should be permitted by a ReferenceGrant.
+	BackendCluster `json:",inline"`
 }
 
 type CustomTagType string
@@ -138,8 +133,11 @@ spec:
       # sample 100% of requests
       samplingRate: 100
       provider:
-        host: otel-collector.monitoring.svc.cluster.local
-        port: 4317
+        backendRefs:
+          - name: otel-collector
+            namespace: monitoring
+            port: 4317
+        type: OpenTelemetry
       customTags:
         # This is an example of using a literal as a tag value
         key1:
@@ -158,6 +156,22 @@ spec:
           requestHeader:
             name: X-Header-1
             defaultValue: "-"
+---
+# Allows the EnvoyProxy to reference the telemetry backends in the monitoring namespace.
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: allow-tracing
+  namespace: monitoring
+spec:
+  from:
+    - group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      namespace: envoy-gateway-system
+  to:
+    - group: ""
+      kind: Service
+      name: otel-collector
 ```
 
 [tracing]: https://www.envoyproxy.io/docs/envoy/latest/intro/arch_overview/observability/tracing

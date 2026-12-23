@@ -63,15 +63,9 @@ type MetricSink struct {
 }
 
 type OpenTelemetrySink struct {
-	// Host define the service hostname.
-	Host string `json:"host"`
-	// Port defines the port the service is exposed on.
-	//
-	// +optional
-	// +kubebuilder:validation:Minimum=0
-	// +kubebuilder:validation:Maximum=65535
-	// +kubebuilder:default=4317
-	Port int32 `json:"port,omitempty"`
+	// BackendCluster holds the backendRefs of the destination.
+	// A cross-namespace backendRef should be permitted by a ReferenceGrant.
+	BackendCluster `json:",inline"`
 
 	// TODO: add support for customizing OpenTelemetry sink in https://www.envoyproxy.io/docs/envoy/latest/api-v3/extensions/stat_sinks/open_telemetry/v3/open_telemetry.proto#envoy-v3-api-msg-extensions-stat-sinks-open-telemetry-v3-sinkconfig
 }
@@ -113,8 +107,26 @@ spec:
       sinks:
         - type: OpenTelemetry
           openTelemetry:
-            host: otel-collector.monitoring.svc.cluster.local
-            port: 4317
+            backendRefs:
+              - name: otel-collector
+                namespace: monitoring
+                port: 4317
+---
+# Allows the EnvoyProxy to reference the telemetry backends in the monitoring namespace.
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: allow-otel-sink
+  namespace: monitoring
+spec:
+  from:
+    - group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      namespace: envoy-gateway-system
+  to:
+    - group: ""
+      kind: Service
+      name: otel-collector
 ```
 
 [admin endpoint]: https://www.envoyproxy.io/docs/envoy/latest/operations/admin
