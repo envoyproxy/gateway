@@ -8,6 +8,7 @@ package cmd
 import (
 	"context"
 	"io"
+	"slices"
 
 	"github.com/spf13/cobra"
 
@@ -211,12 +212,16 @@ func startRunners(ctx context.Context, cfg *config.Server, runnerErrors *message
 		RunnerErrors:      runnerErrors,
 	})
 
+	// afterLease marks the runners that do no leader-only work. They are closed after the lease
+	// is released, so their shutdown timeouts do not delay the next leader.
 	runners := []struct {
-		runner Runner
+		runner     Runner
+		afterLease bool
 	}{
 		{
 			// Start the Traces Server
-			runner: traces.New(cfg),
+			runner:     traces.New(cfg),
+			afterLease: true,
 		},
 		{
 			// Start the Provider Service
@@ -274,11 +279,13 @@ func startRunners(ctx context.Context, cfg *config.Server, runnerErrors *message
 				ProviderResources: channels.pResources,
 				RunnerErrors:      runnerErrors,
 			}),
+			afterLease: true,
 		},
 		{
 			// Start the Metrics Server
 			// It provides metrics endpoints for monitoring.
-			runner: metrics.New(cfg),
+			runner:     metrics.New(cfg),
+			afterLease: true,
 		},
 	}
 
@@ -287,7 +294,10 @@ func startRunners(ctx context.Context, cfg *config.Server, runnerErrors *message
 	// Appended to runners so it's started last, matching prior behavior, while still being
 	// tracked for shutdown below.
 	if cfg.EnvoyGateway.RateLimit != nil {
-		runners = append(runners, struct{ runner Runner }{
+		runners = append(runners, struct {
+			runner     Runner
+			afterLease bool
+		}{
 			runner: ratelimitrunner.New(&ratelimitrunner.Config{
 				Server:       *cfg,
 				XdsIR:        channels.xdsIR,
@@ -297,10 +307,14 @@ func startRunners(ctx context.Context, cfg *config.Server, runnerErrors *message
 	}
 
 	list := make([]Runner, 0, len(runners))
+	var afterLease []Runner
 	for _, r := range runners {
 		list = append(list, r.runner)
+		if r.afterLease {
+			afterLease = append(afterLease, r.runner)
+		}
 	}
-	return runRunners(ctx, cfg, list, provider, func() {
+	return runRunners(ctx, cfg, list, provider, afterLease, func() {
 		// Close shared channels/maps only after all runner goroutines have exited.
 		//
 		// pResources is intentionally not closed: controller-runtime reconcilers may still
@@ -324,8 +338,10 @@ func startRunners(ctx context.Context, cfg *config.Server, runnerErrors *message
 // infrastructure runner after cfg.Elected. The manager releases the lease when its context is
 // canceled, so leaseHolder gets a context of its own, canceled only after every other runner
 // has been closed: another replica cannot take the lease while leader-only work here is
-// still in flight. cleanup runs after every runner has been closed.
-func runRunners(ctx context.Context, cfg *config.Server, runners []Runner, leaseHolder Runner, cleanup func()) (err error) {
+// still in flight. The runners in afterLease do no leader-only work; they are closed after the
+// lease holder, so that their shutdown timeouts do not delay the release of the lease within
+// the Pod's termination grace period. cleanup runs after every runner has been closed.
+func runRunners(ctx context.Context, cfg *config.Server, runners []Runner, leaseHolder Runner, afterLease []Runner, cleanup func()) (err error) {
 	// leaseCtx is not derived from the cancelable ctx below, so cancel() leaves the lease holder
 	// running until the other runners have stopped.
 	leaseCtx, cancelLease := context.WithCancel(context.WithoutCancel(ctx))
@@ -351,23 +367,31 @@ func runRunners(ctx context.Context, cfg *config.Server, runners []Runner, lease
 		cancel()
 
 		cfg.Logger.Info("runners are shutting down")
-		holderStarted := false
-		for _, r := range started {
-			if r == leaseHolder {
-				holderStarted = true
-				continue
-			}
+		closeRunner := func(r Runner) {
 			if cerr := r.Close(); cerr != nil {
 				cfg.Logger.Error(cerr, "failed to close runner", "name", r.Name())
 			}
 		}
+		holderStarted := false
+		var later []Runner
+		for _, r := range started {
+			switch {
+			case r == leaseHolder:
+				holderStarted = true
+			case slices.Contains(afterLease, r):
+				later = append(later, r)
+			default:
+				closeRunner(r)
+			}
+		}
 
-		// Every other runner has exited, so the lease can be released.
+		// Every runner with leader-only work has exited, so the lease can be released.
 		cancelLease()
 		if holderStarted {
-			if cerr := leaseHolder.Close(); cerr != nil {
-				cfg.Logger.Error(cerr, "failed to close runner", "name", leaseHolder.Name())
-			}
+			closeRunner(leaseHolder)
+		}
+		for _, r := range later {
+			closeRunner(r)
 		}
 
 		if cleanup != nil {

@@ -93,7 +93,7 @@ func TestRunRunnersReleasesLeaseLast(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- runRunners(ctx, testServerConfig(), []Runner{lease, work}, lease, func() { close(cleanedUp) })
+		done <- runRunners(ctx, testServerConfig(), []Runner{lease, work}, lease, nil, func() { close(cleanedUp) })
 	}()
 
 	cancel()
@@ -138,6 +138,49 @@ func TestRunRunnersReleasesLeaseLast(t *testing.T) {
 	}
 }
 
+// TestRunRunnersAfterLeaseClosesLater checks that a runner with no leader-only work, named in
+// afterLease, is closed after the lease is released, so that its slow shutdown does not delay the
+// next leader. TestRunRunnersReleasesLeaseLast is its control: the same runner, not named, holds
+// the lease until it has closed.
+func TestRunRunnersAfterLeaseClosesLater(t *testing.T) {
+	lease := &leaseRunner{leaseReleased: make(chan struct{})}
+	slow := &workRunner{canceled: make(chan struct{}), finish: make(chan struct{}), finished: make(chan struct{})}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- runRunners(ctx, testServerConfig(), []Runner{lease, slow}, lease, []Runner{slow}, nil)
+	}()
+
+	cancel()
+
+	// The lease is released while the slow runner is still shutting down.
+	select {
+	case <-lease.leaseReleased:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the lease waited for a runner named in afterLease")
+	}
+	select {
+	case <-slow.finished:
+		t.Fatal("the slow runner finished before it was allowed to")
+	default:
+	}
+
+	// runRunners still waits for it before returning.
+	select {
+	case <-done:
+		t.Fatal("runRunners returned before the slow runner closed")
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(slow.finish)
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("runRunners did not return")
+	}
+}
+
 // TestRunRunnersSharedContextReleasesLeaseEarly is the control: with the lease holder on the same
 // context as the others (no lease holder named), the lease is released while the work is still in
 // flight, so the test above can tell the two orders apart.
@@ -148,7 +191,7 @@ func TestRunRunnersSharedContextReleasesLeaseEarly(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- runRunners(ctx, testServerConfig(), []Runner{lease, work}, nil, nil)
+		done <- runRunners(ctx, testServerConfig(), []Runner{lease, work}, nil, nil, nil)
 	}()
 
 	cancel()
@@ -178,7 +221,7 @@ func TestRunRunnersSharedContextReleasesLeaseEarly(t *testing.T) {
 func TestRunRunnersStartFailureClosesLeaseHolder(t *testing.T) {
 	lease := &leaseRunner{leaseReleased: make(chan struct{})}
 
-	err := runRunners(context.Background(), testServerConfig(), []Runner{lease, failingRunner{}}, lease, nil)
+	err := runRunners(context.Background(), testServerConfig(), []Runner{lease, failingRunner{}}, lease, nil, nil)
 	require.EqualError(t, err, "start failed")
 
 	select {
