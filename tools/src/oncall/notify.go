@@ -62,8 +62,8 @@ func mention(login string, ids map[string]string) string {
 }
 
 // coverage is who is on-call over the week starting at weekStart, as runs of
-// consecutive days, so overlapping overrides resolve as Who does. The lead is
-// whoever has every day, or else the scheduled person.
+// consecutive days, so overlapping overrides resolve as Who does, and the lead
+// to name for the week.
 type span struct {
 	who      string
 	from, to time.Time
@@ -81,11 +81,23 @@ func coverage(r *Rotation, weekStart time.Time) (lead string, runs []span, err e
 			runs = append(runs, span{who, d, d})
 		}
 	}
-	if len(runs) == 1 {
-		return runs[0].who, runs, nil
+	if lead, err = r.scheduled(weekStart); err != nil {
+		return "", nil, err
 	}
-	lead, err = r.scheduled(weekStart)
-	return lead, runs, err
+	// Keep the scheduled person as lead if they still have a day; otherwise
+	// lead with whoever has the most days (the earliest on a tie).
+	days := map[string]int{}
+	for _, s := range runs {
+		days[s.who] += int(s.to.Sub(s.from)/day) + 1
+	}
+	if days[lead] == 0 {
+		for _, s := range runs {
+			if days[s.who] > days[lead] {
+				lead = s.who
+			}
+		}
+	}
+	return lead, runs, nil
 }
 
 // notifyMessage is the Slack chat.postMessage payload, less the channel, announcing the week

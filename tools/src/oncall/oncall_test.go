@@ -195,6 +195,18 @@ func TestNotifyOverlappingOverrides(t *testing.T) {
 		t.Errorf("message lacks %q:\n%s", want, payload.Text)
 	}
 
+	// If overrides split a's whole week, a isn't the lead: y, with the most days, is.
+	r = testRotation(t,
+		Override{StartDate: "2026-12-21", DurationDays: 3, OnCall: "x"},
+		Override{StartDate: "2026-12-24", DurationDays: 4, OnCall: "y"})
+	if msg, err = notifyMessage(r, nil, date(t, "2026-12-21")); err != nil {
+		t.Fatal(err)
+	}
+	want = "week of 2026-12-21: <https://github.com/y|@y>\n<https://github.com/x|@x> covers 2026-12-21 to 2026-12-23\nNext week"
+	if err := json.Unmarshal(msg, &payload); err != nil || !strings.Contains(payload.Text, want) {
+		t.Errorf("message lacks %q:\n%s", want, payload.Text)
+	}
+
 	// A one-day cover next Monday doesn't make c next week's on-call; b still is.
 	r = testRotation(t, Override{StartDate: "2026-12-28", DurationDays: 1, OnCall: "c"})
 	if msg, err = notifyMessage(r, nil, date(t, "2026-12-21")); err != nil {
