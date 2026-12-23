@@ -8,6 +8,7 @@ description: "This section includes Maintainers of Envoy Gateway."
 - @arkodg
 - @cnvergence
 - @guydc
+- @hsubramanianaks
 - @jukie
 - @kkk777-7
 - @muwaqar
