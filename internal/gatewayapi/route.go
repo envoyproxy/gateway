@@ -271,6 +271,9 @@ func (t *Translator) processHTTPRouteRules(httpRoute *HTTPRouteContext, parentRe
 		if err := validateRuleLevelFilters(resources, httpRoute.GetNamespace(), ruleFilterRefs...); err != nil {
 			errs = append(errs, err)
 		}
+		if err := validateBackendRefsPrefixRewrite(&rule); err != nil {
+			errs = append(errs, err)
+		}
 		if len(errs) > 0 {
 			for _, err := range errs {
 				errorCollector.Add(err)
@@ -359,6 +362,8 @@ func (t *Translator) processHTTPRouteRules(httpRoute *HTTPRouteContext, parentRe
 				err = status.NewRouteStatusError(backendPathRewriteErr, status.RouteReasonUnsupportedRefValue)
 				// Like processDestination, an invalid backend has no endpoints and no merged cluster.
 				backendDest = routeBackendRefDestination{ds: &ir.DestinationSetting{Name: backendDest.ds.Name, Weight: backendDest.ds.Weight}}
+				// Otherwise the extension hooks would get the custom backend for the other backendRefs' clusters.
+				unstructuredRef = nil
 			}
 			if err != nil {
 				// Gateway API conformance: When backendRef Service exists but has no endpoints,
@@ -402,7 +407,7 @@ func (t *Translator) processHTTPRouteRules(httpRoute *HTTPRouteContext, parentRe
 			routeBackendDestinations = append(routeBackendDestinations, backendDest)
 		}
 
-		if backendPathRewrite != nil && backendPathRewriteErr == nil {
+		if backendPathRewrite != nil && backendPathRewriteErr == nil && processFilterError == nil {
 			// Reuse the rule-level translation, the errors are already reported for the backendRef.
 			rewriteCtx := &HTTPFiltersContext{HTTPFilterIR: &HTTPFilterIR{}}
 			if err := t.processURLRewriteFilter(&gwapiv1.HTTPURLRewriteFilter{Path: backendPathRewrite}, rewriteCtx); err == nil {
@@ -562,6 +567,27 @@ func backendRefPathModifier(ref *gwapiv1.HTTPBackendRef) *gwapiv1.HTTPPathModifi
 	for i := range ref.Filters {
 		if f := &ref.Filters[i]; f.Type == gwapiv1.HTTPRouteFilterURLRewrite && f.URLRewrite != nil && f.URLRewrite.Path != nil {
 			return f.URLRewrite.Path
+		}
+	}
+	return nil
+}
+
+// validateBackendRefsPrefixRewrite returns an error if a backendRef uses ReplacePrefixMatch and the rule
+// has a match other than PathPrefix. The CRD validation only covers rules where exactly one backendRef uses it.
+func validateBackendRefsPrefixRewrite(rule *gwapiv1.HTTPRouteRule) status.Error {
+	if !slices.ContainsFunc(rule.BackendRefs, func(ref gwapiv1.HTTPBackendRef) bool {
+		path := backendRefPathModifier(&ref)
+		return path != nil && path.Type == gwapiv1.PrefixMatchHTTPPathModifier
+	}) {
+		return nil
+	}
+	for i := range rule.Matches {
+		// The path match type defaults to PathPrefix.
+		if path := rule.Matches[i].Path; path != nil && path.Type != nil && *path.Type != gwapiv1.PathMatchPathPrefix {
+			return status.NewRouteStatusError(
+				fmt.Errorf("URLRewrite with ReplacePrefixMatch within BackendRef requires a PathPrefix match, got %s", *path.Type),
+				gwapiv1.RouteReasonUnsupportedValue,
+			).WithType(gwapiv1.RouteConditionAccepted)
 		}
 	}
 	return nil
