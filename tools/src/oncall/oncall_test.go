@@ -227,6 +227,11 @@ func TestRunNotifyBeforeStart(t *testing.T) {
 	if err := run(args, &out, date(t, "2026-12-23")); err != nil || !strings.Contains(out.String(), "@a") {
 		t.Errorf("notify in the first week = %q, %v", out.String(), err)
 	}
+	// A date argument announces that week instead, as a manual test run does.
+	out.Reset()
+	if err := run([]string{"-rotation", rotation, "notify", "2026-12-23"}, &out, date(t, "2026-12-20")); err != nil || !strings.Contains(out.String(), "week of 2026-12-21") {
+		t.Errorf("notify for a given date = %q, %v", out.String(), err)
+	}
 }
 
 // weeks lists who is on-call for n weeks from the given Monday.

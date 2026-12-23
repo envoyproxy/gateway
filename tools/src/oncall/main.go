@@ -8,7 +8,7 @@
 //
 //	oncall who [YYYY-MM-DD]   who is on-call on that day (default today, UTC)
 //	oncall schedule [WEEKS]   the coming weeks (default 10), with overrides
-//	oncall notify             the Slack message for this week's post, as JSON
+//	oncall notify [YYYY-MM-DD] the Slack post for the week holding that day, as JSON
 //	oncall ics                the rotation as an iCalendar feed to subscribe to
 //	oncall check              the rotation is exactly the maintainers in OWNERS
 //	oncall add LOGIN          add a maintainer, last, without moving anyone's next week
@@ -90,6 +90,11 @@ func run(args []string, out io.Writer, now time.Time) error {
 		}
 		return schedule(r, out, from, weeks)
 	case "notify":
+		if arg != "" {
+			if today, err = parseDate(arg); err != nil {
+				return err
+			}
+		}
 		// Before the rotation starts there is nobody to announce, so print nothing.
 		if today.Before(r.start) {
 			return nil
