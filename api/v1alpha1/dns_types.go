@@ -63,6 +63,7 @@ type DNS struct {
 }
 
 // DNSType defines how Envoy uses the addresses resolved for an FQDN backend.
+// +enum
 // +kubebuilder:validation:Enum=Strict;Logical
 type DNSType string
 
