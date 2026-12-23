@@ -144,6 +144,7 @@ func run(args []string, out io.Writer, now time.Time) error {
 // schedule prints each week with who the rotation puts on-call, then any
 // overrides that fall in that week.
 func schedule(r *Rotation, out io.Writer, from time.Time, weeks int) error {
+	spans := overrideSpans(r)
 	for i := range weeks {
 		start := from.Add(time.Duration(i) * week)
 		who, err := r.scheduled(start)
@@ -152,14 +153,24 @@ func schedule(r *Rotation, out io.Writer, from time.Time, weeks int) error {
 		}
 		fmt.Fprintf(out, "%s  %s\n", start.Format(dateLayout), who)
 		end := start.Add(week)
-		for _, o := range r.Overrides {
-			if o.start.Before(end) && o.end().After(start) {
-				fmt.Fprintf(out, "            %s to %s: %s", o.StartDate, o.end().Add(-day).Format(dateLayout), o.OnCall)
-				if o.Reason != "" {
-					fmt.Fprintf(out, " (%s)", o.Reason)
-				}
-				fmt.Fprintln(out)
+		// The days each override is actually in effect, within this week.
+		for _, s := range spans {
+			if !s.from.Before(end) || !s.to.After(start) {
+				continue
 			}
+			o := &r.Overrides[s.i]
+			from, to := s.from, s.to
+			if from.Before(start) {
+				from = start
+			}
+			if to.After(end) {
+				to = end
+			}
+			fmt.Fprintf(out, "            %s to %s: %s", from.Format(dateLayout), to.Add(-day).Format(dateLayout), o.OnCall)
+			if o.Reason != "" {
+				fmt.Fprintf(out, " (%s)", o.Reason)
+			}
+			fmt.Fprintln(out)
 		}
 	}
 	return nil

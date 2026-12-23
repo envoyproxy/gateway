@@ -391,6 +391,23 @@ func TestRepoFileRoundTrip(t *testing.T) {
 	}
 }
 
+func TestScheduleOverlappingOverrides(t *testing.T) {
+	// x covers Tue-Thu, then y takes Thu-Fri: Thursday is listed under y only.
+	r := testRotation(t,
+		Override{StartDate: "2026-12-22", DurationDays: 3, OnCall: "x"},
+		Override{StartDate: "2026-12-24", DurationDays: 2, OnCall: "y"})
+	var out bytes.Buffer
+	if err := schedule(r, &out, date(t, "2026-12-21"), 1); err != nil {
+		t.Fatal(err)
+	}
+	want := "2026-12-21  a\n" +
+		"            2026-12-22 to 2026-12-23: x\n" +
+		"            2026-12-24 to 2026-12-25: y\n"
+	if out.String() != want {
+		t.Errorf("schedule =\n%s\nwant\n%s", out.String(), want)
+	}
+}
+
 func TestICSOverlappingOverrides(t *testing.T) {
 	// x covers Thu-Sat, then y takes Fri: x's event splits around y's day.
 	r := testRotation(t,
