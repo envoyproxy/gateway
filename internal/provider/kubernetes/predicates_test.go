@@ -274,6 +274,72 @@ func TestValidateGatewayForReconcile(t *testing.T) {
 	}
 }
 
+func TestControlledGatewayPredicate(t *testing.T) {
+	const (
+		controlledClass      = "controlled"
+		otherControlledClass = "other-controlled"
+		foreignClass         = "foreign"
+		otherForeignClass    = "other-foreign"
+	)
+
+	r := gatewayAPIReconciler{
+		classController: egv1a1.GatewayControllerName,
+		log:             logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
+		client: fakeclient.NewClientBuilder().WithScheme(envoygateway.GetScheme()).WithObjects(
+			test.GetGatewayClass(controlledClass, egv1a1.GatewayControllerName, nil),
+			test.GetGatewayClass(otherControlledClass, egv1a1.GatewayControllerName, nil),
+			test.GetGatewayClass(foreignClass, "example.com/foreign", nil),
+			test.GetGatewayClass(otherForeignClass, "example.com/foreign", nil),
+		).Build(),
+	}
+	p := r.controlledGatewayPredicate()
+
+	gateway := func(class string) *gwapiv1.Gateway {
+		return test.GetGateway(types.NamespacedName{Namespace: "default", Name: "gw"}, class, 8080)
+	}
+
+	// An update must be seen when either the old or the new class is controlled by
+	// this controller, otherwise a Gateway moved away from it is never cleaned up.
+	updateCases := []struct {
+		name     string
+		oldClass string
+		newClass string
+		expect   bool
+	}{
+		{name: "stays on a controlled class", oldClass: controlledClass, newClass: controlledClass, expect: true},
+		{name: "moves between controlled classes", oldClass: controlledClass, newClass: otherControlledClass, expect: true},
+		{name: "moves from a foreign class to a controlled class", oldClass: foreignClass, newClass: controlledClass, expect: true},
+		{name: "moves from a controlled class to a foreign class", oldClass: controlledClass, newClass: foreignClass, expect: true},
+		{name: "moves from a controlled class to a missing class", oldClass: controlledClass, newClass: "missing", expect: true},
+		{name: "stays on a foreign class", oldClass: foreignClass, newClass: foreignClass, expect: false},
+		{name: "moves between foreign classes", oldClass: foreignClass, newClass: otherForeignClass, expect: false},
+	}
+	for _, tc := range updateCases {
+		t.Run("update "+tc.name, func(t *testing.T) {
+			got := p.Update(event.TypedUpdateEvent[*gwapiv1.Gateway]{
+				ObjectOld: gateway(tc.oldClass),
+				ObjectNew: gateway(tc.newClass),
+			})
+			require.Equal(t, tc.expect, got)
+		})
+	}
+
+	// The other event types only carry one object, which must belong to this controller.
+	for _, tc := range []struct {
+		class  string
+		expect bool
+	}{
+		{class: controlledClass, expect: true},
+		{class: foreignClass, expect: false},
+	} {
+		t.Run("single-object events for class "+tc.class, func(t *testing.T) {
+			require.Equal(t, tc.expect, p.Create(event.TypedCreateEvent[*gwapiv1.Gateway]{Object: gateway(tc.class)}))
+			require.Equal(t, tc.expect, p.Delete(event.TypedDeleteEvent[*gwapiv1.Gateway]{Object: gateway(tc.class)}))
+			require.Equal(t, tc.expect, p.Generic(event.TypedGenericEvent[*gwapiv1.Gateway]{Object: gateway(tc.class)}))
+		})
+	}
+}
+
 func TestFindOwningGateway(t *testing.T) {
 	controllerName := gwapiv1.GatewayController("example.com/foo")
 	otherControllerName := gwapiv1.GatewayController("example.com/bar")
@@ -2996,6 +3062,79 @@ func TestValidateClusterTrustBundleForReconcile(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			res := r.validateClusterTrustBundleForReconcile(tc.ctb)
 			require.Equal(t, tc.expect, res)
+		})
+	}
+}
+
+// TestHasNamespaceSelectorListener tests that a namespace label change is
+// enqueued for every way a namespace selector decides attachment, including a
+// Gateway's allowedListeners selector for ListenerSets (#10709).
+func TestHasNamespaceSelectorListener(t *testing.T) {
+	selector := gwapiv1.NamespacesFromSelector
+	same := gwapiv1.NamespacesFromSame
+	gateway := func(spec gwapiv1.GatewaySpec) *gwapiv1.Gateway {
+		return &gwapiv1.Gateway{
+			ObjectMeta: metav1.ObjectMeta{Name: "gw", Namespace: "default"},
+			Spec:       spec,
+		}
+	}
+	listener := func(from *gwapiv1.FromNamespaces) gwapiv1.Listener {
+		l := gwapiv1.Listener{Name: "http", Port: 80, Protocol: gwapiv1.HTTPProtocolType}
+		if from != nil {
+			l.AllowedRoutes = &gwapiv1.AllowedRoutes{Namespaces: &gwapiv1.RouteNamespaces{From: from}}
+		}
+		return l
+	}
+
+	testCases := []struct {
+		name   string
+		config client.Object
+		expect bool
+	}{
+		{
+			name:   "no namespace selector",
+			config: gateway(gwapiv1.GatewaySpec{Listeners: []gwapiv1.Listener{listener(nil)}}),
+			expect: false,
+		},
+		{
+			name:   "allowedRoutes selector on a Gateway listener",
+			config: gateway(gwapiv1.GatewaySpec{Listeners: []gwapiv1.Listener{listener(&selector)}}),
+			expect: true,
+		},
+		{
+			name: "allowedListeners selector on a Gateway",
+			config: gateway(gwapiv1.GatewaySpec{
+				Listeners: []gwapiv1.Listener{listener(nil)},
+				AllowedListeners: &gwapiv1.AllowedListeners{
+					Namespaces: &gwapiv1.ListenerNamespaces{
+						From:     &selector,
+						Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"gateway-access": "true"}},
+					},
+				},
+			}),
+			expect: true,
+		},
+		{
+			name: "allowedListeners from the same namespace",
+			config: gateway(gwapiv1.GatewaySpec{
+				Listeners:        []gwapiv1.Listener{listener(nil)},
+				AllowedListeners: &gwapiv1.AllowedListeners{Namespaces: &gwapiv1.ListenerNamespaces{From: &same}},
+			}),
+			expect: false,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := gatewayAPIReconciler{
+				classController: egv1a1.GatewayControllerName,
+				log:             logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
+				client: fakeclient.NewClientBuilder().
+					WithScheme(envoygateway.GetScheme()).
+					WithObjects(tc.config).
+					Build(),
+			}
+			require.Equal(t, tc.expect, r.hasNamespaceSelectorListener(context.Background()))
 		})
 	}
 }

@@ -1,0 +1,1 @@
+Fixed BackendTrafficPolicy local rate limit rules with `requests: 0`: Envoy rejected the zero token bucket, so the route configuration was never applied. A zero limit now rejects every request, matching global rate limit.
