@@ -81,8 +81,8 @@ httpRoutes:
         type: Accepted
       - lastTransitionTime: null
         message: |-
-          Failed to process route rule 0 backendRef 0: URLRewrite path modifier is not supported within BackendRef.
-          Failed to process route rule 0 backendRef 1: URLRewrite path modifier is not supported within BackendRef.
+          Failed to process route rule 0 backendRef 0: URLRewrite path modifier within BackendRef must be the same for all the backendRefs of a rule.
+          Failed to process route rule 0 backendRef 1: URLRewrite path modifier within BackendRef must be the same for all the backendRefs of a rule.
         reason: UnsupportedRefValue
         status: "False"
         type: ResolvedRefs

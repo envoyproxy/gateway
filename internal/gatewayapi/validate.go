@@ -108,18 +108,6 @@ func (t *Translator) validateBackendRefFilters(backendRef BackendRefContext, rou
 				continue
 			}
 
-			// BackendRef URLRewrite only supports hostname rewrites.
-			// Path rewrites are not supported because Envoy weighted clusters
-			// do not support path rewrite actions.
-			if filter.Type == gwapiv1.HTTPRouteFilterURLRewrite &&
-				filter.URLRewrite != nil &&
-				filter.URLRewrite.Path != nil {
-				return status.NewRouteStatusError(
-					errors.New("URLRewrite path modifier is not supported within BackendRef"),
-					status.RouteReasonUnsupportedRefValue,
-				)
-			}
-
 			if filter.Type != gwapiv1.HTTPRouteFilterRequestHeaderModifier &&
 				filter.Type != gwapiv1.HTTPRouteFilterResponseHeaderModifier &&
 				filter.Type != gwapiv1.HTTPRouteFilterExtensionRef &&
