@@ -109,14 +109,9 @@ type FileEnvoyProxyAccessLog struct {
 
 // TODO: consider reuse ExtensionService?
 type OpenTelemetryEnvoyProxyAccessLog struct {
-	// Host define the extension service hostname.
-	Host string `json:"host"`
-	// Port defines the port the extension service is exposed on.
-	//
-	// +optional
-	// +kubebuilder:validation:Minimum=0
-	// +kubebuilder:default=4317
-	Port int32 `json:"port,omitempty"`
+	// BackendCluster holds the backendRefs of the destination.
+	// A cross-namespace backendRef should be permitted by a ReferenceGrant.
+	BackendCluster `json:",inline"`
 	// Resources is a set of labels that describe the source of a log entry, including envoy node info.
 	// It's recommended to follow [semantic conventions](https://opentelemetry.io/docs/reference/specification/resource/semantic_conventions/).
 	// +optional
@@ -206,10 +201,28 @@ spec:
           sinks:
             - type: OpenTelemetry
               openTelemetry:
-                host: otel-collector.monitoring.svc.cluster.local
-                port: 4317
+                backendRefs:
+                  - name: otel-collector
+                    namespace: monitoring
+                    port: 4317
                 resources:
                   k8s.cluster.name: "cluster-1"
+---
+# Allows the EnvoyProxy to reference the telemetry backends in the monitoring namespace.
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: allow-otel-access-logging
+  namespace: monitoring
+spec:
+  from:
+    - group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      namespace: envoy-gateway-system
+  to:
+    - group: ""
+      kind: Service
+      name: otel-collector
 ```
 
 - The following is an example of sending same format to different sinks.
@@ -232,12 +245,40 @@ spec:
             - type: File
               file:
                 path: /dev/stdout
+            - type: ALS
+              als:
+                backendRefs:
+                  - name: envoy-als
+                    namespace: monitoring
+                    port: 9000
+                type: HTTP
             - type: OpenTelemetry
               openTelemetry:
-                host: otel-collector.monitoring.svc.cluster.local
-                port: 4317
+                backendRefs:
+                  - name: otel-collector
+                    namespace: monitoring
+                    port: 4317
                 resources:
                   k8s.cluster.name: "cluster-1"
+---
+# Allows the EnvoyProxy to reference the telemetry backends in the monitoring namespace.
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: allow-multi-sinks
+  namespace: monitoring
+spec:
+  from:
+    - group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      namespace: envoy-gateway-system
+  to:
+    - group: ""
+      kind: Service
+      name: envoy-als
+    - group: ""
+      kind: Service
+      name: otel-collector
 ```
 
 [Gateway API]: https://gateway-api.sigs.k8s.io/

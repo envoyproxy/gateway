@@ -955,17 +955,11 @@ func backendSecurityPolicyIndexFunc(rawObj client.Object) []string {
 	if securityPolicy.Spec.ExtAuth != nil {
 		if securityPolicy.Spec.ExtAuth.HTTP != nil {
 			http := securityPolicy.Spec.ExtAuth.HTTP
-			if http.BackendRef != nil {
-				backendRefs = append(backendRefs, *http.BackendRef)
-			}
 			for _, backendRef := range http.BackendRefs {
 				backendRefs = append(backendRefs, backendRef.BackendObjectReference)
 			}
 		} else if securityPolicy.Spec.ExtAuth.GRPC != nil {
 			grpc := securityPolicy.Spec.ExtAuth.GRPC
-			if grpc.BackendRef != nil {
-				backendRefs = append(backendRefs, *grpc.BackendRef)
-			}
 			for _, backendRef := range grpc.BackendRefs {
 				backendRefs = append(backendRefs, backendRef.BackendObjectReference)
 			}

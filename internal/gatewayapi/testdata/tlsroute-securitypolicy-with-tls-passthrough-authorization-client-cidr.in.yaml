@@ -55,8 +55,8 @@ securityPolicies:
     namespace: default
     name: sp-tlsroute-a
   spec:
-    targetRef:
-      group: gateway.networking.k8s.io
+    targetRefs:
+    - group: gateway.networking.k8s.io
       kind: TLSRoute
       name: tlsroute-a
     authorization:
@@ -73,8 +73,8 @@ securityPolicies:
     namespace: default
     name: sp-tlsroute-b
   spec:
-    targetRef:
-      group: gateway.networking.k8s.io
+    targetRefs:
+    - group: gateway.networking.k8s.io
       kind: TLSRoute
       name: tlsroute-b
     authorization:
