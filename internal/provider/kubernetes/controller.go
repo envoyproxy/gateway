@@ -23,6 +23,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/fields"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	utilnet "k8s.io/apimachinery/pkg/util/net"
@@ -2297,6 +2298,180 @@ func (r *gatewayAPIReconciler) insertProxyServiceIfExists(ctx context.Context, n
 	})
 }
 
+// policyTargetsInTree reports whether a policy has at least one target that belongs to
+// this GatewayClass's resources. Target refs and target selectors are both considered.
+// The filter is deliberately loose: target kinds that are resolved later in the reconcile
+// (a Service or a Backend, for example) are treated as a match, so the filter may keep
+// extra policies, but must never drop one that could apply.
+func policyTargetsInTree(
+	policyNamespace string,
+	targets egv1a1.PolicyTargetReferences,
+	resourceTree *resource.Resources,
+	resourceMap *resourceMappings,
+) bool {
+	targetRefs := targets.GetTargetRefs()
+	if len(targetRefs) == 0 && len(targets.TargetSelectors) == 0 {
+		return true
+	}
+	return policyTargetRefsInTree(policyNamespace, targetRefs, resourceTree, resourceMap) ||
+		policyTargetSelectorsInTree(policyNamespace, targets.TargetSelectors, resourceTree)
+}
+
+// policyTargetRefsInTree reports whether at least one of the targetRefs belongs to this
+// GatewayClass's resources.
+func policyTargetRefsInTree(
+	policyNamespace string,
+	targetRefs []gwapiv1.LocalPolicyTargetReferenceWithSectionName,
+	resourceTree *resource.Resources,
+	resourceMap *resourceMappings,
+) bool {
+	for _, targetRef := range targetRefs {
+		if string(targetRef.Group) != gwapiv1.GroupName {
+			return true
+		}
+		key := types.NamespacedName{Namespace: policyNamespace, Name: string(targetRef.Name)}.String()
+		switch string(targetRef.Kind) {
+		case resource.KindGateway:
+			if resourceMap.allAssociatedGateways.Has(key) {
+				return true
+			}
+		case resource.KindListenerSet:
+			if resourceMap.allAssociatedListenerSets.Has(key) {
+				return true
+			}
+		case resource.KindHTTPRoute:
+			if resourceMap.allAssociatedHTTPRoutes.Has(key) {
+				return true
+			}
+		case resource.KindGRPCRoute:
+			if resourceMap.allAssociatedGRPCRoutes.Has(key) {
+				return true
+			}
+		case resource.KindTLSRoute:
+			if resourceMap.allAssociatedTLSRoutes.Has(key) {
+				return true
+			}
+		case resource.KindTCPRoute:
+			if resourceMap.allAssociatedTCPRoutes.Has(key) {
+				return true
+			}
+		case resource.KindUDPRoute:
+			if resourceMap.allAssociatedUDPRoutes.Has(key) {
+				return true
+			}
+		case resource.KindGatewayClass:
+			if resourceTree.GatewayClass != nil && resourceTree.GatewayClass.Name == string(targetRef.Name) {
+				return true
+			}
+		default:
+			return true
+		}
+	}
+
+	return false
+}
+
+// policyTargetSelectorsInTree reports whether at least one target selector matches a
+// resource already in this GatewayClass's tree. Selectors over kinds this filter does not
+// track are treated as a match so the policy is kept.
+func policyTargetSelectorsInTree(
+	policyNamespace string,
+	selectors []egv1a1.TargetSelector,
+	resourceTree *resource.Resources,
+) bool {
+	for _, selector := range selectors {
+		group := string(gwapiv1.GroupName)
+		if selector.Group != nil {
+			group = string(*selector.Group)
+		}
+		if group != gwapiv1.GroupName {
+			return true
+		}
+
+		labelSelector, err := metav1.LabelSelectorAsSelector(&metav1.LabelSelector{
+			MatchLabels:      selector.MatchLabels,
+			MatchExpressions: selector.MatchExpressions,
+		})
+		if err != nil {
+			return true
+		}
+
+		matches := func(namespace string, objLabels map[string]string) bool {
+			return selectorNamespaceMatches(selector.Namespaces, policyNamespace, namespace) &&
+				labelSelector.Matches(labels.Set(objLabels))
+		}
+
+		switch string(selector.Kind) {
+		case resource.KindGateway:
+			for _, gw := range resourceTree.Gateways {
+				if matches(gw.Namespace, gw.Labels) {
+					return true
+				}
+			}
+		case resource.KindListenerSet:
+			for _, ls := range resourceTree.ListenerSets {
+				if matches(ls.Namespace, ls.Labels) {
+					return true
+				}
+			}
+		case resource.KindHTTPRoute:
+			for _, route := range resourceTree.HTTPRoutes {
+				if matches(route.Namespace, route.Labels) {
+					return true
+				}
+			}
+		case resource.KindGRPCRoute:
+			for _, route := range resourceTree.GRPCRoutes {
+				if matches(route.Namespace, route.Labels) {
+					return true
+				}
+			}
+		case resource.KindTLSRoute:
+			for _, route := range resourceTree.TLSRoutes {
+				if matches(route.Namespace, route.Labels) {
+					return true
+				}
+			}
+		case resource.KindTCPRoute:
+			for _, route := range resourceTree.TCPRoutes {
+				if matches(route.Namespace, route.Labels) {
+					return true
+				}
+			}
+		case resource.KindUDPRoute:
+			for _, route := range resourceTree.UDPRoutes {
+				if matches(route.Namespace, route.Labels) {
+					return true
+				}
+			}
+		default:
+			// Kinds handled later in translation (Service, ServiceImport, Backend, ...)
+			// are not tracked here, so keep the policy to avoid dropping a needed one.
+			return true
+		}
+	}
+
+	return false
+}
+
+func selectorNamespaceMatches(ns *egv1a1.TargetSelectorNamespaces, policyNamespace, targetNamespace string) bool {
+	if ns == nil {
+		return targetNamespace == policyNamespace
+	}
+	switch ns.From {
+	case "", egv1a1.TargetNamespaceFromSame:
+		return targetNamespace == policyNamespace
+	case egv1a1.TargetNamespaceFromAll:
+		return true
+	case egv1a1.TargetNamespaceFromSelector:
+		// Namespace objects are not available while policies are collected, so treat
+		// this as matching all namespaces to avoid dropping a potentially matching policy.
+		return true
+	default:
+		return true
+	}
+}
+
 // processEnvoyPatchPolicies adds EnvoyPatchPolicies to the resourceTree
 func (r *gatewayAPIReconciler) processEnvoyPatchPolicies(ctx context.Context, resourceTree *resource.Resources, resourceMap *resourceMappings) error {
 	envoyPatchPolicies := egv1a1.EnvoyPatchPolicyList{}
@@ -2306,6 +2481,11 @@ func (r *gatewayAPIReconciler) processEnvoyPatchPolicies(ctx context.Context, re
 
 	for i := range envoyPatchPolicies.Items {
 		envoyPatchPolicy := &envoyPatchPolicies.Items[i]
+		if !policyTargetRefsInTree(envoyPatchPolicy.Namespace, []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+			{LocalPolicyTargetReference: envoyPatchPolicy.Spec.TargetRef},
+		}, resourceTree, resourceMap) {
+			continue
+		}
 		// Discard Status to reduce memory consumption in watchable
 		// It will be recomputed by the gateway-api layer
 		envoyPatchPolicy.Status = gwapiv1.PolicyStatus{}
@@ -2331,6 +2511,9 @@ func (r *gatewayAPIReconciler) processClientTrafficPolicies(
 
 	for i := range clientTrafficPolicies.Items {
 		clientTrafficPolicy := &clientTrafficPolicies.Items[i]
+		if !policyTargetsInTree(clientTrafficPolicy.Namespace, clientTrafficPolicy.Spec.PolicyTargetReferences, resourceTree, resourceMap) {
+			continue
+		}
 		// Discard Status to reduce memory consumption in watchable
 		// It will be recomputed by the gateway-api layer
 		clientTrafficPolicy.Status = gwapiv1.PolicyStatus{}
@@ -2427,6 +2610,9 @@ func (r *gatewayAPIReconciler) processBackendTrafficPolicies(ctx context.Context
 
 	for i := range backendTrafficPolicies.Items {
 		backendTrafficPolicy := &backendTrafficPolicies.Items[i]
+		if !policyTargetsInTree(backendTrafficPolicy.Namespace, backendTrafficPolicy.Spec.PolicyTargetReferences, resourceTree, resourceMap) {
+			continue
+		}
 		// Discard Status to reduce memory consumption in watchable
 		// It will be recomputed by the gateway-api layer
 		backendTrafficPolicy.Status = gwapiv1.PolicyStatus{}
@@ -2452,6 +2638,9 @@ func (r *gatewayAPIReconciler) processSecurityPolicies(
 
 	for i := range securityPolicies.Items {
 		securityPolicy := &securityPolicies.Items[i]
+		if !policyTargetsInTree(securityPolicy.Namespace, securityPolicy.Spec.PolicyTargetReferences, resourceTree, resourceMap) {
+			continue
+		}
 		// Discard Status to reduce memory consumption in watchable
 		// It will be recomputed by the gateway-api layer
 		securityPolicy.Status = gwapiv1.PolicyStatus{}
@@ -3678,6 +3867,10 @@ func (r *gatewayAPIReconciler) processEnvoyExtensionPolicies(
 
 	for i := range envoyExtensionPolicies.Items {
 		envoyExtensionPolicy := &envoyExtensionPolicies.Items[i]
+		// EnvoyExtensionPolicies are intentionally not filtered by target here: their
+		// resolution path checks the target kind while attaching and reports that state
+		// through the policy status, so dropping an unmatched policy would lose status
+		// updates that belong to this GatewayClass.
 		// Discard Status to reduce memory consumption in watchable
 		// It will be recomputed by the gateway-api layer
 		envoyExtensionPolicy.Status = gwapiv1.PolicyStatus{}
