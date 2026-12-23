@@ -7,5 +7,5 @@ global:
 deployment:
   pod:
     annotations:
-      checksum/config: user-supplied-value
+      gateway.envoyproxy.io/config-checksum: user-supplied-value
       example.com/team: gateway

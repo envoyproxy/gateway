@@ -483,7 +483,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/config: a07fc5f5754263db88aa7838e0746ac2927602984806220113ecb6eebfc4eb40
+        gateway.envoyproxy.io/config-checksum: fe671eaa31567a4a3c0c1d7cb7ffde887de9fbf922fc190f88e6cee04f60b8e3
         prometheus.io/port: "19001"
         prometheus.io/scrape: "true"
       labels:

@@ -11,7 +11,7 @@ data:
     kind: EnvoyGateway
     {{- $baseEnvoyGatewayConfig := include "eg.default-envoy-gateway-config" . | fromYaml }}
     {{- /* A copy: merge and set below must not write into .Values, so that this template
-           renders the same each time it is included (the Deployment's checksum/config). */}}
+           renders the same each time it is included (the Deployment's gateway.envoyproxy.io/config-checksum). */}}
     {{- $userEnvoyGatewayConfig := deepCopy .Values.config.envoyGateway }}
     {{- $mergedEnvoyGatewayConfig := merge $userEnvoyGatewayConfig $baseEnvoyGatewayConfig }}
     {{- if .Values.extensionManagersMap }}

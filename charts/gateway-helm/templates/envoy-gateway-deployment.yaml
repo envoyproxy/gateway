@@ -26,9 +26,9 @@ spec:
     metadata:
       {{- /* A configuration change rolls the controller, so it is applied when the
              rollout completes instead of when the kubelet refreshes the mounted ConfigMap.
-             The computed checksum/config takes precedence over a pod annotation of the same
+             The computed gateway.envoyproxy.io/config-checksum takes precedence over a pod annotation of the same
              name, which would otherwise be emitted as a duplicate key that shadows it. */}}
-      {{- $checksum := dict "checksum/config" (include (print $.Template.BasePath "/envoy-gateway-config.yaml") . | sha256sum) }}
+      {{- $checksum := dict "gateway.envoyproxy.io/config-checksum" (include (print $.Template.BasePath "/envoy-gateway-config.yaml") . | sha256sum) }}
       annotations:
         {{- toYaml (merge $checksum (.Values.deployment.pod.annotations | default dict)) | nindent 8 }}
       labels:
