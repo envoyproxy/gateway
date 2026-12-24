@@ -2564,7 +2564,7 @@ spec:
                                   probes start being sent.
                                   The duration format is
                                   Defaults to `7200s`.
-                                  It is rounded down to whole seconds, and Linux accepts 1s to 32767s.
+                                  Must be between 1s and 32767s, and is rounded down to whole seconds.
                                 pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                 type: string
                                 x-kubernetes-validations:
@@ -2575,7 +2575,7 @@ spec:
                                 description: |-
                                   The duration between keep-alive probes.
                                   Defaults to `75s`.
-                                  It is rounded down to whole seconds, and Linux accepts 1s to 32767s.
+                                  Must be between 1s and 32767s, and is rounded down to whole seconds.
                                 pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                 type: string
                                 x-kubernetes-validations:
@@ -2587,7 +2587,7 @@ spec:
                                   The total number of unacknowledged probes to send before deciding
                                   the connection is dead.
                                   Defaults to 9.
-                                  Linux accepts 1 to 127.
+                                  Must be between 1 and 127.
                                 format: int32
                                 maximum: 127
                                 minimum: 1
@@ -4349,7 +4349,7 @@ spec:
                                   probes start being sent.
                                   The duration format is
                                   Defaults to `7200s`.
-                                  It is rounded down to whole seconds, and Linux accepts 1s to 32767s.
+                                  Must be between 1s and 32767s, and is rounded down to whole seconds.
                                 pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                 type: string
                                 x-kubernetes-validations:
@@ -4360,7 +4360,7 @@ spec:
                                 description: |-
                                   The duration between keep-alive probes.
                                   Defaults to `75s`.
-                                  It is rounded down to whole seconds, and Linux accepts 1s to 32767s.
+                                  Must be between 1s and 32767s, and is rounded down to whole seconds.
                                 pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                 type: string
                                 x-kubernetes-validations:
@@ -4372,7 +4372,7 @@ spec:
                                   The total number of unacknowledged probes to send before deciding
                                   the connection is dead.
                                   Defaults to 9.
-                                  Linux accepts 1 to 127.
+                                  Must be between 1 and 127.
                                 format: int32
                                 maximum: 127
                                 minimum: 1
@@ -6487,7 +6487,7 @@ spec:
                                         probes start being sent.
                                         The duration format is
                                         Defaults to `7200s`.
-                                        It is rounded down to whole seconds, and Linux accepts 1s to 32767s.
+                                        Must be between 1s and 32767s, and is rounded down to whole seconds.
                                       pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                       type: string
                                       x-kubernetes-validations:
@@ -6498,7 +6498,7 @@ spec:
                                       description: |-
                                         The duration between keep-alive probes.
                                         Defaults to `75s`.
-                                        It is rounded down to whole seconds, and Linux accepts 1s to 32767s.
+                                        Must be between 1s and 32767s, and is rounded down to whole seconds.
                                       pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                       type: string
                                       x-kubernetes-validations:
@@ -6510,7 +6510,7 @@ spec:
                                         The total number of unacknowledged probes to send before deciding
                                         the connection is dead.
                                         Defaults to 9.
-                                        Linux accepts 1 to 127.
+                                        Must be between 1 and 127.
                                       format: int32
                                       maximum: 127
                                       minimum: 1
@@ -8728,7 +8728,7 @@ spec:
                                   probes start being sent.
                                   The duration format is
                                   Defaults to `7200s`.
-                                  It is rounded down to whole seconds, and Linux accepts 1s to 32767s.
+                                  Must be between 1s and 32767s, and is rounded down to whole seconds.
                                 pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                 type: string
                                 x-kubernetes-validations:
@@ -8739,7 +8739,7 @@ spec:
                                 description: |-
                                   The duration between keep-alive probes.
                                   Defaults to `75s`.
-                                  It is rounded down to whole seconds, and Linux accepts 1s to 32767s.
+                                  Must be between 1s and 32767s, and is rounded down to whole seconds.
                                 pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                 type: string
                                 x-kubernetes-validations:
@@ -8751,7 +8751,7 @@ spec:
                                   The total number of unacknowledged probes to send before deciding
                                   the connection is dead.
                                   Defaults to 9.
-                                  Linux accepts 1 to 127.
+                                  Must be between 1 and 127.
                                 format: int32
                                 maximum: 127
                                 minimum: 1
