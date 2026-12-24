@@ -95,7 +95,9 @@ func (t *Translator) buildRateLimitFilter(irListener *ir.HTTPListener) []*hcmv3.
 			}
 		}
 	}
-	domains.Insert(irListener.Name)
+	// Keep the default domain stable across HTTP listener renames under XDSNameSchemeV2.
+	defaultDomain := routeConfigName(irListener, t.xdsNameSchemeV2())
+	domains.Insert(defaultDomain)
 
 	// Deterministic order otherwise tests break
 	domainList := sets.List(domains)
@@ -104,7 +106,7 @@ func (t *Translator) buildRateLimitFilter(irListener *ir.HTTPListener) []*hcmv3.
 	var filters []*hcmv3.HttpFilter
 	for _, domain := range domainList {
 		filterName := egv1a1.EnvoyFilterRateLimit.String()
-		if domain != irListener.Name {
+		if domain != defaultDomain {
 			filterName += "/" + domain
 		}
 		if filter := createRateLimitFilter(t, irListener, domain, filterName); filter != nil {
