@@ -59,5 +59,11 @@ jobs:
             https://slack.com/api/chat.postMessage)
           if [[ "$(jq -r .ok <<< "${RESPONSE}")" != "true" ]]; then
             echo "::error::Slack refused the post: $(jq -r .error <<< "${RESPONSE}")"
+            # Say which workspace and bot the token belongs to, e.g. to find the app to
+            # invite on channel_not_found. This never prints the token itself.
+            curl --silent --show-error -H "Authorization: Bearer ${SLACK_BOT_TOKEN}" \
+              https://slack.com/api/auth.test |
+              jq -r 'if .ok then "The token is for workspace \(.team) (\(.url)), bot user \(.user), bot ID \(.bot_id)."
+                     else "Slack could not identify the token: \(.error)" end' || true
             exit 1
           fi
