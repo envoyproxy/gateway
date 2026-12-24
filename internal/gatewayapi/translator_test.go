@@ -697,6 +697,7 @@ func TestTranslateWithExtensionKinds(t *testing.T) {
 				ExtensionBackendGroupKinds: []schema.GroupKind{
 					{Group: "storage.example.io", Kind: "S3Backend"},
 					{Group: "compute.example.io", Kind: "LambdaBackend"},
+					{Group: "inference.networking.k8s.io", Kind: "InferencePool"},
 				},
 				MergeGateways: IsMergeGatewaysEnabled(resources),
 				Logger:        logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
