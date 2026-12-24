@@ -63,7 +63,8 @@ export GITHUB_REMOTE=origin
     ```
 
 9. Create a topic branch for updating the [Envoy proxy image][] and [Envoy Ratelimit image][] to the tag supported by the release.
- Please note that the tags should be updated in both the source code and the Helm chart. Reference [PR #5872][]
+ Please note that the tags should be updated in both the source code and the Helm chart. The Helm chart's
+   `global.images.envoyProxy.image` default is derived from `DefaultEnvoyProxyImage`, so run `make helm-generate helm-template` to refresh the Helm test outputs. Reference [PR #5872][]
    for additional details on updating the image tag.
 
     (+v1.8.x only) After updating the Envoy proxy image tag, update the dynamic module SDK and example dependencies:
@@ -217,7 +218,8 @@ export GITHUB_REMOTE=origin
 
    9. If upstream has updated the [Envoy proxy image][] or [Envoy Ratelimit image][] tag supported by the release,
    you should also create a topic branch for bumping these tags.
-   Please note that the tags should be updated in both the source code and the Helm chart. Reference [PR #5872][]
+   Please note that the tags should be updated in both the source code and the Helm chart. The Helm chart's
+   `global.images.envoyProxy.image` default is derived from `DefaultEnvoyProxyImage`, so run `make helm-generate helm-template` to refresh the Helm test outputs. Reference [PR #5872][]
 
 8. Tag the head of your release branch with the release tag. For example:
 
@@ -301,10 +303,58 @@ export PATCH_VERSION=1
 export GITHUB_REMOTE=origin
 ```
 
-1. Clone the repo, checkout the `main` branch, ensure it’s up-to-date, and your local branch is clean.
-2. Create a topic branch for adding the release notes.
+1. Clone the repo, fetch the latest changes, and make sure your local branches are clean.
+2. Checkout the release branch.
 
-   1. Create the release notes. The release note should only include the changes since the last minor or patch release.
+   ```shell
+   git checkout release/v${MAJOR_VERSION}.${MINOR_VERSION} $GITHUB_REMOTE/release/v${MAJOR_VERSION}.${MINOR_VERSION}
+   ```
+
+3. Cherry-pick the commits that you want to include in the patch release.
+   1. Create a topic branch from the release branch.
+   2. Cherry-pick the commits from `main` that you want to include in the patch release. Their release note
+      fragments under `release-notes/current/` come along with them.
+   3. Run tests locally, e.g. `make lint`.
+   4. Sign, commit, and push your topic branch to your Envoy Gateway fork.
+   5. Submit a PR to merge the topic branch of your fork into the release branch.
+   6. Do not proceed until the PR has merged and CI passes for the merged PR.
+   7. If you are still on your topic branch, change to the release branch:
+
+      ```shell
+      git checkout release/v${MAJOR_VERSION}.${MINOR_VERSION}
+      ```
+
+   8. Ensure your local release branch is up-to-date:
+
+      ```shell
+      git pull $GITHUB_REMOTE release/v${MAJOR_VERSION}.${MINOR_VERSION}
+      ```
+
+   9. If upstream has updated the [Envoy proxy image][] or [Envoy Ratelimit image][] tag supported by the release,
+   you should also create a topic branch for bumping these tags.
+   Please note that the tags should be updated in both the source code and the Helm chart. The Helm chart's
+   `global.images.envoyProxy.image` default is derived from `DefaultEnvoyProxyImage`, so run `make helm-generate helm-template` to refresh the Helm test outputs. Reference [PR #5872][]
+
+4. Create a topic branch from the up-to-date release branch for the release notes and version. The release notes
+   will be included in the release artifacts.
+   1. Compile the fragments under `release-notes/current/` into the release notes. They should only include the
+      changes since the last minor or patch release.
+
+      ```shell
+      make release-notes-gen RELEASE_NOTE_VERSION=v${MAJOR_VERSION}.${MINOR_VERSION}.${PATCH_VERSION} RELEASE_NOTE_DATE="<Month D, YYYY>"
+      make release-notes-docs RELEASE_NOTE_VERSION=v${MAJOR_VERSION}.${MINOR_VERSION}.${PATCH_VERSION}
+      ```
+
+      This writes `release-notes/v${MAJOR_VERSION}.${MINOR_VERSION}.${PATCH_VERSION}.yaml` and the release notes page
+      under `site/content/en/news/releases/notes/`, and removes the compiled fragments. Edit the generated notes if needed.
+   2. Make sure `release-notes/current/` only has `README.md` and the `.gitkeep` files left. Fragments left
+      behind will show up again in the next patch release notes.
+   3. Update the [VERSION][] file to `v${MAJOR_VERSION}.${MINOR_VERSION}.${PATCH_VERSION}`.
+   4. Sign, commit, and push your changes to your fork, and submit a PR to merge them into the release branch.
+
+5. Create a topic branch from `main` to publish the release notes on the website. Don't run `release-notes-gen` on
+   `main`: the fragments there belong to the next minor release.
+   1. Copy the release notes yaml and page from the previous step, including any edits made during review.
    1. Update `site/layouts/shortcodes/helm-version.html`, update the short code for `{{- with (strings.HasPrefix $pagePrefix "docs") -}}` to the latest patch version. For example:
 
       ```console
@@ -341,42 +391,10 @@ export GITHUB_REMOTE=origin
       {{- end -}}
       ```
 
-3. Sign, commit, and push your changes to your fork.
-4. Submit a [Pull Request][] to merge the changes into the `main` branch.
-5. Do not proceed until all your PRs have merged and the [Build and Test][] has completed for your final PR.
-6. Checkout the release branch.
-
-   ```shell
-   git checkout release/v${MAJOR_VERSION}.${MINOR_VERSION} $GITHUB_REMOTE/release/v${MAJOR_VERSION}.${MINOR_VERSION}
-   ```
-
-7. Cherry-pick the release note that you created in the previous step to the release branch. The release note will be included in the release artifacts.
-   1. Create a topic branch from the release branch.
-   2. Cherry-pick the release note and release announcement commit from `main` to the topic branch.
-   3. Submit a PR to merge the topic branch of your fork into the release branch.
-
-8. Cherry-pick the commits that you want to include in the patch release.
-   1. Create a topic branch from the release branch.
-   2. Cherry-pick the commits from `main` that you want to include in the patch release.
-   3. Run tests locally, e.g. `make lint`.
-   4. Sign, commit, and push your topic branch to your Envoy Gateway fork.
-   5. Submit a PR to merge the topic branch of your fork into the release branch.
-   6. Do not proceed until the PR has merged and CI passes for the merged PR.
-   7. If you are still on your topic branch, change to the release branch:
-
-      ```shell
-      git checkout release/v${MAJOR_VERSION}.${MINOR_VERSION}
-      ```
-
-   8. Ensure your local release branch is up-to-date:
-
-      ```shell
-      git pull $GITHUB_REMOTE release/v${MAJOR_VERSION}.${MINOR_VERSION}
-      ```
-
-   9. If upstream has updated the [Envoy proxy image][] or [Envoy Ratelimit image][] tag supported by the release,
-   you should also create a topic branch for bumping these tags.
-   Please note that the tags should be updated in both the source code and the Helm chart. Reference [PR #5872][]
+6. Sign, commit, and push your changes to your fork.
+7. Submit a [Pull Request][] to merge the changes into the `main` branch.
+8. Do not proceed until all your PRs have merged and the [Build and Test][] has completed successfully on the head
+   of the release branch.
 
 9. Tag the head of your release branch with the release tag. For example:
 

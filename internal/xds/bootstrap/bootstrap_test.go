@@ -146,7 +146,10 @@ func TestGetRenderedBootstrapConfig(t *testing.T) {
 			},
 		},
 		{
-			name: "otel-metrics-backendref",
+			// A backendRef sink that isn't in ResolvedMetricSinks was rejected (or couldn't be
+			// resolved) by the translation layer, so it must not be exported to - neither via the
+			// backendRef itself nor via the deprecated host/port fallback.
+			name: "otel-metrics-backendref-unresolved",
 			opts: &RenderBootstrapConfigOptions{
 				ProxyMetrics: &egv1a1.ProxyMetrics{
 					Prometheus: &egv1a1.ProxyPrometheusProvider{
@@ -407,30 +410,18 @@ func TestGetRenderedBootstrapConfigErrors(t *testing.T) {
 		expectedError string
 	}{
 		{
-			name: "backendRef without port",
+			name: "invalid stats matcher regex",
 			opts: &RenderBootstrapConfigOptions{
 				ProxyMetrics: &egv1a1.ProxyMetrics{
-					Sinks: []egv1a1.ProxyMetricSink{
+					Matches: []egv1a1.StringMatch{
 						{
-							Type: egv1a1.MetricSinkTypeOpenTelemetry,
-							OpenTelemetry: &egv1a1.ProxyOpenTelemetrySink{
-								BackendCluster: egv1a1.BackendCluster{
-									BackendRefs: []egv1a1.BackendRef{
-										{
-											BackendObjectReference: gwapiv1.BackendObjectReference{
-												Name:      "otel-collector",
-												Namespace: new(gwapiv1.Namespace("monitoring")),
-												// Port is nil
-											},
-										},
-									},
-								},
-							},
+							Type:  new(egv1a1.StringMatchRegularExpression),
+							Value: "(",
 						},
 					},
 				},
 			},
-			expectedError: "metrics sink backendRef otel-collector has no port",
+			expectedError: "regex \"(\" is invalid: error parsing regexp: missing closing ): `(`",
 		},
 		{
 			name: "prometheus compression minContentLength overflows uint32",
