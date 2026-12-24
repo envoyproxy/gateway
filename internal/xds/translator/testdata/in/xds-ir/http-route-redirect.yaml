@@ -83,3 +83,27 @@ http:
       hostname: "redirected.com"
       path:
         prefixMatchReplace: /redirected
+  - name: "redirect-route-6"
+    hostname: "*"
+    pathMatch:
+      prefix: "/https-on-80"
+    redirect:
+      scheme: https
+      hostname: "example.com"
+      port: 80
+  - name: "redirect-route-7"
+    hostname: "*"
+    pathMatch:
+      prefix: "/http-on-443"
+    redirect:
+      scheme: http
+      hostname: "example.com"
+      port: 443
+  - name: "redirect-route-8"
+    hostname: "*"
+    pathMatch:
+      prefix: "/http-on-80"
+    redirect:
+      scheme: http
+      hostname: "example.com"
+      port: 80

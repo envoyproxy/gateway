@@ -73,7 +73,7 @@ func buildXdsRoute(httpRoute *ir.HTTPRoute, httpListener *ir.HTTPListener, backe
 	case httpRoute.DirectResponse != nil:
 		router.Action = &routev3.Route_DirectResponse{DirectResponse: buildXdsDirectResponseAction(httpRoute.DirectResponse)}
 	case httpRoute.Redirect != nil:
-		router.Action = &routev3.Route_Redirect{Redirect: buildXdsRedirectAction(httpRoute)}
+		router.Action = &routev3.Route_Redirect{Redirect: buildXdsRedirectAction(httpRoute, httpListener)}
 	case httpRoute.URLRewrite != nil:
 		routeAction := buildXdsURLRewriteAction(httpRoute, httpRoute.URLRewrite, httpRoute.PathMatch, backendIndex)
 		routeAction.IdleTimeout = idleTimeout(httpRoute, httpListener)
@@ -509,7 +509,23 @@ func idleTimeout(httpRoute *ir.HTTPRoute, httpListener *ir.HTTPListener) *durati
 	return nil
 }
 
-func buildXdsRedirectAction(httpRoute *ir.HTTPRoute) *routev3.RedirectAction {
+// redirectSchemeDefaultPort returns the well-known port of the scheme used in the
+// redirect location. When no scheme is configured, the scheme is inferred from
+// whether the listener terminates TLS.
+func redirectSchemeDefaultPort(scheme *string, httpListener *ir.HTTPListener) uint32 {
+	if scheme != nil {
+		if strings.EqualFold(*scheme, "https") {
+			return 443
+		}
+		return 80
+	}
+	if httpListener != nil && httpListener.TLS != nil {
+		return 443
+	}
+	return 80
+}
+
+func buildXdsRedirectAction(httpRoute *ir.HTTPRoute, httpListener *ir.HTTPListener) *routev3.RedirectAction {
 	var (
 		redirection = httpRoute.Redirect
 		routeAction = &routev3.RedirectAction{}
@@ -540,9 +556,9 @@ func buildXdsRedirectAction(httpRoute *ir.HTTPRoute) *routev3.RedirectAction {
 	if redirection.Hostname != nil {
 		routeAction.HostRedirect = *redirection.Hostname
 	}
-	// Ignore the redirect port if it is a well-known port number, in order to
-	// prevent the port be added in the response's location header.
-	if redirection.Port != nil && *redirection.Port != 80 && *redirection.Port != 443 {
+	// Omit the redirect port only when it is the default port of the effective
+	// redirect scheme, so it is not added to the response's location header.
+	if redirection.Port != nil && *redirection.Port != redirectSchemeDefaultPort(redirection.Scheme, httpListener) {
 		routeAction.PortRedirect = *redirection.Port
 	}
 	if redirection.StatusCode != nil {

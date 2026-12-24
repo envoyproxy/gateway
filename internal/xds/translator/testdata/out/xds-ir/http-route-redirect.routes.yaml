@@ -46,3 +46,23 @@
         prefixRewrite: /redirected
         responseCode: FOUND
         schemeRedirect: https
+    - match:
+        pathSeparatedPrefix: /https-on-80
+      name: redirect-route-6
+      redirect:
+        hostRedirect: example.com
+        portRedirect: 80
+        schemeRedirect: https
+    - match:
+        pathSeparatedPrefix: /http-on-443
+      name: redirect-route-7
+      redirect:
+        hostRedirect: example.com
+        portRedirect: 443
+        schemeRedirect: http
+    - match:
+        pathSeparatedPrefix: /http-on-80
+      name: redirect-route-8
+      redirect:
+        hostRedirect: example.com
+        schemeRedirect: http
