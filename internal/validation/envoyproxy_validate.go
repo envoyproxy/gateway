@@ -464,6 +464,19 @@ func validateProxyAccessLogSink(sink *egv1a1.ProxyAccessLogSink) error {
 }
 
 func validateFilterOrder(filterOrder []egv1a1.FilterPosition) error {
+	// Mirror the FilterPosition CEL rules here: they only run through Kubernetes
+	// admission, so an embedded or file-loaded EnvoyProxy can reach this code
+	// with neither field set (which used to panic below) or both set (where the
+	// after constraint was silently ignored).
+	for _, filter := range filterOrder {
+		if filter.Before == nil && filter.After == nil {
+			return fmt.Errorf("filterOrder entry for %s: one of before or after must be specified", filter.Name)
+		}
+		if filter.Before != nil && filter.After != nil {
+			return fmt.Errorf("filterOrder entry for %s: only one of before or after can be specified", filter.Name)
+		}
+	}
+
 	g := graph.New(graph.StringHash, graph.Directed(), graph.PreventCycles())
 
 	for _, filter := range filterOrder {
