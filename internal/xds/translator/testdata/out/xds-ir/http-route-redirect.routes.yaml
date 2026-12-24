@@ -66,3 +66,15 @@
       redirect:
         hostRedirect: example.com
         schemeRedirect: http
+    - match:
+        pathSeparatedPrefix: /unset-scheme-on-80
+      name: redirect-route-9
+      redirect:
+        hostRedirect: example.com
+        portRedirect: 80
+    - match:
+        pathSeparatedPrefix: /unset-scheme-on-443
+      name: redirect-route-10
+      redirect:
+        hostRedirect: example.com
+        portRedirect: 443

@@ -2017,10 +2017,12 @@ func (t *Translator) processHTTPRouteParentRefListener(route RouteContext, route
 						case "https":
 							redirectPort = 443
 						}
+						routeRoute.Redirect.Port = &redirectPort
+					} else if !isListenerDefaultPort(listener) {
+						// If the redirect scheme is empty, the redirect port must be the Gateway Listener port.
+						// The listener protocol's default port is left unset so the request's port is kept.
+						routeRoute.Redirect.Port = &redirectPort
 					}
-					// If the redirect scheme does not have a well-known port, or
-					// if the redirect scheme is empty, the redirect port must be the Gateway Listener port.
-					routeRoute.Redirect.Port = &redirectPort
 				}
 				// Remove dots from the hostname before appending it to the IR Route name
 				// since dots are special chars used in stats tag extraction in Envoy
@@ -3926,4 +3928,15 @@ func buildStatName(pattern string, route RouteContext, ruleName *gwapiv1.Section
 	statName = strings.ReplaceAll(statName, egv1a1.StatFormatterRouteRuleNumber, fmt.Sprintf("%d", idx))
 	statName = strings.ReplaceAll(statName, egv1a1.StatFormatterBackendRefs, strings.Join(refs, "|"))
 	return statName
+}
+
+// isListenerDefaultPort reports whether the listener uses the default port of its protocol.
+func isListenerDefaultPort(listener *ListenerContext) bool {
+	switch listener.Protocol {
+	case gwapiv1.HTTPProtocolType:
+		return listener.Port == 80
+	case gwapiv1.HTTPSProtocolType:
+		return listener.Port == 443
+	}
+	return false
 }

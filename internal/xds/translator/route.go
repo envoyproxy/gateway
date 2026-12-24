@@ -73,7 +73,7 @@ func buildXdsRoute(httpRoute *ir.HTTPRoute, httpListener *ir.HTTPListener, backe
 	case httpRoute.DirectResponse != nil:
 		router.Action = &routev3.Route_DirectResponse{DirectResponse: buildXdsDirectResponseAction(httpRoute.DirectResponse)}
 	case httpRoute.Redirect != nil:
-		router.Action = &routev3.Route_Redirect{Redirect: buildXdsRedirectAction(httpRoute, httpListener)}
+		router.Action = &routev3.Route_Redirect{Redirect: buildXdsRedirectAction(httpRoute)}
 	case httpRoute.URLRewrite != nil:
 		routeAction := buildXdsURLRewriteAction(httpRoute, httpRoute.URLRewrite, httpRoute.PathMatch, backendIndex)
 		routeAction.IdleTimeout = idleTimeout(httpRoute, httpListener)
@@ -509,23 +509,24 @@ func idleTimeout(httpRoute *ir.HTTPRoute, httpListener *ir.HTTPListener) *durati
 	return nil
 }
 
-// redirectSchemeDefaultPort returns the well-known port of the scheme used in the
-// redirect location. When no scheme is configured, the scheme is inferred from
-// whether the listener terminates TLS.
-func redirectSchemeDefaultPort(scheme *string, httpListener *ir.HTTPListener) uint32 {
-	if scheme != nil {
-		if strings.EqualFold(*scheme, "https") {
-			return 443
-		}
-		return 80
+// shouldOmitRedirectPort reports whether the redirect port is the default port
+// of the configured redirect scheme. Without a configured scheme, Envoy keeps the
+// request's scheme, which is unknown here, so the configured port is preserved.
+func shouldOmitRedirectPort(redirection *ir.Redirect) bool {
+	if redirection.Port == nil || redirection.Scheme == nil {
+		return false
 	}
-	if httpListener != nil && httpListener.TLS != nil {
-		return 443
+	switch strings.ToLower(*redirection.Scheme) {
+	case "http":
+		return *redirection.Port == 80
+	case "https":
+		return *redirection.Port == 443
+	default:
+		return false
 	}
-	return 80
 }
 
-func buildXdsRedirectAction(httpRoute *ir.HTTPRoute, httpListener *ir.HTTPListener) *routev3.RedirectAction {
+func buildXdsRedirectAction(httpRoute *ir.HTTPRoute) *routev3.RedirectAction {
 	var (
 		redirection = httpRoute.Redirect
 		routeAction = &routev3.RedirectAction{}
@@ -556,9 +557,8 @@ func buildXdsRedirectAction(httpRoute *ir.HTTPRoute, httpListener *ir.HTTPListen
 	if redirection.Hostname != nil {
 		routeAction.HostRedirect = *redirection.Hostname
 	}
-	// Omit the redirect port only when it is the default port of the effective
-	// redirect scheme, so it is not added to the response's location header.
-	if redirection.Port != nil && *redirection.Port != redirectSchemeDefaultPort(redirection.Scheme, httpListener) {
+	// Omit the scheme's default port so it is not added to the Location header.
+	if redirection.Port != nil && !shouldOmitRedirectPort(redirection) {
 		routeAction.PortRedirect = *redirection.Port
 	}
 	if redirection.StatusCode != nil {

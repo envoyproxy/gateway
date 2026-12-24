@@ -107,3 +107,17 @@ http:
       scheme: http
       hostname: "example.com"
       port: 80
+  - name: "redirect-route-9"
+    hostname: "*"
+    pathMatch:
+      prefix: "/unset-scheme-on-80"
+    redirect:
+      hostname: "example.com"
+      port: 80
+  - name: "redirect-route-10"
+    hostname: "*"
+    pathMatch:
+      prefix: "/unset-scheme-on-443"
+    redirect:
+      hostname: "example.com"
+      port: 443
