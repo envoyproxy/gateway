@@ -8,6 +8,7 @@ package runner
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"math/rand"
 	"net"
@@ -102,14 +103,25 @@ type Runner struct {
 	Config
 	publisher *publisher.Publisher
 
-	// done tracks goroutines started by Start so that Close can block until
-	// they have all exited, ensuring shared state they write to is not
-	// closed out from under them during shutdown.
-	done sync.WaitGroup
+	// pendingNACKs coalesces the latest summary per IR key; nil means cleared.
+	pendingNACKs map[string]*cache.NACKSummary
+
+	nackMu        sync.Mutex
+	closed        bool
+	workerRunning bool
+	nackWake      chan struct{}
+	nackStop      chan struct{}
+	nackStopOnce  sync.Once
+	done          sync.WaitGroup
 }
 
 func New(cfg *Config) *Runner {
-	return &Runner{Config: *cfg}
+	return &Runner{
+		Config:       *cfg,
+		pendingNACKs: make(map[string]*cache.NACKSummary),
+		nackWake:     make(chan struct{}, 1),
+		nackStop:     make(chan struct{}),
+	}
 }
 
 // proxyInfraNameAndNamespace returns the ProxyInfra name and namespace for the xDS IR with the
@@ -173,12 +185,105 @@ func getRandomMaxConnectionAge() time.Duration {
 
 // Close implements Runner interface.
 func (r *Runner) Close() error {
+	// Detach before shutdown; SetOnNACKChange takes the same cache lock as callback invocation.
+	if r.cache != nil {
+		r.cache.SetOnNACKChange(nil)
+	}
+	r.nackMu.Lock()
+	if r.nackStop == nil {
+		r.nackStop = make(chan struct{})
+	}
+	r.closed = true
+	r.workerRunning = false
+	r.pendingNACKs = nil
+	r.nackMu.Unlock()
+	r.nackStopOnce.Do(func() { close(r.nackStop) })
+
 	r.done.Wait()
 	return nil
 }
 
+func (r *Runner) handleNACKUpdates(ctx context.Context) {
+	defer func() {
+		r.nackMu.Lock()
+		r.workerRunning = false
+		r.nackMu.Unlock()
+	}()
+
+	for {
+		r.nackMu.Lock()
+		pending := r.pendingNACKs
+		r.pendingNACKs = nil
+		r.nackMu.Unlock()
+
+		for irKey, summary := range pending {
+			if ctx.Err() != nil {
+				return
+			}
+			select {
+			case <-r.nackStop:
+				return
+			default:
+			}
+			if summary == nil {
+				r.ProviderResources.XdsNACKs.Delete(irKey)
+				continue
+			}
+			r.ProviderResources.XdsNACKs.Store(irKey, &message.XdsNACK{
+				TypeURL: summary.TypeURL,
+				Code:    summary.Code,
+				Message: summary.Message,
+			})
+		}
+
+		select {
+		case <-r.nackStop:
+			return
+		case <-ctx.Done():
+			return
+		case <-r.nackWake:
+		}
+	}
+}
+
+func (r *Runner) enqueueNACKUpdate(irKey string, summary *cache.NACKSummary) {
+	r.nackMu.Lock()
+	defer r.nackMu.Unlock()
+
+	select {
+	case <-r.nackStop:
+		return
+	default:
+	}
+	if !r.workerRunning {
+		return
+	}
+	if r.pendingNACKs == nil {
+		r.pendingNACKs = make(map[string]*cache.NACKSummary)
+	}
+	r.pendingNACKs[irKey] = summary
+
+	select {
+	case r.nackWake <- struct{}{}:
+	default:
+	}
+}
+
 // Start starts the xds-server runner
 func (r *Runner) Start(ctx context.Context) error {
+	r.nackMu.Lock()
+	if r.closed {
+		r.nackMu.Unlock()
+		return errors.New("xds runner: Start called after Close")
+	}
+	if r.nackWake == nil {
+		r.nackWake = make(chan struct{}, 1)
+	}
+	if r.nackStop == nil {
+		r.nackStop = make(chan struct{})
+	}
+	r.nackMu.Unlock()
+
 	r.Logger = r.Logger.WithName(r.Name()).WithValues("runner", r.Name())
 	r.cache = cache.NewSnapshotCache(true, r.Logger)
 
@@ -258,6 +363,20 @@ func (r *Runner) Start(ctx context.Context) error {
 	l, err := net.Listen("tcp", addr)
 	if err != nil {
 		return fmt.Errorf("failed to listen on %s: %w", addr, err)
+	}
+	// Start after all fallible steps succeed so a failed Start leaks no worker.
+	if r.ProviderResources != nil {
+		// Only enqueue under the cache lock; the worker writes ProviderResources outside it.
+		r.cache.SetOnNACKChange(func(irKey string, summary *cache.NACKSummary) {
+			if ctx.Err() != nil {
+				return
+			}
+			r.enqueueNACKUpdate(irKey, summary)
+		})
+		r.nackMu.Lock()
+		r.workerRunning = true
+		r.nackMu.Unlock()
+		r.done.Go(func() { r.handleNACKUpdates(ctx) })
 	}
 	r.done.Go(func() {
 		r.serveXdsServer(ctx, l)
