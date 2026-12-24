@@ -113,7 +113,7 @@ type SecurityPolicySpec struct {
 	//
 	// Using Authorization for TCP and UDP traffic is deprecated and will be removed
 	// in a future release: use Connection.Authorization and UDP.Authorization instead. Until
-	// they are set, Authorization still applies to TCP and UDP listeners and to
+	// they are set, Authorization still applies to TCP, TLS and UDP listeners and to
 	// TCPRoute, TLSRoute and UDPRoute targets, as it did before.
 	//
 	// +optional

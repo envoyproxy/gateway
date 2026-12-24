@@ -6868,7 +6868,7 @@ _Appears in:_
 | `jwt` | _[JWT](#jwt)_ |  false  |  | JWT defines the configuration for JSON Web Token (JWT) authentication. |
 | `oidc` | _[OIDC](#oidc)_ |  false  |  | OIDC defines the configuration for the OpenID Connect (OIDC) authentication. |
 | `extAuth` | _[ExtAuth](#extauth)_ |  false  |  | ExtAuth defines the configuration for External Authorization. |
-| `authorization` | _[Authorization](#authorization)_ |  false  |  | Authorization defines the authorization configuration for HTTP traffic:<br />HTTP, HTTPS and GRPC listeners, HTTPRoute and GRPCRoute.<br />Using Authorization for TCP and UDP traffic is deprecated and will be removed<br />in a future release: use Connection.Authorization and UDP.Authorization instead. Until<br />they are set, Authorization still applies to TCP and UDP listeners and to<br />TCPRoute, TLSRoute and UDPRoute targets, as it did before. |
+| `authorization` | _[Authorization](#authorization)_ |  false  |  | Authorization defines the authorization configuration for HTTP traffic:<br />HTTP, HTTPS and GRPC listeners, HTTPRoute and GRPCRoute.<br />Using Authorization for TCP and UDP traffic is deprecated and will be removed<br />in a future release: use Connection.Authorization and UDP.Authorization instead. Until<br />they are set, Authorization still applies to TCP, TLS and UDP listeners and to<br />TCPRoute, TLSRoute and UDPRoute targets, as it did before. |
 
 
 #### ServiceExternalTrafficPolicy
