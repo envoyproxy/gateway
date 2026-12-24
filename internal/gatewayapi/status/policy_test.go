@@ -113,7 +113,7 @@ func TestBuildDeprecationWarningMessage(t *testing.T) {
 				"spec.targetRef":                     {Replacement: "spec.targetRefs", RemovedIn: DeprecatedFieldsRemovalRelease},
 				"spec.tls.clientValidation.optional": {Replacement: "spec.tls.clientValidation.mode"},
 			},
-			expected: "spec.targetRef is deprecated and will be removed in v1.11, use spec.targetRefs instead; spec.tls.clientValidation.optional is deprecated, use spec.tls.clientValidation.mode instead",
+			expected: "spec.targetRef is deprecated and will be removed in v1.12, use spec.targetRefs instead; spec.tls.clientValidation.optional is deprecated, use spec.tls.clientValidation.mode instead",
 		},
 	}
 

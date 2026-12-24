@@ -105,26 +105,23 @@ func TestMigrateDeprecatedUntouchedIsByteForByte(t *testing.T) {
 	require.Equal(t, "Nothing to migrate.\n", stderr)
 }
 
-// TestMigrateDeprecatedTranslateEquivalence checks that the migrated resources translate to the
-// same xDS as the original ones. The telemetry host rule isn't covered: a Service backendRef is
-// resolved through EDS rather than DNS, which is intended.
-func TestMigrateDeprecatedTranslateEquivalence(t *testing.T) {
+func TestMigrateDeprecatedTranslates(t *testing.T) {
 	in := filepath.Join(migrateTestData, "translate-equivalence.in.yaml")
 	migrated, _, err := runMigrate(t, "-f", in)
 	require.NoError(t, err)
 	out := filepath.Join(t.TempDir(), "migrated.yaml")
 	require.NoError(t, os.WriteFile(out, []byte(migrated), 0o600))
 
-	translateXds := func(file string) string {
-		var b bytes.Buffer
-		require.NoError(t, translate(&b, file, gatewayAPIType, []string{xdsType}, yamlOutput,
-			string(AllEnvoyConfigType), false, "envoy-gateway-system", "cluster.local"))
-		return b.String()
+	var b bytes.Buffer
+	translateXDS := func(file string) error {
+		b.Reset()
+		return translate(&b, file, gatewayAPIType, []string{xdsType}, yamlOutput,
+			string(AllEnvoyConfigType), false, "envoy-gateway-system", "cluster.local")
 	}
-	before := translateXds(in)
-	require.Contains(t, before, "proxy_protocol")
-	require.Contains(t, before, "brotli")
-	require.Equal(t, before, translateXds(out))
+	require.ErrorContains(t, translateXDS(in), "no longer supported")
+	require.NoError(t, translateXDS(out))
+	require.Contains(t, b.String(), "proxy_protocol")
+	require.Contains(t, b.String(), "brotli")
 }
 
 func TestMigrateDeprecatedModes(t *testing.T) {
