@@ -1,0 +1,1 @@
+Added optional `dnsPolicy` and `dnsConfig` to `EnvoyProxy` pod settings, so proxy pods can use a custom DNS policy and resolver configuration without the `EnvoyProxyPatch` runtime flag. Unset keeps the current `ClusterFirst` policy.
