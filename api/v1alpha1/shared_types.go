@@ -249,6 +249,7 @@ type KubernetesPodDNSConfig struct {
 	// Policy sets the DNS policy of the proxy pods.
 	// Kubernetes defaults the policy to ClusterFirst when this is unset.
 	//
+	// +kubebuilder:validation:Enum=ClusterFirst;ClusterFirstWithHostNet;Default;None
 	// +optional
 	Policy *corev1.DNSPolicy `json:"policy,omitempty"`
 

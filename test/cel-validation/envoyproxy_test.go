@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	corev1 "k8s.io/api/core/v1"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
@@ -3075,6 +3076,69 @@ func TestEnvoyProxyProvider(t *testing.T) {
 				}
 			},
 			wantErrors: []string{"spec.wasmModules[0].source.local.path in body should be at least 1 chars long"},
+		},
+		{
+			desc: "valid: pod dns policy None with config nameservers",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Provider: &egv1a1.EnvoyProxyProvider{
+						Type: egv1a1.EnvoyProxyProviderTypeKubernetes,
+						Kubernetes: &egv1a1.EnvoyProxyKubernetesProvider{
+							EnvoyDeployment: &egv1a1.KubernetesDeploymentSpec{
+								Pod: &egv1a1.KubernetesPodSpec{
+									DNS: &egv1a1.KubernetesPodDNSConfig{
+										Policy: new(corev1.DNSNone),
+										Config: &corev1.PodDNSConfig{
+											Nameservers: []string{"192.0.2.53"},
+										},
+									},
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{},
+		},
+		{
+			desc: "valid: pod dns policy ClusterFirstWithHostNet",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Provider: &egv1a1.EnvoyProxyProvider{
+						Type: egv1a1.EnvoyProxyProviderTypeKubernetes,
+						Kubernetes: &egv1a1.EnvoyProxyKubernetesProvider{
+							EnvoyDeployment: &egv1a1.KubernetesDeploymentSpec{
+								Pod: &egv1a1.KubernetesPodSpec{
+									DNS: &egv1a1.KubernetesPodDNSConfig{
+										Policy: new(corev1.DNSClusterFirstWithHostNet),
+									},
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{},
+		},
+		{
+			desc: "invalid: pod dns policy unsupported value",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Provider: &egv1a1.EnvoyProxyProvider{
+						Type: egv1a1.EnvoyProxyProviderTypeKubernetes,
+						Kubernetes: &egv1a1.EnvoyProxyKubernetesProvider{
+							EnvoyDeployment: &egv1a1.KubernetesDeploymentSpec{
+								Pod: &egv1a1.KubernetesPodSpec{
+									DNS: &egv1a1.KubernetesPodDNSConfig{
+										Policy: new(corev1.DNSPolicy("Clusterfirst")),
+									},
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"spec.provider.kubernetes.envoyDeployment.pod.dns.policy in body should be one of [ClusterFirst ClusterFirstWithHostNet Default None]"},
 		},
 	}
 
