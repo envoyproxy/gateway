@@ -565,7 +565,7 @@ func (r *ResourceRender) Deployment() (*appsv1.Deployment, error) {
 					ServiceAccountName:            infracommon.ServiceAccountName(r.infra.Config, r.Name()),
 					TerminationGracePeriodSeconds: expectedTerminationGracePeriodSeconds(proxyConfig.Spec.Shutdown),
 					DNSPolicy:                     dnsPolicyOrDefault(deploymentConfig.Pod),
-					DNSConfig:                     deploymentConfig.Pod.DNSConfig,
+					DNSConfig:                     dnsConfigOrDefault(deploymentConfig.Pod),
 					RestartPolicy:                 corev1.RestartPolicyAlways,
 					SchedulerName:                 "default-scheduler",
 					SecurityContext:               deploymentConfig.Pod.SecurityContext,
@@ -782,10 +782,18 @@ func expectedTerminationGracePeriodSeconds(cfg *egv1a1.ShutdownConfig) *int64 {
 // dnsPolicyOrDefault returns the pod's DNS policy, defaulting to ClusterFirst as
 // Kubernetes does when the field is unset.
 func dnsPolicyOrDefault(pod *egv1a1.KubernetesPodSpec) corev1.DNSPolicy {
-	if pod != nil && pod.DNSPolicy != nil {
-		return *pod.DNSPolicy
+	if pod != nil && pod.DNS != nil && pod.DNS.Policy != nil {
+		return *pod.DNS.Policy
 	}
 	return corev1.DNSClusterFirst
+}
+
+// dnsConfigOrDefault returns the pod's DNS parameters, or nil when unset.
+func dnsConfigOrDefault(pod *egv1a1.KubernetesPodSpec) *corev1.PodDNSConfig {
+	if pod != nil && pod.DNS != nil {
+		return pod.DNS.Config
+	}
+	return nil
 }
 
 func (r *ResourceRender) getPodSpec(
@@ -800,7 +808,7 @@ func (r *ResourceRender) getPodSpec(
 		ServiceAccountName:            infracommon.ServiceAccountName(r.infra.Config, r.Name()),
 		TerminationGracePeriodSeconds: expectedTerminationGracePeriodSeconds(proxyConfig.Spec.Shutdown),
 		DNSPolicy:                     dnsPolicyOrDefault(pod),
-		DNSConfig:                     pod.DNSConfig,
+		DNSConfig:                     dnsConfigOrDefault(pod),
 		RestartPolicy:                 corev1.RestartPolicyAlways,
 		SchedulerName:                 "default-scheduler",
 		SecurityContext:               pod.SecurityContext,
