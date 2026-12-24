@@ -2011,12 +2011,31 @@ func hasListLevelPatch(list []any, mergeKey string) bool {
 	return false
 }
 
+// keyedDeletesFirst returns a copy of list with its keyed $patch: delete entries
+// moved to the front, keeping the relative order otherwise. Strategic merge
+// applies a list's deletions before merging its other entries, wherever the
+// delete markers sit in the list.
+func keyedDeletesFirst(list []any, mergeKey string) []any {
+	deletes := make([]any, 0, len(list))
+	var others []any
+	for _, item := range list {
+		if m, ok := item.(map[string]any); ok && m["$patch"] == "delete" {
+			if _, hasKey := m[mergeKey]; hasKey {
+				deletes = append(deletes, item)
+				continue
+			}
+		}
+		others = append(others, item)
+	}
+	return append(deletes, others...)
+}
+
 func mergeRawJSONListByKey(base, override []any, mergeKey string) []any {
 	if hasListLevelPatch(override, mergeKey) {
 		return override
 	}
-	result := slices.Clone(base)
-	for _, item := range override {
+	result := keyedDeletesFirst(base, mergeKey)
+	for _, item := range keyedDeletesFirst(override, mergeKey) {
 		oMap, ok := item.(map[string]any)
 		if !ok {
 			result = append(result, item)

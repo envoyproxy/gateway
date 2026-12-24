@@ -5425,6 +5425,30 @@ func TestComposeSetElementOrderMatchesSequentialStrategicMerge(t *testing.T) {
 			wantOrder: []string{"ENVOY_POD_NAMESPACE", "GOMEMLIMIT", "LIMIT"},
 		},
 		{
+			name:     "trailing delete in override keeps the re-added LIMIT before GOMEMLIMIT",
+			base:     `{"name":"shutdown-manager","env":[{"name":"A","value":"a"}]}`,
+			override: `{"name":"shutdown-manager","env":[{"name":"LIMIT","value":"128MiB"},{"name":"LIMIT","$patch":"delete"},{"name":"GOMEMLIMIT","value":"$(LIMIT)"}]}`,
+			wantOrderByTarget: map[string][]string{
+				"empty env": {"LIMIT", "GOMEMLIMIT", "A"},
+			},
+		},
+		{
+			name:     "trailing delete in override drops the fields base set on LIMIT",
+			base:     `{"name":"shutdown-manager","env":[{"name":"LIMIT","valueFrom":{"fieldRef":{"fieldPath":"metadata.name"}}}]}`,
+			override: `{"name":"shutdown-manager","env":[{"name":"LIMIT","value":"128MiB"},{"name":"LIMIT","$patch":"delete"},{"name":"GOMEMLIMIT","value":"$(LIMIT)"}]}`,
+			wantOrderByTarget: map[string][]string{
+				"empty env": {"LIMIT", "GOMEMLIMIT"},
+			},
+		},
+		{
+			name:     "trailing delete in base lets override merge into the re-added LIMIT",
+			base:     `{"name":"shutdown-manager","env":[{"name":"LIMIT","value":"128MiB"},{"name":"LIMIT","$patch":"delete"}]}`,
+			override: `{"name":"shutdown-manager","env":[{"name":"LIMIT"},{"name":"GOMEMLIMIT","value":"$(LIMIT)"}]}`,
+			wantOrderByTarget: map[string][]string{
+				"empty env": {"LIMIT", "GOMEMLIMIT"},
+			},
+		},
+		{
 			name:     "base null drops rendered env across three entries",
 			base:     `{"name":"shutdown-manager","env":null}`,
 			override: `{"name":"shutdown-manager","env":[{"name":"LIMIT","value":"128MiB"}]}`,
