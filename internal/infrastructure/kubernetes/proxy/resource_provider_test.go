@@ -692,12 +692,14 @@ func TestDeployment(t *testing.T) {
 			infra:    newTestInfra(),
 			deploy: &egv1a1.KubernetesDeploymentSpec{
 				Pod: &egv1a1.KubernetesPodSpec{
-					DNSPolicy: new(corev1.DNSNone),
-					DNSConfig: &corev1.PodDNSConfig{
-						Nameservers: []string{"192.0.2.53"},
-						Searches:    []string{"example.svc.cluster.local"},
-						Options: []corev1.PodDNSConfigOption{
-							{Name: "ndots", Value: new("5")},
+					DNS: &egv1a1.KubernetesPodDNSConfig{
+						Policy: new(corev1.DNSNone),
+						Config: &corev1.PodDNSConfig{
+							Nameservers: []string{"192.0.2.53"},
+							Searches:    []string{"example.svc.cluster.local"},
+							Options: []corev1.PodDNSConfigOption{
+								{Name: "ndots", Value: new("5")},
+							},
 						},
 					},
 				},
