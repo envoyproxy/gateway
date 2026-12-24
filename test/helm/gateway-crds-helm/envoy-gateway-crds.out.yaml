@@ -40986,7 +40986,7 @@ spec:
                     type: string
                   cookieConfig:
                     description: |-
-                      CookieConfigs allows setting the SameSite and Path attributes for OIDC cookies.
+                      CookieConfig allows setting the SameSite and Path attributes for OIDC cookies.
                       By default, its unset.
                     properties:
                       path:

@@ -59,7 +59,7 @@ type OIDC struct {
 	// +optional
 	CookieNames *OIDCCookieNames `json:"cookieNames,omitempty"`
 
-	// CookieConfigs allows setting the SameSite and Path attributes for OIDC cookies.
+	// CookieConfig allows setting the SameSite and Path attributes for OIDC cookies.
 	// By default, its unset.
 	//
 	// +optional
