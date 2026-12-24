@@ -3926,6 +3926,15 @@ func TestShutdownManagerNativeSidecarPatchDirectives(t *testing.T) {
 				secondEnv:   "GOMEMLIMIT",
 				secondValue: "$(LIMIT)",
 			},
+			{
+				name:        "later entry references rendered env var before GOMEMLIMIT",
+				entry1:      `{"name":"shutdown-manager","env":[{"name":"LIMIT","value":"128MiB"}]}`,
+				entry2:      `{"name":"shutdown-manager","env":[{"name":"ENVOY_POD_NAMESPACE"},{"name":"GOMEMLIMIT","value":"$(LIMIT)"}]}`,
+				firstEnv:    "LIMIT",
+				firstValue:  "128MiB",
+				secondEnv:   "GOMEMLIMIT",
+				secondValue: "$(LIMIT)",
+			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				patch := &egv1a1.KubernetesPatchSpec{
@@ -5268,10 +5277,12 @@ func TestComposeSetElementOrderMatchesSequentialStrategicMerge(t *testing.T) {
 	}
 
 	cases := []struct {
-		name      string
-		base      string
-		override  string
-		wantOrder []string // expected leading env var names when non-nil
+		name              string
+		base              string
+		override          string
+		extra             []string
+		wantOrder         []string            // expected leading env var names for all targets when non-nil
+		wantOrderByTarget map[string][]string // optional per-target expected leading env var names
 	}{
 		{
 			name:      "GOMEMLIMIT before LIMIT with later setElementOrder",
@@ -5356,27 +5367,108 @@ func TestComposeSetElementOrderMatchesSequentialStrategicMerge(t *testing.T) {
 			base:     `{"name":"shutdown-manager","$setElementOrder/env":[{"name":"ENVOY_SERVICE_ZONE"},{"name":"ENVOY_POD_NAMESPACE"}]}`,
 			override: `{"name":"shutdown-manager","$setElementOrder/env":[{"name":"ENVOY_POD_NAMESPACE"}]}`,
 		},
+		{
+			name:     "rendered env var anchors earlier LIMIT before later GOMEMLIMIT",
+			base:     `{"name":"shutdown-manager","env":[{"name":"LIMIT","value":"128MiB"}]}`,
+			override: `{"name":"shutdown-manager","env":[{"name":"ENVOY_POD_NAMESPACE"},{"name":"GOMEMLIMIT","value":"$(LIMIT)"}]}`,
+			wantOrderByTarget: map[string][]string{
+				"empty env":   {"ENVOY_POD_NAMESPACE", "GOMEMLIMIT", "LIMIT"},
+				"default env": {"LIMIT", "ENVOY_POD_NAMESPACE", "GOMEMLIMIT"},
+			},
+		},
+		{
+			name:     "rendered env var in override setElementOrder anchors earlier LIMIT before GOMEMLIMIT",
+			base:     `{"name":"shutdown-manager","env":[{"name":"LIMIT","value":"128MiB"}]}`,
+			override: `{"name":"shutdown-manager","$setElementOrder/env":[{"name":"ENVOY_POD_NAMESPACE"},{"name":"GOMEMLIMIT"}],"env":[{"name":"GOMEMLIMIT","value":"$(LIMIT)"}]}`,
+			wantOrderByTarget: map[string][]string{
+				"empty env":   {"GOMEMLIMIT", "LIMIT"},
+				"default env": {"LIMIT", "ENVOY_POD_NAMESPACE", "GOMEMLIMIT"},
+			},
+		},
+		{
+			name:     "deleting rendered anchor emits setElementOrder to preserve middle rendered env var",
+			base:     `{"name":"shutdown-manager","env":[{"name":"ENVOY_POD_NAME"},{"name":"A","value":"a"}]}`,
+			override: `{"name":"shutdown-manager","env":[{"name":"ENVOY_POD_NAME","$patch":"delete"},{"name":"B","value":"b"}]}`,
+			wantOrderByTarget: map[string][]string{
+				"empty env":   {"B", "A"},
+				"default env": {"B", "ENVOY_POD_NAMESPACE", "A", "ENVOY_SERVICE_ZONE"},
+			},
+		},
+		{
+			name:     "three entries accumulate rendered order across merges",
+			base:     `{"name":"shutdown-manager","env":[{"name":"LIMIT","value":"128MiB"}]}`,
+			override: `{"name":"shutdown-manager","env":[{"name":"ENVOY_POD_NAMESPACE"},{"name":"HALF","value":"$(LIMIT)"}]}`,
+			extra: []string{
+				`{"name":"shutdown-manager","env":[{"name":"ENVOY_POD_NAME"},{"name":"GOMEMLIMIT","value":"$(HALF)"}]}`,
+			},
+			wantOrderByTarget: map[string][]string{
+				"empty env":   {"ENVOY_POD_NAME", "GOMEMLIMIT", "ENVOY_POD_NAMESPACE", "HALF", "LIMIT"},
+				"default env": {"LIMIT", "ENVOY_POD_NAMESPACE", "HALF", "ENVOY_POD_NAME", "GOMEMLIMIT", "ENVOY_SERVICE_ZONE"},
+			},
+		},
+		{
+			name:     "three entries accumulate emitted setElementOrder after deleting rendered anchor",
+			base:     `{"name":"shutdown-manager","env":[{"name":"ENVOY_POD_NAME"},{"name":"LIMIT","value":"128MiB"}]}`,
+			override: `{"name":"shutdown-manager","env":[{"name":"ENVOY_POD_NAME","$patch":"delete"},{"name":"FIRST","value":"1"}]}`,
+			extra: []string{
+				`{"name":"shutdown-manager","env":[{"name":"ENVOY_SERVICE_ZONE"},{"name":"GOMEMLIMIT","value":"$(LIMIT)"}]}`,
+			},
+			wantOrderByTarget: map[string][]string{
+				"empty env":   {"ENVOY_SERVICE_ZONE", "GOMEMLIMIT", "FIRST", "LIMIT"},
+				"default env": {"FIRST", "ENVOY_POD_NAMESPACE", "LIMIT", "ENVOY_SERVICE_ZONE", "GOMEMLIMIT"},
+			},
+		},
+		{
+			name:      "base list-level replace drops rendered env before override",
+			base:      `{"name":"shutdown-manager","env":[{"$patch":"replace"},{"name":"LIMIT","value":"128MiB"}]}`,
+			override:  `{"name":"shutdown-manager","env":[{"name":"ENVOY_POD_NAMESPACE"},{"name":"GOMEMLIMIT","value":"$(LIMIT)"}]}`,
+			wantOrder: []string{"ENVOY_POD_NAMESPACE", "GOMEMLIMIT", "LIMIT"},
+		},
+		{
+			name:     "base null drops rendered env across three entries",
+			base:     `{"name":"shutdown-manager","env":null}`,
+			override: `{"name":"shutdown-manager","env":[{"name":"LIMIT","value":"128MiB"}]}`,
+			extra: []string{
+				`{"name":"shutdown-manager","env":[{"name":"ENVOY_POD_NAMESPACE"},{"name":"GOMEMLIMIT","value":"$(LIMIT)"}]}`,
+			},
+			wantOrder: []string{"ENVOY_POD_NAMESPACE", "GOMEMLIMIT", "LIMIT"},
+		},
+		{
+			name:     "base retainKeys without env drops rendered env across three entries",
+			base:     `{"name":"shutdown-manager","$retainKeys":["name"]}`,
+			override: `{"name":"shutdown-manager","env":[{"name":"LIMIT","value":"128MiB"}]}`,
+			extra: []string{
+				`{"name":"shutdown-manager","env":[{"name":"ENVOY_POD_NAMESPACE"},{"name":"GOMEMLIMIT","value":"$(LIMIT)"}]}`,
+			},
+			wantOrder: []string{"ENVOY_POD_NAMESPACE", "GOMEMLIMIT", "LIMIT"},
+		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var baseMap, overrideMap map[string]any
-			require.NoError(t, json.Unmarshal([]byte(tc.base), &baseMap))
-			require.NoError(t, json.Unmarshal([]byte(tc.override), &overrideMap))
-
-			composed := mergeContainerPatchEntry(baseMap, overrideMap)
-			composedPatch, err := json.Marshal(composed)
-			require.NoError(t, err)
+			rawEntries := append([]string{tc.base, tc.override}, tc.extra...)
+			entryMaps := make([]map[string]any, len(rawEntries))
+			for i, raw := range rawEntries {
+				require.NoError(t, json.Unmarshal([]byte(raw), &entryMaps[i]))
+			}
 
 			for targetName, target := range containers {
 				t.Run(targetName, func(t *testing.T) {
+					composed := entryMaps[0]
+					for _, next := range entryMaps[1:] {
+						composed = mergeContainerPatchEntry(composed, next, &target)
+					}
+					composedPatch, err := json.Marshal(composed)
+					require.NoError(t, err)
+
 					origJSON, err := json.Marshal(target)
 					require.NoError(t, err)
 
-					seqJSON, err := strategicpatch.StrategicMergePatch(origJSON, []byte(tc.base), corev1.Container{})
-					require.NoError(t, err)
-					seqJSON, err = strategicpatch.StrategicMergePatch(seqJSON, []byte(tc.override), corev1.Container{})
-					require.NoError(t, err)
+					seqJSON := origJSON
+					for _, raw := range rawEntries {
+						seqJSON, err = strategicpatch.StrategicMergePatch(seqJSON, []byte(raw), corev1.Container{})
+						require.NoError(t, err)
+					}
 
 					compJSON, err := strategicpatch.StrategicMergePatch(origJSON, composedPatch, corev1.Container{})
 					require.NoError(t, err)
@@ -5386,18 +5478,76 @@ func TestComposeSetElementOrderMatchesSequentialStrategicMerge(t *testing.T) {
 					require.NoError(t, json.Unmarshal(compJSON, &got))
 					require.Equal(t, want.Env, got.Env)
 
-					if len(tc.wantOrder) > 0 {
-						require.GreaterOrEqual(t, len(got.Env), len(tc.wantOrder))
-						gotNames := make([]string, len(tc.wantOrder))
-						for i := range tc.wantOrder {
+					wantOrder := tc.wantOrder
+					if perTarget, ok := tc.wantOrderByTarget[targetName]; ok {
+						wantOrder = perTarget
+					}
+					if len(wantOrder) > 0 {
+						require.GreaterOrEqual(t, len(got.Env), len(wantOrder))
+						gotNames := make([]string, len(wantOrder))
+						for i := range wantOrder {
 							gotNames[i] = got.Env[i].Name
 						}
-						require.Equal(t, tc.wantOrder, gotNames)
+						require.Equal(t, wantOrder, gotNames)
 					}
 				})
 			}
 		})
 	}
+
+	t.Run("nil rendered target keeps base-only behavior", func(t *testing.T) {
+		var baseMap, overrideMap map[string]any
+		require.NoError(t, json.Unmarshal([]byte(`{"name":"shutdown-manager","$setElementOrder/env":[{"name":"A"},{"name":"ENVOY_POD_NAME"}],"env":[{"name":"A","value":"a"}]}`), &baseMap))
+		require.NoError(t, json.Unmarshal([]byte(`{"name":"shutdown-manager","$setElementOrder/env":[{"name":"C"},{"name":"ENVOY_POD_NAME"}],"env":[{"name":"C","value":"c"}]}`), &overrideMap))
+
+		composed := mergeContainerPatchEntry(baseMap, overrideMap, nil)
+		require.Equal(t, []any{
+			map[string]any{"name": "C"},
+			map[string]any{"name": "A"},
+			map[string]any{"name": "ENVOY_POD_NAME"},
+		}, composed["$setElementOrder/env"])
+	})
+
+	t.Run("non-env merge-keyed list uses rendered order", func(t *testing.T) {
+		target := corev1.Container{
+			Name: shutdownManagerContainerName,
+			VolumeMounts: []corev1.VolumeMount{
+				{Name: "shutdown-manager-tmp", MountPath: "/tmp"},
+			},
+		}
+		rawEntries := []string{
+			`{"name":"shutdown-manager","volumeMounts":[{"name":"first","mountPath":"/first"}]}`,
+			`{"name":"shutdown-manager","volumeMounts":[{"mountPath":"/tmp"},{"name":"second","mountPath":"/second"}]}`,
+		}
+		var baseMap, overrideMap map[string]any
+		require.NoError(t, json.Unmarshal([]byte(rawEntries[0]), &baseMap))
+		require.NoError(t, json.Unmarshal([]byte(rawEntries[1]), &overrideMap))
+
+		composed := mergeContainerPatchEntry(baseMap, overrideMap, &target)
+		composedPatch, err := json.Marshal(composed)
+		require.NoError(t, err)
+
+		origJSON, err := json.Marshal(target)
+		require.NoError(t, err)
+
+		seqJSON := origJSON
+		for _, raw := range rawEntries {
+			seqJSON, err = strategicpatch.StrategicMergePatch(seqJSON, []byte(raw), corev1.Container{})
+			require.NoError(t, err)
+		}
+		compJSON, err := strategicpatch.StrategicMergePatch(origJSON, composedPatch, corev1.Container{})
+		require.NoError(t, err)
+
+		var want, got corev1.Container
+		require.NoError(t, json.Unmarshal(seqJSON, &want))
+		require.NoError(t, json.Unmarshal(compJSON, &got))
+		require.Equal(t, want.VolumeMounts, got.VolumeMounts)
+		require.Equal(t, []string{"/first", "/tmp", "/second"}, []string{
+			got.VolumeMounts[0].MountPath,
+			got.VolumeMounts[1].MountPath,
+			got.VolumeMounts[2].MountPath,
+		})
+	})
 }
 
 func TestMergeContainerPatchEntryPatchDirectives(t *testing.T) {
@@ -5509,7 +5659,7 @@ func TestMergeContainerPatchEntryPatchDirectives(t *testing.T) {
 			require.NoError(t, json.Unmarshal([]byte(tc.base), &baseMap))
 			require.NoError(t, json.Unmarshal([]byte(tc.override), &overrideMap))
 
-			composed := mergeContainerPatchEntry(baseMap, overrideMap)
+			composed := mergeContainerPatchEntry(baseMap, overrideMap, &target)
 			if tc.checkComposed != nil {
 				tc.checkComposed(t, composed)
 			}
@@ -5633,7 +5783,7 @@ func TestMergeContainerPatchEntryNullThenListMatchesSequentialStrategicMerge(t *
 			require.NoError(t, json.Unmarshal([]byte(tc.base), &baseMap))
 			require.NoError(t, json.Unmarshal([]byte(tc.override), &overrideMap))
 
-			composed := mergeContainerPatchEntry(baseMap, overrideMap)
+			composed := mergeContainerPatchEntry(baseMap, overrideMap, &target)
 			composedPatch, err := json.Marshal(composed)
 			require.NoError(t, err)
 
