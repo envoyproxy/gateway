@@ -12,7 +12,7 @@ on:
         required: false
         default: ''
       channel:
-        description: 'Slack channel to post to; the Envoy bot must be a member'
+        description: 'Slack channel to post to; the PR reminders app must be a member'
         required: false
         default: '#gateway-maintainers'
 
@@ -20,7 +20,7 @@ permissions:
   contents: read
 
 env:
-  # The Envoy Slack bot (the org-wide SLACK_BOT_TOKEN) must be a member of this channel.
+  # The PR reminders Slack app (the org-wide SLACK_BOT_TOKEN) must be a member of this channel.
   SLACK_CHANNEL: ${{ inputs.channel || '#gateway-maintainers' }}
   ONCALL_DATE: ${{ inputs.date }}
 
