@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
@@ -321,6 +323,30 @@ var OpenTelemetryInheritedBackendRefNamespaceTest = suite.ConformanceTest{
 		ns := "gateway-conformance-infra"
 		routeNN := types.NamespacedName{Name: "accesslog-otel-inherited", Namespace: ns}
 		gwNN := types.NamespacedName{Name: "accesslog-otel-inherited-gtw", Namespace: ns}
+
+		// Created here not in manifest, because conformance applier rewrites
+		// gatewayClassName of every Gateway to suite's GatewayClass.
+		gw := &gwapiv1.Gateway{
+			ObjectMeta: metav1.ObjectMeta{Name: gwNN.Name, Namespace: ns},
+			Spec: gwapiv1.GatewaySpec{
+				GatewayClassName: "accesslog-otel-inherited",
+				Listeners: []gwapiv1.Listener{
+					{Name: "http", Port: 80, Protocol: gwapiv1.HTTPProtocolType},
+				},
+				Infrastructure: &gwapiv1.GatewayInfrastructure{
+					ParametersRef: &gwapiv1.LocalParametersReference{
+						Group: "gateway.envoyproxy.io",
+						Kind:  "EnvoyProxy",
+						Name:  "accesslog-otel-inherited",
+					},
+				},
+			},
+		}
+		require.NoError(t, suite.Client.Create(context.Background(), gw))
+		t.Cleanup(func() {
+			_ = suite.Client.Delete(context.Background(), gw)
+		})
+
 		gwAddr := kubernetes.GatewayAndRoutesMustBeAccepted(t, suite.Client, suite.TimeoutConfig, suite.ControllerName, kubernetes.NewGatewayRef(gwNN), &gwapiv1.HTTPRoute{}, false, routeNN)
 
 		expectedResponse := httputils.ExpectedResponse{
