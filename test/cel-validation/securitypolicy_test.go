@@ -4391,8 +4391,23 @@ func TestSecurityPolicyL4Authorization(t *testing.T) {
 			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRefs("TCPRoute", "UDPRoute"), Connection: &egv1a1.ConnectionSecuritySettings{Authorization: connAuthz}, UDP: &egv1a1.UDPSecuritySettings{Authorization: udpAuthz}},
 		},
 		{
-			desc: "connection authorization on mixed HTTPRoute and TCPRoute targetRefs",
-			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRefs("HTTPRoute", "TCPRoute"), Connection: &egv1a1.ConnectionSecuritySettings{Authorization: connAuthz}},
+			desc:       "connection authorization on mixed HTTPRoute and TCPRoute targetRefs",
+			spec:       egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRefs("HTTPRoute", "TCPRoute"), Connection: &egv1a1.ConnectionSecuritySettings{Authorization: connAuthz}},
+			wantErrors: []string{"connection cannot be used with HTTPRoute or GRPCRoute targets"},
+		},
+		{
+			desc:       "connection authorization on HTTPRoute",
+			spec:       egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRef("HTTPRoute"), Connection: &egv1a1.ConnectionSecuritySettings{Authorization: connAuthz}},
+			wantErrors: []string{"connection cannot be used with HTTPRoute or GRPCRoute targets"},
+		},
+		{
+			desc:       "connection authorization on GRPCRoute targetSelector",
+			spec:       egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetSelector("GRPCRoute"), Connection: &egv1a1.ConnectionSecuritySettings{Authorization: connAuthz}},
+			wantErrors: []string{"connection cannot be used with HTTPRoute or GRPCRoute targets"},
+		},
+		{
+			desc: "connection authorization on UDPRoute is ignored",
+			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRef("UDPRoute"), Connection: &egv1a1.ConnectionSecuritySettings{Authorization: connAuthz}},
 		},
 		{
 			desc: "udp authorization on GRPCRoute targetSelector is ignored",
