@@ -23,7 +23,7 @@ import (
 )
 
 func init() {
-	ConformanceTests = append(ConformanceTests, FileAccessLogTest, OpenTelemetryTestText, OpenTelemetryTestJSON, ALSTest, OpenTelemetryTestJSONAsDefault)
+	ConformanceTests = append(ConformanceTests, FileAccessLogTest, OpenTelemetryTestText, OpenTelemetryTestJSON, ALSTest, OpenTelemetryTestJSONAsDefault, OpenTelemetryInheritedBackendRefNamespaceTest)
 }
 
 var FileAccessLogTest = suite.ConformanceTest{
@@ -310,6 +310,32 @@ var ALSTest = suite.ConformanceTest{
 
 			runLogTest(t, suite, gwAddr, &expectedResponse, labels, match, 1)
 		})
+	},
+}
+
+var OpenTelemetryInheritedBackendRefNamespaceTest = suite.ConformanceTest{
+	ShortName:   "OpenTelemetryInheritedBackendRefNamespace",
+	Description: "Make sure OTEL access log backendRef without namespace inherited from GatewayClass EnvoyProxy is sent to collector in EnvoyProxy's namespace",
+	Manifests:   []string{"testdata/accesslog-otel-inherited-namespace.yaml"},
+	Test: func(t *testing.T, suite *suite.ConformanceTestSuite) {
+		ns := "gateway-conformance-infra"
+		routeNN := types.NamespacedName{Name: "accesslog-otel-inherited", Namespace: ns}
+		gwNN := types.NamespacedName{Name: "accesslog-otel-inherited-gtw", Namespace: ns}
+		gwAddr := kubernetes.GatewayAndRoutesMustBeAccepted(t, suite.Client, suite.TimeoutConfig, suite.ControllerName, kubernetes.NewGatewayRef(gwNN), &gwapiv1.HTTPRoute{}, false, routeNN)
+
+		expectedResponse := httputils.ExpectedResponse{
+			Request: httputils.Request{
+				Path: "/otel-inherited",
+			},
+			Response: httputils.Response{
+				StatusCodes: []int{200},
+			},
+			Namespace: ns,
+		}
+		// make sure listener is ready
+		httputils.MakeRequestAndExpectEventuallyConsistentResponse(t, suite.RoundTripper, suite.TimeoutConfig, gwAddr, expectedResponse)
+
+		runLogTest(t, suite, gwAddr, &expectedResponse, getOTELLabels(ns), "inherited-backendref-namespace", 1)
 	},
 }
 
