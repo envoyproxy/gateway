@@ -244,6 +244,7 @@ type KubernetesPodSpec struct {
 }
 
 // KubernetesPodDNSConfig defines the DNS settings of the pod resource.
+// +kubebuilder:validation:XValidation:message="policy None requires dns.config.nameservers",rule="!has(self.policy) || self.policy != 'None' || (has(self.config) && has(self.config.nameservers) && size(self.config.nameservers) > 0)"
 type KubernetesPodDNSConfig struct {
 	// Policy sets the DNS policy of the proxy pods.
 	// Kubernetes defaults the policy to ClusterFirst when this is unset.

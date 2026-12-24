@@ -15520,6 +15520,11 @@ spec:
                                       Kubernetes defaults the policy to ClusterFirst when this is unset.
                                     type: string
                                 type: object
+                                x-kubernetes-validations:
+                                - message: policy None requires dns.config.nameservers
+                                  rule: '!has(self.policy) || self.policy != ''None''
+                                    || (has(self.config) && has(self.config.nameservers)
+                                    && size(self.config.nameservers) > 0)'
                               imagePullSecrets:
                                 description: |-
                                   ImagePullSecrets is an optional list of references to secrets
@@ -21305,6 +21310,11 @@ spec:
                                       Kubernetes defaults the policy to ClusterFirst when this is unset.
                                     type: string
                                 type: object
+                                x-kubernetes-validations:
+                                - message: policy None requires dns.config.nameservers
+                                  rule: '!has(self.policy) || self.policy != ''None''
+                                    || (has(self.config) && has(self.config.nameservers)
+                                    && size(self.config.nameservers) > 0)'
                               imagePullSecrets:
                                 description: |-
                                   ImagePullSecrets is an optional list of references to secrets

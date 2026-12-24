@@ -1226,6 +1226,20 @@ func TestDaemonSet(t *testing.T) {
 			},
 		},
 		{
+			caseName: "with-pod-dns-config",
+			infra:    newTestInfra(),
+			daemonset: &egv1a1.KubernetesDaemonSetSpec{
+				Pod: &egv1a1.KubernetesPodSpec{
+					DNS: &egv1a1.KubernetesPodDNSConfig{
+						Policy: new(corev1.DNSClusterFirst),
+						Config: &corev1.PodDNSConfig{
+							Nameservers: []string{"192.0.2.53"},
+						},
+					},
+				},
+			},
+		},
+		{
 			caseName:  "with-extra-args",
 			infra:     newTestInfra(),
 			extraArgs: []string{"--key1", "val1", "--key2", "val2"},
