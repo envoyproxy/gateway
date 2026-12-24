@@ -42211,6 +42211,11 @@ spec:
                                     description: |-
                                       Policy sets the DNS policy of the proxy pods.
                                       Kubernetes defaults the policy to ClusterFirst when this is unset.
+                                    enum:
+                                    - ClusterFirst
+                                    - ClusterFirstWithHostNet
+                                    - Default
+                                    - None
                                     type: string
                                 type: object
                                 x-kubernetes-validations:
@@ -48001,6 +48006,11 @@ spec:
                                     description: |-
                                       Policy sets the DNS policy of the proxy pods.
                                       Kubernetes defaults the policy to ClusterFirst when this is unset.
+                                    enum:
+                                    - ClusterFirst
+                                    - ClusterFirstWithHostNet
+                                    - Default
+                                    - None
                                     type: string
                                 type: object
                                 x-kubernetes-validations:
