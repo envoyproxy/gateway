@@ -45,8 +45,7 @@ and add "N/A: <reason>".
 - [ ] **Required checks pass**: `make generate gen-check`, `make lint`, and the unit-test/coverage build pass. (Flaky e2e failures are not considered breakages, but `gen-check`, `lint`, and coverage **MUST** pass.)
 - [ ] **Tests added/updated**: New/changed code is covered by appropriate tests. N/A if this PR does not contain code changes.
 - [ ] **Docs**: User-facing changes update the [docs](https://github.com/envoyproxy/gateway/tree/main/site), either in this PR or a follow-up PR. N/A if this PR does not contain user-facing changes.
-- [ ] **Release notes**: For any non-trivial change, added a release-note fragment under `release-notes/current/<section>/<pr-number>-<slug>.md` (see `release-notes/current/README.md` for sections and naming). N/A if this PR does not contain non-trivial changes.
+- [ ] **Release notes**: For any non-trivial change, added a release-note fragment under `release-notes/current/<section>/[<pr-number>-]<slug>.md` (see `release-notes/current/README.md` for sections and naming). N/A if this PR does not contain non-trivial changes.
 - [ ] **Generated files committed**: Ran `make gen-check` and committed the result if API/helm charts/modules changed.
 - [ ] **Scope & compatibility**: The PR is reasonably scoped (no unrelated changes) and preserves backward compatibility, or any breaking change is called out above and documented in `release-notes/current/breaking_changes/`.
 - [ ] **Codex review**: Requested a Codex review and addressed all of its comments.
-- [ ] **Copilot review**: Requested a Copilot review and addressed all of its comments.

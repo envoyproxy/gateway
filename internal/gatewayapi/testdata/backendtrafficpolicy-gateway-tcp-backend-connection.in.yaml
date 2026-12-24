@@ -1,0 +1,47 @@
+gateways:
+  - apiVersion: gateway.networking.k8s.io/v1
+    kind: Gateway
+    metadata:
+      namespace: envoy-gateway
+      name: tcp-gateway
+    spec:
+      gatewayClassName: envoy-gateway-class
+      listeners:
+        - name: tcp
+          protocol: TCP
+          port: 9000
+          allowedRoutes:
+            namespaces:
+              from: All
+            kinds:
+              - kind: TCPRoute
+tcpRoutes:
+  - apiVersion: gateway.networking.k8s.io/v1alpha2
+    kind: TCPRoute
+    metadata:
+      namespace: default
+      name: tcp-app
+    spec:
+      parentRefs:
+        - namespace: envoy-gateway
+          name: tcp-gateway
+      rules:
+        - backendRefs:
+            - name: service-1
+              port: 8080
+backendTrafficPolicies:
+  # Gateway-level connection settings reach the TCPRoute just like route-level ones do.
+  - apiVersion: gateway.envoyproxy.io/v1alpha1
+    kind: BackendTrafficPolicy
+    metadata:
+      namespace: envoy-gateway
+      name: tcp-gateway-btp
+    spec:
+      targetRefs:
+        - group: gateway.networking.k8s.io
+          kind: Gateway
+          name: tcp-gateway
+      connection:
+        bufferLimit: 64Ki
+        preconnect:
+          perEndpointPercent: 150

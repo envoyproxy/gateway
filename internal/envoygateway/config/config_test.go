@@ -192,3 +192,12 @@ func TestValidate(t *testing.T) {
 		})
 	}
 }
+
+func TestRunnersStarted(t *testing.T) {
+	cfg, err := New(os.Stdout, os.Stderr)
+	require.NoError(t, err)
+
+	require.Error(t, cfg.RunnersStarted())
+	close(cfg.RunnersReady)
+	require.NoError(t, cfg.RunnersStarted())
+}

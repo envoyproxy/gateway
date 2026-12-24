@@ -120,3 +120,4 @@ In this scenario, a request is authorized only if it uses an allowed HTTP method
 - **Logical AND:** Conditions within a rule use logical AND semantics. Requests must satisfy all configured header and method requirements.
 - **Rule Evaluation:** Rules are evaluated in the order they are defined.
 - **Default Action:** Requests that do not match any rule are handled according to the configured `defaultAction`.
+- **Multi-valued headers:** When a request header is sent more than once, the authorization rule evaluates the comma-joined value (e.g. `alice,alice`) rather than each value independently. A rule that matches against an exact value such as `alice` will not match the joined form. Consider this when designing header-based matching rules.

@@ -229,3 +229,17 @@ referenceGrants:
         - group: ""
           kind: Backend
           name: backend-fqdn3
+  - apiVersion: gateway.networking.k8s.io/v1beta1
+    kind: ReferenceGrant
+    metadata:
+      name: allow-envoyproxy-telemetry
+      namespace: default
+    spec:
+      from:
+        - group: gateway.envoyproxy.io
+          kind: EnvoyProxy
+          namespace: envoy-gateway
+      to:
+        - group: ""
+          kind: Service
+          name: logs

@@ -3379,6 +3379,144 @@ func backendTrafficPolicyCases() []backendTrafficPolicyCase {
 			},
 		},
 		{
+			desc: "valid udp health checker",
+			mutate: func(btp *egv1a1.BackendTrafficPolicy) {
+				setActiveHealthCheck(btp, &egv1a1.ActiveHealthCheck{
+					Type: egv1a1.ActiveHealthCheckerTypeUDP,
+					UDP: &egv1a1.UDPActiveHealthChecker{
+						Send: egv1a1.ActiveHealthCheckPayload{
+							Type: egv1a1.ActiveHealthCheckPayloadTypeText,
+							Text: new("ping"),
+						},
+						Receive: egv1a1.ActiveHealthCheckPayload{
+							Type:   egv1a1.ActiveHealthCheckPayloadTypeBinary,
+							Binary: []byte("pong"),
+						},
+					},
+				})
+			},
+			wantErrors: []string{},
+		},
+		{
+			desc: "udp health checker type without udp settings",
+			mutate: func(btp *egv1a1.BackendTrafficPolicy) {
+				setActiveHealthCheck(btp, &egv1a1.ActiveHealthCheck{
+					Type: egv1a1.ActiveHealthCheckerTypeUDP,
+				})
+			},
+			wantErrors: []string{
+				"If Health Checker type is UDP, udp field needs to be set.",
+			},
+		},
+		{
+			desc: "udp settings with tcp health checker type",
+			mutate: func(btp *egv1a1.BackendTrafficPolicy) {
+				setActiveHealthCheck(btp, &egv1a1.ActiveHealthCheck{
+					Type: egv1a1.ActiveHealthCheckerTypeTCP,
+					TCP:  &egv1a1.TCPActiveHealthChecker{},
+					UDP: &egv1a1.UDPActiveHealthChecker{
+						Send: egv1a1.ActiveHealthCheckPayload{
+							Type: egv1a1.ActiveHealthCheckPayloadTypeText,
+							Text: new("ping"),
+						},
+						Receive: egv1a1.ActiveHealthCheckPayload{
+							Type: egv1a1.ActiveHealthCheckPayloadTypeText,
+							Text: new("pong"),
+						},
+					},
+				})
+			},
+			wantErrors: []string{
+				"If Health Checker type is UDP, udp field needs to be set.",
+			},
+		},
+		{
+			desc: "udp health checker with disableConnectionReuse",
+			mutate: func(btp *egv1a1.BackendTrafficPolicy) {
+				setActiveHealthCheck(btp, &egv1a1.ActiveHealthCheck{
+					Type:                   egv1a1.ActiveHealthCheckerTypeUDP,
+					DisableConnectionReuse: new(true),
+					UDP: &egv1a1.UDPActiveHealthChecker{
+						Send: egv1a1.ActiveHealthCheckPayload{
+							Type: egv1a1.ActiveHealthCheckPayloadTypeText,
+							Text: new("ping"),
+						},
+						Receive: egv1a1.ActiveHealthCheckPayload{
+							Type: egv1a1.ActiveHealthCheckPayloadTypeText,
+							Text: new("pong"),
+						},
+					},
+				})
+			},
+			wantErrors: []string{
+				"disableConnectionReuse cannot be set if the Health Checker type is UDP.",
+			},
+		},
+		{
+			desc: "udp health checker with an invalid send payload",
+			mutate: func(btp *egv1a1.BackendTrafficPolicy) {
+				setActiveHealthCheck(btp, &egv1a1.ActiveHealthCheck{
+					Type: egv1a1.ActiveHealthCheckerTypeUDP,
+					UDP: &egv1a1.UDPActiveHealthChecker{
+						Send: egv1a1.ActiveHealthCheckPayload{
+							Type:   egv1a1.ActiveHealthCheckPayloadTypeText,
+							Binary: []byte("ping"),
+						},
+						Receive: egv1a1.ActiveHealthCheckPayload{
+							Type: egv1a1.ActiveHealthCheckPayloadTypeText,
+							Text: new("pong"),
+						},
+					},
+				})
+			},
+			wantErrors: []string{
+				"spec.HealthCheck.active.udp.send: Invalid value:",
+				"If payload type is Text, text field needs to be set.",
+			},
+		},
+		{
+			desc: "udp health checker with an empty send payload",
+			mutate: func(btp *egv1a1.BackendTrafficPolicy) {
+				setActiveHealthCheck(btp, &egv1a1.ActiveHealthCheck{
+					Type: egv1a1.ActiveHealthCheckerTypeUDP,
+					UDP: &egv1a1.UDPActiveHealthChecker{
+						Send: egv1a1.ActiveHealthCheckPayload{
+							Type: egv1a1.ActiveHealthCheckPayloadTypeText,
+							Text: new(""),
+						},
+						Receive: egv1a1.ActiveHealthCheckPayload{
+							Type: egv1a1.ActiveHealthCheckPayloadTypeText,
+							Text: new("pong"),
+						},
+					},
+				})
+			},
+			wantErrors: []string{
+				"The UDP health check send payload must not be empty.",
+			},
+		},
+		{
+			desc: "udp health checker with an empty receive payload",
+			mutate: func(btp *egv1a1.BackendTrafficPolicy) {
+				setActiveHealthCheck(btp, &egv1a1.ActiveHealthCheck{
+					Type: egv1a1.ActiveHealthCheckerTypeUDP,
+					UDP: &egv1a1.UDPActiveHealthChecker{
+						Send: egv1a1.ActiveHealthCheckPayload{
+							Type: egv1a1.ActiveHealthCheckPayloadTypeText,
+							Text: new("ping"),
+						},
+						Receive: egv1a1.ActiveHealthCheckPayload{
+							Type: egv1a1.ActiveHealthCheckPayloadTypeText,
+							Text: new(""),
+						},
+					},
+				})
+			},
+			wantErrors: []string{
+				"The UDP health check receive payload must not be empty.",
+			},
+		},
+		{
 			desc: " valid timeout",
 			mutate: func(btp *egv1a1.BackendTrafficPolicy) {
 				d := gwapiv1.Duration("3s")
@@ -6455,4 +6593,57 @@ func TestBackendTrafficPolicyTarget(t *testing.T) {
 			t.Fatalf("Unexpected response while creating BackendTrafficPolicy; got err=\n%v\n;want error=%q", err, wantError)
 		}
 	})
+
+	// An unset limit cannot be expressed through the typed API (resource.Quantity is a struct, so
+	// omitempty does not drop it), so these cases use unstructured objects.
+	for name, requestBuffer := range map[string]map[string]any{
+		"request buffer without limit - should fail":               {},
+		"request buffer with only mode and no limit - should fail": {"mode": string(egv1a1.RequestBufferModeLimitOnly)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			btp := &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": egv1a1.GroupVersion.String(),
+				"kind":       egv1a1.KindBackendTrafficPolicy,
+				"metadata": map[string]any{
+					"name":      fmt.Sprintf("btp-%v", time.Now().UnixNano()),
+					"namespace": metav1.NamespaceDefault,
+				},
+				"spec": map[string]any{
+					"targetRef": map[string]any{
+						"group": "gateway.networking.k8s.io",
+						"kind":  "Gateway",
+						"name":  "eg",
+					},
+					"requestBuffer": requestBuffer,
+				},
+			}}
+
+			wantError := "limit must be set"
+			if err := c.Create(ctx, btp); err == nil || !strings.Contains(err.Error(), wantError) {
+				t.Fatalf("Unexpected response while creating BackendTrafficPolicy; got err=\n%v\n;want error=%q", err, wantError)
+			}
+		})
+	}
+}
+
+// setActiveHealthCheck points btp at the eg Gateway with the given active health check.
+func setActiveHealthCheck(btp *egv1a1.BackendTrafficPolicy, active *egv1a1.ActiveHealthCheck) {
+	btp.Spec = egv1a1.BackendTrafficPolicySpec{
+		PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+			TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+				{
+					LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+						Group: gwapiv1.Group("gateway.networking.k8s.io"),
+						Kind:  gwapiv1.Kind("Gateway"),
+						Name:  gwapiv1.ObjectName("eg"),
+					},
+				},
+			},
+		},
+		BackendSettings: egv1a1.BackendSettings{
+			ClusterSettings: egv1a1.ClusterSettings{
+				HealthCheck: &egv1a1.HealthCheck{Active: active},
+			},
+		},
+	}
 }

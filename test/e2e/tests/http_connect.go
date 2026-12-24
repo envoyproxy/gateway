@@ -79,7 +79,7 @@ var HTTPConnectTunnelTest = suite.ConformanceTest{
 					suite.ControllerName, ancestorRef)
 
 				path := "/" + tc.route
-				http.AwaitConvergence(t, suite.TimeoutConfig.RequiredConsecutiveSuccesses, suite.TimeoutConfig.MaxTimeToConsistency,
+				http.AwaitConvergence(t, suite.TimeoutConfig,
 					func(_ time.Duration) bool {
 						if err := getThroughConnectTunnel(gwAddr, tc.authority, path); err != nil {
 							tlog.Logf(t, "request through CONNECT tunnel to %s failed: %v", tc.authority, err)

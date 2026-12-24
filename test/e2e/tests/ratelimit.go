@@ -455,6 +455,44 @@ var RateLimitPathMatchTest = suite.ConformanceTest{
 			}
 		})
 
+		t.Run("exact path ignores query string", func(t *testing.T) {
+			expectOkResp := http.ExpectedResponse{
+				Request:   http.Request{Path: "/get/exact-path?foo=bar"},
+				Response:  http.Response{StatusCode: 200},
+				Namespace: ns,
+			}
+			expectOkReq := http.MakeRequest(t, &expectOkResp, gwAddr, "HTTP", "http")
+
+			expectLimitResp := http.ExpectedResponse{
+				Request:   http.Request{Path: "/get/exact-path?foo=bar"},
+				Response:  http.Response{StatusCode: 429},
+				Namespace: ns,
+			}
+			expectLimitReq := http.MakeRequest(t, &expectLimitResp, gwAddr, "HTTP", "http")
+
+			// keep sending requests till get 200 first, that will cost one 200
+			MakeRequestAndExpectEventuallyConsistentResponseExceptErrors(t, suite.RoundTripper, &suite.TimeoutConfig, gwAddr, &expectOkResp)
+
+			// fire the rest of the requests
+			if err := GotExactExpectedResponseExceptErrors(t, 2, suite.RoundTripper, expectOkReq, expectOkResp); err != nil {
+				tlog.Fatalf(t, "failed to get expected response for the first three requests: %v", err)
+			}
+			if err := GotExactExpectedResponseExceptErrors(t, 1, suite.RoundTripper, expectLimitReq, expectLimitResp); err != nil {
+				tlog.Fatalf(t, "failed to get expected response for the last (fourth) request: %v", err)
+			}
+
+			// The plain path shares the same limit bucket, so it is limited too.
+			expectLimitResp = http.ExpectedResponse{
+				Request:   http.Request{Path: "/get/exact-path"},
+				Response:  http.Response{StatusCode: 429},
+				Namespace: ns,
+			}
+			expectLimitReq = http.MakeRequest(t, &expectLimitResp, gwAddr, "HTTP", "http")
+			if err := GotExactExpectedResponseExceptErrors(t, 1, suite.RoundTripper, expectLimitReq, expectLimitResp); err != nil {
+				tlog.Fatalf(t, "failed to get expected response for the plain path: %v", err)
+			}
+		})
+
 		t.Run("not matched path cannot got limited", func(t *testing.T) {
 			// it does not require any rate limit header, since this request never be rate limited.
 			expectOkResp := http.ExpectedResponse{

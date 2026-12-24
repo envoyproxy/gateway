@@ -534,6 +534,7 @@ func processClusterForAccessLog(tCtx *types.ResourceVersionTable, al *ir.AccessL
 			settings:       als.Destination.Settings,
 			tSocket:        nil,
 			endpointType:   buildEndpointType(als.Destination.Settings),
+			metrics:        metrics,
 			metadata:       als.Destination.Metadata,
 			healthCheckLog: healthCheckLog,
 		}

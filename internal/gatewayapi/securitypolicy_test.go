@@ -772,6 +772,40 @@ func Test_JWTProvider(t *testing.T) {
 			},
 			wantError: true,
 		},
+		{
+			name: "sanitize with cookie extraction",
+			Providers: []egv1a1.JWTProvider{
+				{
+					Name:   "test",
+					Issuer: "https://www.test.local",
+					RemoteJWKS: &egv1a1.RemoteJWKS{
+						URI: "https://test.local/jwt/public-key/jwks.json",
+					},
+					ExtractFrom: &egv1a1.JWTExtractor{
+						Cookies: []string{"session"},
+					},
+					Sanitize: new(true),
+				},
+			},
+			wantError: true,
+		},
+		{
+			name: "sanitize with header extraction",
+			Providers: []egv1a1.JWTProvider{
+				{
+					Name:   "test",
+					Issuer: "https://www.test.local",
+					RemoteJWKS: &egv1a1.RemoteJWKS{
+						URI: "https://test.local/jwt/public-key/jwks.json",
+					},
+					ExtractFrom: &egv1a1.JWTExtractor{
+						Headers: []egv1a1.JWTHeaderExtractor{{Name: "Authorization", ValuePrefix: new("Bearer ")}},
+					},
+					Sanitize: new(true),
+				},
+			},
+			wantError: false,
+		},
 	}
 
 	for _, tt := range tests {

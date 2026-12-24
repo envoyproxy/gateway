@@ -187,6 +187,7 @@ func newProvider(ctx context.Context, restCfg *rest.Config, svrCfg *ec.Server,
 			},
 			&corev1.Node{}: {
 				UnsafeDisableDeepCopy: new(true),
+				Transform:             transformNode,
 			},
 			&corev1.Namespace{}: {
 				UnsafeDisableDeepCopy: new(true),
@@ -397,6 +398,9 @@ func newProvider(ctx context.Context, restCfg *rest.Config, svrCfg *ec.Server,
 
 	// Add ready check to wait for a successful sync of the cache.
 	if err := mgr.AddReadyzCheck("cache-sync", cacheReadyCheck(mgr)); err != nil {
+		return nil, fmt.Errorf("unable to set up ready check: %w", err)
+	}
+	if err := mgr.AddReadyzCheck("runners", func(_ *http.Request) error { return svrCfg.RunnersStarted() }); err != nil {
 		return nil, fmt.Errorf("unable to set up ready check: %w", err)
 	}
 
