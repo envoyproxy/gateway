@@ -12,6 +12,36 @@
         cluster: first-route-dest
         upgradeConfigs:
         - upgradeType: websocket
+    - match:
+        path: /rate-limited
+      name: rate-limited-route
+      route:
+        cluster: first-route-dest
+        upgradeConfigs:
+        - upgradeType: websocket
+      typedPerFilterConfig:
+        envoy.filters.http.ratelimit:
+          '@type': type.googleapis.com/envoy.extensions.filters.http.ratelimit.v3.RateLimitPerRoute
+          domain: envoy-gateway/gateway-1/http1
+          rateLimits:
+          - actions:
+            - genericKey:
+                descriptorKey: rate-limited-route
+                descriptorValue: rate-limited-route
+            - genericKey:
+                descriptorKey: rule-0-match--1
+                descriptorValue: rule-0-match--1
+        envoy.filters.http.ratelimit/envoy-gateway/shared-limit:
+          '@type': type.googleapis.com/envoy.extensions.filters.http.ratelimit.v3.RateLimitPerRoute
+          domain: envoy-gateway/shared-limit
+          rateLimits:
+          - actions:
+            - genericKey:
+                descriptorKey: envoy-gateway/shared-limit/rule/0
+                descriptorValue: envoy-gateway/shared-limit/rule/0
+            - genericKey:
+                descriptorKey: rule-0-match--1
+                descriptorValue: rule-0-match--1
   - domains:
     - bar.net
     name: bar_net
@@ -37,6 +67,25 @@
         cluster: first-route-dest
         upgradeConfigs:
         - upgradeType: websocket
+    - match:
+        path: /rate-limited
+      name: rate-limited-route
+      route:
+        cluster: first-route-dest
+        upgradeConfigs:
+        - upgradeType: websocket
+      typedPerFilterConfig:
+        envoy.filters.http.ratelimit:
+          '@type': type.googleapis.com/envoy.extensions.filters.http.ratelimit.v3.RateLimitPerRoute
+          domain: envoy-gateway/gateway-1/https1
+          rateLimits:
+          - actions:
+            - genericKey:
+                descriptorKey: rate-limited-route
+                descriptorValue: rate-limited-route
+            - genericKey:
+                descriptorKey: rule-0-match--1
+                descriptorValue: rule-0-match--1
 - ignorePortInHostMatching: true
   name: envoy-gateway/gateway-1/https2
   virtualHosts:

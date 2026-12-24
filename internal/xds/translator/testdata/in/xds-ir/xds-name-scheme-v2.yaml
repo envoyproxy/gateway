@@ -18,6 +18,30 @@ http:
         - host: "1.2.3.4"
           port: 50000
         name: "first-route-dest/backend/0"
+  - name: "rate-limited-route"
+    hostname: "foo.net"
+    pathMatch:
+      exact: /rate-limited
+    traffic:
+      rateLimit:
+        global:
+          rules:
+          - name: "envoy-gateway/limit/rule/0"
+            limit:
+              requests: 10
+              unit: Minute
+          - name: "envoy-gateway/shared-limit/rule/0"
+            shared: true
+            limit:
+              requests: 100
+              unit: Minute
+    destination:
+      name: "first-route-dest"
+      settings:
+      - endpoints:
+        - host: "1.2.3.4"
+          port: 50000
+        name: "first-route-dest/backend/0"
 - name: "envoy-gateway/gateway-1/http2"
   address: "::"
   port: 10080
@@ -59,6 +83,25 @@ http:
   routes:
   - name: "first-route"
     hostname: "foo.com"
+    destination:
+      name: "first-route-dest"
+      settings:
+      - endpoints:
+        - host: "1.2.3.4"
+          port: 50000
+        name: "first-route-dest/backend/0"
+  - name: "rate-limited-route"
+    hostname: "foo.com"
+    pathMatch:
+      exact: /rate-limited
+    traffic:
+      rateLimit:
+        global:
+          rules:
+          - name: "envoy-gateway/limit/rule/0"
+            limit:
+              requests: 10
+              unit: Minute
     destination:
       name: "first-route-dest"
       settings:
