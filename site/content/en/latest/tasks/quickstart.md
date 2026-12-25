@@ -123,11 +123,19 @@ Delete the [GatewayClass][], [Gateway][], [HTTPRoute][] and Example App:
 kubectl delete -f https://github.com/envoyproxy/gateway/releases/download/{{< yaml-version >}}/quickstart.yaml --ignore-not-found=true
 ```
 
-Delete the Gateway API CRDs and Envoy Gateway:
+Delete Envoy Gateway. Helm leaves the Gateway API and Envoy Gateway CRDs in place:
 
 ```shell
 helm uninstall eg -n envoy-gateway-system
 ```
+
+{{% alert title="Removing CRDs" color="warning" %}}
+Only delete the CRDs on a throwaway cluster where no other controller depends on them. Deleting these CRDs also removes every `Gateway`, `HTTPRoute`, and other Envoy Gateway or Gateway API resource in the cluster:
+
+```shell
+helm show crds oci://docker.io/envoyproxy/gateway-helm --version {{< helm-version >}} | kubectl delete --ignore-not-found -f -
+```
+{{% /alert %}}
 
 [GatewayClass]: https://gateway-api.sigs.k8s.io/reference/api-types/gatewayclass/
 [Gateway]: https://gateway-api.sigs.k8s.io/reference/api-types/gateway/
