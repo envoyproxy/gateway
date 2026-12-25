@@ -3216,7 +3216,7 @@ func (t *Translator) processDestination(name string, backendRefContext BackendRe
 		ds.Priority = backendPriority
 	}
 
-	if err := validateDestinationSettings(ds, t.IsServiceRouting(envoyProxy, btpRoutingType), backendRef.Kind); err != nil {
+	if err := validateDestinationSettings(ds, backendRef.Kind); err != nil {
 		return emptyDS, nil, err
 	}
 
@@ -3224,7 +3224,7 @@ func (t *Translator) processDestination(name string, backendRefContext BackendRe
 	return ds, nil, nil
 }
 
-func validateDestinationSettings(destinationSettings *ir.DestinationSetting, isServiceRouting bool, kind *gwapiv1.Kind) status.Error {
+func validateDestinationSettings(destinationSettings *ir.DestinationSetting, kind *gwapiv1.Kind) status.Error {
 	// TODO: support mixed endpointslice address type for the same backendRef
 	switch KindDerefOr(kind, resource.KindService) {
 	case egv1a1.KindBackend:
@@ -3234,7 +3234,9 @@ func validateDestinationSettings(destinationSettings *ir.DestinationSetting, isS
 				status.RouteReasonUnsupportedAddressType)
 		}
 	case resource.KindService, resource.KindServiceImport:
-		if !isServiceRouting && destinationSettings.AddressType != nil && *destinationSettings.AddressType == ir.MIXED {
+		// ClusterIP destinations have no slice address type. Validate the actual
+		// endpoints even when a Service overrides the configured routing type.
+		if destinationSettings.AddressType != nil && *destinationSettings.AddressType == ir.MIXED {
 			return status.NewRouteStatusError(
 				fmt.Errorf("mixed endpointslice address type for the same backendRef is not supported"),
 				status.RouteReasonUnsupportedAddressType)
@@ -3368,8 +3370,12 @@ func (t *Translator) processServiceDestinationSetting(
 			gwapiv1.RouteReasonUnsupportedValue)
 	}
 	var servicePort corev1.ServicePort
+	transport := corev1.ProtocolTCP
+	if defaultProtocol == ir.UDP {
+		transport = corev1.ProtocolUDP
+	}
 	for _, port := range service.Spec.Ports {
-		if port.Port == *backendRef.Port {
+		if port.Port == *backendRef.Port && getServicePortProtocol(port.Protocol) == transport {
 			servicePort = port
 			break
 		}
@@ -3383,11 +3389,9 @@ func (t *Translator) processServiceDestinationSetting(
 	// as WebSocket over HTTP/2 is not widely supported by upstreams and can lead to connection failures.
 	forceHTTP1Upstream := shouldForceHTTP1Upstream(protocol, servicePort.AppProtocol)
 
-	isHeadless := isServiceHeadless(service)
-
-	// Route to endpoints by default, or if service routing is enabled but service is headless
-	useEndpointRouting := !t.IsServiceRouting(envoyProxy, btpRoutingType) || isHeadless
-	if useEndpointRouting {
+	// A local ClusterIP cannot represent remote endpoints. Use the Service
+	// marker even when the remote cluster currently has no ready endpoints.
+	if isServiceHeadless(service) || service.Labels[resource.RemoteClusterLabel] == "true" || !t.IsServiceRouting(envoyProxy, btpRoutingType) {
 		endpoints, addrType, source = t.serviceEndpoints(service, resource.KindService,
 			servicePort.Name, getServicePortProtocol(servicePort.Protocol))
 		if len(endpoints) == 0 {

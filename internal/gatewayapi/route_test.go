@@ -452,12 +452,11 @@ func TestValidateDestinationSettings(t *testing.T) {
 	hostname := "www.gateway-test.com"
 
 	tests := []struct {
-		name                    string
-		ds                      *ir.DestinationSetting
-		endpointRoutingDisabled bool
-		kind                    *gwapiv1.Kind
-		wantErr                 bool
-		wantReason              gwapiv1.RouteConditionReason
+		name       string
+		ds         *ir.DestinationSetting
+		kind       *gwapiv1.Kind
+		wantErr    bool
+		wantReason gwapiv1.RouteConditionReason
 	}{
 		{
 			name: "normal service allowed with ClusterIP routing",
@@ -465,9 +464,8 @@ func TestValidateDestinationSettings(t *testing.T) {
 				Name:      "normal",
 				Endpoints: []*ir.DestinationEndpoint{{Host: "10.0.0.1"}},
 			},
-			endpointRoutingDisabled: true,
-			kind:                    &svcKind,
-			wantErr:                 false,
+			kind:    &svcKind,
+			wantErr: false,
 		},
 		{
 			name: "normal service allowed with hostname",
@@ -475,9 +473,8 @@ func TestValidateDestinationSettings(t *testing.T) {
 				Name:      "normal with hostname",
 				Endpoints: []*ir.DestinationEndpoint{{Hostname: &hostname, Host: "10.0.0.1"}},
 			},
-			endpointRoutingDisabled: true,
-			kind:                    &svcKind,
-			wantErr:                 false,
+			kind:    &svcKind,
+			wantErr: false,
 		},
 		{
 			name: "mixed address type rejected when EndpointSlice routing",
@@ -486,16 +483,15 @@ func TestValidateDestinationSettings(t *testing.T) {
 				Endpoints:   []*ir.DestinationEndpoint{{Host: "10.0.0.1"}},
 				AddressType: new(ir.MIXED),
 			},
-			endpointRoutingDisabled: false,
-			kind:                    &svcKind,
-			wantErr:                 true,
-			wantReason:              status.RouteReasonUnsupportedAddressType,
+			kind:       &svcKind,
+			wantErr:    true,
+			wantReason: status.RouteReasonUnsupportedAddressType,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := validateDestinationSettings(tt.ds, tt.endpointRoutingDisabled, tt.kind)
+			err := validateDestinationSettings(tt.ds, tt.kind)
 			if tt.wantErr {
 				require.Error(t, err)
 				require.Equal(t, tt.wantReason, err.Reason())
@@ -597,6 +593,97 @@ func TestBackendClusterKeyConstruction(t *testing.T) {
 
 		require.NotEqual(t, key1, key2, "an HTTPRoute and a GRPCRoute targeting the same backend must not share a BackendClusterKey")
 	})
+}
+
+func TestRemoteDiscoveryServiceRouting(t *testing.T) {
+	const ns = "default"
+	svc := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: "llama", Namespace: ns, Labels: map[string]string{resource.RemoteClusterLabel: "true"}},
+		Spec: corev1.ServiceSpec{
+			ClusterIP: "10.96.0.10",
+			Ports:     []corev1.ServicePort{{Name: "http", Port: 8080, Protocol: corev1.ProtocolTCP}},
+		},
+	}
+	local := svc.DeepCopy()
+	local.Name, local.Spec.ClusterIP, local.Labels = "local", "10.96.0.11", nil
+	remoteOnly := svc.DeepCopy()
+	remoteOnly.Name, remoteOnly.Spec.ClusterIP = "remote", ""
+	tr := &Translator{TranslatorContext: &TranslatorContext{}}
+	tr.SetServices([]*corev1.Service{svc, local, remoteOnly})
+	slice := &discoveryv1.EndpointSlice{
+		ObjectMeta:  metav1.ObjectMeta{Namespace: ns, Labels: map[string]string{discoveryv1.LabelServiceName: svc.Name}},
+		AddressType: discoveryv1.AddressTypeIPv4,
+		Ports:       []discoveryv1.EndpointPort{{Name: new("http"), Port: new(int32(8080))}},
+		Endpoints:   []discoveryv1.Endpoint{{Addresses: []string{"192.0.2.10"}}},
+	}
+	tr.SetEndpointSlicesForBackend([]*discoveryv1.EndpointSlice{slice})
+	proxy := &egv1a1.EnvoyProxy{Spec: egv1a1.EnvoyProxySpec{RoutingType: new(egv1a1.ServiceRoutingType)}}
+	for _, tc := range []struct {
+		name   string
+		proxy  *egv1a1.EnvoyProxy
+		policy *egv1a1.RoutingType
+	}{
+		{name: "EnvoyProxy", proxy: proxy},
+		{name: "BackendTrafficPolicy", policy: new(egv1a1.ServiceRoutingType)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resolve := func(name string) (*ir.DestinationSetting, status.Error) {
+				ref := gwapiv1.BackendObjectReference{Name: gwapiv1.ObjectName(name), Port: PortNumPtr(8080)}
+				return tr.processServiceDestinationSetting(name, ref, ns, ir.HTTP, tc.proxy, tc.policy)
+			}
+			// Only a local slice is currently available for the multi-cluster Service.
+			ds, err := resolve(svc.Name)
+			require.NoError(t, err)
+			require.Equal(t, "192.0.2.10", ds.Endpoints[0].Host)
+			ds, err = resolve(local.Name)
+			require.NoError(t, err)
+			require.Equal(t, local.Spec.ClusterIP, ds.Endpoints[0].Host)
+			_, err = resolve(remoteOnly.Name)
+			require.Error(t, err)
+			require.Equal(t, status.RouteReasonEndpointsNotFound, err.Reason())
+		})
+	}
+
+	remote := slice.DeepCopy()
+	remote.Labels[resource.RemoteClusterLabel] = "east"
+	remote.Endpoints[0].Addresses = []string{"192.0.2.20"}
+	tr.SetEndpointSlicesForBackend([]*discoveryv1.EndpointSlice{slice, remote})
+	ref := gwapiv1.BackendObjectReference{Name: "llama", Port: PortNumPtr(8080)}
+	ds, err := tr.processServiceDestinationSetting(svc.Name, ref, ns, ir.HTTP, proxy, nil)
+	require.NoError(t, err)
+	require.Len(t, ds.Endpoints, 2)
+	require.Equal(t, "192.0.2.20", ds.Endpoints[1].Host)
+
+	remote.AddressType = discoveryv1.AddressTypeFQDN
+	remote.Endpoints[0].Addresses = []string{"remote.example.com"}
+	ds, err = tr.processServiceDestinationSetting(svc.Name, ref, ns, ir.HTTP, proxy, nil)
+	require.NoError(t, err)
+	require.Error(t, validateDestinationSettings(ds, ref.Kind))
+}
+
+func TestRemoteDiscoverySelectsTransportForSharedServicePort(t *testing.T) {
+	tr := &Translator{TranslatorContext: &TranslatorContext{}}
+	tr.SetServices([]*corev1.Service{{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "dns", Labels: map[string]string{resource.RemoteClusterLabel: "true"}},
+		Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{
+			{Name: "tcp", Port: 53, Protocol: corev1.ProtocolTCP},
+			{Name: "udp", Port: 53, Protocol: corev1.ProtocolUDP},
+		}},
+	}})
+	tr.SetEndpointSlicesForBackend([]*discoveryv1.EndpointSlice{{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Labels: map[string]string{discoveryv1.LabelServiceName: "dns"}},
+		Ports: []discoveryv1.EndpointPort{
+			{Name: new("tcp"), Port: new(int32(8053)), Protocol: new(corev1.ProtocolTCP)},
+			{Name: new("udp"), Port: new(int32(9053)), Protocol: new(corev1.ProtocolUDP)},
+		},
+		Endpoints: []discoveryv1.Endpoint{{Addresses: []string{"192.0.2.10"}}},
+	}})
+	for protocol, want := range map[ir.AppProtocol]uint32{ir.TCP: 8053, ir.UDP: 9053} {
+		ds, err := tr.processServiceDestinationSetting("dns", gwapiv1.BackendObjectReference{Name: "dns", Port: PortNumPtr(53)}, "default", protocol, nil, nil)
+		require.NoError(t, err)
+		require.Len(t, ds.Endpoints, 1)
+		require.Equal(t, want, ds.Endpoints[0].Port)
+	}
 }
 
 func TestShouldMergeBackend(t *testing.T) {

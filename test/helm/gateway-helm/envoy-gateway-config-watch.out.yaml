@@ -59,6 +59,14 @@ data:
                     containers:
                     - imagePullPolicy: IfNotPresent
                       name: envoy-ratelimit
+        remoteClusterDiscovery:
+          credentialNamespaces:
+          - app-ns
+          - istio-system
+          enabled: true
+          secretSelector:
+            matchLabels:
+              istio/multiCluster: "true"
         shutdownManager:
           image: docker.io/envoyproxy/gateway-dev:latest
         watch:
@@ -353,6 +361,28 @@ rules:
   - update
   - watch
 ---
+# Source: gateway-helm/templates/envoy-gateway-rbac.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  creationTimestamp: null
+  name: gateway-helm-remote-cluster-credentials-role
+  namespace: "istio-system"
+  labels:
+    helm.sh/chart: gateway-helm-v0.0.0-latest
+    app.kubernetes.io/name: gateway-helm
+    app.kubernetes.io/instance: gateway-helm
+    app.kubernetes.io/version: "latest"
+    app.kubernetes.io/managed-by: Helm
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - secrets
+  verbs:
+  - list
+  - watch
+---
 # Source: gateway-helm/templates/infra-manager-rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -525,6 +555,27 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: gateway-helm-envoy-gateway-role
+subjects:
+- kind: ServiceAccount
+  name: 'envoy-gateway'
+  namespace: envoy-gateway-system
+---
+# Source: gateway-helm/templates/envoy-gateway-rbac.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: gateway-helm-remote-cluster-credentials-rolebinding
+  namespace: "istio-system"
+  labels:
+    helm.sh/chart: gateway-helm-v0.0.0-latest
+    app.kubernetes.io/name: gateway-helm
+    app.kubernetes.io/instance: gateway-helm
+    app.kubernetes.io/version: "latest"
+    app.kubernetes.io/managed-by: Helm
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: gateway-helm-remote-cluster-credentials-role
 subjects:
 - kind: ServiceAccount
   name: 'envoy-gateway'

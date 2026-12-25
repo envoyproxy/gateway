@@ -140,8 +140,11 @@ func (t *Translator) processExtServiceDestination(
 			"failed to translate external service backendRef")
 	}
 
+	// Headless and multi-cluster Services use EndpointSlices even when ClusterIP
+	// routing is configured. Validate the resolved address type directly.
+	// ClusterIP destinations leave AddressType nil.
 	// TODO: support mixed endpointslice address type for the same backendRef
-	if !t.IsServiceRouting(gtwCtx.envoyProxy, nil) && ds.AddressType != nil && *ds.AddressType == ir.MIXED {
+	if ds.AddressType != nil && *ds.AddressType == ir.MIXED {
 		return nil, errors.New(
 			"mixed endpointslice address type for the same backendRef is not supported")
 	}

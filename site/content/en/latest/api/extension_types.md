@@ -2019,6 +2019,7 @@ _Appears in:_
 | `leaderElection` | _[LeaderElection](#leaderelection)_ |  false  |  | LeaderElection specifies the configuration for leader election.<br />If it's not set up, leader election will be active by default, using Kubernetes' standard settings. |
 | `client` | _[KubernetesClient](#kubernetesclient)_ |  true  |  | Client holds the configuration for the Kubernetes client. |
 | `cacheSyncPeriod` | _[Duration](https://gateway-api.sigs.k8s.io/reference/api-spec/1.5/spec/#duration)_ |  false  |  | CacheSyncPeriod determines the minimum frequency at which watched resources are synced.<br />Note that a sync in the provider layer will not lead to a full reconciliation (including translation),<br />unless there are actual changes in the provider resources.<br />This option can be used to protect against missed events or issues in Envoy Gateway where resources<br />are not requeued when they should be, at the cost of increased resource consumption.<br />Learn more about the implications of this option: https://pkg.go.dev/sigs.k8s.io/controller-runtime/pkg/cache#Options<br />Default: 10 hours |
+| `remoteClusterDiscovery` | _[RemoteClusterDiscovery](#remoteclusterdiscovery)_ |  false  |  | RemoteClusterDiscovery enables discovery of remote Service endpoints<br />using kubeconfig Secrets selected by label. It is disabled by default. |
 
 
 #### EnvoyGatewayKubernetesCustomProvider
@@ -2036,6 +2037,7 @@ _Appears in:_
 | `leaderElection` | _[LeaderElection](#leaderelection)_ |  false  |  | LeaderElection specifies the configuration for leader election.<br />If it's not set up, leader election will be active by default, using Kubernetes' standard settings. |
 | `client` | _[KubernetesClient](#kubernetesclient)_ |  true  |  | Client holds the configuration for the Kubernetes client. |
 | `cacheSyncPeriod` | _[Duration](https://gateway-api.sigs.k8s.io/reference/api-spec/1.5/spec/#duration)_ |  false  |  | CacheSyncPeriod determines the minimum frequency at which watched resources are synced.<br />Note that a sync in the provider layer will not lead to a full reconciliation (including translation),<br />unless there are actual changes in the provider resources.<br />This option can be used to protect against missed events or issues in Envoy Gateway where resources<br />are not requeued when they should be, at the cost of increased resource consumption.<br />Learn more about the implications of this option: https://pkg.go.dev/sigs.k8s.io/controller-runtime/pkg/cache#Options<br />Default: 10 hours |
+| `remoteClusterDiscovery` | _[RemoteClusterDiscovery](#remoteclusterdiscovery)_ |  false  |  | RemoteClusterDiscovery enables discovery of remote Service endpoints<br />using kubeconfig Secrets selected by label. It is disabled by default. |
 
 
 #### EnvoyGatewayKubernetesInfrastructureConfiguration
@@ -2078,6 +2080,7 @@ _Appears in:_
 | `leaderElection` | _[LeaderElection](#leaderelection)_ |  false  |  | LeaderElection specifies the configuration for leader election.<br />If it's not set up, leader election will be active by default, using Kubernetes' standard settings. |
 | `client` | _[KubernetesClient](#kubernetesclient)_ |  true  |  | Client holds the configuration for the Kubernetes client. |
 | `cacheSyncPeriod` | _[Duration](https://gateway-api.sigs.k8s.io/reference/api-spec/1.5/spec/#duration)_ |  false  |  | CacheSyncPeriod determines the minimum frequency at which watched resources are synced.<br />Note that a sync in the provider layer will not lead to a full reconciliation (including translation),<br />unless there are actual changes in the provider resources.<br />This option can be used to protect against missed events or issues in Envoy Gateway where resources<br />are not requeued when they should be, at the cost of increased resource consumption.<br />Learn more about the implications of this option: https://pkg.go.dev/sigs.k8s.io/controller-runtime/pkg/cache#Options<br />Default: 10 hours |
+| `remoteClusterDiscovery` | _[RemoteClusterDiscovery](#remoteclusterdiscovery)_ |  false  |  | RemoteClusterDiscovery enables discovery of remote Service endpoints<br />using kubeconfig Secrets selected by label. It is disabled by default. |
 
 
 #### EnvoyGatewayLogComponent
@@ -6302,6 +6305,25 @@ _Appears in:_
 | Field | Type | Required | Default | Description |
 | ---   | ---  | ---      | ---     | ---         |
 | `secretKeyRef` | _[SecretKeySelector](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#secretkeyselector-v1-core)_ |  true  |  | SecretKeyRef references the Secret and key that hold the Redis URL.<br />The Secret must be in the same namespace as the Envoy Gateway rate limit deployment.<br />The reference is always required: optional must not be set to true, otherwise<br />the rate limit pod could start with an unset REDIS_URL instead of waiting for<br />the externally provisioned Secret. |
+
+
+#### RemoteClusterDiscovery
+
+
+
+RemoteClusterDiscovery configures discovery of Service endpoints from remote
+Kubernetes clusters.
+
+_Appears in:_
+- [EnvoyGatewayKubernetesConfiguration](#envoygatewaykubernetesconfiguration)
+- [EnvoyGatewayKubernetesCustomProvider](#envoygatewaykubernetescustomprovider)
+- [EnvoyGatewayKubernetesProvider](#envoygatewaykubernetesprovider)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `enabled` | _boolean_ |  false  |  | Enabled resolves Service backendRefs across the local cluster and all<br />clusters discovered from matching Secrets. |
+| `credentialNamespaces` | _string array_ |  false  |  | CredentialNamespaces lists the namespaces where Envoy Gateway looks for<br />kubeconfig Secrets. At least one namespace is required when enabled. |
+| `secretSelector` | _[LabelSelector](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#labelselector-v1-meta)_ |  false  |  | SecretSelector selects kubeconfig Secrets in CredentialNamespaces.<br />Each data key names a remote cluster and its value contains the kubeconfig.<br />A non-empty selector is required when discovery is enabled. |
 
 
 #### RemoteDynamicModuleSource

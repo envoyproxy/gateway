@@ -33,6 +33,11 @@ type (
 	InfraIRMap map[string]*ir.Infra
 )
 
+// RemoteClusterLabel identifies the source cluster on remote EndpointSlices.
+// On Service snapshots, the provider sets it to "true" when a remote Service
+// exists, even if it has no EndpointSlices yet.
+const RemoteClusterLabel = "gateway.envoyproxy.io/remote-cluster"
+
 // Resources holds the Gateway API and related
 // resources that the translators needs as inputs.
 // +k8s:deepcopy-gen=true

@@ -78,6 +78,148 @@ func TestProcessBackendRefsKubernetesServiceBackend(t *testing.T) {
 	require.Equal(t, matchingEndpointSlice.Name, gwcResource.EndpointSlices[0].Name)
 }
 
+// TestProcessBackendRefsAddsRemoteEndpointSlices verifies that, once remote
+// cluster discovery is enabled, every Service backendRef is merged with
+// same-named remote-cluster endpoints with no per-Service opt-in required.
+func TestProcessBackendRefsAddsRemoteEndpointSlices(t *testing.T) {
+	expected := []string{"local-svc-1", "us-east/remote-svc-1"}
+	const ns = "default"
+	service := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: "svc-1", Namespace: ns},
+		Spec:       corev1.ServiceSpec{Ports: []corev1.ServicePort{{Name: "dummy", Port: 8000}}},
+	}
+	localEndpointSlice := test.GetEndpointSlice(types.NamespacedName{Namespace: ns, Name: "local-svc-1"}, service.Name, false)
+	remoteEndpointSlice := test.GetEndpointSlice(types.NamespacedName{Namespace: ns, Name: "remote-svc-1"}, service.Name, false)
+
+	localClient := fakeclient.NewClientBuilder().
+		WithScheme(envoygateway.GetScheme()).
+		WithObjects(service, localEndpointSlice).
+		WithIndex(&discoveryv1.EndpointSlice{}, serviceEndpointSliceIndex, serviceEndpointSliceIndexFunc).
+		Build()
+	remoteClient := fakeclient.NewClientBuilder().
+		WithScheme(envoygateway.GetScheme()).
+		WithObjects(service.DeepCopy(), remoteEndpointSlice).
+		Build()
+	remoteClusters := newTestRemoteClusterManager(t)
+	addTestRemoteCluster(remoteClusters, "us-east", remoteClient)
+
+	r := &gatewayAPIReconciler{
+		log:            logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
+		client:         localClient,
+		remoteClusters: remoteClusters,
+	}
+	resourceMappings := newResourceMapping()
+	resourceMappings.insertBackendRef(gwapiv1.BackendObjectReference{
+		Name:      gwapiv1.ObjectName(service.Name),
+		Namespace: gatewayapi.NamespacePtr(ns),
+	})
+
+	gwcResource := resource.NewResources()
+	require.NoError(t, r.processBackendRefs(t.Context(), gwcResource, resourceMappings))
+	names := make([]string, 0, len(gwcResource.EndpointSlices))
+	for _, slice := range gwcResource.EndpointSlices {
+		names = append(names, slice.Name)
+	}
+	require.ElementsMatch(t, expected, names)
+	require.Len(t, gwcResource.Services, 1)
+	require.Equal(t, "true", gwcResource.Services[0].Labels[resource.RemoteClusterLabel])
+}
+
+func TestProcessBackendRefsRemoteOnlyService(t *testing.T) {
+	const ns = "default"
+	remoteService := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: "svc-1", Namespace: ns},
+		Spec:       corev1.ServiceSpec{Ports: []corev1.ServicePort{{Name: "dummy", Port: 8080, Protocol: corev1.ProtocolTCP}}},
+	}
+	remoteEndpointSlice := test.GetEndpointSlice(types.NamespacedName{Namespace: ns, Name: "remote-svc-1"}, "svc-1", false)
+
+	// The Service does not exist in the local cluster.
+	localClient := fakeclient.NewClientBuilder().
+		WithScheme(envoygateway.GetScheme()).
+		WithIndex(&discoveryv1.EndpointSlice{}, serviceEndpointSliceIndex, serviceEndpointSliceIndexFunc).
+		Build()
+	remoteClient := fakeclient.NewClientBuilder().
+		WithScheme(envoygateway.GetScheme()).
+		WithObjects(remoteService, remoteEndpointSlice).
+		Build()
+	remoteClusters := newTestRemoteClusterManager(t)
+	addTestRemoteCluster(remoteClusters, "us-east", remoteClient)
+
+	r := &gatewayAPIReconciler{
+		log:            logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
+		client:         localClient,
+		remoteClusters: remoteClusters,
+	}
+	resourceMappings := newResourceMapping()
+	resourceMappings.insertBackendRef(gwapiv1.BackendObjectReference{
+		Name:      "svc-1",
+		Namespace: gatewayapi.NamespacePtr(ns),
+	})
+
+	gwcResource := resource.NewResources()
+	require.NoError(t, r.processBackendRefs(t.Context(), gwcResource, resourceMappings))
+	require.Len(t, gwcResource.Services, 1)
+	require.Equal(t, "svc-1", gwcResource.Services[0].Name)
+	require.Equal(t, "true", gwcResource.Services[0].Labels[resource.RemoteClusterLabel])
+	require.Equal(t, int32(8080), gwcResource.Services[0].Spec.Ports[0].Port)
+	require.Len(t, gwcResource.EndpointSlices, 1)
+	require.Equal(t, "us-east/remote-svc-1", gwcResource.EndpointSlices[0].Name)
+}
+
+func TestProcessBackendRefsRemoteServiceMarker(t *testing.T) {
+	const ns = "ai"
+	local := testRemoteService(ns, "llama", 8000)
+	local.Spec.ClusterIP = "10.96.0.10"
+	local.Labels = map[string]string{"app": "llama", resource.RemoteClusterLabel: "true"}
+	remote := testRemoteService(ns, "llama", 8000)
+	remoteClient := fakeclient.NewClientBuilder().WithObjects(remote).Build()
+	r := &gatewayAPIReconciler{
+		log: logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
+		client: fakeclient.NewClientBuilder().WithObjects(local).
+			WithIndex(&discoveryv1.EndpointSlice{}, serviceEndpointSliceIndex, serviceEndpointSliceIndexFunc).Build(),
+	}
+	snapshot := func() *corev1.Service {
+		t.Helper()
+		rm := newResourceMapping()
+		rm.insertBackendRef(gwapiv1.BackendObjectReference{Name: "llama", Namespace: gatewayapi.NamespacePtr(ns)})
+		res := resource.NewResources()
+		require.NoError(t, r.processBackendRefs(t.Context(), res, rm))
+		require.Len(t, res.Services, 1)
+		require.Empty(t, res.EndpointSlices)
+		svc := res.Services[0]
+		require.Equal(t, local.Spec.ClusterIP, svc.Spec.ClusterIP)
+		require.Equal(t, "llama", svc.Labels["app"])
+		return svc
+	}
+	// A local label cannot force endpoint routing, even with discovery enabled.
+	require.NotContains(t, snapshot().Labels, resource.RemoteClusterLabel)
+	r.remoteClusters = newTestRemoteClusterManager(t)
+	require.NotContains(t, snapshot().Labels, resource.RemoteClusterLabel)
+	addTestRemoteCluster(r.remoteClusters, "east", remoteClient)
+	require.Equal(t, "true", snapshot().Labels[resource.RemoteClusterLabel])
+	require.NoError(t, remoteClient.Delete(t.Context(), remote))
+	require.NotContains(t, snapshot().Labels, resource.RemoteClusterLabel)
+}
+
+func TestServiceSnapshotSharedByBackendReferences(t *testing.T) {
+	for _, remoteFirst := range []bool{false, true} {
+		rm := newResourceMapping()
+		res := resource.NewResources()
+		svc := testRemoteService("ai", "llama", 8000)
+		labels := map[string]string{"app": "llama"}
+		svc.Labels = labels
+		other := svc.DeepCopy()
+		// A KubernetesService Backend and a direct Service reference can
+		// resolve in either order. Only the direct reference discovers remotes.
+		first := rm.addService(res, svc, remoteFirst)
+		second := rm.addService(res, other, !remoteFirst)
+		require.Same(t, first, second)
+		require.Len(t, res.Services, 1)
+		require.Equal(t, "true", res.Services[0].Labels[resource.RemoteClusterLabel])
+		require.NotContains(t, labels, resource.RemoteClusterLabel)
+	}
+}
+
 func TestServiceBackendIndexFunc(t *testing.T) {
 	kubernetesServiceType := new(egv1a1.BackendTypeKubernetesService)
 	endpointsType := new(egv1a1.BackendTypeEndpoints)
