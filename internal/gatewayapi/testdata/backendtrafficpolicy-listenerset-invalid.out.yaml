@@ -317,6 +317,11 @@ xdsIR:
       hostnames:
       - '*'
       metadata:
+        child:
+          kind: ListenerSet
+          name: ext-listeners
+          namespace: envoy-gateway
+          sectionName: ext-http
         kind: Gateway
         name: composite-gateway
         namespace: envoy-gateway

@@ -340,6 +340,11 @@ xdsIR:
       hostnames:
       - '*'
       metadata:
+        child:
+          kind: ListenerSet
+          name: cross-namespace-allowed
+          namespace: cross-allowed
+          sectionName: cross-http-allowed
         kind: Gateway
         name: composite-gateway
         namespace: gateway-xls
@@ -381,6 +386,11 @@ xdsIR:
       hostnames:
       - '*'
       metadata:
+        child:
+          kind: ListenerSet
+          name: cross-namespace-same
+          namespace: cross-allowed
+          sectionName: cross-http-same
         kind: Gateway
         name: composite-gateway
         namespace: gateway-xls
