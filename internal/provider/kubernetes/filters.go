@@ -38,14 +38,13 @@ func (r *gatewayAPIReconciler) getExtensionRefFilters(ctx context.Context) ([]un
 }
 
 // getExtensionBackendResources returns all custom backend resources managed by extensions.
-// GVKs whose CRD was determined absent at controller startup are skipped (the watch
-// and this list path), so the reconcile keeps processing routes that don't depend on
-// the missing custom backend. All other errors from List are returned so the reconcile
-// is retried and stale configuration is not published.
+// The startup check skips missing or unauthorized kinds before either a watch or
+// this cached list can start an informer. List errors for enabled kinds are returned
+// so reconciliation can retry.
 func (r *gatewayAPIReconciler) getExtensionBackendResources(ctx context.Context) ([]unstructured.Unstructured, error) {
 	var resourceItems []unstructured.Unstructured
 	for _, gvk := range r.extBackendGVKs {
-		if r.extBackendCRDExists != nil && !r.extBackendCRDExists[gvk] {
+		if r.extBackendAvailable != nil && !r.extBackendAvailable.Has(gvk) {
 			continue
 		}
 		uExtResourceList := &unstructured.UnstructuredList{}
