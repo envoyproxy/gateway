@@ -841,6 +841,20 @@ func (r *gatewayAPIReconciler) isRouteReferencingBackend(nsName *types.Namespace
 	return false
 }
 
+// endpointSliceBackendPredicate filters out EndpointSlice events that don't affect
+// a referenced backend. An update is kept if either the old or the new slice
+// belongs to one: when a slice is relabeled or detached, only the old slice still
+// names the backend whose endpoints have to be removed.
+func (r *gatewayAPIReconciler) endpointSliceBackendPredicate() predicate.TypedPredicate[*discoveryv1.EndpointSlice] {
+	p := predicate.NewTypedPredicateFuncs(func(eps *discoveryv1.EndpointSlice) bool {
+		return r.validateEndpointSliceForReconcile(eps)
+	})
+	p.UpdateFunc = func(e event.TypedUpdateEvent[*discoveryv1.EndpointSlice]) bool {
+		return r.validateEndpointSliceForReconcile(e.ObjectNew) || r.validateEndpointSliceForReconcile(e.ObjectOld)
+	}
+	return p
+}
+
 // validateEndpointSliceForReconcile returns true if the endpointSlice references
 // a service that is referenced by a xRoute
 func (r *gatewayAPIReconciler) validateEndpointSliceForReconcile(obj client.Object) bool {

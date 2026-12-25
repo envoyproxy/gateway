@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	certificatesv1 "k8s.io/api/certificates/v1"
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
@@ -1603,6 +1604,70 @@ func TestValidateEndpointSliceForReconcile(t *testing.T) {
 			require.Equal(t, tc.expect, res)
 		})
 	}
+}
+
+// TestEndpointSliceBackendPredicate tests that moving an EndpointSlice between
+// backends is reconciled if either the old or the new backend is referenced.
+func TestEndpointSliceBackendPredicate(t *testing.T) {
+	r := gatewayAPIReconciler{
+		classController: egv1a1.GatewayControllerName,
+		log:             logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
+		client: fakeclient.NewClientBuilder().
+			WithScheme(envoygateway.GetScheme()).
+			WithObjects(
+				test.GetGatewayClass("test-gc", egv1a1.GatewayControllerName, nil),
+				test.GetGateway(types.NamespacedName{Namespace: "default", Name: "scheduled-status-test"}, "test-gc", 8080),
+				test.GetHTTPRoute(types.NamespacedName{Name: "service-route"}, "scheduled-status-test",
+					test.GetServiceBackendRef(types.NamespacedName{Name: "service"}, 80), ""),
+				test.GetHTTPRoute(types.NamespacedName{Name: "service-import-route"}, "scheduled-status-test",
+					test.GetServiceImportBackendRef(types.NamespacedName{Name: "imported-service"}, 80), ""),
+			).
+			WithIndex(&gwapiv1.HTTPRoute{}, backendHTTPRouteIndex, backendHTTPRouteIndexFunc).
+			Build(),
+	}
+	p := r.endpointSliceBackendPredicate()
+
+	slice := func(labels map[string]string) *discoveryv1.EndpointSlice {
+		return &discoveryv1.EndpointSlice{
+			ObjectMeta: metav1.ObjectMeta{Name: "endpointslice", Labels: labels},
+		}
+	}
+	referenced := slice(map[string]string{discoveryv1.LabelServiceName: "service"})
+	referencedImport := slice(map[string]string{mcsapiv1a1.LabelServiceName: "imported-service"})
+	unreferenced := slice(map[string]string{discoveryv1.LabelServiceName: "other-service"})
+	unreferencedImport := slice(map[string]string{mcsapiv1a1.LabelServiceName: "other-imported-service"})
+	detached := slice(nil)
+
+	updateCases := []struct {
+		name     string
+		oldSlice *discoveryv1.EndpointSlice
+		newSlice *discoveryv1.EndpointSlice
+		expect   bool
+	}{
+		{name: "stays on a referenced service", oldSlice: referenced, newSlice: referenced, expect: true},
+		{name: "moved to a referenced service", oldSlice: unreferenced, newSlice: referenced, expect: true},
+		{name: "moved away from a referenced service", oldSlice: referenced, newSlice: unreferenced, expect: true},
+		{name: "detached from a referenced service", oldSlice: referenced, newSlice: detached, expect: true},
+		{name: "moved away from a referenced service import", oldSlice: referencedImport, newSlice: unreferencedImport, expect: true},
+		{name: "detached from a referenced service import", oldSlice: referencedImport, newSlice: detached, expect: true},
+		{name: "stays on an unreferenced service", oldSlice: unreferenced, newSlice: unreferenced, expect: false},
+		{name: "detached from an unreferenced service", oldSlice: unreferenced, newSlice: detached, expect: false},
+	}
+	for _, tc := range updateCases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.expect, p.Update(event.TypedUpdateEvent[*discoveryv1.EndpointSlice]{
+				ObjectOld: tc.oldSlice,
+				ObjectNew: tc.newSlice,
+			}))
+		})
+	}
+
+	t.Run("create and delete", func(t *testing.T) {
+		require.True(t, p.Create(event.TypedCreateEvent[*discoveryv1.EndpointSlice]{Object: referenced}))
+		require.False(t, p.Create(event.TypedCreateEvent[*discoveryv1.EndpointSlice]{Object: unreferenced}))
+		require.True(t, p.Delete(event.TypedDeleteEvent[*discoveryv1.EndpointSlice]{Object: referenced}))
+		require.False(t, p.Delete(event.TypedDeleteEvent[*discoveryv1.EndpointSlice]{Object: unreferenced}))
+	})
 }
 
 // TestValidateServiceForReconcile tests the validateServiceForReconcile
