@@ -439,7 +439,7 @@ func buildXdsCluster(args *xdsClusterArgs) (*buildClusterResult, error) {
 	}
 
 	// The gatewayapi translator only leaves HTTP3 on routes and clusters whose backends can
-	// use it, see ir.HTTP3Incompatibilities.
+	// use it, see ir.HTTP3Incompatibilities. A zero-weight setting is checked in asClusterArgs.
 	requiresHTTP3 := args.http3Settings != nil
 
 	// When HTTP/3 is on, every transport socket is wrapped in QuicUpstreamTransport, which
@@ -1915,6 +1915,13 @@ func (httpRoute *HTTPRouteTranslator) asClusterArgs(name string,
 	}
 
 	applyTraffic(clusterArgs, httpRoute.Traffic.ClusterFeatures())
+
+	// A zero-weight setting has a cluster of its own and does not turn HTTP/3 off for the route,
+	// so drop HTTP/3 from that cluster alone when its backend can't use it.
+	if len(settings) == 1 && ptr.Deref(settings[0].Weight, 1) == 0 &&
+		len(ir.HTTP3Incompatibilities(settings, false, false)) > 0 {
+		clusterArgs.http3Settings = nil
+	}
 
 	return clusterArgs
 }

@@ -2431,10 +2431,10 @@ func applyRouteHTTP3(r *ir.HTTPRoute, warnings http3Warnings) {
 	if r.Traffic == nil || r.Traffic.HTTP3 == nil || r.Destination == nil {
 		return
 	}
-	// A zero-weight backend without endpoints takes no traffic and its empty cluster has nothing to
-	// wrap in QUIC, so it does not turn HTTP/3 off for the route.
+	// A zero-weight backend takes no traffic and has a cluster of its own, where the xds translator
+	// checks HTTP/3 separately, so it does not turn HTTP/3 off for the route.
 	settings := slices.DeleteFunc(slices.Clone(r.Destination.Settings), func(s *ir.DestinationSetting) bool {
-		return s != nil && isZeroWeight(s) && len(s.Endpoints) == 0 && !s.IsCustomBackend
+		return s != nil && isZeroWeight(s)
 	})
 	reasons := ir.HTTP3Incompatibilities(settings, ptr.Deref(r.UseClientProtocol, false), r.Traffic.ProxyProtocol != nil)
 	if len(reasons) > 0 {

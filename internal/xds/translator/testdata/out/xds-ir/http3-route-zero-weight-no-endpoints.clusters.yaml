@@ -82,21 +82,4 @@
             localityWeightedLbConfig: {}
   name: httproute/default/http3-auto/rule/0/backend/1
   perConnectionBufferLimitBytes: 32768
-  transportSocket:
-    name: envoy.transport_sockets.quic
-    typedConfig:
-      '@type': type.googleapis.com/envoy.extensions.transport_sockets.quic.v3.QuicUpstreamTransport
-      upstreamTlsContext:
-        commonTlsContext: {}
   type: EDS
-  typedExtensionProtocolOptions:
-    envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
-      '@type': type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
-      autoConfig:
-        alternateProtocolsCacheOptions:
-          name: httproute/default/http3-auto/rule/0/backend/1
-        http2ProtocolOptions:
-          initialConnectionWindowSize: 1048576
-          initialStreamWindowSize: 65536
-        http3ProtocolOptions: {}
-        httpProtocolOptions: {}

@@ -27,8 +27,8 @@ http:
                   name: policy-btls/policies-ca
                 SNI: example.com
               weight: 1
-            # A zero-weight Service without ready endpoints: its empty cluster is built with
-            # HTTP/3 like the route's other clusters and takes no traffic.
+            # A zero-weight Service without ready endpoints: its empty cluster is built without
+            # HTTP/3, while the route's other cluster keeps it.
             - name: httproute/default/http3-auto/rule/0/backend/1
               weight: 0
         hostname: '*'
