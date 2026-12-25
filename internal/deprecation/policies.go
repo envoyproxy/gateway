@@ -88,6 +88,15 @@ func EnvoyExtensionPolicy(policy *egv1a1.EnvoyExtensionPolicy) map[string]Deprec
 				fmt.Sprintf("spec.backends[%d].backendSettings.loadBalancer", i), backend.BackendSettings.LoadBalancer)
 		}
 	}
+	// One warning covers every entry; the replacement spells out both halves of the migration.
+	for _, w := range policy.Spec.Wasm {
+		if w.Code != nil {
+			fields["spec.wasm.code"] = DeprecatedField{
+				Replacement: "spec.wasm.name referencing a module registered in EnvoyProxy spec.wasmModules",
+			}
+			break
+		}
+	}
 	return fields
 }
 
