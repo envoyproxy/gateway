@@ -15,7 +15,7 @@ import (
 
 // DeprecatedFieldsRemovalRelease is the release that removes the deprecated fields tracked in
 // https://github.com/envoyproxy/gateway/issues/10211.
-const DeprecatedFieldsRemovalRelease = "v1.11"
+const DeprecatedFieldsRemovalRelease = "v1.12"
 
 // DeprecatedField describes the replacement for a deprecated field.
 type DeprecatedField struct {
@@ -43,7 +43,7 @@ func scheduledForRemoval(replacement string) DeprecatedField {
 // path, which is "spec" for an EnvoyProxy resource and "envoyProxy" for the EnvoyGateway default.
 //
 // explicitPorts reports whether every nonzero telemetry port was set by the user. It is false for
-// an EnvoyProxy resource, whose ports always carry the CRD default, so only a port other than that
+// an EnvoyProxy resource, whose stored ports may carry the old CRD default, so only a port other than that
 // default is known to be explicit there. It is true for the EnvoyGateway default, which is loaded
 // from the EnvoyGateway configuration without CRD defaulting, so any nonzero port there is explicit.
 // An explicit port is deprecated even without host.
@@ -109,7 +109,7 @@ func AddDeprecatedBackendClusterFields(fields map[string]DeprecatedField, path s
 	}
 }
 
-// defaultTelemetryPort is the CRD default of the legacy port of the telemetry sinks.
+// defaultTelemetryPort was the CRD default of the legacy port of the telemetry sinks.
 const defaultTelemetryPort = 4317
 
 // addDeprecatedPort records the legacy port of the telemetry sink at path, if it is explicitly set

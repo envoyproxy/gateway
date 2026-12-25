@@ -11859,7 +11859,7 @@ spec:
                                           BackendRef references a Kubernetes object that represents the
                                           backend server to which the authorization request will be sent.
 
-                                          Deprecated: Use BackendRefs instead. This field will be removed in v1.11.
+                                          Deprecated: Use BackendRefs instead. This field will be removed in v1.12.
                                         properties:
                                           group:
                                             default: ""
@@ -13175,7 +13175,7 @@ spec:
                                                     description: |-
                                                       Header configures the header hash policy when the consistent hash type is set to Header.
 
-                                                      Deprecated: use Headers instead. This field will be removed in v1.11.
+                                                      Deprecated: use Headers instead. This field will be removed in v1.12.
                                                     properties:
                                                       name:
                                                         description: Name of the header
@@ -13248,11 +13248,10 @@ spec:
                                                 - type
                                                 type: object
                                                 x-kubernetes-validations:
-                                                - message: If consistent hash type
-                                                    is header, the header field must
-                                                    be set.
-                                                  rule: 'self.type == ''Header'' ?
-                                                    has(self.header) : !has(self.header)'
+                                                - message: Header and header are no
+                                                    longer supported, use Headers
+                                                    and headers
+                                                  rule: self.type != 'Header' && !has(self.header)
                                                 - message: If consistent hash type
                                                     is headers, the headers field
                                                     must be set.
@@ -13792,7 +13791,7 @@ spec:
                                           BackendRef references a Kubernetes object that represents the
                                           backend server to which the authorization request will be sent.
 
-                                          Deprecated: Use BackendRefs instead. This field will be removed in v1.11.
+                                          Deprecated: Use BackendRefs instead. This field will be removed in v1.12.
                                         properties:
                                           group:
                                             default: ""
@@ -15108,7 +15107,7 @@ spec:
                                                     description: |-
                                                       Header configures the header hash policy when the consistent hash type is set to Header.
 
-                                                      Deprecated: use Headers instead. This field will be removed in v1.11.
+                                                      Deprecated: use Headers instead. This field will be removed in v1.12.
                                                     properties:
                                                       name:
                                                         description: Name of the header
@@ -15181,11 +15180,10 @@ spec:
                                                 - type
                                                 type: object
                                                 x-kubernetes-validations:
-                                                - message: If consistent hash type
-                                                    is header, the header field must
-                                                    be set.
-                                                  rule: 'self.type == ''Header'' ?
-                                                    has(self.header) : !has(self.header)'
+                                                - message: Header and header are no
+                                                    longer supported, use Headers
+                                                    and headers
+                                                  rule: self.type != 'Header' && !has(self.header)
                                                 - message: If consistent hash type
                                                     is headers, the headers field
                                                     must be set.
@@ -15685,14 +15683,13 @@ spec:
                                         description: |-
                                           Host define the extension service hostname.
 
-                                          Deprecated: Use BackendRefs instead. This field will be removed in v1.11.
+                                          Deprecated: Use BackendRefs instead. This field will be removed in v1.12.
                                         type: string
                                       port:
-                                        default: 4317
                                         description: |-
                                           Port defines the port the extension service is exposed on.
 
-                                          Deprecated: Use BackendRefs instead. This field will be removed in v1.11.
+                                          Deprecated: Use BackendRefs instead. This field will be removed in v1.12.
                                         format: int32
                                         minimum: 0
                                         type: integer
@@ -15714,8 +15711,11 @@ spec:
                                         type: object
                                     type: object
                                     x-kubernetes-validations:
-                                    - message: host or backendRefs needs to be set
-                                      rule: has(self.host) || self.backendRefs.size()
+                                    - message: host and port are no longer supported,
+                                        use backendRefs
+                                      rule: '!has(self.host) && !has(self.port)'
+                                    - message: backendRefs needs to be set
+                                      rule: has(self.backendRefs) && self.backendRefs.size()
                                         > 0
                                     - message: BackendRefs must be used, backendRef
                                         is not supported.
@@ -16153,7 +16153,7 @@ spec:
                                     BackendRef references a Kubernetes object that represents the
                                     backend server to which the authorization request will be sent.
 
-                                    Deprecated: Use BackendRefs instead. This field will be removed in v1.11.
+                                    Deprecated: Use BackendRefs instead. This field will be removed in v1.12.
                                   properties:
                                     group:
                                       default: ""
@@ -17425,7 +17425,7 @@ spec:
                                               description: |-
                                                 Header configures the header hash policy when the consistent hash type is set to Header.
 
-                                                Deprecated: use Headers instead. This field will be removed in v1.11.
+                                                Deprecated: use Headers instead. This field will be removed in v1.12.
                                               properties:
                                                 name:
                                                   description: Name of the header
@@ -17498,10 +17498,9 @@ spec:
                                           - type
                                           type: object
                                           x-kubernetes-validations:
-                                          - message: If consistent hash type is header,
-                                              the header field must be set.
-                                            rule: 'self.type == ''Header'' ? has(self.header)
-                                              : !has(self.header)'
+                                          - message: Header and header are no longer
+                                              supported, use Headers and headers
+                                            rule: self.type != 'Header' && !has(self.header)
                                           - message: If consistent hash type is headers,
                                               the headers field must be set.
                                             rule: 'self.type == ''Headers'' ? has(self.headers)
@@ -17984,14 +17983,13 @@ spec:
                                   description: |-
                                     Host define the service hostname.
 
-                                    Deprecated: Use BackendRefs instead. This field will be removed in v1.11.
+                                    Deprecated: Use BackendRefs instead. This field will be removed in v1.12.
                                   type: string
                                 port:
-                                  default: 4317
                                   description: |-
                                     Port defines the port the service is exposed on.
 
-                                    Deprecated: Use BackendRefs instead. This field will be removed in v1.11.
+                                    Deprecated: Use BackendRefs instead. This field will be removed in v1.12.
                                   format: int32
                                   maximum: 65535
                                   minimum: 0
@@ -18021,9 +18019,12 @@ spec:
                                   type: object
                               type: object
                               x-kubernetes-validations:
-                              - message: host or backendRefs needs to be set
-                                rule: has(self.host) || self.backendRefs.size() >
-                                  0
+                              - message: host and port are no longer supported, use
+                                  backendRefs
+                                rule: '!has(self.host) && !has(self.port)'
+                              - message: backendRefs needs to be set
+                                rule: has(self.backendRefs) && self.backendRefs.size()
+                                  > 0
                               - message: BackendRefs must be used, backendRef is not
                                   supported.
                                 rule: '!has(self.backendRef)'
@@ -18199,7 +18200,7 @@ spec:
                               BackendRef references a Kubernetes object that represents the
                               backend server to which the authorization request will be sent.
 
-                              Deprecated: Use BackendRefs instead. This field will be removed in v1.11.
+                              Deprecated: Use BackendRefs instead. This field will be removed in v1.12.
                             properties:
                               group:
                                 default: ""
@@ -19456,7 +19457,7 @@ spec:
                                         description: |-
                                           Header configures the header hash policy when the consistent hash type is set to Header.
 
-                                          Deprecated: use Headers instead. This field will be removed in v1.11.
+                                          Deprecated: use Headers instead. This field will be removed in v1.12.
                                         properties:
                                           name:
                                             description: Name of the header to hash.
@@ -19525,10 +19526,9 @@ spec:
                                     - type
                                     type: object
                                     x-kubernetes-validations:
-                                    - message: If consistent hash type is header,
-                                        the header field must be set.
-                                      rule: 'self.type == ''Header'' ? has(self.header)
-                                        : !has(self.header)'
+                                    - message: Header and header are no longer supported,
+                                        use Headers and headers
+                                      rule: self.type != 'Header' && !has(self.header)
                                     - message: If consistent hash type is headers,
                                         the headers field must be set.
                                       rule: 'self.type == ''Headers'' ? has(self.headers)
@@ -19961,7 +19961,7 @@ spec:
                             description: |-
                               Host define the provider service hostname.
 
-                              Deprecated: Use BackendRefs instead. This field will be removed in v1.11.
+                              Deprecated: Use BackendRefs instead. This field will be removed in v1.12.
                             type: string
                           openTelemetry:
                             description: OpenTelemetry defines the OpenTelemetry tracing
@@ -20061,11 +20061,10 @@ spec:
                                     : true'
                             type: object
                           port:
-                            default: 4317
                             description: |-
                               Port defines the port the provider service is exposed on.
 
-                              Deprecated: Use BackendRefs instead. This field will be removed in v1.11.
+                              Deprecated: Use BackendRefs instead. This field will be removed in v1.12.
                             format: int32
                             minimum: 0
                             type: integer
@@ -20118,8 +20117,11 @@ spec:
                         - type
                         type: object
                         x-kubernetes-validations:
-                        - message: host or backendRefs needs to be set
-                          rule: has(self.host) || self.backendRefs.size() > 0
+                        - message: host and port are no longer supported, use backendRefs
+                          rule: '!has(self.host) && !has(self.port)'
+                        - message: backendRefs needs to be set
+                          rule: has(self.backendRefs) && self.backendRefs.size() >
+                            0
                         - message: BackendRefs must be used, backendRef is not supported.
                           rule: '!has(self.backendRef)'
                         - message: BackendRefs only support Service and Backend kind.

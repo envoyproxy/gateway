@@ -17,7 +17,7 @@ import (
 func TestDeprecatedFieldsScheduledForRemoval(t *testing.T) {
 	backendRef := &gwapiv1.BackendObjectReference{Name: "backend"}
 	removed := func(replacement string) DeprecatedField {
-		return DeprecatedField{Replacement: replacement, RemovedIn: "v1.11"}
+		return DeprecatedField{Replacement: replacement, RemovedIn: "v1.12"}
 	}
 
 	t.Run("BackendTrafficPolicy consistent hash header", func(t *testing.T) {
@@ -157,7 +157,7 @@ func TestDeprecatedFieldsScheduledForRemoval(t *testing.T) {
 
 func TestClientTrafficPolicy(t *testing.T) {
 	removed := func(replacement string) DeprecatedField {
-		return DeprecatedField{Replacement: replacement, RemovedIn: "v1.11"}
+		return DeprecatedField{Replacement: replacement, RemovedIn: "v1.12"}
 	}
 	require.Empty(t, ClientTrafficPolicy(&egv1a1.ClientTrafficPolicy{}))
 

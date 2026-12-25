@@ -247,7 +247,7 @@ spec:
                   Note Proxy Protocol must be present when this field is set, else the connection
                   is closed.
 
-                  Deprecated: Use ProxyProtocol instead. This field will be removed in v1.11.
+                  Deprecated: Use ProxyProtocol instead. This field will be removed in v1.12.
                 type: boolean
               grpc:
                 description: GRPC provides gRPC configuration on the listener.
@@ -1022,7 +1022,7 @@ spec:
                       (Edge request is the request from external clients to front Envoy) and not reset it, which is the current Envoy behaviour.
                       Defaults to false and cannot be combined with RequestID.
 
-                      Deprecated: use RequestID=PreserveOrGenerate instead. This field will be removed in v1.11.
+                      Deprecated: use RequestID=PreserveOrGenerate instead. This field will be removed in v1.12.
                     type: boolean
                   requestID:
                     description: |-
@@ -1099,8 +1099,8 @@ spec:
                         : true'
                 type: object
                 x-kubernetes-validations:
-                - message: preserveXRequestID and requestID cannot both be set.
-                  rule: '!(has(self.preserveXRequestID) && has(self.requestID))'
+                - message: preserveXRequestID is no longer supported, use requestID
+                  rule: '!has(self.preserveXRequestID)'
               healthCheck:
                 description: HealthCheck provides configuration for determining whether
                   the HTTP/HTTPS listener is healthy.
@@ -1321,7 +1321,6 @@ spec:
                   ProxyProtocol configures the Proxy Protocol settings. When configured,
                   the Proxy Protocol header will be interpreted and the Client Address
                   will be added into the X-Forwarded-For header.
-                  If both EnableProxyProtocol and ProxyProtocol are set, ProxyProtocol takes precedence.
                 minProperties: 0
                 properties:
                   forwardProtoConfig:
@@ -1405,7 +1404,7 @@ spec:
                   This policy and the TargetRef MUST be in the same namespace for this
                   Policy to have effect
 
-                  Deprecated: use targetRefs/targetSelectors instead. This field will be removed in v1.11.
+                  Deprecated: use targetRefs/targetSelectors instead. This field will be removed in v1.12.
                 properties:
                   group:
                     description: Group is the group of the target resource.
@@ -2271,6 +2270,8 @@ spec:
                     : true'
             type: object
             x-kubernetes-validations:
+            - message: targetRef is no longer supported, use targetRefs or targetSelectors
+              rule: '!has(self.targetRef)'
             - message: either targetRef or targetRefs must be used
               rule: '(has(self.targetRef) && !has(self.targetRefs)) || (!has(self.targetRef)
                 && has(self.targetRefs)) || (has(self.targetSelectors) && self.targetSelectors.size()
@@ -2288,6 +2289,8 @@ spec:
                 ListenerSet
               rule: 'has(self.targetRefs) ? self.targetRefs.all(ref, ref.kind in [''Gateway'',
                 ''ListenerSet'']) : true'
+            - message: enableProxyProtocol is no longer supported, use proxyProtocol
+              rule: '!has(self.enableProxyProtocol)'
           status:
             description: Status defines the current status of ClientTrafficPolicy.
             properties:

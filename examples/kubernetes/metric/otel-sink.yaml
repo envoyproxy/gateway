@@ -21,5 +21,23 @@ spec:
       sinks:
         - type: OpenTelemetry
           openTelemetry:
-            host: otel-collector.monitoring.svc.cluster.local
-            port: 4317
+            backendRefs:
+              - name: otel-collector
+                namespace: monitoring
+                port: 4317
+---
+# Allows the EnvoyProxy to reference the telemetry backends in the monitoring namespace.
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: allow-otel-sink
+  namespace: monitoring
+spec:
+  from:
+    - group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      namespace: envoy-gateway-system
+  to:
+    - group: ""
+      kind: Service
+      name: otel-collector

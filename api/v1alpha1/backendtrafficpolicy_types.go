@@ -38,6 +38,7 @@ type BackendTrafficPolicy struct {
 
 // BackendTrafficPolicySpec defines the desired state of BackendTrafficPolicy.
 //
+// +kubebuilder:validation:XValidation:rule="!has(self.targetRef)",message="targetRef is no longer supported, use targetRefs or targetSelectors"
 // +kubebuilder:validation:XValidation:rule="(has(self.targetRef) && !has(self.targetRefs)) || (!has(self.targetRef) && has(self.targetRefs)) || (has(self.targetSelectors) && self.targetSelectors.size() > 0) ", message="either targetRef or targetRefs must be used"
 // +kubebuilder:validation:XValidation:rule="has(self.targetRef) ? (self.targetRef.group == 'gateway.networking.k8s.io' && self.targetRef.kind in ['Gateway', 'ListenerSet', 'HTTPRoute', 'GRPCRoute', 'UDPRoute', 'TCPRoute', 'TLSRoute']) || (self.targetRef.group.size() == 0 && self.targetRef.kind == 'Service') || (self.targetRef.group == 'multicluster.x-k8s.io' && self.targetRef.kind == 'ServiceImport') || (self.targetRef.group == 'gateway.envoyproxy.io' && self.targetRef.kind == 'Backend') : true", message="invalid targetRef group/kind combination"
 // +kubebuilder:validation:XValidation:rule="has(self.targetRefs) ? self.targetRefs.all(ref, (ref.group == 'gateway.networking.k8s.io' && ref.kind in ['Gateway', 'ListenerSet', 'HTTPRoute', 'GRPCRoute', 'UDPRoute', 'TCPRoute', 'TLSRoute']) || (ref.group.size() == 0 && ref.kind == 'Service') || (ref.group == 'multicluster.x-k8s.io' && ref.kind == 'ServiceImport') || (ref.group == 'gateway.envoyproxy.io' && ref.kind == 'Backend')) : true", message="invalid targetRefs group/kind combination"
@@ -60,7 +61,7 @@ type BackendTrafficPolicy struct {
 // +kubebuilder:validation:XValidation:rule="!((has(self.targetRef) && self.targetRef.kind in ['Service', 'ServiceImport', 'Backend']) || (has(self.targetRefs) && self.targetRefs.exists(ref, ref.kind in ['Service', 'ServiceImport', 'Backend']))) || !has(self.loadBalancer) || self.loadBalancer.type != 'ConsistentHash'", message="ConsistentHash load balancing is not allowed when targeting a backend (ambiguous hash input across a weighted route's backends)"
 // +kubebuilder:validation:XValidation:rule="!has(self.targetRef) || !(self.targetRef.kind in ['Service', 'ServiceImport', 'Backend']) || !has(self.targetRef.sectionName)", message="sectionName is not supported when targeting a backend"
 // +kubebuilder:validation:XValidation:rule="!has(self.targetRefs) || self.targetRefs.all(ref, !(ref.kind in ['Service', 'ServiceImport', 'Backend']) || !has(ref.sectionName))", message="sectionName is not supported when targeting a backend"
-// +kubebuilder:validation:XValidation:rule="!has(self.compression) || !has(self.compressor)", message="either compression or compressor can be set, not both"
+// +kubebuilder:validation:XValidation:rule="!has(self.compression)",message="compression is no longer supported, use compressor"
 // +kubebuilder:validation:XValidation:rule="!has(self.http3) || !has(self.useClientProtocol) || !self.useClientProtocol", message="useClientProtocol cannot be used together with http3"
 // +kubebuilder:validation:XValidation:rule="!has(self.requestBuffer) || self.requestBuffer.mode == 'LimitOnly' || !has(self.httpUpgrade) || self.httpUpgrade.size() == 0", message="requestBuffer with mode BufferAndLimit cannot be used together with httpUpgrade"
 // +kubebuilder:validation:XValidation:rule="!has(self.admissionControl) || ((!has(self.targetRef) || self.targetRef.kind in ['Gateway', 'ListenerSet', 'HTTPRoute', 'GRPCRoute', 'Service', 'ServiceImport', 'Backend']) && (!has(self.targetRefs) || self.targetRefs.all(ref, ref.kind in ['Gateway', 'ListenerSet', 'HTTPRoute', 'GRPCRoute', 'Service', 'ServiceImport', 'Backend'])) && (!has(self.targetSelectors) || self.targetSelectors.all(sel, sel.kind in ['Gateway', 'ListenerSet', 'HTTPRoute', 'GRPCRoute'])))", message="admissionControl can only be used with HTTPRoute, GRPCRoute, Gateway, or ListenerSet targets, or with Service, ServiceImport, or Backend targets via targetRef/targetRefs (targetSelectors is not supported for those kinds)"
@@ -111,7 +112,7 @@ type BackendTrafficPolicySpec struct {
 
 	// The compression config for the http streams.
 	//
-	// Deprecated: Use Compressor instead. This field will be removed in v1.11.
+	// Deprecated: Use Compressor instead. This field will be removed in v1.12.
 	//
 	// +patchMergeKey=type
 	// +patchStrategy=merge

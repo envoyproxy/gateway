@@ -23,7 +23,7 @@ import (
 // removalRelease10211 is the release that removes the deprecated fields tracked in
 // https://github.com/envoyproxy/gateway/issues/10211. A field deprecated later passes its own
 // removal release to fields.add.
-const removalRelease10211 = "v1.11"
+const removalRelease10211 = "v1.12"
 
 // fields maps the path of each deprecated field in use to its description.
 type fields map[string]deprecation.DeprecatedField

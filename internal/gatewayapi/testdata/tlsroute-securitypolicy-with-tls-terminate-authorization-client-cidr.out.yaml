@@ -97,7 +97,7 @@ securityPolicies:
         status: "True"
         type: Accepted
       - lastTransitionTime: null
-        message: spec.targetRef is deprecated and will be removed in v1.11, use spec.targetRefs
+        message: spec.targetRef is deprecated and will be removed in v1.12, use spec.targetRefs
           instead
         reason: DeprecatedField
         status: "True"
@@ -136,7 +136,7 @@ securityPolicies:
         status: "True"
         type: Accepted
       - lastTransitionTime: null
-        message: spec.targetRef is deprecated and will be removed in v1.11, use spec.targetRefs
+        message: spec.targetRef is deprecated and will be removed in v1.12, use spec.targetRefs
           instead
         reason: DeprecatedField
         status: "True"
