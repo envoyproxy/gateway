@@ -1,0 +1,1 @@
+Fixed the HTTP/3 (QUIC) listener being rejected by Envoy when JA3 or JA4 TLS fingerprinting is enabled in a ClientTrafficPolicy: the TLS Inspector listener filter is no longer added to the UDP listener, so HTTP/3 keeps working while the TCP listener still reports fingerprints.

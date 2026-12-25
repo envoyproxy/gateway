@@ -57,6 +57,27 @@ func TestAddServerNamesMatch(t *testing.T) {
 			expectServerNames:  []string{"example.com"},
 		},
 		{
+			name: "UDP (QUIC) listener for HTTP3 with TLS fingerprinting",
+			xdsListener: &listenerv3.Listener{
+				Address: &corev3.Address{
+					Address: &corev3.Address_SocketAddress{
+						SocketAddress: &corev3.SocketAddress{
+							Protocol: corev3.SocketAddress_UDP,
+							Address:  "0.0.0.0",
+							PortSpecifier: &corev3.SocketAddress_PortValue{
+								PortValue: 443,
+							},
+						},
+					},
+				},
+			},
+			hostnames:          []string{"example.com"},
+			fingerprints:       []ir.TLSFingerprintType{ir.TLSFingerprintTypeJA3, ir.TLSFingerprintTypeJA4},
+			expectFilterChain:  true,
+			expectTLSInspector: false,
+			expectServerNames:  []string{"example.com"},
+		},
+		{
 			name: "TCP listener with non-wildcard hostnames",
 			xdsListener: &listenerv3.Listener{
 				Address: &corev3.Address{
