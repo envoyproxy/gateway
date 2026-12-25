@@ -15,6 +15,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
+const envoyGatewayFieldManager = "envoy-gateway"
+
 type InfraClient struct {
 	client.Client
 }
@@ -26,7 +28,7 @@ func New(cli client.Client) *InfraClient {
 }
 
 func (cli *InfraClient) ServerSideApply(ctx context.Context, obj client.Object) error {
-	opts := []client.PatchOption{client.ForceOwnership, client.FieldOwner("envoy-gateway")}
+	opts := []client.PatchOption{client.ForceOwnership, client.FieldOwner(envoyGatewayFieldManager)}
 	if err := cli.Patch(ctx, obj, client.Apply, opts...); err != nil {
 		return fmt.Errorf("failed to create/update resource with server-side apply for obj %v: %w", obj, err)
 	}
