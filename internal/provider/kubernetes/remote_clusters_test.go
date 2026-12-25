@@ -66,7 +66,7 @@ func (failingListReader) List(context.Context, client.ObjectList, ...client.List
 
 func newTestRemoteClusterManagerWith(t *testing.T, kube kubernetes.Interface, cfg *egv1a1.RemoteClusterDiscovery) *remoteClusterManager {
 	t.Helper()
-	m, err := newRemoteClusterManager(logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo), kube, cfg)
+	m, err := newRemoteClusterManager(logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo), kube, cfg, true)
 	require.NoError(t, err)
 	return m
 }
@@ -85,6 +85,8 @@ func newTestRemoteClusterManager(t *testing.T) *remoteClusterManager {
 func addTestRemoteCluster(m *remoteClusterManager, name string, reader client.Reader) *remoteCluster {
 	rc := &remoteCluster{name: name, reader: reader, cancel: func() {}}
 	rc.synced.Store(true)
+	rc.serviceWatch.Store(watchReady)
+	rc.sliceWatch.Store(watchReady)
 	m.clusters[name] = rc
 	return rc
 }
@@ -100,7 +102,7 @@ func testSlice(name, service string) *discoveryv1.EndpointSlice {
 	}
 }
 
-func kubeconfigSecret(ns, name string, labels map[string]string, data map[string]string) *corev1.Secret {
+func kubeconfigSecret(ns, name string, labels, data map[string]string) *corev1.Secret {
 	s := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: labels}, Data: map[string][]byte{}}
 	for k, v := range data {
 		s.Data[k] = []byte(v)
@@ -124,6 +126,32 @@ func TestRemoteClusterEndpointSlices(t *testing.T) {
 	require.Equal(t, "us-east", slices[0].Labels[resource.RemoteClusterLabel])
 	require.Equal(t, "llama", slices[0].Labels[discoveryv1.LabelServiceName])
 	require.Equal(t, "us-west/llama-b", slices[1].Name)
+}
+
+func TestRemoteClusterEndpointSliceIndex(t *testing.T) {
+	svc := testRemoteService("ai", "llama", 8000)
+	otherNS := testSlice("other-ns", svc.Name)
+	otherNS.Namespace = "other"
+	for _, enabled := range []bool{true, false} {
+		t.Run(fmt.Sprintf("enabled=%t", enabled), func(t *testing.T) {
+			builder := fake.NewClientBuilder().WithObjects(svc, testSlice("matching", svc.Name), testSlice("other", "other"), otherNS)
+			usedIndex := false
+			if enabled {
+				builder.WithIndex(&discoveryv1.EndpointSlice{}, serviceEndpointSliceIndex, func(obj client.Object) []string {
+					usedIndex = true
+					return serviceEndpointSliceIndexFunc(obj)
+				})
+			}
+			m := newTestRemoteClusterManager(t)
+			rc := addTestRemoteCluster(m, "east", builder.Build())
+			rc.indexEndpointSlices = enabled
+			slices, err := m.services(t.Context(), client.ObjectKeyFromObject(svc)).endpointSlices(t.Context(), svc)
+			require.NoError(t, err)
+			require.Equal(t, enabled, usedIndex)
+			require.Len(t, slices, 1)
+			require.Equal(t, "east/matching", slices[0].Name)
+		})
+	}
 }
 
 func TestRemoteClusterEndpointSlicesSkipsUnsyncedAndAbsent(t *testing.T) {
@@ -172,9 +200,11 @@ func TestRemoteClusterPortMapping(t *testing.T) {
 	require.Equal(t, uint32(8081), eps[1].Port)
 	stub := services.stub()
 	require.Len(t, stub.Spec.Ports, 2)
+	require.Equal(t, "http", stub.Spec.Ports[0].Name)
+	require.Equal(t, "http", stub.Spec.Ports[1].Name, "keep the original name for TLS policy matching")
 	slices, err = services.endpointSlices(t.Context(), stub)
 	require.NoError(t, err)
-	eps, _ = endpoint.FromSlices(slices, stub.Spec.Ports[1].Name, corev1.ProtocolTCP)
+	eps, _ = endpoint.FromSlices(slices, resource.EndpointPortName(stub, &stub.Spec.Ports[1]), corev1.ProtocolTCP)
 	require.Len(t, eps, 1)
 	require.Equal(t, uint32(9090), eps[0].Port)
 }
@@ -193,7 +223,8 @@ func TestRemoteClusterUnnamedPorts(t *testing.T) {
 	slices, err := services.endpointSlices(t.Context(), stub)
 	require.NoError(t, err)
 	for _, p := range stub.Spec.Ports {
-		eps, _ := endpoint.FromSlices(slices, p.Name, p.Protocol)
+		require.Empty(t, p.Name)
+		eps, _ := endpoint.FromSlices(slices, resource.EndpointPortName(stub, &p), p.Protocol)
 		require.Len(t, eps, 1)
 		require.Equal(t, uint32(p.Port+1), eps[0].Port)
 	}
@@ -207,17 +238,17 @@ func TestRemoteClusterRetainsSyncedEndpointsDuringOutage(t *testing.T) {
 		slice := testSlice("llama-east", key.Name)
 		slice.Endpoints = []discoveryv1.Endpoint{{Addresses: []string{"192.0.2.1"}}}
 		rc := addTestRemoteCluster(m, "east", fake.NewClientBuilder().WithObjects(svc, slice).Build())
-		rc.serviceFailure.Store(true)
-		rc.sliceFailure.Store(true)
+		rc.serviceWatch.Store(watchFailed)
+		rc.sliceWatch.Store(watchFailed)
 		time.Sleep(24 * time.Hour) // Virtual time, well beyond the former cutoff.
-		rc.serviceFailure.Store(false)
-		require.True(t, rc.watchFailed())
+		rc.serviceWatch.Store(watchReady)
+		require.False(t, rc.watchesReady())
 		slices, err := m.services(t.Context(), key).endpointSlices(t.Context(), svc)
 		require.NoError(t, err)
 		require.Len(t, slices, 1)
 		require.Equal(t, slice.Endpoints, slices[0].Endpoints)
-		rc.sliceFailure.Store(false)
-		require.False(t, rc.watchFailed())
+		rc.sliceWatch.Store(watchReady)
+		require.True(t, rc.watchesReady())
 	})
 }
 
@@ -237,12 +268,17 @@ func TestRemoteClusterRotationWaitsForHealthyReplacement(t *testing.T) {
 		time.Sleep(24 * time.Hour) // Virtual time.
 		require.False(t, apply())
 		next.synced.Store(true)
-		next.serviceFailure.Store(true)
+		require.Equal(t, watchPending, next.serviceWatch.Load())
+		require.False(t, apply(), "completed lists alone must not promote a replacement")
+		next.sliceWatch.Store(watchReady)
+		require.False(t, apply(), "the Service watch has not returned")
+		next.sliceWatch.Store(watchFailed)
+		next.serviceWatch.Store(watchReady)
 		require.False(t, apply())
 		require.Same(t, old, m.clusters["east"])
 		require.NoError(t, oldCtx.Err())
 
-		next.serviceFailure.Store(false)
+		next.sliceWatch.Store(watchReady)
 		require.True(t, apply())
 		require.Same(t, next, m.clusters["east"])
 		require.Empty(t, m.pending)
@@ -295,14 +331,11 @@ func TestRemoteClusterSecretWatchRecovery(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		labels := map[string]string{"remote": "true"}
 		kube := kubefake.NewClientset(kubeconfigSecret("trusted", "creds", labels, map[string]string{"east": validTestKubeconfig}))
+		setWatchResponse := func(w watch.Interface, err error) {
+			kube.PrependWatchReactor("secrets", kubetesting.DefaultWatchReactor(w, err))
+		}
 		w := watch.NewRaceFreeFake()
-		var watchErr error
-		kube.PrependWatchReactor("secrets", func(kubetesting.Action) (bool, watch.Interface, error) {
-			if watchErr != nil {
-				return true, nil, watchErr
-			}
-			return true, w, nil
-		})
+		setWatchResponse(w, nil)
 		m := newTestRemoteClusterManagerWith(t, kube, &egv1a1.RemoteClusterDiscovery{
 			Enabled: true, CredentialNamespaces: []string{"trusted"},
 			SecretSelector: &metav1.LabelSelector{MatchLabels: labels},
@@ -317,18 +350,17 @@ func TestRemoteClusterSecretWatchRecovery(t *testing.T) {
 		time.Sleep(2 * time.Minute)
 		require.Len(t, kube.Actions(), 2, "a healthy watch needs only the initial list and watch")
 
-		watchErr = errors.New("temporarily unavailable")
+		setWatchResponse(nil, errors.New("temporarily unavailable"))
 		w.Stop()
 		time.Sleep(5 * time.Second)
 		synctest.Wait()
 		require.Contains(t, m.resolve(), "east")
-		watchErr = apierrors.NewForbidden(corev1.Resource("secrets"), "", errors.New("access denied"))
+		setWatchResponse(nil, apierrors.NewForbidden(corev1.Resource("secrets"), "", errors.New("access denied")))
 		time.Sleep(time.Minute)
 		synctest.Wait()
 		require.Empty(t, m.resolve())
 
-		w = watch.NewRaceFreeFake()
-		watchErr = nil
+		setWatchResponse(watch.NewRaceFreeFake(), nil)
 		time.Sleep(2 * time.Minute)
 		synctest.Wait()
 		require.Contains(t, m.resolve(), "east")
@@ -404,7 +436,7 @@ func TestRemoteClusterServiceStub(t *testing.T) {
 
 	stub := m.services(t.Context(), types.NamespacedName{Namespace: "ai", Name: "llama"}).stub()
 	require.NotNil(t, stub)
-	var ports []int32
+	ports := make([]int32, 0, len(stub.Spec.Ports))
 	for _, p := range stub.Spec.Ports {
 		ports = append(ports, p.Port)
 	}
@@ -472,7 +504,7 @@ func TestRemoteClusterManagerRequiresSelector(t *testing.T) {
 		_, err := newRemoteClusterManager(logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
 			kubefake.NewClientset(), &egv1a1.RemoteClusterDiscovery{
 				Enabled: true, CredentialNamespaces: []string{"trusted"}, SecretSelector: selector,
-			})
+			}, true)
 		require.ErrorContains(t, err, "non-empty secretSelector")
 	}
 }

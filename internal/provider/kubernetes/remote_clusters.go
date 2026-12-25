@@ -53,8 +53,9 @@ const remoteClusterDialTimeout = 10 * time.Second
 // Each credential namespace has an independent, label-filtered Secret watch.
 // An unavailable namespace cannot block updates from the other informers.
 type remoteClusterManager struct {
-	log         logging.Logger
-	credentials []*credentialInformer
+	log                 logging.Logger
+	credentials         []*credentialInformer
+	indexEndpointSlices bool
 
 	// events is signalled (coalesced) whenever remote endpoint data that a
 	// reconcile has consumed may have changed.
@@ -80,15 +81,24 @@ type credentialInformer struct {
 	authorized atomic.Bool
 }
 
+// A completed LIST can synchronize a cache before its first WATCH returns.
+// Distinguish a pending watch from a failure so the first error is logged.
+const (
+	watchPending uint32 = iota
+	watchReady
+	watchFailed
+)
+
 // remoteCluster is one connected remote cluster.
 type remoteCluster struct {
-	name                         string
-	credentialsHash              [sha256.Size]byte
-	reader                       client.Reader
-	cancel                       context.CancelFunc
-	synced                       atomic.Bool
-	source                       types.NamespacedName
-	serviceFailure, sliceFailure atomic.Bool
+	name                     string
+	credentialsHash          [sha256.Size]byte
+	reader                   client.Reader
+	cancel                   context.CancelFunc
+	synced                   atomic.Bool
+	source                   types.NamespacedName
+	serviceWatch, sliceWatch atomic.Uint32
+	indexEndpointSlices      bool
 }
 
 // desiredCluster is keyed by the Secret data key, which names the cluster.
@@ -97,7 +107,7 @@ type desiredCluster struct {
 	source     types.NamespacedName
 }
 
-func newRemoteClusterManager(log logging.Logger, local kubernetes.Interface, cfg *egv1a1.RemoteClusterDiscovery) (*remoteClusterManager, error) {
+func newRemoteClusterManager(log logging.Logger, local kubernetes.Interface, cfg *egv1a1.RemoteClusterDiscovery, indexEndpointSlices bool) (*remoteClusterManager, error) {
 	selector, err := metav1.LabelSelectorAsSelector(cfg.SecretSelector)
 	if err != nil {
 		return nil, fmt.Errorf("invalid remoteClusterDiscovery.secretSelector: %w", err)
@@ -106,12 +116,13 @@ func newRemoteClusterManager(log logging.Logger, local kubernetes.Interface, cfg
 		return nil, errors.New("remoteClusterDiscovery requires a non-empty secretSelector")
 	}
 	m := &remoteClusterManager{
-		log:                log,
-		events:             make(chan struct{}, 1),
-		reconcile:          make(chan struct{}, 1),
-		clusters:           make(map[string]*remoteCluster),
-		pending:            make(map[string]*remoteCluster),
-		referencedServices: make(map[types.NamespacedName]uint64),
+		log:                 log,
+		indexEndpointSlices: indexEndpointSlices,
+		events:              make(chan struct{}, 1),
+		reconcile:           make(chan struct{}, 1),
+		clusters:            make(map[string]*remoteCluster),
+		pending:             make(map[string]*remoteCluster),
+		referencedServices:  make(map[types.NamespacedName]uint64),
 	}
 	for _, ns := range cfg.CredentialNamespaces {
 		if ns == "" {
@@ -277,7 +288,7 @@ func (m *remoteClusterManager) apply(ctx context.Context, desired map[string]des
 		// Keep serving the synced cache until both replacement informers
 		// are ready. A changed reference must stop using the old authority.
 		if old != nil && old.source == d.source && old.synced.Load() &&
-			(!rc.synced.Load() || rc.watchFailed()) {
+			(!rc.synced.Load() || !rc.watchesReady()) {
 			m.pending[name] = rc
 			continue
 		}
@@ -326,7 +337,7 @@ func (m *remoteClusterManager) connect(parent context.Context, name string, hash
 	mapper := apimeta.NewDefaultRESTMapper([]schema.GroupVersion{corev1.SchemeGroupVersion, discoveryv1.SchemeGroupVersion})
 	mapper.Add(corev1.SchemeGroupVersion.WithKind("Service"), apimeta.RESTScopeNamespace)
 	mapper.Add(discoveryv1.SchemeGroupVersion.WithKind("EndpointSlice"), apimeta.RESTScopeNamespace)
-	rc := &remoteCluster{name: name, credentialsHash: hash}
+	rc := &remoteCluster{name: name, credentialsHash: hash, indexEndpointSlices: m.indexEndpointSlices}
 	c, err := cache.New(restConfig, cache.Options{
 		Scheme:           scheme,
 		Mapper:           mapper,
@@ -339,6 +350,12 @@ func (m *remoteClusterManager) connect(parent context.Context, name string, hash
 
 	ctx, cancel := context.WithCancel(parent)
 	rc.reader, rc.cancel = c, cancel
+	if rc.indexEndpointSlices {
+		if err := c.IndexField(ctx, &discoveryv1.EndpointSlice{}, serviceEndpointSliceIndex, serviceEndpointSliceIndexFunc); err != nil {
+			cancel()
+			return nil, fmt.Errorf("index remote EndpointSlices by Service: %w", err)
+		}
+	}
 
 	for _, obj := range []client.Object{&discoveryv1.EndpointSlice{}, &corev1.Service{}} {
 		informer, err := c.GetInformer(ctx, obj, cache.BlockUntilSynced(false))
@@ -377,19 +394,22 @@ func (m *remoteClusterManager) connect(parent context.Context, name string, hash
 // list alone cannot prove watch access, and a quiet watch is still healthy.
 func (m *remoteClusterManager) newRemoteInformer(rc *remoteCluster) func(toolscache.ListerWatcher, runtime.Object, time.Duration, toolscache.Indexers) toolscache.SharedIndexInformer {
 	return func(lw toolscache.ListerWatcher, obj runtime.Object, resync time.Duration, indexers toolscache.Indexers) toolscache.SharedIndexInformer {
-		failure := &rc.sliceFailure
+		state := &rc.sliceWatch
 		if _, ok := obj.(*corev1.Service); ok {
-			failure = &rc.serviceFailure
+			state = &rc.serviceWatch
 		}
 		record := func(ctx context.Context, err error) {
 			if ctx.Err() != nil {
 				return
 			}
-			failed := err != nil
-			if failure.Swap(failed) == failed {
+			next := watchReady
+			if err != nil {
+				next = watchFailed
+			}
+			if state.Swap(next) == next {
 				return
 			}
-			if failed {
+			if err != nil {
 				m.log.Error(err, "remote list/watch failed", "cluster", rc.name, "resource", fmt.Sprintf("%T", obj))
 			}
 			m.requestReconcile()
@@ -412,8 +432,8 @@ func (m *remoteClusterManager) newRemoteInformer(rc *remoteCluster) func(toolsca
 	}
 }
 
-func (rc *remoteCluster) watchFailed() bool {
-	return rc.serviceFailure.Load() || rc.sliceFailure.Load()
+func (rc *remoteCluster) watchesReady() bool {
+	return rc.serviceWatch.Load() == watchReady && rc.sliceWatch.Load() == watchReady
 }
 
 // handleEvent signals a reconcile only for Services some backendRef has asked
@@ -505,16 +525,15 @@ type remotePortKey struct {
 	protocol corev1.Protocol
 }
 
-func portKey(p corev1.ServicePort) remotePortKey {
-	if p.Protocol == "" {
-		p.Protocol = corev1.ProtocolTCP
+func portKey(number int32, protocol corev1.Protocol) remotePortKey {
+	if protocol == "" {
+		protocol = corev1.ProtocolTCP
 	}
-	return remotePortKey{p.Port, p.Protocol}
+	return remotePortKey{number, protocol}
 }
 
 // A remote-only backend uses the union of Service ports in cluster-name
-// order. Disambiguate repeated names (including unnamed single-port Services)
-// so the translator's name/protocol lookup never mixes distinct ports.
+// order. Preserve the original names for policies targeting named ports.
 func (services remoteServices) stub() *corev1.Service {
 	if len(services) == 0 {
 		return nil
@@ -525,21 +544,14 @@ func (services remoteServices) stub() *corev1.Service {
 		Spec:       corev1.ServiceSpec{Type: corev1.ServiceTypeClusterIP},
 	}
 	seen := make(map[remotePortKey]bool)
-	names := make(map[string]bool)
 	for _, remote := range services {
 		for _, p := range remote.service.Spec.Ports {
-			key := portKey(p)
+			key := portKey(p.Port, p.Protocol)
 			if seen[key] {
 				continue
 			}
 			seen[key] = true
 			p.Protocol = key.protocol
-			if names[p.Name] {
-				// A slash cannot occur in a real port name. This identifier
-				// only exists in the in-memory snapshot.
-				p.Name = fmt.Sprintf("remote/%d/%s", p.Port, p.Protocol)
-			}
-			names[p.Name] = true
 			stub.Spec.Ports = append(stub.Spec.Ports, p)
 		}
 	}
@@ -552,15 +564,19 @@ func (services remoteServices) endpointSlices(ctx context.Context, backend *core
 	}
 	canonical := make(map[remotePortKey]corev1.ServicePort)
 	for _, p := range backend.Spec.Ports {
-		canonical[portKey(p)] = p
+		p.Name = resource.EndpointPortName(backend, &p)
+		canonical[portKey(p.Port, p.Protocol)] = p
 	}
 	var out []*discoveryv1.EndpointSlice
 	var errs []error
 	for _, remote := range services {
 		name := remote.cluster.name
 		list := new(discoveryv1.EndpointSliceList)
-		err := remote.cluster.reader.List(ctx, list, client.InNamespace(backend.Namespace),
-			client.MatchingLabels{discoveryv1.LabelServiceName: backend.Name})
+		var selector client.ListOption = client.MatchingLabels{discoveryv1.LabelServiceName: backend.Name}
+		if remote.cluster.indexEndpointSlices {
+			selector = client.MatchingFields{serviceEndpointSliceIndex: backend.Name}
+		}
+		err := remote.cluster.reader.List(ctx, list, client.InNamespace(backend.Namespace), selector)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("list EndpointSlices for Service %s/%s from remote cluster %q: %w", backend.Namespace, backend.Name, name, err))
 			continue
@@ -571,7 +587,7 @@ func (services remoteServices) endpointSlices(ctx context.Context, backend *core
 			var ports []discoveryv1.EndpointPort
 			for _, ep := range slice.Ports {
 				for _, sp := range remote.service.Spec.Ports {
-					key := portKey(sp)
+					key := portKey(sp.Port, sp.Protocol)
 					if sp.Name != ptr.Deref(ep.Name, "") || key.protocol != ptr.Deref(ep.Protocol, corev1.ProtocolTCP) {
 						continue
 					}

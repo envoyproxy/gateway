@@ -83,6 +83,8 @@ func TestRemoteClusterInformerLifecycle(t *testing.T) {
 	}
 	first := newTestRemoteClusterManagerWith(t, local, discovery)
 	second := newTestRemoteClusterManagerWith(t, local, discovery)
+	// Exercise both the indexed and label-based lookup against real caches.
+	second.indexEndpointSlices = false
 	done := make(chan error, 2)
 	t.Cleanup(func() {
 		cancel()
@@ -125,17 +127,17 @@ func TestRemoteClusterInformerLifecycle(t *testing.T) {
 	rotating.Store(false)
 	eventually(func() bool {
 		current := active()
-		return current != nil && current != original && current.synced.Load() && !current.watchFailed()
+		return current != nil && current != original && current.synced.Load() && current.watchesReady()
 	})
 	offline.Store(true)
 	server.CloseClientConnections()
-	eventually(func() bool { return active().watchFailed() })
+	eventually(func() bool { return !active().watchesReady() })
 	require.Equal(t, "192.0.2.1", address(first))
 	slice.Endpoints[0].Addresses[0] = "192.0.2.2"
 	require.NoError(t, api.Update(ctx, slice))
 	offline.Store(false)
 	eventually(func() bool {
-		return !active().watchFailed() && address(first) == "192.0.2.2" && address(second) == "192.0.2.2"
+		return active().watchesReady() && address(first) == "192.0.2.2" && address(second) == "192.0.2.2"
 	})
 	// Removing the matching label withdraws the cluster on both replicas.
 	secret.Labels = nil

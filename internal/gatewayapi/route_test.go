@@ -661,6 +661,44 @@ func TestRemoteDiscoveryServiceRouting(t *testing.T) {
 	require.Error(t, validateDestinationSettings(ds, ref.Kind))
 }
 
+func TestRemoteDiscoveryNamedPortTLSPolicy(t *testing.T) {
+	svc := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "ai", Name: "llama", Labels: map[string]string{resource.RemoteClusterLabel: "true"}},
+		Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{
+			{Name: "https", Port: 443, Protocol: corev1.ProtocolTCP},
+			{Name: "https", Port: 8443, Protocol: corev1.ProtocolTCP},
+		}},
+	}
+	policy := &gwapiv1.BackendTLSPolicy{
+		ObjectMeta: metav1.ObjectMeta{Namespace: svc.Namespace, Name: "llama-tls"},
+		Spec: gwapiv1.BackendTLSPolicySpec{
+			TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{{
+				LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{Kind: "Service", Name: "llama"},
+				SectionName:                SectionNamePtr("https"),
+			}},
+		},
+	}
+	tr := &Translator{TranslatorContext: &TranslatorContext{}}
+	tr.SetServices([]*corev1.Service{svc})
+	tr.BackendTLSPolicyIndex = BuildBackendTLSPolicyIndex([]*gwapiv1.BackendTLSPolicy{policy})
+	tr.SetEndpointSlicesForBackend([]*discoveryv1.EndpointSlice{{
+		ObjectMeta: metav1.ObjectMeta{Namespace: svc.Namespace, Labels: map[string]string{discoveryv1.LabelServiceName: svc.Name}},
+		Ports: []discoveryv1.EndpointPort{
+			{Name: new("https"), Port: new(int32(10443))},
+			{Name: new("remote/8443"), Port: new(int32(18443))},
+		},
+		Endpoints: []discoveryv1.Endpoint{{Addresses: []string{"192.0.2.10"}}},
+	}})
+	for port, want := range map[int32]uint32{443: 10443, 8443: 18443} {
+		ref := gwapiv1.BackendObjectReference{Name: "llama", Port: PortNumPtr(port)}
+		require.Same(t, policy, tr.getBackendTLSPolicy(ref, svc.Namespace))
+		ds, err := tr.processServiceDestinationSetting(svc.Name, ref, svc.Namespace, ir.HTTP, nil, nil)
+		require.NoError(t, err)
+		require.Len(t, ds.Endpoints, 1)
+		require.Equal(t, want, ds.Endpoints[0].Port)
+	}
+}
+
 func TestRemoteDiscoverySelectsTransportForSharedServicePort(t *testing.T) {
 	tr := &Translator{TranslatorContext: &TranslatorContext{}}
 	tr.SetServices([]*corev1.Service{{

@@ -7,6 +7,7 @@ package resource
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"reflect"
 	"sort"
@@ -37,6 +38,23 @@ type (
 // On Service snapshots, the provider sets it to "true" when a remote Service
 // exists, even if it has no EndpointSlices yet.
 const RemoteClusterLabel = "gateway.envoyproxy.io/remote-cluster"
+
+// EndpointPortName disambiguates repeated names in a remote-only Service's
+// union of ports. Keep the Service port name intact for BackendTLSPolicy.
+// Endpoint matching also checks the transport protocol.
+func EndpointPortName(svc *corev1.Service, port *corev1.ServicePort) string {
+	for i := range svc.Spec.Ports {
+		first := &svc.Spec.Ports[i]
+		if first.Name == port.Name {
+			if first.Port != port.Port {
+				// A slash cannot occur in a Kubernetes port name.
+				return fmt.Sprintf("remote/%d", port.Port)
+			}
+			break
+		}
+	}
+	return port.Name
+}
 
 // Resources holds the Gateway API and related
 // resources that the translators needs as inputs.

@@ -3393,7 +3393,7 @@ func (t *Translator) processServiceDestinationSetting(
 	// marker even when the remote cluster currently has no ready endpoints.
 	if isServiceHeadless(service) || service.Labels[resource.RemoteClusterLabel] == "true" || !t.IsServiceRouting(envoyProxy, btpRoutingType) {
 		endpoints, addrType, source = t.serviceEndpoints(service, resource.KindService,
-			servicePort.Name, getServicePortProtocol(servicePort.Protocol))
+			resource.EndpointPortName(service, &servicePort), getServicePortProtocol(servicePort.Protocol))
 		if len(endpoints) == 0 {
 			return nil, status.NewRouteStatusError(
 				fmt.Errorf("no ready endpoints for the related Service %s/%s", backendNamespace, backendRef.Name),

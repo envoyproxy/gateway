@@ -233,7 +233,7 @@ func newGatewayAPIController(ctx context.Context, mgr manager.Manager, cfg *conf
 		if err != nil {
 			return fmt.Errorf("create remote discovery Secret client: %w", err)
 		}
-		remoteClusters, err := newRemoteClusterManager(cfg.Logger, local, kubeConfig.RemoteClusterDiscovery)
+		remoteClusters, err := newRemoteClusterManager(cfg.Logger, local, kubeConfig.RemoteClusterDiscovery, r.endpointSliceIndexEnabled())
 		if err != nil {
 			return err
 		}
