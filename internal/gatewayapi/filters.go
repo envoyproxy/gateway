@@ -1223,7 +1223,10 @@ func (t *Translator) processRequestMirrorFilter(
 			return status.NewRouteStatusError(
 				fmt.Errorf("failed to validate the RequestMirror filter: %w", err), err.Reason()).WithType(status.RouteConditionBackendsAvailable)
 		}
-		return err
+		return status.NewRouteStatusError(
+			fmt.Errorf("failed to validate the RequestMirror filter: %w", err), err.Reason()).
+			WithType(gwapiv1.RouteConditionResolvedRefs).
+			WithNonFatal()
 	}
 
 	routeDst := &ir.RouteDestination{
