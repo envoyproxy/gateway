@@ -22,6 +22,8 @@ type EndpointSource struct {
 	Service  ServiceKey `json:"service" yaml:"service"`
 	PortName string     `json:"portName" yaml:"portName"`
 	Protocol string     `json:"protocol" yaml:"protocol"`
+	// IncludePodMetadata records the Gateway's opt-in for subsequent endpoint updates.
+	IncludePodMetadata bool `json:"includePodMetadata,omitempty" yaml:"includePodMetadata,omitempty"`
 	// Revision orders endpoint changes of one Service. The provider gives each
 	// change a new, larger revision, so the publisher can tell whether an update
 	// is newer than the endpoints it already published.

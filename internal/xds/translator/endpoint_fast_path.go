@@ -106,7 +106,9 @@ func ReplayPublishedEndpoints(candidate, published types.EndpointContexts) (type
 		}
 		for _, setting := range args.Settings {
 			if setting.Name == have.Name {
-				if setting.EndpointSource == nil || !setting.EndpointSource.SamePort(have.EndpointSource) {
+				// A configuration change makes the published endpoints incompatible.
+				if setting.EndpointSource == nil || !setting.EndpointSource.SamePort(have.EndpointSource) ||
+					setting.EndpointSource.IncludePodMetadata != have.EndpointSource.IncludePodMetadata {
 					return nil
 				}
 				return setting
@@ -125,7 +127,7 @@ func ApplyEndpointUpdates(published types.EndpointContexts, clusters iter.Seq[st
 		if backendEndpoints == nil {
 			return nil
 		}
-		endpoints, addressType, source := backendEndpoints.ForPort(have.EndpointSource.PortName, corev1.Protocol(have.EndpointSource.Protocol))
+		endpoints, addressType, source := backendEndpoints.ForPort(have.EndpointSource.PortName, corev1.Protocol(have.EndpointSource.Protocol), have.EndpointSource.IncludePodMetadata)
 		return &ir.DestinationSetting{Endpoints: endpoints, AddressType: addressType, EndpointSource: source}
 	})
 }
