@@ -9,15 +9,15 @@ admins:
 maintainers:
 
 - arkodg
-- Xunzhuo
 - zirain
 - zhaohuabing
 - guydc
-- shawnh2
 - cnvergence
 - rudrakhp
 - jukie
 - kkk777-7
+- wweiwei-li
+- muwaqar
 
 emeritus-maintainers:
 
@@ -28,6 +28,8 @@ emeritus-maintainers:
 - youngnick
 - qicz
 - Alice-Lilith
+- Xunzhuo
+- shawnh2
 
 reviewers:
 
@@ -39,7 +41,6 @@ reviewers:
 - nareddyt
 - MengjiaLiang
 - hsubramanianaks
-- wweiwei-li
 - apkatsikas
 
 emeritus-reviewers:
