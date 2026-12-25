@@ -1122,14 +1122,14 @@ func clusterTrustBundleCtpIndexFunc(rawObj client.Object) []string {
 	var refs []string
 	if ctp.Spec.TLS != nil && ctp.Spec.TLS.ClientValidation != nil {
 		for _, caCertRef := range ctp.Spec.TLS.ClientValidation.CACertificateRefs {
-			if caCertRef.Kind != nil || (string(*caCertRef.Kind) == resource.KindClusterTrustBundle) {
+			if caCertRef.Kind != nil && string(*caCertRef.Kind) == resource.KindClusterTrustBundle {
 				refs = append(refs, string(caCertRef.Name))
 			}
 		}
 		// Add CRL ClusterTrustBundle references
 		if ctp.Spec.TLS.ClientValidation.Crl != nil {
 			for _, crlRef := range ctp.Spec.TLS.ClientValidation.Crl.Refs {
-				if crlRef.Kind != nil || (string(*crlRef.Kind) == resource.KindClusterTrustBundle) {
+				if crlRef.Kind != nil && string(*crlRef.Kind) == resource.KindClusterTrustBundle {
 					refs = append(refs, string(crlRef.Name))
 				}
 			}
