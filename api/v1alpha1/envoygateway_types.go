@@ -893,6 +893,9 @@ type RedisTLSSettings struct {
 	// certificate must be stored in a key named `ca.crt`. The certificates of all
 	// references are merged into a single bundle.
 	//
+	// The bundle is built when Envoy Gateway starts or reloads its configuration;
+	// changes to a referenced ConfigMap or Secret are not picked up until then.
+	//
 	// If unspecified, the system trust store is used.
 	//
 	// +kubebuilder:validation:MaxItems=8
