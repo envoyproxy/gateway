@@ -227,6 +227,7 @@ func (r *Runner) Start(ctx context.Context) error {
 	r.done.Go(func() {
 		r.subscribeAndTranslate(c)
 	})
+	r.startStatusMetrics(ctx)
 	r.Logger.Info("started")
 	return nil
 }

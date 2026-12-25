@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -57,9 +58,25 @@ func TestRunner(t *testing.T) {
 		InfraIR:           infraIR,
 		ExtensionManager:  extMgr,
 	})
+	reader := setupStatusMetricsReader(t)
+
 	// Start
 	err = r.Start(t.Context())
 	require.NoError(t, err)
+
+	// Statuses are reported as metrics once the runner has started.
+	pResources.SecurityPolicyStatuses.Store(
+		types.NamespacedName{Namespace: "default", Name: "policy"},
+		&gwapiv1.PolicyStatus{Ancestors: []gwapiv1.PolicyAncestorStatus{{
+			AncestorRef: gatewayRef("default", "eg", ""),
+			Conditions:  []metav1.Condition{acceptedCondition},
+		}}},
+	)
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		assert.Equal(c, []string{
+			"SecurityPolicy default/policy Gateway default/eg/ Accepted=Accepted 1",
+		}, collectStatusSeries(t, reader))
+	}, 5*time.Second, 20*time.Millisecond)
 
 	// IR is nil at start
 	require.Equal(t, map[string]*message.XdsIRWithContext{}, xdsIR.LoadAll())

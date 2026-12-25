@@ -61,3 +61,12 @@ func (f *Gauge) With(labelValues ...LabelValue) *Gauge {
 
 	return m
 }
+
+// Delete removes the series identified by the given label values, so it is no
+// longer exported. Deleting a series that does not exist is a no-op.
+func (f *Gauge) Delete(labelValues ...LabelValue) {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+
+	delete(f.stores, attribute.NewSet(mergeLabelValues(f.attrs, labelValues)...))
+}
