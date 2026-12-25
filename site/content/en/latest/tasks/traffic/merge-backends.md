@@ -376,7 +376,8 @@ A backendRef is **not** merged in the following cases.
 * The backendRef is invalid, or its backend has no ready endpoints. This is reported in the route status, and requests
   for it fail in the same way as without `mergeBackends`. For example, one Backend cannot mix FQDN endpoints with IP or
   Unix endpoints. Other valid backendRefs of the same rule can still be merged.
-* The backendRef has a `weight` of 0, because it receives no traffic.
+* The backendRef of a TCPRoute, TLSRoute or UDPRoute has a `weight` of 0. If it could otherwise be merged, it gets
+  no cluster. On HTTPRoute and GRPCRoute, weight-0 backendRefs follow the same merging rules as other backendRefs.
 
 **Because of the route rule:**
 
