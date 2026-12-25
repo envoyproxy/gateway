@@ -7292,6 +7292,16 @@ func (in *PassiveHealthCheck) DeepCopyInto(out *PassiveHealthCheck) {
 		*out = new(int32)
 		**out = **in
 	}
+	if in.EnforcingSuccessRate != nil {
+		in, out := &in.EnforcingSuccessRate, &out.EnforcingSuccessRate
+		*out = new(uint32)
+		**out = **in
+	}
+	if in.EnforcingLocalOriginSuccessRate != nil {
+		in, out := &in.EnforcingLocalOriginSuccessRate, &out.EnforcingLocalOriginSuccessRate
+		*out = new(uint32)
+		**out = **in
+	}
 	if in.FailurePercentageThreshold != nil {
 		in, out := &in.FailurePercentageThreshold, &out.FailurePercentageThreshold
 		*out = new(uint32)
