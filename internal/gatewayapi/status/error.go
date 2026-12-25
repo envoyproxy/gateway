@@ -43,6 +43,14 @@ const (
 
 	// Network configuration related condition types
 	RouteConditionBackendsAvailable gwapiv1.RouteConditionType = "BackendsAvailable"
+
+	// RouteConditionWarning indicates that the route configuration contains
+	// non-critical issues that are accepted but require attention.
+	RouteConditionWarning gwapiv1.RouteConditionType = "Warning"
+
+	// RouteReasonNameContainsDots indicates that a dotted route or rule name is used in
+	// cluster stats and can produce duplicate Prometheus series.
+	RouteReasonNameContainsDots gwapiv1.RouteConditionReason = "NameContainsDots"
 )
 
 // Listener condition reasons for various error scenarios
