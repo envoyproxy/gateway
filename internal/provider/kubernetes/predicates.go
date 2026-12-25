@@ -15,6 +15,7 @@ import (
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
@@ -131,6 +132,106 @@ func (r *gatewayAPIReconciler) hasNamespaceSelectorListener(ctx context.Context)
 		}
 	}
 
+	return false
+}
+
+// hasNamespaceSelectorPolicy reports whether any policy selects its targets by a
+// namespace label selector (targetSelectors.namespaces.from: Selector), so that a
+// namespace label change can change what the policy is attached to.
+func (r *gatewayAPIReconciler) hasNamespaceSelectorPolicy(ctx context.Context) bool {
+	// If we can't list a policy kind, we can't determine if any of them select
+	// targets by namespace labels, so we return true.
+	if r.ctpCRDExists {
+		ctpList := &egv1a1.ClientTrafficPolicyList{}
+		if err := r.client.List(ctx, ctpList); err != nil {
+			return true
+		}
+		for i := range ctpList.Items {
+			if hasTargetNamespacesFromSelector(ctpList.Items[i].Spec.TargetSelectors) {
+				return true
+			}
+		}
+	}
+
+	if r.btpCRDExists {
+		btpList := &egv1a1.BackendTrafficPolicyList{}
+		if err := r.client.List(ctx, btpList); err != nil {
+			return true
+		}
+		for i := range btpList.Items {
+			if hasTargetNamespacesFromSelector(btpList.Items[i].Spec.TargetSelectors) {
+				return true
+			}
+		}
+	}
+
+	if r.spCRDExists {
+		spList := &egv1a1.SecurityPolicyList{}
+		if err := r.client.List(ctx, spList); err != nil {
+			return true
+		}
+		for i := range spList.Items {
+			if hasTargetNamespacesFromSelector(spList.Items[i].Spec.TargetSelectors) {
+				return true
+			}
+		}
+	}
+
+	if r.eepCRDExists {
+		eepList := &egv1a1.EnvoyExtensionPolicyList{}
+		if err := r.client.List(ctx, eepList); err != nil {
+			return true
+		}
+		for i := range eepList.Items {
+			if hasTargetNamespacesFromSelector(eepList.Items[i].Spec.TargetSelectors) {
+				return true
+			}
+		}
+	}
+
+	for _, gvk := range r.extServerPolicies {
+		polList := &unstructured.UnstructuredList{}
+		polList.SetGroupVersionKind(gvk)
+		if err := r.client.List(ctx, polList); err != nil {
+			return true
+		}
+		for i := range polList.Items {
+			if hasUnstructuredTargetNamespacesFromSelector(&polList.Items[i]) {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+func hasTargetNamespacesFromSelector(targetSelectors []egv1a1.TargetSelector) bool {
+	for i := range targetSelectors {
+		if ns := targetSelectors[i].Namespaces; ns != nil && ns.From == egv1a1.TargetNamespaceFromSelector {
+			return true
+		}
+	}
+	return false
+}
+
+// hasUnstructuredTargetNamespacesFromSelector is hasTargetNamespacesFromSelector for
+// extension server policies. Malformed targetSelectors are ignored, since the
+// translator rejects them.
+func hasUnstructuredTargetNamespacesFromSelector(policy *unstructured.Unstructured) bool {
+	targetSelectors, _, err := unstructured.NestedSlice(policy.Object, "spec", "targetSelectors")
+	if err != nil {
+		return false
+	}
+	for _, s := range targetSelectors {
+		targetSelector, ok := s.(map[string]any)
+		if !ok {
+			continue
+		}
+		from, _, err := unstructured.NestedString(targetSelector, "namespaces", "from")
+		if err == nil && from == string(egv1a1.TargetNamespaceFromSelector) {
+			return true
+		}
+	}
 	return false
 }
 
