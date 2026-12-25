@@ -8,11 +8,13 @@ package gatewayapi
 import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/pem"
 	"math/big"
 	"os"
@@ -845,4 +847,212 @@ func TestValidateTerminateModeDeduplicatesSDSCertificateRefs(t *testing.T) {
 	require.True(t, ok)
 	require.Empty(t, certs)
 	require.Equal(t, []listenerSecret{{kubernetesSecret: sdsSecretOne}, {kubernetesSecret: sdsSecretTwo}}, resolvedSecrets)
+}
+
+func TestValidateSignatureAlgorithms(t *testing.T) {
+	testCases := []struct {
+		name    string
+		algs    []string
+		wantErr string
+	}{
+		{
+			name: "empty list",
+			algs: nil,
+		},
+		{
+			name: "valid tls13 classical and mldsa algorithms",
+			algs: []string{
+				"mldsa44",
+				"mldsa65",
+				"mldsa87",
+				"ecdsa_secp256r1_sha256",
+				"ecdsa_secp384r1_sha384",
+				"ecdsa_secp521r1_sha512",
+				"rsa_pss_rsae_sha256",
+				"rsa_pss_rsae_sha384",
+				"rsa_pss_rsae_sha512",
+				"rsa_pkcs1_sha256",
+				"ed25519",
+			},
+		},
+		{
+			name: "valid boringssl pkey plus hash pairs",
+			algs: []string{
+				"RSA+SHA256",
+				"ECDSA+SHA256",
+				"RSA-PSS+SHA256",
+				"PSS+SHA384",
+			},
+		},
+		{
+			name: "valid colon-separated preference list",
+			algs: []string{"mldsa65:ecdsa_secp256r1_sha256"},
+		},
+		{
+			name:    "uppercase hyphenated mldsa65 hints canonical name",
+			algs:    []string{"ML-DSA-65"},
+			wantErr: `unsupported signature algorithm "ML-DSA-65": Envoy/BoringSSL requires exact name "mldsa65"`,
+		},
+		{
+			name:    "uppercase mldsa44 hints canonical name",
+			algs:    []string{"MLDSA44"},
+			wantErr: `unsupported signature algorithm "MLDSA44": Envoy/BoringSSL requires exact name "mldsa44"`,
+		},
+		{
+			name:    "underscored mldsa87 hints canonical name",
+			algs:    []string{"ML_DSA_87"},
+			wantErr: `unsupported signature algorithm "ML_DSA_87": Envoy/BoringSSL requires exact name "mldsa87"`,
+		},
+		{
+			name:    "uppercase classical name hints canonical name",
+			algs:    []string{"ECDSA_SECP256R1_SHA256"},
+			wantErr: `unsupported signature algorithm "ECDSA_SECP256R1_SHA256": Envoy/BoringSSL requires exact name "ecdsa_secp256r1_sha256"`,
+		},
+		{
+			name:    "empty string",
+			algs:    []string{""},
+			wantErr: "empty signature algorithm",
+		},
+		{
+			name:    "trailing colon in list",
+			algs:    []string{"mldsa65:"},
+			wantErr: "empty signature algorithm in list: mldsa65:",
+		},
+		{
+			name:    "unknown algorithm",
+			algs:    []string{"bogus_alg"},
+			wantErr: "unsupported signature algorithm: bogus_alg",
+		},
+		{
+			name:    "unsupported mldsa pkey plus hash pair",
+			algs:    []string{"MLDSA+SHA256"},
+			wantErr: "unsupported signature algorithm: MLDSA+SHA256",
+		},
+		{
+			name:    "exact duplicate across entries",
+			algs:    []string{"mldsa65", "mldsa65"},
+			wantErr: "duplicate signature algorithm: mldsa65",
+		},
+		{
+			name:    "exact duplicate in colon-separated list",
+			algs:    []string{"mldsa65:mldsa65"},
+			wantErr: "duplicate signature algorithm: mldsa65",
+		},
+		{
+			name:    "alias duplicate RSA+SHA256 and rsa_pkcs1_sha256",
+			algs:    []string{"RSA+SHA256", "rsa_pkcs1_sha256"},
+			wantErr: `duplicate signature algorithm "rsa_pkcs1_sha256": conflicts with "RSA+SHA256" (same BoringSSL algorithm "rsa_pkcs1_sha256")`,
+		},
+		{
+			name:    "alias duplicate RSA-PSS+SHA256 and PSS+SHA256",
+			algs:    []string{"RSA-PSS+SHA256", "PSS+SHA256"},
+			wantErr: `duplicate signature algorithm "PSS+SHA256": conflicts with "RSA-PSS+SHA256" (same BoringSSL algorithm "rsa_pss_rsae_sha256")`,
+		},
+		{
+			name:    "alias duplicate ECDSA+SHA256 and ecdsa_secp256r1_sha256",
+			algs:    []string{"ECDSA+SHA256", "ecdsa_secp256r1_sha256"},
+			wantErr: `duplicate signature algorithm "ecdsa_secp256r1_sha256": conflicts with "ECDSA+SHA256" (same BoringSSL algorithm "ecdsa_secp256r1_sha256")`,
+		},
+		{
+			name:    "rsa_pkcs1_md5_sha1 alone is rejected",
+			algs:    []string{"rsa_pkcs1_md5_sha1"},
+			wantErr: "rsa_pkcs1_md5_sha1 cannot be the only signature algorithm",
+		},
+		{
+			name: "rsa_pkcs1_md5_sha1 alongside valid algorithm is accepted",
+			algs: []string{"rsa_pkcs1_md5_sha1", "ecdsa_secp256r1_sha256"},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateSignatureAlgorithms(tc.algs)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestParseCertsFromTLSSecretsData_MLDSA(t *testing.T) {
+	privKey, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	require.NoError(t, err)
+
+	now := time.Now().UTC()
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "mldsa.example.com"},
+		DNSNames:              []string{"mldsa.example.com"},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+	}
+	certDER, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, privKey.PublicKey(), privKey)
+	require.NoError(t, err)
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certDER})
+
+	seedOnlyDER, err := x509.MarshalPKCS8PrivateKey(privKey)
+	require.NoError(t, err)
+	seedOnlyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: seedOnlyDER})
+
+	t.Run("valid-mldsa65-seed-only", func(t *testing.T) {
+		secret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: secretNamespace},
+			Type:       corev1.SecretTypeTLS,
+			Data: map[string][]byte{
+				corev1.TLSCertKey:       certPEM,
+				corev1.TLSPrivateKeyKey: seedOnlyPEM,
+			},
+		}
+		validSecrets, certs, lErr := parseCertsFromTLSSecretsData([]*corev1.Secret{secret})
+		require.NoError(t, lErr)
+		require.Len(t, validSecrets, 1)
+		require.Len(t, certs, 1)
+		require.Equal(t, x509.MLDSA, certs[0].PublicKeyAlgorithm)
+	})
+
+	t.Run("mldsa65-both-encoding-explains-seed-only", func(t *testing.T) {
+		bothInnerDER, mErr := asn1.Marshal(struct {
+			Seed        []byte
+			ExpandedKey []byte
+		}{
+			Seed:        make([]byte, 32),
+			ExpandedKey: make([]byte, 4032),
+		})
+		require.NoError(t, mErr)
+		pkcs8BothDER, mErr := asn1.Marshal(struct {
+			Version int
+			Algo    struct {
+				Algorithm asn1.ObjectIdentifier
+			}
+			PrivateKey []byte
+		}{
+			Version: 0,
+			Algo: struct {
+				Algorithm asn1.ObjectIdentifier
+			}{Algorithm: asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 18}},
+			PrivateKey: bothInnerDER,
+		})
+		require.NoError(t, mErr)
+
+		bothPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8BothDER})
+		secret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: secretNamespace},
+			Type:       corev1.SecretTypeTLS,
+			Data: map[string][]byte{
+				corev1.TLSCertKey:       certPEM,
+				corev1.TLSPrivateKeyKey: bothPEM,
+			},
+		}
+		validSecrets, certs, lErr := parseCertsFromTLSSecretsData([]*corev1.Secret{secret})
+		require.Error(t, lErr)
+		require.Equal(t, gwapiv1.ListenerReasonInvalidCertificateRef, lErr.Reason())
+		require.Contains(t, lErr.Error(), "RFC 9881 seed-only")
+		require.Empty(t, validSecrets)
+		require.Empty(t, certs)
+	})
 }
