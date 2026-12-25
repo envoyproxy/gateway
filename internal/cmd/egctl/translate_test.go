@@ -439,6 +439,84 @@ func TestTranslate(t *testing.T) {
 	}
 }
 
+func TestTranslateMergeGateways(t *testing.T) {
+	input, err := os.ReadFile("testdata/translate/in/merge-gateways.yaml")
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name       string
+		merge      bool
+		wantStatus metav1.ConditionStatus
+		wantReason string
+		wantKeys   []string
+	}{
+		{
+			name:       "merged",
+			merge:      true,
+			wantStatus: metav1.ConditionFalse,
+			wantReason: "Invalid",
+			wantKeys:   []string{"merged-eg"},
+		},
+		{
+			name:       "not-merged",
+			wantStatus: metav1.ConditionTrue,
+			wantReason: "Accepted",
+			wantKeys:   []string{"default/gateway-a", "default/gateway-b"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := input
+			if !tc.merge {
+				data = bytes.Replace(input, []byte("mergeGateways: true"), []byte("mergeGateways: false"), 1)
+			}
+			path := filepath.Join(t.TempDir(), "repro.yaml")
+			require.NoError(t, os.WriteFile(path, data, 0600))
+
+			for _, outType := range []string{gatewayAPIType, irType, xdsType} {
+				t.Run(outType, func(t *testing.T) {
+					b := &bytes.Buffer{}
+					cmd := newTranslateCommand()
+					cmd.SetOut(b)
+					cmd.SetErr(b)
+					cmd.SetArgs([]string{"--from", gatewayAPIType, "--to", outType, "-f", path, "-o", yamlOutput})
+					require.NoError(t, cmd.ExecuteContext(context.Background()))
+
+					got := &TranslationResult{}
+					mustUnmarshal(t, b.Bytes(), got)
+
+					if outType != xdsType {
+						require.Len(t, got.ClientTrafficPolicies, 1)
+						require.Len(t, got.ClientTrafficPolicies[0].Status.Ancestors, 1)
+						conditions := got.ClientTrafficPolicies[0].Status.Ancestors[0].Conditions
+						require.Len(t, conditions, 1)
+						require.Equal(t, "Accepted", conditions[0].Type)
+						require.Equal(t, tc.wantStatus, conditions[0].Status)
+						require.Equal(t, tc.wantReason, conditions[0].Reason)
+						if tc.merge {
+							require.Contains(t, conditions[0].Message, "default/gateway-b/http")
+						}
+					}
+
+					switch outType {
+					case irType:
+						require.Len(t, got.XdsIR, len(tc.wantKeys))
+						require.Len(t, got.InfraIR, len(tc.wantKeys))
+						for _, key := range tc.wantKeys {
+							require.Contains(t, got.XdsIR, key)
+							require.Contains(t, got.InfraIR, key)
+						}
+					case xdsType:
+						require.Len(t, got.Xds, len(tc.wantKeys))
+						for _, key := range tc.wantKeys {
+							require.Contains(t, got.Xds, key)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
 func requireTestDataOutFile(t *testing.T, name ...string) []byte {
 	t.Helper()
 	elems := append([]string{"testdata", "translate", "out"}, name...)
