@@ -1630,6 +1630,30 @@ func TestValidateEnvoyProxyFields(t *testing.T) {
 			wantSanitized: &egv1a1.EnvoyProxySpec{},
 		},
 		{
+			name: "filterOrder without before or after is dropped",
+			proxy: &egv1a1.EnvoyProxy{Spec: egv1a1.EnvoyProxySpec{
+				FilterOrder: []egv1a1.FilterPosition{
+					{Name: egv1a1.EnvoyFilterOAuth2},
+				},
+			}},
+			wantPaths:     []string{"filterOrder"},
+			wantSanitized: &egv1a1.EnvoyProxySpec{},
+		},
+		{
+			name: "filterOrder with both before and after is dropped",
+			proxy: &egv1a1.EnvoyProxy{Spec: egv1a1.EnvoyProxySpec{
+				FilterOrder: []egv1a1.FilterPosition{
+					{
+						Name:   egv1a1.EnvoyFilterOAuth2,
+						Before: new(egv1a1.EnvoyFilterJWTAuthn),
+						After:  new(egv1a1.EnvoyFilterExtProc),
+					},
+				},
+			}},
+			wantPaths:     []string{"filterOrder"},
+			wantSanitized: &egv1a1.EnvoyProxySpec{},
+		},
+		{
 			name: "invalid provider is fatal",
 			proxy: &egv1a1.EnvoyProxy{Spec: egv1a1.EnvoyProxySpec{
 				Provider: &egv1a1.EnvoyProxyProvider{

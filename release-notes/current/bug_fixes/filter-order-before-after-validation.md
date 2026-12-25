@@ -1,0 +1,1 @@
+Fixed EnvoyProxy validation panicking on a `filterOrder` entry with neither `before` nor `after` set, which can reach the validator from an embedded or file-loaded EnvoyProxy that never went through Kubernetes admission. Such entries, and entries with both fields set, are now reported as invalid and dropped like a cyclic `filterOrder`.
