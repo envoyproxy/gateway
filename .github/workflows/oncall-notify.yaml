@@ -1,0 +1,63 @@
+name: Announce Maintainer On-Call
+
+on:
+  schedule:
+    # Every Monday at 00:05 UTC, just after the on-call week changes.
+    - cron: '5 0 * * 1'
+  # Run by hand to test the post, e.g. for a date after the rotation starts or in another channel.
+  workflow_dispatch:
+    inputs:
+      date:
+        description: 'Announce the week holding this day (YYYY-MM-DD); empty means today'
+        required: false
+        default: ''
+      channel:
+        description: 'Slack channel to post to; the Envoy bot must be a member'
+        required: false
+        default: '#gateway-maintainers'
+
+permissions:
+  contents: read
+
+env:
+  # The Envoy Slack bot (the org-wide SLACK_BOT_TOKEN) must be a member of this channel.
+  SLACK_CHANNEL: ${{ inputs.channel || '#gateway-maintainers' }}
+  ONCALL_DATE: ${{ inputs.date }}
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    # do not run it in forked repos
+    if: github.repository == 'envoyproxy/gateway'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v6.0.2
+        with:
+          go-version-file: tools/go.mod
+          cache-dependency-path: tools/go.sum
+
+      - name: Post who is on-call to Slack
+        env:
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+        run: |
+          PAYLOAD=$(cd tools && go run ./src/oncall notify ${ONCALL_DATE:+"${ONCALL_DATE}"})
+          if [[ -z "${PAYLOAD}" ]]; then
+            echo "The on-call rotation has not started yet."
+            exit 0
+          fi
+          PAYLOAD=$(jq -c --arg channel "${SLACK_CHANNEL}" '. + {channel: $channel}' <<< "${PAYLOAD}")
+          echo "${PAYLOAD}"
+          if [[ -z "${SLACK_BOT_TOKEN}" ]]; then
+            echo "::warning::SLACK_BOT_TOKEN is not set, so nothing was posted."
+            exit 0
+          fi
+          # Slack answers 200 even when the post fails, so check "ok" in the response.
+          RESPONSE=$(curl --fail-with-body --silent --show-error \
+            -H "Authorization: Bearer ${SLACK_BOT_TOKEN}" \
+            -H 'Content-Type: application/json; charset=utf-8' \
+            --data "${PAYLOAD}" \
+            https://slack.com/api/chat.postMessage)
+          if [[ "$(jq -r .ok <<< "${RESPONSE}")" != "true" ]]; then
+            echo "::error::Slack refused the post: $(jq -r .error <<< "${RESPONSE}")"
+            exit 1
+          fi
