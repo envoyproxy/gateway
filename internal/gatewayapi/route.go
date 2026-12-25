@@ -348,7 +348,7 @@ func (t *Translator) processHTTPRouteRules(httpRoute *HTTPRouteContext, parentRe
 					backendDest.backendClusterKey.Protocol = backendDest.ds.Protocol
 				}
 			}
-			if err != nil {
+			if err != nil && !keepZeroWeightBackend(backendDest, err) {
 				// Gateway API conformance: When backendRef Service exists but has no endpoints,
 				// the ResolvedRefs condition should NOT be set to False.
 				if err.Reason() == status.RouteReasonEndpointsNotFound {
@@ -1576,7 +1576,7 @@ func (t *Translator) processGRPCRouteRules(grpcRoute *GRPCRouteContext, parentRe
 			}
 			// backendDest.ds will never be nil here because processDestination returns an empty DestinationSetting for invalid backendRefs.
 			backendDest, _, err := t.processBackendRef(destName, i, backendRefCtx, parentRef, grpcRoute, resources, gatewayCtx, btpRoutingType, xdsIR, mergeIncompatible)
-			if err != nil {
+			if err != nil && !keepZeroWeightBackend(backendDest, err) {
 				// Gateway API conformance: When backendRef Service exists but has no endpoints,
 				// the ResolvedRefs condition should NOT be set to False.
 				if err.Reason() == status.RouteReasonEndpointsNotFound {
@@ -3099,7 +3099,7 @@ func isZeroWeight(ds *ir.DestinationSetting) bool {
 	return ds.Weight != nil && *ds.Weight == 0
 }
 
-// keepZeroWeightBackend reports whether a TCP/TLS/UDP backendRef that failed with err is kept anyway:
+// keepZeroWeightBackend reports whether a backendRef that failed with err is kept anyway:
 // a zero-weight backend gets no traffic, so its missing endpoints don't fail the route.
 func keepZeroWeightBackend(bd routeBackendRefDestination, err status.Error) bool {
 	return isZeroWeight(bd.ds) && err.Reason() == status.RouteReasonEndpointsNotFound

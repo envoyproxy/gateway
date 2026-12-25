@@ -135,12 +135,6 @@ httpRoutes:
         status: "True"
         type: Accepted
       - lastTransitionTime: null
-        message: 'Failed to find endpoints: no ready endpoints for the related Service
-          backends/canary-backend.'
-        reason: EndpointsNotFound
-        status: "False"
-        type: BackendsAvailable
-      - lastTransitionTime: null
         message: Resolved all the Object references for the Route
         reason: ResolvedRefs
         status: "True"
