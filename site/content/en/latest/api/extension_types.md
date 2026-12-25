@@ -2876,6 +2876,22 @@ _Appears in:_
 | `httpStatus` | _integer_ |  false  |  | StatusCode specifies the HTTP status code to be returned |
 | `grpcStatus` | _integer_ |  false  |  | GrpcStatus specifies the GRPC status code to be returned |
 | `percentage` | _float_ |  false  | 100 | Percentage specifies the percentage of requests to be aborted. Default 100%, if set 0, no requests will be aborted. Accuracy to 0.0001%. |
+| `responseHeaders` | _[FaultInjectionAbortResponseHeaders](#faultinjectionabortresponseheaders)_ |  false  |  | ResponseHeaders defines headers to add to the local abort response. At most 10 entries may be<br />configured across Set and Add. |
+
+
+#### FaultInjectionAbortResponseHeaders
+
+
+
+FaultInjectionAbortResponseHeaders defines headers to include in a fault-injection abort response.
+
+_Appears in:_
+- [FaultInjectionAbort](#faultinjectionabort)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `set` | _[HTTPHeader](#httpheader) array_ |  false  |  | Set overwrites existing values for these headers, or adds them when absent. |
+| `add` | _[HTTPHeader](#httpheader) array_ |  false  |  | Add appends values to existing headers, or adds them when absent. |
 
 
 #### FaultInjectionDelay

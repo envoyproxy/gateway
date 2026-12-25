@@ -11,6 +11,8 @@ Envoy Gateway supports the following fault scenarios:
 Envoy Gateway introduces a new CRD called [BackendTrafficPolicy][] that allows the user to describe their desired fault scenarios.
 This instantiated resource can be linked to a [Gateway][], [HTTPRoute][] or [GRPCRoute][] resource.
 
+Abort response headers can be configured with `responseHeaders.set`, which replaces existing values, and `responseHeaders.add`, which appends values. Up to 10 entries may be configured across both operations. For gRPC aborts, Envoy sets `Content-Type` to `application/grpc`; a `grpc-status` response header cannot be configured together with `grpcStatus`. This feature requires an Envoy build containing [envoyproxy/envoy#48699](https://github.com/envoyproxy/envoy/pull/48699).
+
 ## Prerequisites
 
 {{< boilerplate prerequisites >}}
@@ -45,6 +47,13 @@ spec:
     abort:
       httpStatus: 501
       percentage: 50
+      responseHeaders:
+        set:
+        - name: Retry-After
+          value: "30"
+        add:
+        - name: X-Fault-Reason
+          value: injected-unavailability
 ---
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: BackendTrafficPolicy
@@ -122,6 +131,13 @@ spec:
     abort:
       httpStatus: 501
       percentage: 50
+      responseHeaders:
+        set:
+        - name: Retry-After
+          value: "30"
+        add:
+        - name: X-Fault-Reason
+          value: injected-unavailability
 ---
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: BackendTrafficPolicy

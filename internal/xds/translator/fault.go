@@ -155,6 +155,9 @@ func (*fault) patchRoute(route *routev3.Route, irRoute *ir.HTTPRoute, _ *ir.HTTP
 				GrpcStatus: *abort.GrpcStatus,
 			}
 		}
+		if len(abort.ResponseHeaders) > 0 {
+			routeCfgProto.Abort.ResponseHeadersToAdd = buildXdsAddedHeaders(abort.ResponseHeaders)
+		}
 	}
 
 	if routeCfgProto.Delay == nil && routeCfgProto.Abort == nil {

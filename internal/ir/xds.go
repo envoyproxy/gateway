@@ -2207,6 +2207,8 @@ type FaultInjectionAbort struct {
 	GrpcStatus *uint32 `json:"grpcStatus,omitempty" yaml:"grpcStatus,omitempty"`
 	// Percentage defines the percentage of requests to be aborted.
 	Percentage *float32 `json:"percentage,omitempty" yaml:"percentage,omitempty"`
+	// ResponseHeaders defines the headers to add to the local abort response.
+	ResponseHeaders []AddHeader `json:"responseHeaders,omitempty" yaml:"responseHeaders,omitempty"`
 }
 
 // AdmissionControl defines the schema for admission control based on success rate.
