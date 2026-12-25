@@ -39,11 +39,12 @@ type SecurityPolicy struct {
 //
 // NOTE: SecurityPolicy can target Gateway, ListenerSet, HTTPRoute, GRPCRoute, TCPRoute,
 // TLSRoute, and UDPRoute.
-// When a SecurityPolicy targets a TCPRoute, TLSRoute, or UDPRoute, only client-IP CIDR based
-// authorization (Authorization rules that use Principal.ClientCIDRs) is applied. Other
-// authentication/authorization features such as JWT, API Key, Basic Auth,
-// OIDC, External Authorization, or GeoIP based authorization are not applicable
-// to TCPRoute, TLSRoute, or UDPRoute targets.
+// When a SecurityPolicy targets a TCPRoute, TLSRoute, or UDPRoute, only Connection.Authorization or
+// UDP.Authorization applies. Using Authorization for TCPRoute, TLSRoute, or UDPRoute targets is
+// deprecated and will be removed in a future release; until then it still applies when
+// the matching Connection.Authorization or UDP.Authorization is not set. Other authentication/
+// authorization features such as JWT, API Key, Basic Auth, OIDC, External Authorization,
+// or GeoIP based authorization are not applicable to TCPRoute, TLSRoute, or UDPRoute targets.
 //
 // +kubebuilder:validation:XValidation:rule="(has(self.targetRef) && !has(self.targetRefs)) || (!has(self.targetRef) && has(self.targetRefs)) || (has(self.targetSelectors) && self.targetSelectors.size() > 0) ", message="either targetRef or targetRefs must be used"
 // +kubebuilder:validation:XValidation:rule="has(self.targetRef) ? self.targetRef.group == 'gateway.networking.k8s.io' : true", message="this policy can only have a targetRef.group of gateway.networking.k8s.io"
@@ -53,6 +54,7 @@ type SecurityPolicy struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.mergeType) || ((!has(self.targetRef) || self.targetRef.kind in ['HTTPRoute', 'GRPCRoute', 'TCPRoute', 'TLSRoute', 'UDPRoute']) && (!has(self.targetRefs) || self.targetRefs.all(ref, ref.kind in ['HTTPRoute', 'GRPCRoute', 'TCPRoute', 'TLSRoute', 'UDPRoute'])) && (!has(self.targetSelectors) || self.targetSelectors.all(sel, sel.kind in ['HTTPRoute', 'GRPCRoute', 'TCPRoute', 'TLSRoute', 'UDPRoute'])))", message="mergeType can only be used with xRoute targets"
 // +kubebuilder:validation:XValidation:rule="has(self.targetRef) ? !(self.targetRef.kind in ['TCPRoute', 'TLSRoute'] && has(self.targetRef.sectionName)) : true", message="sectionName is not supported for TCPRoute/TLSRoute targets"
 // +kubebuilder:validation:XValidation:rule="has(self.targetRefs) ? self.targetRefs.all(ref, !(ref.kind in ['TCPRoute', 'TLSRoute'] && has(ref.sectionName))) : true", message="sectionName is not supported for TCPRoute/TLSRoute targets"
+// +kubebuilder:validation:XValidation:rule="!has(self.connection) || ((!has(self.targetRef) || !(self.targetRef.kind in ['HTTPRoute', 'GRPCRoute'])) && (!has(self.targetRefs) || self.targetRefs.all(ref, !(ref.kind in ['HTTPRoute', 'GRPCRoute']))) && (!has(self.targetSelectors) || self.targetSelectors.all(sel, !(sel.kind in ['HTTPRoute', 'GRPCRoute']))))", message="connection cannot be used with HTTPRoute or GRPCRoute targets"
 // +kubebuilder:validation:XValidation:rule="(!has(self.mergeType) && has(self.authorization) && has(self.authorization.rules) && self.authorization.rules.exists(r, has(r.principal) ? has(r.principal.jwt) : false)) ? has(self.jwt) : true", message="if authorization.rules.principal.jwt is used, jwt must be defined, unless mergeType is set and the jwt providers are inherited from the parent policy"
 type SecurityPolicySpec struct {
 	PolicyTargetReferences `json:",inline"`
@@ -106,10 +108,33 @@ type SecurityPolicySpec struct {
 	// +optional
 	ExtAuth *ExtAuth `json:"extAuth,omitempty"`
 
-	// Authorization defines the authorization configuration.
+	// Authorization defines the authorization configuration for HTTP traffic:
+	// HTTP, HTTPS and GRPC listeners, HTTPRoute and GRPCRoute.
+	//
+	// Using Authorization for TCP and UDP traffic is deprecated and will be removed
+	// in a future release: use Connection.Authorization and UDP.Authorization instead. Until
+	// they are set, Authorization still applies to TCP, TLS and UDP listeners and to
+	// TCPRoute, TLSRoute and UDPRoute targets, as it did before.
 	//
 	// +optional
 	Authorization *Authorization `json:"authorization,omitempty"`
+
+	// Connection defines security settings checked at the connection level:
+	// TCP, TLS, HTTP and HTTPS listeners, TCPRoute and TLSRoute. It cannot be used
+	// with HTTPRoute or GRPCRoute targets, and is ignored for UDP listeners and
+	// UDPRoute. On HTTP and HTTPS listeners, it checks each connection, and
+	// Authorization then checks each request on an allowed connection.
+	//
+	// +optional
+	// +notImplementedHide
+	Connection *ConnectionSecuritySettings `json:"connection,omitempty"`
+
+	// UDP defines the security configuration for UDP traffic:
+	// UDP listeners and UDPRoute. It is ignored for other targets.
+	//
+	// +optional
+	// +notImplementedHide
+	UDP *UDPSecuritySettings `json:"udp,omitempty"`
 }
 
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
