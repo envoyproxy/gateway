@@ -8,9 +8,10 @@ package kubernetes
 import (
 	"testing"
 
-	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/stretchr/testify/require"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+
+	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 )
 
 func TestMetricsServerOptions(t *testing.T) {
