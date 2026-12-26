@@ -656,7 +656,7 @@ spec:
 The HTTPRoute status should indicate that it has been accepted and is bound to the example Gateway.
 
 ```shell
-kubectl get httproute/http-filter-header-host-rewrite -o yaml
+kubectl get httproute/http-filter-hostname-header-rewrite -o yaml
 ```
 
 Querying `http://${GATEWAY_HOST}/header` and providing a custom host rewrite header x-custom-host should rewrite the
