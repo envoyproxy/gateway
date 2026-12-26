@@ -100,6 +100,28 @@ func New(ctx context.Context, restCfg *rest.Config, svrCfg *ec.Server,
 	return newProvider(ctx, restCfg, svrCfg, nil, resources, errNotifier)
 }
 
+// metricsBindAddress returns the configured metrics bind address, or nil if unset.
+func metricsBindAddress(m *egv1a1.KubernetesMetric) *string {
+	if m == nil {
+		return nil
+	}
+	return m.BindAddress
+}
+
+// metricsServerOptions returns the controller-runtime metrics server options.
+// An explicit override (used by tests) takes precedence over the configured bind address.
+// When neither is set, BindAddress stays empty and controller-runtime uses its default ":8080".
+// A bind address of "0" disables the metrics server.
+func metricsServerOptions(override *metricsserver.Options, bindAddress *string) metricsserver.Options {
+	if override != nil {
+		return *override
+	}
+	if bindAddress != nil {
+		return metricsserver.Options{BindAddress: *bindAddress}
+	}
+	return metricsserver.Options{}
+}
+
 // newProvider creates a new Provider from the provided EnvoyGateway.
 func newProvider(ctx context.Context, restCfg *rest.Config, svrCfg *ec.Server,
 	metricsOpts *metricsserver.Options,
@@ -122,9 +144,7 @@ func newProvider(ctx context.Context, restCfg *rest.Config, svrCfg *ec.Server,
 	kubernetesConfigParams := apihelpers.GetKubernetesConfiguration(svrCfg.EnvoyGateway.Provider)
 	kubernetesInfrastructureConfigParams := apihelpers.GetKubernetesInfrastructureConfiguration(svrCfg.EnvoyGateway.Provider)
 
-	if metricsOpts != nil {
-		mgrOpts.Metrics = *metricsOpts
-	}
+	mgrOpts.Metrics = metricsServerOptions(metricsOpts, metricsBindAddress(kubernetesConfigParams.Metric))
 
 	log.SetLogger(mgrOpts.Logger)
 	klog.SetLogger(mgrOpts.Logger)
