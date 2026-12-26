@@ -317,6 +317,15 @@ func (t *Translator) ProcessSecurityPolicies(
 	}
 
 	for _, policy := range res {
+		if skipped := skippedExtAuthGRPCHeaders(policy); len(skipped) > 0 {
+			message := fmt.Sprintf("gRPC extAuth consistentHash ignores host and pseudo-headers: %s", strings.Join(skipped, ", "))
+			for _, ancestor := range policy.Status.Ancestors {
+				if string(ancestor.ControllerName) == t.GatewayControllerName {
+					status.SetWarningForPolicyAncestor(&policy.Status, &ancestor.AncestorRef, t.GatewayControllerName,
+						status.PolicyReasonUnsupportedField, message, policy.Generation)
+				}
+			}
+		}
 		// Truncate Ancestor list of longer than 16
 		if len(policy.Status.Ancestors) > 16 {
 			status.TruncatePolicyAncestors(&policy.Status, t.GatewayControllerName, policy.Generation)
@@ -3818,6 +3827,35 @@ func buildExtAuthContextExtensionOwners(route, parent *egv1a1.SecurityPolicy) ma
 
 const extAuthGRPCHashHeaderPrefix = "x-eg-hash-"
 
+func isSkippedExtAuthGRPCHeader(name string) bool {
+	return strings.HasPrefix(name, ":") || strings.EqualFold(name, "host")
+}
+
+func skippedExtAuthGRPCHeaders(policy *egv1a1.SecurityPolicy) []string {
+	if policy == nil || policy.Spec.ExtAuth == nil || policy.Spec.ExtAuth.GRPC == nil {
+		return nil
+	}
+	settings := policy.Spec.ExtAuth.GRPC.BackendSettings
+	if settings == nil || settings.LoadBalancer == nil || settings.LoadBalancer.ConsistentHash == nil {
+		return nil
+	}
+	hash := settings.LoadBalancer.ConsistentHash
+	var headers []*egv1a1.Header
+	switch hash.Type {
+	case egv1a1.HeaderConsistentHashType:
+		headers = []*egv1a1.Header{hash.Header}
+	case egv1a1.HeadersConsistentHashType:
+		headers = hash.Headers
+	}
+	var skipped []string
+	for _, header := range headers {
+		if header != nil && isSkippedExtAuthGRPCHeader(header.Name) {
+			skipped = append(skipped, header.Name)
+		}
+	}
+	return skipped
+}
+
 // gRPC ext_authz carries client headers in the CheckRequest body, while the cluster hash policy
 // only reads headers on the Check call itself.
 func extAuthGRPCHashHeaders(traffic *ir.TrafficFeatures) []string {
@@ -3829,7 +3867,7 @@ func extAuthGRPCHashHeaders(traffic *ir.TrafficFeatures) []string {
 	for _, header := range traffic.LoadBalancer.ConsistentHash.Headers {
 		name := strings.ToLower(header.Name)
 		// Envoy passes config validation but asserts at runtime when initial_metadata has pseudo-headers or host.
-		if strings.HasPrefix(name, ":") || name == "host" {
+		if isSkippedExtAuthGRPCHeader(name) {
 			continue
 		}
 		names = append(names, name)
@@ -3847,7 +3885,7 @@ func rewriteConsistentHashHeaders(traffic *ir.TrafficFeatures) {
 	ch.Headers = make([]*egv1a1.Header, 0, len(lb.ConsistentHash.Headers))
 	for _, header := range lb.ConsistentHash.Headers {
 		name := strings.ToLower(header.Name)
-		if strings.HasPrefix(name, ":") || name == "host" {
+		if isSkippedExtAuthGRPCHeader(name) {
 			ch.Headers = append(ch.Headers, header)
 			continue
 		}
