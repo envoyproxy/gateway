@@ -162,6 +162,20 @@ kube-generate: kube-generate-clients ## Generate code containing DeepCopy, DeepC
 	@$(LOG_TARGET)
 	$(GO_TOOL) controller-gen $(CONTROLLERGEN_OBJECT_FLAGS) paths="{$(ROOT_DIR)/api/...,$(ROOT_DIR)/internal/ir/...,$(ROOT_DIR)/internal/gatewayapi/...}"
 
+# Install the envtest binaries before the tests ask for their path. Otherwise a failed
+# download leaves KUBEBUILDER_ASSETS empty, and the tests fail for want of etcd.
+.PHONY: envtest.%
+envtest.%:
+	@$(LOG_TARGET)
+	@for i in 1 2 3 4 5; do \
+		$(GO_TOOL) setup-envtest use $* -p path && break; \
+		if [ $$i -eq 5 ]; then exit 1; fi; \
+		echo "envtest $* download failed, retrying in 10s"; sleep 10; \
+	done
+
+run-kube-test go.test.coverage: envtest.$(ENVTEST_K8S_VERSION)
+go.test.cel: $(addprefix envtest.,$(ENVTEST_K8S_VERSIONS))
+
 .PHONY: kube-test
 kube-test: manifests generate run-kube-test
 
