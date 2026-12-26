@@ -290,7 +290,7 @@ func TestRunner(t *testing.T) {
 	require.NoError(t, err)
 	defer func() {
 		cancel()
-		time.Sleep(100 * time.Millisecond) // Allow graceful shutdown
+		require.NoError(t, r.Close()) // Wait until the xDS port is free
 	}()
 
 	// xDS is nil at start
@@ -410,6 +410,10 @@ func TestRunner_withMaxReceiveMessageSize(t *testing.T) {
 
 	err = r.Start(ctx)
 	require.NoError(t, err)
+	defer func() {
+		cancel()
+		require.NoError(t, r.Close()) // Wait until the xDS port is free
+	}()
 }
 
 func TestRunner_withExtensionManager_FailOpen(t *testing.T) {
@@ -446,7 +450,7 @@ func TestRunner_withExtensionManager_FailOpen(t *testing.T) {
 	require.NoError(t, err)
 	defer func() {
 		cancel()
-		time.Sleep(100 * time.Millisecond) // Allow graceful shutdown
+		require.NoError(t, r.Close()) // Wait until the xDS port is free
 	}()
 
 	// xDS is nil at start
@@ -532,7 +536,7 @@ func TestRunner_withExtensionManager_FailClosed(t *testing.T) {
 	require.NoError(t, err)
 	defer func() {
 		cancel()
-		time.Sleep(100 * time.Millisecond) // Allow graceful shutdown
+		require.NoError(t, r.Close()) // Wait until the xDS port is free
 	}()
 
 	// xDS is nil at start
