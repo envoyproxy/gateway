@@ -7,6 +7,7 @@ package translator
 
 import (
 	"reflect"
+	"regexp"
 	"testing"
 
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
@@ -322,6 +323,55 @@ func TestBuildUpgradeConfig(t *testing.T) {
 			got := buildUpgradeConfig(tc.trafficFeature)
 			if !reflect.DeepEqual(got, tc.expected) {
 				t.Errorf("buildUpgradeConfig() got = %v, want %v", got, tc.expected)
+			}
+		})
+	}
+}
+
+func TestBuildXdsPrefixMatchReplace(t *testing.T) {
+	tests := []struct {
+		name   string
+		prefix string
+		path   string
+		want   string
+	}{
+		{name: "exact prefix", prefix: "/foo", path: "/foo", want: "/"},
+		{name: "prefix with trailing slash", prefix: "/foo/", path: "/foo", want: "/"},
+		{name: "request with trailing slash", prefix: "/foo/", path: "/foo/", want: "/"},
+		{name: "subpath", prefix: "/foo", path: "/foo/bar", want: "/bar"},
+		{name: "subpath with trailing slash prefix", prefix: "/foo/", path: "/foo/bar", want: "/bar"},
+		{name: "repeated slashes", prefix: "/foo/", path: "/foo///bar", want: "/bar"},
+		{name: "regex metacharacters", prefix: "/foo.bar/", path: "/foo.bar", want: "/"},
+		{name: "literal metacharacters", prefix: "/foo.bar/", path: "/fooXbar", want: "/fooXbar"},
+		{name: "root", prefix: "/", path: "/", want: "/"},
+		{name: "root subpath", prefix: "/", path: "/bar", want: "/bar"},
+		{name: "root repeated slashes", prefix: "/", path: "///bar", want: "/bar"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, replacement := range []string{"", "/"} {
+				t.Run("replacement="+replacement, func(t *testing.T) {
+					pathMatch := &ir.StringMatch{Prefix: new(tt.prefix)}
+					pathModifier := ir.HTTPPathModifier{PrefixMatchReplace: new(replacement)}
+					route := &ir.HTTPRoute{
+						PathMatch:   pathMatch,
+						Destination: &ir.RouteDestination{Name: "backend"},
+						Redirect:    &ir.Redirect{Path: &pathModifier},
+					}
+					urlRewrite := &ir.URLRewrite{
+						Path: &ir.ExtendedHTTPPathModifier{HTTPPathModifier: pathModifier},
+					}
+
+					redirect := buildXdsRedirectAction(route).GetRegexRewrite()
+					rewrite := buildXdsURLRewriteAction(route, urlRewrite, pathMatch, nil).GetRegexRewrite()
+					require.NotNil(t, redirect)
+					require.NotNil(t, rewrite)
+					require.Equal(t, redirect, rewrite)
+					pattern, err := regexp.Compile(rewrite.GetPattern().GetRegex())
+					require.NoError(t, err)
+					require.Equal(t, tt.want, pattern.ReplaceAllString(tt.path, rewrite.GetSubstitution()))
+				})
 			}
 		})
 	}
