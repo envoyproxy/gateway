@@ -3178,6 +3178,7 @@ func (t *Translator) processDestination(name string, backendRefContext BackendRe
 		return &ir.DestinationSetting{
 			Name:             name,
 			Weight:           &weight,
+			TLS:              tls,
 			IsCustomBackend:  true,
 			CustomBackendRef: unstructuredRef,
 		}, unstructuredRef, nil

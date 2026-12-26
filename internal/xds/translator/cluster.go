@@ -415,8 +415,9 @@ func buildXdsCluster(args *xdsClusterArgs) (*buildClusterResult, error) {
 			}
 			matchName := fmt.Sprintf("%s/tls/%d", args.name, i)
 
-			// Dynamic resolver clusters have no endpoints, so we need to set the transport socket directly.
-			if args.endpointType == EndpointTypeDynamicResolver {
+			// Dynamic resolver and custom backend clusters have no Envoy Gateway-generated endpoints
+			// with transport socket match metadata, so set the transport socket directly on the cluster.
+			if args.endpointType == EndpointTypeDynamicResolver || args.endpointType == EndpointTypeNone {
 				cluster.TransportSocket = socket
 			} else {
 				cluster.TransportSocketMatches = append(cluster.TransportSocketMatches, &clusterv3.Cluster_TransportSocketMatch{
