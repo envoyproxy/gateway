@@ -1,0 +1,54 @@
+# This file contains a test to ensure that when an HTTPRoute match lists
+# several headers with equivalent (case-insensitive) names, only the first
+# entry is used and the later ones are ignored, as Gateway API requires.
+# The ignored entries include an invalid regex, which must not reject the route.
+gateways:
+  - apiVersion: gateway.networking.k8s.io/v1
+    kind: Gateway
+    metadata:
+      namespace: envoy-gateway
+      name: gateway-1
+    spec:
+      gatewayClassName: envoy-gateway-class
+      listeners:
+        - name: http
+          protocol: HTTP
+          port: 80
+          allowedRoutes:
+            namespaces:
+              from: All
+httpRoutes:
+  - apiVersion: gateway.networking.k8s.io/v1
+    kind: HTTPRoute
+    metadata:
+      namespace: default
+      name: httproute-1
+    spec:
+      parentRefs:
+        - namespace: envoy-gateway
+          name: gateway-1
+          sectionName: http
+      rules:
+        - matches:
+            - path:
+                type: PathPrefix
+                value: "/"
+              headers:
+                - type: Exact
+                  name: X-Foo
+                  value: a
+                - type: Exact
+                  name: x-foo
+                  value: b
+                - type: RegularExpression
+                  name: x-bar
+                  value: "^b.*"
+                - type: Exact
+                  name: X-BAR
+                  value: ignored
+                - type: RegularExpression
+                  name: X-FOO
+                  value: "["
+          backendRefs:
+            - name: service-1
+              port: 8080
