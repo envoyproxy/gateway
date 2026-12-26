@@ -206,6 +206,27 @@ helm install eg oci://docker.io/envoyproxy/gateway-helm --version {{< helm-versi
 helm install eg oci://docker.io/envoyproxy/gateway-helm --version {{< helm-version >}} -n envoy-gateway-system --create-namespace --set deployment.replicas=2
 ```
 
+### Configure a control plane disruption budget
+
+Set one of `podDisruptionBudget.minAvailable` or `podDisruptionBudget.maxUnavailable`
+to configure voluntary disruptions of the Envoy Gateway control plane. Both fields
+accept a pod count or a percentage. For example, with two controller replicas:
+
+```yaml
+deployment:
+  replicas: 2
+podDisruptionBudget:
+  minAvailable: "50%"
+```
+
+The default `minAvailable: 0` leaves the budget disabled unless you set
+`maxUnavailable`. An explicit `maxUnavailable: 0` creates a budget that
+prevents voluntary evictions.
+
+Before upgrading, remove any numeric `maxUnavailable: 0` previously used to
+leave the budget disabled or to use `minAvailable` instead. With both limits set,
+Helm now rejects the values.
+
 ### Change the kubernetesClusterDomain name
 
 If you have installed your cluster with different domain name you can use below command.
