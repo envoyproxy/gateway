@@ -199,10 +199,11 @@ func buildHCMGeoIPFilter(irListener *ir.HTTPListener, requirements geoIPFieldReq
 	cfg := &httpgeoipv3.Geoip{
 		Provider: provider,
 	}
-	// ClientIPDetection selects the geoip filter's IP source. Note: when
-	// DirectSourceIP is set, both xff_config and custom_header_config
-	// are intentionally left unset so that Envoy uses its documented default —
-	// the immediate downstream connection source address.
+	// ClientIPDetection selects the geoip filter's IP source. When neither
+	// xff_config nor custom_header_config is set, the filter reads the
+	// downstream remote address, which the HTTP connection manager has already
+	// set to the client address it detected (see originalIPDetectionExtensions).
+	// DirectSourceIP and XForwardedFor.TrustedCIDRs both rely on that fallback.
 	if irListener.ClientIPDetection != nil {
 		switch {
 		case irListener.ClientIPDetection.CustomHeader != nil:
@@ -213,6 +214,10 @@ func buildHCMGeoIPFilter(irListener *ir.HTTPListener, requirements geoIPFieldReq
 			cfg.XffConfig = &httpgeoipv3.Geoip_XffConfig{
 				XffNumTrustedHops: xffNumTrustedHops(irListener.ClientIPDetection),
 			}
+		case irListener.ClientIPDetection.XForwardedFor != nil && len(irListener.ClientIPDetection.XForwardedFor.TrustedCIDRs) > 0:
+			// No xff_config: the geoip filter can only count hops. The
+			// connection manager's xff extension has already walked
+			// X-Forwarded-For past the trusted CIDRs.
 		case irListener.ClientIPDetection.DirectSourceIP != nil:
 			// No xff_config or custom_header_config: Envoy falls back to the
 			// downstream connection source address.

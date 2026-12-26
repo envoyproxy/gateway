@@ -234,10 +234,9 @@ securityPolicies:
         namespace: default
       conditions:
       - lastTransitionTime: null
-        message: 'Authorization: authorization clientIPGeoLocations does not support
-          ClientIPDetection.XForwardedFor.TrustedCIDRs.'
-        reason: Invalid
-        status: "False"
+        message: Policy has been accepted.
+        reason: Accepted
+        status: "True"
         type: Accepted
       controllerName: gateway.envoyproxy.io/gatewayclass-controller
 xdsIR:
@@ -273,6 +272,10 @@ xdsIR:
           trustedCIDRs:
           - 10.0.0.0/8
       externalPort: 80
+      geoIPProvider:
+        maxMind:
+          anonymousIpDbPath: /db/GeoIP2-Anonymous-IP.mmdb
+          cityDbPath: /db/GeoLite2-City.mmdb
       hostnames:
       - '*'
       metadata:
@@ -305,8 +308,6 @@ xdsIR:
             name: httproute/default/httproute-geo/rule/0/backend/0
             protocol: HTTP
             weight: 1
-        directResponse:
-          statusCode: 500
         hostname: www.example.com
         isHTTP2: false
         metadata:

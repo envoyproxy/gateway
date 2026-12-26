@@ -2568,7 +2568,7 @@ func Test_validateAuthorizationGeoIPForHTTP(t *testing.T) {
 			wantProvider: true,
 		},
 		{
-			name:          "trusted cidrs rejected",
+			name:          "trusted cidrs accepted",
 			authorization: newAuthorization(egv1a1.ClientIPGeoLocation{Country: new("US")}),
 			envoyProxy: newEnvoyProxy(&egv1a1.GeoIPMaxMind{
 				CountryDBSource: countryDB,
@@ -2578,7 +2578,7 @@ func Test_validateAuthorizationGeoIPForHTTP(t *testing.T) {
 					TrustedCIDRs: []egv1a1.CIDR{"10.0.0.0/8"},
 				},
 			},
-			wantErr: "does not support ClientIPDetection.XForwardedFor.TrustedCIDRs",
+			wantProvider: true,
 		},
 		{
 			name:          "region requires city database",
