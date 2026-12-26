@@ -57,8 +57,10 @@ type UpdateHandler struct {
 	// client is the manager's cache-backed client used for reads and writes.
 	client client.Client
 	// apiReader is an uncached reader that reads straight from the API server.
-	// It is used to confirm a NotFound before dropping a status write, since the
-	// cache may lag behind the API server under high watch-event churn (issue #9536).
+	// It is used when the informer cache may lag behind the API server:
+	// confirming a NotFound (issue #9536), confirming an apparently unchanged
+	// status after our own write, and fetching the latest version when retrying
+	// after a conflict error (issue #10847).
 	apiReader     client.Reader
 	updateChannel chan Update
 	ready         chan struct{}
@@ -128,8 +130,13 @@ func (u *UpdateHandler) apply(update Update) {
 		statusUpdateDurationSeconds.With(kindLabel.Value(objKind)).Record(updateDuration.Seconds())
 	}()
 
+	useAPIReader := false
 	if err := retry.OnError(statusRetryBackoff, func(err error) bool {
 		if kerrors.IsConflict(err) {
+			// A conflict means the cached resourceVersion is stale; read directly from
+			// the API server on retry so we do not loop on a lagging cache or skip the
+			// write based on a stale cached status.
+			useAPIReader = true
 			statusUpdateTotal.WithFailure(metrics.ReasonConflict, kindLabel.Value(objKind)).Increment()
 			log.Info("retrying status update after a conflict error", "error", err.Error())
 			return true
@@ -142,7 +149,15 @@ func (u *UpdateHandler) apply(update Update) {
 		return false
 	}, func() error {
 		// Get the resource.
-		if err := u.client.Get(context.Background(), update.NamespacedName, obj); err != nil {
+		readFromAPIServer := useAPIReader
+		if readFromAPIServer {
+			if err := u.apiReader.Get(context.Background(), update.NamespacedName, obj); err != nil {
+				if kerrors.IsNotFound(err) {
+					return nil // The object is genuinely gone.
+				}
+				return err
+			}
+		} else if err := u.client.Get(context.Background(), update.NamespacedName, obj); err != nil {
 			if !kerrors.IsNotFound(err) {
 				return err
 			}
@@ -156,11 +171,12 @@ func (u *UpdateHandler) apply(update Update) {
 				}
 				return err
 			}
+			readFromAPIServer = true
 		}
 
 		newObj := update.Mutator.Mutate(obj)
 
-		if isStatusEqual(obj, newObj) && u.cacheMayLag(obj) {
+		if !readFromAPIServer && isStatusEqual(obj, newObj) && u.cacheMayLag(obj) {
 			// The cache may still show a status the API server no longer has, so confirm against the server.
 			if err := u.apiReader.Get(context.Background(), update.NamespacedName, obj); err != nil {
 				if kerrors.IsNotFound(err) {
