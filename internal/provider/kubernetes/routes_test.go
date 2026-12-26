@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -25,6 +26,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	fakeclient "sigs.k8s.io/controller-runtime/pkg/client/fake"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
+	gwapiv1b1 "sigs.k8s.io/gateway-api/apis/v1beta1"
 	gwapischeme "sigs.k8s.io/gateway-api/pkg/client/clientset/versioned/scheme"
 	mcsapiv1a1 "sigs.k8s.io/mcs-api/pkg/apis/v1alpha1"
 
@@ -1041,6 +1043,305 @@ func TestProcessGRPCRoutes(t *testing.T) {
 			} else {
 				require.Error(t, err)
 			}
+		})
+	}
+}
+
+func TestProcessGRPCRouteRequestMirrorFilter(t *testing.T) {
+	gcCtrlName := gwapiv1.GatewayController(egv1a1.GatewayControllerName)
+	gc := &gwapiv1.GatewayClass{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "test",
+		},
+		Spec: gwapiv1.GatewayClassSpec{
+			ControllerName: gcCtrlName,
+		},
+	}
+	gw := &gwapiv1.Gateway{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "test",
+			Name:      "test",
+		},
+		Spec: gwapiv1.GatewaySpec{
+			GatewayClassName: gwapiv1.ObjectName(gc.Name),
+			Listeners: []gwapiv1.Listener{
+				{
+					Name:     "grpc",
+					Protocol: gwapiv1.HTTPProtocolType,
+					Port:     80,
+				},
+			},
+		},
+	}
+	gwNsName := utils.NamespacedName(gw).String()
+
+	primarySvc := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "test",
+			Name:      "echo-v1",
+		},
+		Spec: corev1.ServiceSpec{
+			Ports: []corev1.ServicePort{{Name: "grpc", Port: 9000}},
+		},
+	}
+	mirrorSvcSameNS := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "test",
+			Name:      "echo-mirror",
+		},
+		Spec: corev1.ServiceSpec{
+			Ports: []corev1.ServicePort{{Name: "grpc", Port: 9000}},
+		},
+	}
+	mirrorSvcOtherNS := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "mirror-ns",
+			Name:      "echo-mirror",
+		},
+		Spec: corev1.ServiceSpec{
+			Ports: []corev1.ServicePort{{Name: "grpc", Port: 9000}},
+		},
+	}
+
+	customBackendGVK := schema.GroupVersionKind{
+		Group:   "custom.example.io",
+		Version: "v1alpha1",
+		Kind:    "CustomBackend",
+	}
+
+	testCases := []struct {
+		name              string
+		route             *gwapiv1.GRPCRoute
+		objs              []client.Object
+		extBackendGVKs    []schema.GroupVersionKind
+		expectedServices  []types.NamespacedName
+		expectedRefGrants int
+		expectedBackends  int
+	}{
+		{
+			name: "same-namespace mirror service is collected",
+			route: &gwapiv1.GRPCRoute{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: "test",
+					Name:      "echo-grpc",
+				},
+				Spec: gwapiv1.GRPCRouteSpec{
+					CommonRouteSpec: gwapiv1.CommonRouteSpec{
+						ParentRefs: []gwapiv1.ParentReference{{Name: "test"}},
+					},
+					Rules: []gwapiv1.GRPCRouteRule{
+						{
+							Filters: []gwapiv1.GRPCRouteFilter{
+								{
+									Type: gwapiv1.GRPCRouteFilterRequestMirror,
+									RequestMirror: &gwapiv1.HTTPRequestMirrorFilter{
+										BackendRef: gwapiv1.BackendObjectReference{
+											Name: "echo-mirror",
+											Port: new(gwapiv1.PortNumber(9000)),
+										},
+									},
+								},
+							},
+							BackendRefs: []gwapiv1.GRPCBackendRef{
+								{
+									BackendRef: gwapiv1.BackendRef{
+										BackendObjectReference: gwapiv1.BackendObjectReference{
+											Name: "echo-v1",
+											Port: new(gwapiv1.PortNumber(9000)),
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			objs: []client.Object{primarySvc, mirrorSvcSameNS},
+			expectedServices: []types.NamespacedName{
+				{Namespace: "test", Name: "echo-v1"},
+				{Namespace: "test", Name: "echo-mirror"},
+			},
+			expectedBackends: 2,
+		},
+		{
+			name: "cross-namespace mirror service collects ReferenceGrant",
+			route: &gwapiv1.GRPCRoute{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: "test",
+					Name:      "echo-grpc-cross-ns",
+				},
+				Spec: gwapiv1.GRPCRouteSpec{
+					CommonRouteSpec: gwapiv1.CommonRouteSpec{
+						ParentRefs: []gwapiv1.ParentReference{{Name: "test"}},
+					},
+					Rules: []gwapiv1.GRPCRouteRule{
+						{
+							Filters: []gwapiv1.GRPCRouteFilter{
+								{
+									Type: gwapiv1.GRPCRouteFilterRequestMirror,
+									RequestMirror: &gwapiv1.HTTPRequestMirrorFilter{
+										BackendRef: gwapiv1.BackendObjectReference{
+											Namespace: gatewayapi.NamespacePtr("mirror-ns"),
+											Name:      "echo-mirror",
+											Port:      new(gwapiv1.PortNumber(9000)),
+										},
+									},
+								},
+							},
+							BackendRefs: []gwapiv1.GRPCBackendRef{
+								{
+									BackendRef: gwapiv1.BackendRef{
+										BackendObjectReference: gwapiv1.BackendObjectReference{
+											Name: "echo-v1",
+											Port: new(gwapiv1.PortNumber(9000)),
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			objs: []client.Object{
+				primarySvc,
+				mirrorSvcOtherNS,
+				refGrant("mirror-ns", "allow-grpc-mirror", resource.KindGRPCRoute, "test", resource.KindService, nil),
+			},
+			expectedServices: []types.NamespacedName{
+				{Namespace: "test", Name: "echo-v1"},
+				{Namespace: "mirror-ns", Name: "echo-mirror"},
+			},
+			expectedRefGrants: 1,
+			expectedBackends:  2,
+		},
+		{
+			name: "nil or invalid mirror filter is bypassed while primary backend is kept",
+			route: &gwapiv1.GRPCRoute{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: "test",
+					Name:      "echo-grpc-invalid-mirror",
+				},
+				Spec: gwapiv1.GRPCRouteSpec{
+					CommonRouteSpec: gwapiv1.CommonRouteSpec{
+						ParentRefs: []gwapiv1.ParentReference{{Name: "test"}},
+					},
+					Rules: []gwapiv1.GRPCRouteRule{
+						{
+							Filters: []gwapiv1.GRPCRouteFilter{
+								{
+									Type:          gwapiv1.GRPCRouteFilterRequestMirror,
+									RequestMirror: nil,
+								},
+								{
+									Type: gwapiv1.GRPCRouteFilterRequestMirror,
+									RequestMirror: &gwapiv1.HTTPRequestMirrorFilter{
+										BackendRef: gwapiv1.BackendObjectReference{
+											Group: gatewayapi.GroupPtr("unsupported.example.io"),
+											Kind:  gatewayapi.KindPtr("UnsupportedKind"),
+											Name:  "echo-mirror",
+										},
+									},
+								},
+							},
+							BackendRefs: []gwapiv1.GRPCBackendRef{
+								{
+									BackendRef: gwapiv1.BackendRef{
+										BackendObjectReference: gwapiv1.BackendObjectReference{
+											Name: "echo-v1",
+											Port: new(gwapiv1.PortNumber(9000)),
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			objs: []client.Object{primarySvc, mirrorSvcSameNS},
+			expectedServices: []types.NamespacedName{
+				{Namespace: "test", Name: "echo-v1"},
+			},
+			expectedBackends: 1,
+		},
+		{
+			name: "custom extension backend in mirror filter skips built-in validation",
+			route: &gwapiv1.GRPCRoute{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: "test",
+					Name:      "echo-grpc-custom-mirror",
+				},
+				Spec: gwapiv1.GRPCRouteSpec{
+					CommonRouteSpec: gwapiv1.CommonRouteSpec{
+						ParentRefs: []gwapiv1.ParentReference{{Name: "test"}},
+					},
+					Rules: []gwapiv1.GRPCRouteRule{
+						{
+							Filters: []gwapiv1.GRPCRouteFilter{
+								{
+									Type: gwapiv1.GRPCRouteFilterRequestMirror,
+									RequestMirror: &gwapiv1.HTTPRequestMirrorFilter{
+										BackendRef: gwapiv1.BackendObjectReference{
+											Group: gatewayapi.GroupPtr(customBackendGVK.Group),
+											Kind:  gatewayapi.KindPtr(customBackendGVK.Kind),
+											Name:  "custom-mirror",
+										},
+									},
+								},
+							},
+							BackendRefs: []gwapiv1.GRPCBackendRef{
+								{
+									BackendRef: gwapiv1.BackendRef{
+										BackendObjectReference: gwapiv1.BackendObjectReference{
+											Name: "echo-v1",
+											Port: new(gwapiv1.PortNumber(9000)),
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			objs:             []client.Object{primarySvc},
+			extBackendGVKs:   []schema.GroupVersionKind{customBackendGVK},
+			expectedServices: []types.NamespacedName{{Namespace: "test", Name: "echo-v1"}},
+			expectedBackends: 2,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			objs := append([]client.Object{gc, gw, tc.route}, tc.objs...)
+
+			r := &gatewayAPIReconciler{
+				log:             logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
+				classController: gcCtrlName,
+				extBackendGVKs:  tc.extBackendGVKs,
+				client: fakeclient.NewClientBuilder().
+					WithScheme(newTestScheme(tc.extBackendGVKs...)).
+					WithObjects(objs...).
+					WithIndex(&gwapiv1.GRPCRoute{}, gatewayGRPCRouteIndex, gatewayGRPCRouteIndexFunc).
+					WithIndex(&gwapiv1.GRPCRoute{}, listenerSetGRPCRouteIndex, listenerSetGRPCRouteIndexFunc).
+					WithIndex(&gwapiv1b1.ReferenceGrant{}, refGrantFromNamespaceToKindIndex, getReferenceGrantIndexerFunc).
+					WithIndex(&discoveryv1.EndpointSlice{}, serviceEndpointSliceIndex, serviceEndpointSliceIndexFunc).
+					Build(),
+			}
+
+			resourceTree := resource.NewResources()
+			resourceMap := newResourceMapping()
+
+			require.NoError(t, r.processGRPCRoutes(ctx, gwNsName, resourceMap, resourceTree))
+			require.NoError(t, r.processBackendRefs(ctx, resourceTree, resourceMap))
+
+			require.Len(t, resourceMap.allAssociatedBackendRefs, tc.expectedBackends)
+			require.Len(t, resourceTree.ReferenceGrants, tc.expectedRefGrants)
+
+			gotServices := make([]types.NamespacedName, 0, len(resourceTree.Services))
+			for _, svc := range resourceTree.Services {
+				gotServices = append(gotServices, utils.NamespacedName(svc))
+			}
+			require.ElementsMatch(t, tc.expectedServices, gotServices)
 		})
 	}
 }
