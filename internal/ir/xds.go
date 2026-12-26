@@ -3638,6 +3638,10 @@ type ALSAccessLog struct {
 	Attributes  []MapEntry                        `json:"attributes,omitempty" yaml:"attributes,omitempty"`
 	HTTP        *ALSAccessLogHTTP                 `json:"http,omitempty" yaml:"http,omitempty"`
 	LogType     *ProxyAccessLogType               `json:"logType,omitempty" yaml:"logType,omitempty"`
+	// BufferFlushInterval is the interval at which buffered access log entries are flushed.
+	BufferFlushInterval *metav1.Duration `json:"bufferFlushInterval,omitempty" yaml:"bufferFlushInterval,omitempty"`
+	// BufferSizeBytes is the maximum size in bytes of the access log buffer.
+	BufferSizeBytes *uint32 `json:"bufferSizeBytes,omitempty" yaml:"bufferSizeBytes,omitempty"`
 }
 
 // ALSAccessLogHTTP holds the configuration for HTTP ALS access logging.
@@ -3660,6 +3664,10 @@ type OpenTelemetryAccessLog struct {
 	Destination        RouteDestination     `json:"destination,omitempty" yaml:"destination,omitempty"`
 	Traffic            *TrafficFeatures     `json:"traffic,omitempty" yaml:"traffic,omitempty"`
 	LogType            *ProxyAccessLogType  `json:"logType,omitempty" yaml:"logType,omitempty"`
+	// BufferFlushInterval is the interval at which buffered access log entries are flushed.
+	BufferFlushInterval *metav1.Duration `json:"bufferFlushInterval,omitempty" yaml:"bufferFlushInterval,omitempty"`
+	// BufferSizeBytes is the maximum size in bytes of the access log buffer.
+	BufferSizeBytes *uint32 `json:"bufferSizeBytes,omitempty" yaml:"bufferSizeBytes,omitempty"`
 }
 
 // EnvoyPatchPolicy defines the intermediate representation of the EnvoyPatchPolicy resource.

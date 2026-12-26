@@ -110,7 +110,7 @@ gateways:
   status:
     conditions:
     - lastTransitionTime: null
-      message: 'Invalid access log backendRefs in the referenced EnvoyProxy: backend
+      message: 'Invalid access log configuration in the referenced EnvoyProxy: backend
         ref to Service monitoring/otel-collector not permitted by any ReferenceGrant'
       reason: InvalidParameters
       status: "False"
