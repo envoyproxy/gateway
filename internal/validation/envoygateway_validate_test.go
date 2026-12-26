@@ -1829,6 +1829,7 @@ func TestValidateRedisURL(t *testing.T) {
 	for _, u := range []string{
 		":foo", ":6379", "::1:6379", "10.0.0.1:6379,:6379",
 		"10.0.0.1:65536", "10.0.0.1:0", "10.0.0.1:abc", "[::1]:99999",
+		"redis.internal:bad-port", "redis.internal:65536", "redis.internal:6379,",
 	} {
 		require.ErrorContains(t, ValidateRedisURL(u), "unknown ratelimit redis url format", u)
 	}
