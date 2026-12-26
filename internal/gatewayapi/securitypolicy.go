@@ -3603,11 +3603,6 @@ func validateAuthorizationGeoIP(
 		return nil, errors.New("authorization clientIPGeoLocations requires exactly one of ClientTrafficPolicy.spec.clientIPDetection.{xForwardedFor,customHeader,directSourceIP}")
 	}
 
-	if clientIPDetection.XForwardedFor != nil &&
-		len(clientIPDetection.XForwardedFor.TrustedCIDRs) > 0 {
-		return nil, errors.New("authorization clientIPGeoLocations does not support ClientIPDetection.XForwardedFor.TrustedCIDRs")
-	}
-
 	geoIPProvider, err := buildGeoIPProvider(envoyProxy)
 	if err != nil {
 		return nil, err

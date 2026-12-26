@@ -256,7 +256,7 @@ kubectl get securitypolicy/authorization-geoip-anonymous -o yaml
 
 The geoip filter resolves the client IP from one of three sources, configured via `ClientTrafficPolicy.spec.clientIPDetection`:
 
-1. **`xForwardedFor`** — read the client IP from the `X-Forwarded-For` header, trusting `numTrustedHops` rightmost entries.
+1. **`xForwardedFor`** — read the client IP from the `X-Forwarded-For` header, either trusting `numTrustedHops` rightmost entries or skipping the entries that fall inside `trustedCIDRs`.
 2. **`customHeader`** — read the client IP from a trusted custom HTTP header populated by an upstream load balancer.
 3. **`directSourceIP`** — use the downstream TCP connection source address. Use this in L4-transparent topologies where a load balancer preserves the original client source IP at TCP level (e.g. AWS NLB with `target-type: instance` + `externalTrafficPolicy: Local`, Azure Standard Load Balancer).
 
