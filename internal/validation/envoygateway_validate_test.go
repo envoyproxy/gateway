@@ -614,6 +614,58 @@ func TestValidateEnvoyGateway(t *testing.T) {
 			expect: false,
 		},
 		{
+			name: "extension retry with negative initial backoff",
+			eg: &egv1a1.EnvoyGateway{
+				EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{
+					Gateway:  apihelpers.DefaultGateway(),
+					Provider: apihelpers.DefaultEnvoyGatewayProvider(),
+					ExtensionManager: &egv1a1.ExtensionManager{
+						Hooks: &egv1a1.ExtensionHooks{
+							XDSTranslator: &egv1a1.XDSTranslatorHooks{
+								Post: []egv1a1.XDSTranslatorHook{
+									egv1a1.XDSHTTPListener,
+								},
+							},
+						},
+						Service: &egv1a1.ExtensionService{
+							Host: "foo.extension",
+							Port: 8080,
+							Retry: &egv1a1.ExtensionServiceRetry{
+								InitialBackoff: new(gwapiv1.Duration("-1s")),
+							},
+						},
+					},
+				},
+			},
+			expect: false,
+		},
+		{
+			name: "extension retry with zero max backoff",
+			eg: &egv1a1.EnvoyGateway{
+				EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{
+					Gateway:  apihelpers.DefaultGateway(),
+					Provider: apihelpers.DefaultEnvoyGatewayProvider(),
+					ExtensionManager: &egv1a1.ExtensionManager{
+						Hooks: &egv1a1.ExtensionHooks{
+							XDSTranslator: &egv1a1.XDSTranslatorHooks{
+								Post: []egv1a1.XDSTranslatorHook{
+									egv1a1.XDSHTTPListener,
+								},
+							},
+						},
+						Service: &egv1a1.ExtensionService{
+							Host: "foo.extension",
+							Port: 8080,
+							Retry: &egv1a1.ExtensionServiceRetry{
+								MaxBackoff: new(gwapiv1.Duration("0s")),
+							},
+						},
+					},
+				},
+			},
+			expect: false,
+		},
+		{
 			name: "valid gateway logging level info",
 			eg: &egv1a1.EnvoyGateway{
 				EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{
