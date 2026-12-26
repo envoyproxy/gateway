@@ -134,6 +134,60 @@ func TestUnstructuredCommonPredicates(t *testing.T) {
 	}
 }
 
+// TestGatewayClassMetadataPredicate tests the predicate used by the
+// GatewayClass watch: a label-only update must pass, because policies can
+// select a GatewayClass by its labels, while an unchanged update must not.
+func TestGatewayClassMetadataPredicate(t *testing.T) {
+	base := &gwapiv1.GatewayClass{
+		ObjectMeta: metav1.ObjectMeta{Name: "eg"},
+	}
+
+	testCases := []struct {
+		name   string
+		mutate func(*gwapiv1.GatewayClass)
+		expect bool
+	}{
+		{
+			name: "generation changed",
+			mutate: func(obj *gwapiv1.GatewayClass) {
+				obj.SetGeneration(1)
+			},
+			expect: true,
+		},
+		{
+			name: "labels changed only",
+			mutate: func(obj *gwapiv1.GatewayClass) {
+				obj.SetLabels(map[string]string{"ext-policy": "enabled"})
+			},
+			expect: true,
+		},
+		{
+			name: "annotations changed only",
+			mutate: func(obj *gwapiv1.GatewayClass) {
+				obj.SetAnnotations(map[string]string{"example.com/config": "updated"})
+			},
+			expect: true,
+		},
+		{
+			name:   "nothing changed",
+			mutate: func(obj *gwapiv1.GatewayClass) {},
+			expect: false,
+		},
+	}
+
+	p := metadataPredicate[*gwapiv1.GatewayClass]()
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			updated := base.DeepCopy()
+			tc.mutate(updated)
+			require.Equal(t, tc.expect, p.Update(event.TypedUpdateEvent[*gwapiv1.GatewayClass]{
+				ObjectOld: base,
+				ObjectNew: updated,
+			}))
+		})
+	}
+}
+
 // TestGatewayClassHasMatchingNamespaceLabels tests the hasMatchingNamespaceLabels
 // predicate function.
 func TestGatewayClassHasMatchingNamespaceLabels(t *testing.T) {
