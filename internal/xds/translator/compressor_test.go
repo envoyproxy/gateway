@@ -161,6 +161,50 @@ func TestCompressorPatchRouteDuplicateType(t *testing.T) {
 	require.ErrorContains(t, err, "route already contains filter config: envoy.filters.http.compressor.gzip")
 }
 
+func TestCompressorPatchRouteAcceptEncoding(t *testing.T) {
+	tests := []struct {
+		name           string
+		compression    []*ir.Compression
+		existingHeader bool
+	}{
+		{
+			name:        "single compressor keeps accept-encoding on the upstream request",
+			compression: []*ir.Compression{{Type: egv1a1.GzipCompressorType}},
+		},
+		{
+			name: "multiple compressors keep accept-encoding on the upstream request",
+			compression: []*ir.Compression{
+				{Type: egv1a1.BrotliCompressorType},
+				{Type: egv1a1.GzipCompressorType},
+			},
+		},
+		{
+			name:           "an entry set by another feature is left untouched",
+			compression:    []*ir.Compression{{Type: egv1a1.GzipCompressorType}},
+			existingHeader: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			route := &routev3.Route{}
+			if tt.existingHeader {
+				route.RequestHeadersToRemove = []string{"accept-encoding"}
+			}
+			irRoute := &ir.HTTPRoute{Traffic: &ir.TrafficFeatures{Compression: tt.compression}}
+
+			require.NoError(t, (&compressor{}).patchRoute(route, irRoute, nil))
+
+			if tt.existingHeader {
+				// The compressor must not add a duplicate of an entry it no longer manages.
+				assert.Equal(t, []string{"accept-encoding"}, route.RequestHeadersToRemove)
+				return
+			}
+			assert.Empty(t, route.RequestHeadersToRemove)
+		})
+	}
+}
+
 func TestCompressorFilterName(t *testing.T) {
 	tests := []struct {
 		compressorType egv1a1.CompressorType
