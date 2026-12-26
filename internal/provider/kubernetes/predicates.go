@@ -8,6 +8,7 @@ package kubernetes
 import (
 	"context"
 	"fmt"
+	"maps"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -850,7 +851,8 @@ func (r *gatewayAPIReconciler) endpointSliceBackendPredicate() predicate.TypedPr
 		return r.validateEndpointSliceForReconcile(eps)
 	})
 	p.UpdateFunc = func(e event.TypedUpdateEvent[*discoveryv1.EndpointSlice]) bool {
-		return r.validateEndpointSliceForReconcile(e.ObjectNew) || r.validateEndpointSliceForReconcile(e.ObjectOld)
+		return r.validateEndpointSliceForReconcile(e.ObjectNew) ||
+			(!maps.Equal(e.ObjectNew.Labels, e.ObjectOld.Labels) && r.validateEndpointSliceForReconcile(e.ObjectOld))
 	}
 	return p
 }
