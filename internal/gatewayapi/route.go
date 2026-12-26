@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -270,6 +271,9 @@ func (t *Translator) processHTTPRouteRules(httpRoute *HTTPRouteContext, parentRe
 		if err := validateRuleLevelFilters(resources, httpRoute.GetNamespace(), ruleFilterRefs...); err != nil {
 			errs = append(errs, err)
 		}
+		if err := validateBackendRefsPrefixRewrite(&rule); err != nil {
+			errs = append(errs, err)
+		}
 		if len(errs) > 0 {
 			for _, err := range errs {
 				errorCollector.Add(err)
@@ -328,6 +332,11 @@ func (t *Translator) processHTTPRouteRules(httpRoute *HTTPRouteContext, parentRe
 			mergeUnsafeForRule = t.mergeIncompatibleForWeightedRule(httpRoute, backendRefs, rule.SessionPersistence != nil, backendPriority)
 		}
 
+		backendPathRewrite, backendPathRewriteErr := backendRefsPathRewrite(rule.BackendRefs)
+		if backendPathRewrite != nil && httpFiltersContext.GRPCJSONTranscoder != nil {
+			backendPathRewriteErr = fmt.Errorf(grpcJSONTranscoderConflictMsg, "URLRewrite with a path modifier")
+		}
+
 		// process each backendRef, and calculate the destination settings for this rule
 		for i := range rule.BackendRefs {
 			backendNamespace := NamespaceDerefOr(rule.BackendRefs[i].Namespace, httpRoute.GetNamespace())
@@ -347,6 +356,14 @@ func (t *Translator) processHTTPRouteRules(httpRoute *HTTPRouteContext, parentRe
 				} else if backendDest.backendClusterKey != nil {
 					backendDest.backendClusterKey.Protocol = backendDest.ds.Protocol
 				}
+			}
+			if backendPathRewriteErr != nil && backendRefPathModifier(&rule.BackendRefs[i]) != nil &&
+				(err == nil || err.Reason() == status.RouteReasonEndpointsNotFound) {
+				err = status.NewRouteStatusError(backendPathRewriteErr, status.RouteReasonUnsupportedRefValue)
+				// Like processDestination, an invalid backend has no endpoints and no merged cluster.
+				backendDest = routeBackendRefDestination{ds: &ir.DestinationSetting{Name: backendDest.ds.Name, Weight: backendDest.ds.Weight}}
+				// Otherwise the extension hooks would get the custom backend for the other backendRefs' clusters.
+				unstructuredRef = nil
 			}
 			if err != nil {
 				// Gateway API conformance: When backendRef Service exists but has no endpoints,
@@ -388,6 +405,22 @@ func (t *Translator) processHTTPRouteRules(httpRoute *HTTPRouteContext, parentRe
 			backendWeights.AddWeighted(backendDest.ds, backendDest.ds.Weight)
 
 			routeBackendDestinations = append(routeBackendDestinations, backendDest)
+		}
+
+		if backendPathRewrite != nil && backendPathRewriteErr == nil && processFilterError == nil {
+			// Reuse the rule-level translation, the errors are already reported for the backendRef.
+			rewriteCtx := &HTTPFiltersContext{HTTPFilterIR: &HTTPFilterIR{}}
+			if err := t.processURLRewriteFilter(&gwapiv1.HTTPURLRewriteFilter{Path: backendPathRewrite}, rewriteCtx); err == nil {
+				for _, irRoute := range ruleRoutes {
+					// The URLRewrite is shared with the other matches of the rule, so copy it.
+					rewrite := &ir.URLRewrite{}
+					if irRoute.URLRewrite != nil {
+						*rewrite = *irRoute.URLRewrite
+					}
+					rewrite.Path = rewriteCtx.URLRewrite.Path
+					irRoute.URLRewrite = rewrite
+				}
+			}
 		}
 
 		switch {
@@ -527,6 +560,58 @@ func (t *Translator) processHTTPRouteRules(httpRoute *HTTPRouteContext, parentRe
 	}
 
 	return routesWithBackends, errorCollector.GetAllErrors(), unacceptedRules.List()
+}
+
+// backendRefPathModifier returns the path modifier of the backendRef's URLRewrite filter, if any.
+func backendRefPathModifier(ref *gwapiv1.HTTPBackendRef) *gwapiv1.HTTPPathModifier {
+	for i := range ref.Filters {
+		if f := &ref.Filters[i]; f.Type == gwapiv1.HTTPRouteFilterURLRewrite && f.URLRewrite != nil && f.URLRewrite.Path != nil {
+			return f.URLRewrite.Path
+		}
+	}
+	return nil
+}
+
+// validateBackendRefsPrefixRewrite returns an error if a backendRef uses ReplacePrefixMatch and the rule
+// has a match other than PathPrefix. The CRD validation only covers rules where exactly one backendRef uses it.
+func validateBackendRefsPrefixRewrite(rule *gwapiv1.HTTPRouteRule) status.Error {
+	if !slices.ContainsFunc(rule.BackendRefs, func(ref gwapiv1.HTTPBackendRef) bool {
+		path := backendRefPathModifier(&ref)
+		return path != nil && path.Type == gwapiv1.PrefixMatchHTTPPathModifier
+	}) {
+		return nil
+	}
+	for i := range rule.Matches {
+		// The path match type defaults to PathPrefix.
+		if path := rule.Matches[i].Path; path != nil && path.Type != nil && *path.Type != gwapiv1.PathMatchPathPrefix {
+			return status.NewRouteStatusError(
+				fmt.Errorf("URLRewrite with ReplacePrefixMatch within BackendRef requires a PathPrefix match, got %s", *path.Type),
+				gwapiv1.RouteReasonUnsupportedValue,
+			).WithType(gwapiv1.RouteConditionAccepted)
+		}
+	}
+	return nil
+}
+
+// backendRefsPathRewrite returns the path rewrite shared by all the backendRefs that receive traffic.
+// Envoy weighted clusters can't rewrite the path, only the enclosing route action can, so
+// it returns an error if the backendRefs don't all have the same path rewrite.
+func backendRefsPathRewrite(refs []gwapiv1.HTTPBackendRef) (*gwapiv1.HTTPPathModifier, error) {
+	var (
+		shared *gwapiv1.HTTPPathModifier
+		seen   bool
+	)
+	for i := range refs {
+		if refs[i].Weight != nil && *refs[i].Weight == 0 {
+			continue
+		}
+		path := backendRefPathModifier(&refs[i])
+		if seen && !reflect.DeepEqual(shared, path) {
+			return nil, errors.New("URLRewrite path modifier within BackendRef must be the same for all the backendRefs of a rule")
+		}
+		shared, seen = path, true
+	}
+	return shared, nil
 }
 
 // hasPathRegexHostRewrite reports whether any of the given IR routes rewrites the upstream host

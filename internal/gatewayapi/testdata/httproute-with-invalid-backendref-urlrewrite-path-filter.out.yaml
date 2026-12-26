@@ -15,7 +15,7 @@ gateways:
       protocol: HTTP
   status:
     listeners:
-    - attachedRoutes: 1
+    - attachedRoutes: 3
       conditions:
       - lastTransitionTime: null
         message: Sending translated listener configuration to the data plane
@@ -81,10 +81,112 @@ httpRoutes:
         type: Accepted
       - lastTransitionTime: null
         message: |-
-          Failed to process route rule 0 backendRef 0: URLRewrite path modifier is not supported within BackendRef.
-          Failed to process route rule 0 backendRef 1: URLRewrite path modifier is not supported within BackendRef.
+          Failed to process route rule 0 backendRef 0: URLRewrite path modifier within BackendRef must be the same for all the backendRefs of a rule.
+          Failed to process route rule 0 backendRef 1: URLRewrite path modifier within BackendRef must be the same for all the backendRefs of a rule.
         reason: UnsupportedRefValue
         status: "False"
+        type: ResolvedRefs
+      controllerName: gateway.envoyproxy.io/gatewayclass-controller
+      parentRef:
+        name: gateway-1
+        namespace: envoy-gateway
+- apiVersion: gateway.networking.k8s.io/v1
+  kind: HTTPRoute
+  metadata:
+    name: httproute-prefix-rewrite-exact-match
+    namespace: default
+  spec:
+    parentRefs:
+    - name: gateway-1
+      namespace: envoy-gateway
+    rules:
+    - backendRefs:
+      - filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              replacePrefixMatch: /rewritten
+              type: ReplacePrefixMatch
+        name: service-1
+        port: 8080
+        weight: 50
+      - filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              replacePrefixMatch: /rewritten
+              type: ReplacePrefixMatch
+        name: service-2
+        port: 8080
+        weight: 50
+      matches:
+      - path:
+          type: Exact
+          value: /exact
+  status:
+    parents:
+    - conditions:
+      - lastTransitionTime: null
+        message: URLRewrite with ReplacePrefixMatch within BackendRef requires a PathPrefix
+          match, got Exact.
+        reason: UnsupportedValue
+        status: "False"
+        type: Accepted
+      - lastTransitionTime: null
+        message: Resolved all the Object references for the Route
+        reason: ResolvedRefs
+        status: "True"
+        type: ResolvedRefs
+      controllerName: gateway.envoyproxy.io/gatewayclass-controller
+      parentRef:
+        name: gateway-1
+        namespace: envoy-gateway
+- apiVersion: gateway.networking.k8s.io/v1
+  kind: HTTPRoute
+  metadata:
+    name: httproute-prefix-rewrite-regex-match
+    namespace: default
+  spec:
+    parentRefs:
+    - name: gateway-1
+      namespace: envoy-gateway
+    rules:
+    - backendRefs:
+      - filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              replacePrefixMatch: /rewritten
+              type: ReplacePrefixMatch
+        name: service-1
+        port: 8080
+        weight: 50
+      - filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              replacePrefixMatch: /rewritten
+              type: ReplacePrefixMatch
+        name: service-2
+        port: 8080
+        weight: 50
+      matches:
+      - path:
+          type: RegularExpression
+          value: /regex/.*
+  status:
+    parents:
+    - conditions:
+      - lastTransitionTime: null
+        message: URLRewrite with ReplacePrefixMatch within BackendRef requires a PathPrefix
+          match, got RegularExpression.
+        reason: UnsupportedValue
+        status: "False"
+        type: Accepted
+      - lastTransitionTime: null
+        message: Resolved all the Object references for the Route
+        reason: ResolvedRefs
+        status: "True"
         type: ResolvedRefs
       controllerName: gateway.envoyproxy.io/gatewayclass-controller
       parentRef:
@@ -151,6 +253,32 @@ xdsIR:
         mergeSlashes: true
       port: 10080
       routes:
+      - directResponse:
+          statusCode: 500
+        hostname: '*'
+        isHTTP2: false
+        metadata:
+          kind: HTTPRoute
+          name: httproute-prefix-rewrite-exact-match
+          namespace: default
+        name: httproute/default/httproute-prefix-rewrite-exact-match/rule/0/match/0/*
+        pathMatch:
+          distinct: false
+          exact: /exact
+          name: ""
+      - directResponse:
+          statusCode: 500
+        hostname: '*'
+        isHTTP2: false
+        metadata:
+          kind: HTTPRoute
+          name: httproute-prefix-rewrite-regex-match
+          namespace: default
+        name: httproute/default/httproute-prefix-rewrite-regex-match/rule/0/match/0/*
+        pathMatch:
+          distinct: false
+          name: ""
+          safeRegex: /regex/.*
       - directResponse:
           statusCode: 500
         hostname: '*'

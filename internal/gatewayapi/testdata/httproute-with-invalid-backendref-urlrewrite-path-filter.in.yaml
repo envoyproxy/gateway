@@ -48,3 +48,73 @@ httpRoutes:
                     path:
                       type: ReplaceFullPath
                       replaceFullPath: /rewritten-b
+
+  # ReplacePrefixMatch is only valid with a PathPrefix match.
+  - apiVersion: gateway.networking.k8s.io/v1
+    kind: HTTPRoute
+    metadata:
+      namespace: default
+      name: httproute-prefix-rewrite-exact-match
+    spec:
+      parentRefs:
+        - namespace: envoy-gateway
+          name: gateway-1
+      rules:
+        - matches:
+            - path:
+                type: Exact
+                value: "/exact"
+          backendRefs:
+            - name: service-1
+              port: 8080
+              weight: 50
+              filters:
+                - type: URLRewrite
+                  urlRewrite:
+                    path:
+                      type: ReplacePrefixMatch
+                      replacePrefixMatch: /rewritten
+            - name: service-2
+              port: 8080
+              weight: 50
+              filters:
+                - type: URLRewrite
+                  urlRewrite:
+                    path:
+                      type: ReplacePrefixMatch
+                      replacePrefixMatch: /rewritten
+
+  # ReplacePrefixMatch is only valid with a PathPrefix match.
+  - apiVersion: gateway.networking.k8s.io/v1
+    kind: HTTPRoute
+    metadata:
+      namespace: default
+      name: httproute-prefix-rewrite-regex-match
+    spec:
+      parentRefs:
+        - namespace: envoy-gateway
+          name: gateway-1
+      rules:
+        - matches:
+            - path:
+                type: RegularExpression
+                value: "/regex/.*"
+          backendRefs:
+            - name: service-1
+              port: 8080
+              weight: 50
+              filters:
+                - type: URLRewrite
+                  urlRewrite:
+                    path:
+                      type: ReplacePrefixMatch
+                      replacePrefixMatch: /rewritten
+            - name: service-2
+              port: 8080
+              weight: 50
+              filters:
+                - type: URLRewrite
+                  urlRewrite:
+                    path:
+                      type: ReplacePrefixMatch
+                      replacePrefixMatch: /rewritten
