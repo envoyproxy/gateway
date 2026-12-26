@@ -22,3 +22,5 @@ Envoy Gateway is a sub-project of [Envoy](https://www.envoyproxy.io/), a [gradua
 - **Coming from NGINX Ingress:** [Migrating from Ingress Resources](/latest/install/migrating-to-envoy/) describes `ingress2eg`, an unofficial proof-of-concept tool that converts NGINX annotations to Envoy Gateway resources.
 
 ## Ready to get started?
+
+New to Envoy Gateway? Start with the [Quickstart guide](tasks/quickstart/) to install Envoy Gateway and route your first request. To understand how the pieces fit together first, read the [Concepts overview](concepts/).
