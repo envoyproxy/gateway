@@ -26,6 +26,9 @@
       route:
         cluster: grpcroute/default/grpcroute-1/rule/0
       typedPerFilterConfig:
+        envoy.filters.http.grpc_web:
+          '@type': type.googleapis.com/envoy.config.route.v3.FilterConfig
+          config: {}
         envoy.filters.http.ratelimit:
           '@type': type.googleapis.com/envoy.extensions.filters.http.ratelimit.v3.RateLimitPerRoute
           domain: envoy-gateway/gateway-1/http
