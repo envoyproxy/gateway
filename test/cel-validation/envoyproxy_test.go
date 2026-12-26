@@ -72,6 +72,116 @@ func TestEnvoyProxyProvider(t *testing.T) {
 			wantErrors: []string{"Unsupported value: \"foo\": supported values: \"ClusterIP\", \"LoadBalancer\", \"NodePort\""},
 		},
 		{
+			desc: "extraPorts-pass",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Provider: &egv1a1.EnvoyProxyProvider{
+						Type: egv1a1.EnvoyProxyProviderTypeKubernetes,
+						Kubernetes: &egv1a1.EnvoyProxyKubernetesProvider{
+							EnvoyService: &egv1a1.KubernetesServiceSpec{
+								ExtraPorts: []egv1a1.ExtraServicePort{
+									{Name: "hbone", Port: 15008},
+									{Name: "dns", Port: 5353, TargetPort: new(int32(5354)), Protocol: new(egv1a1.ExtraServicePortProtocolUDP)},
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{},
+		},
+		{
+			desc: "extraPorts-duplicate-name",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Provider: &egv1a1.EnvoyProxyProvider{
+						Type: egv1a1.EnvoyProxyProviderTypeKubernetes,
+						Kubernetes: &egv1a1.EnvoyProxyKubernetesProvider{
+							EnvoyService: &egv1a1.KubernetesServiceSpec{
+								ExtraPorts: []egv1a1.ExtraServicePort{
+									{Name: "hbone", Port: 15008},
+									{Name: "hbone", Port: 15009},
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"Duplicate value"},
+		},
+		{
+			desc: "extraPorts-port-zero",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Provider: &egv1a1.EnvoyProxyProvider{
+						Type: egv1a1.EnvoyProxyProviderTypeKubernetes,
+						Kubernetes: &egv1a1.EnvoyProxyKubernetesProvider{
+							EnvoyService: &egv1a1.KubernetesServiceSpec{
+								ExtraPorts: []egv1a1.ExtraServicePort{
+									{Name: "hbone", Port: 0},
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"spec.provider.kubernetes.envoyService.extraPorts[0].port in body should be greater than or equal to 1"},
+		},
+		{
+			desc: "extraPorts-port-too-large",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Provider: &egv1a1.EnvoyProxyProvider{
+						Type: egv1a1.EnvoyProxyProviderTypeKubernetes,
+						Kubernetes: &egv1a1.EnvoyProxyKubernetesProvider{
+							EnvoyService: &egv1a1.KubernetesServiceSpec{
+								ExtraPorts: []egv1a1.ExtraServicePort{
+									{Name: "hbone", Port: 65536},
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"should be less than or equal to 65535"},
+		},
+		{
+			desc: "extraPorts-bad-name",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Provider: &egv1a1.EnvoyProxyProvider{
+						Type: egv1a1.EnvoyProxyProviderTypeKubernetes,
+						Kubernetes: &egv1a1.EnvoyProxyKubernetesProvider{
+							EnvoyService: &egv1a1.KubernetesServiceSpec{
+								ExtraPorts: []egv1a1.ExtraServicePort{
+									{Name: "HBONE", Port: 15008},
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"should match"},
+		},
+		{
+			desc: "extraPorts-bad-protocol",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Provider: &egv1a1.EnvoyProxyProvider{
+						Type: egv1a1.EnvoyProxyProviderTypeKubernetes,
+						Kubernetes: &egv1a1.EnvoyProxyKubernetesProvider{
+							EnvoyService: &egv1a1.KubernetesServiceSpec{
+								ExtraPorts: []egv1a1.ExtraServicePort{
+									{Name: "hbone", Port: 15008, Protocol: new(egv1a1.ExtraServicePortProtocol("SCTP"))},
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"Unsupported value: \"SCTP\""},
+		},
+		{
 			desc: "allocateLoadBalancerNodePorts-pass-case1",
 			mutate: func(envoy *egv1a1.EnvoyProxy) {
 				envoy.Spec = egv1a1.EnvoyProxySpec{

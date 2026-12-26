@@ -1,0 +1,38 @@
+envoyProxiesForGateways:
+- apiVersion: gateway.envoyproxy.io/v1alpha1
+  kind: EnvoyProxy
+  metadata:
+    namespace: envoy-gateway
+    name: extra-ports
+  spec:
+    provider:
+      type: Kubernetes
+      kubernetes:
+        envoyService:
+          extraPorts:
+          # Conflicts with the listener on port 80: the listener's port is used.
+          - name: hbone
+            port: 80
+          # No conflict (control): it is added to the Service and not reported.
+          - name: stats
+            port: 15008
+gateways:
+- apiVersion: gateway.networking.k8s.io/v1
+  kind: Gateway
+  metadata:
+    namespace: envoy-gateway
+    name: gateway-1
+  spec:
+    gatewayClassName: envoy-gateway-class
+    infrastructure:
+      parametersRef:
+        group: gateway.envoyproxy.io
+        kind: EnvoyProxy
+        name: extra-ports
+    listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+      allowedRoutes:
+        namespaces:
+          from: Same

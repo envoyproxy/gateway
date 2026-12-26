@@ -183,6 +183,9 @@ func TestTranslate(t *testing.T) {
 			},
 		},
 		{
+			name: "envoyproxy-extra-ports-conflict",
+		},
+		{
 			name:                    "envoyproxy-patch-disabled",
 			EnvoyProxyPatchDisabled: true,
 		},

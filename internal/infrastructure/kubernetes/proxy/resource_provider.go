@@ -315,6 +315,49 @@ func (r *ResourceRender) objectLabels(extraLabels map[string]string) map[string]
 	return labels
 }
 
+// appendExtraServicePorts adds the extra ports of the EnvoyProxy's envoyService to the ports generated from
+// the listeners. An extra port that has the same name as a generated port, or the same number and protocol,
+// is not added: the port of the listener takes precedence, and the translator reports the conflict in the
+// Warning condition of the EnvoyProxy. Two extra ports that conflict with each other are an error, because
+// the Kubernetes API server would reject the Service as a whole.
+func appendExtraServicePorts(ports []corev1.ServicePort, extra []egv1a1.ExtraServicePort) ([]corev1.ServicePort, error) {
+	generated := len(ports)
+	for _, e := range extra {
+		protocol := corev1.ProtocolTCP
+		if e.Protocol != nil && *e.Protocol == egv1a1.ExtraServicePortProtocolUDP {
+			protocol = corev1.ProtocolUDP
+		}
+		shadowed := false
+		for i, p := range ports {
+			if p.Name != e.Name && (p.Port != e.Port || p.Protocol != protocol) {
+				continue
+			}
+			if i < generated {
+				shadowed = true
+				break
+			}
+			if p.Name == e.Name {
+				return nil, fmt.Errorf("envoyService.extraPorts: the name %q is used twice", e.Name)
+			}
+			return nil, fmt.Errorf("envoyService.extraPorts: the port %d/%s (%q) is already used by another extra port", e.Port, protocol, e.Name)
+		}
+		if shadowed {
+			continue
+		}
+		target := e.Port
+		if e.TargetPort != nil {
+			target = *e.TargetPort
+		}
+		ports = append(ports, corev1.ServicePort{
+			Name:       e.Name,
+			Protocol:   protocol,
+			Port:       e.Port,
+			TargetPort: intstr.IntOrString{IntVal: target},
+		})
+	}
+	return ports, nil
+}
+
 // Service returns the expected Service based on the provided infra.
 func (r *ResourceRender) Service() (*corev1.Service, error) {
 	var ports []corev1.ServicePort
@@ -354,12 +397,19 @@ func (r *ResourceRender) Service() (*corev1.Service, error) {
 		return nil, fmt.Errorf("missing owning gateway infraLabels")
 	}
 
+	provider := apihelpers.GetEnvoyProxyProvider(r.infra.GetProxyConfig())
+	envoyServiceConfig := apihelpers.GetEnvoyProxyKubeProvider(provider).EnvoyService
+
+	// Add the extra ports, which have no Envoy listener.
+	var err error
+	if ports, err = appendExtraServicePorts(ports, envoyServiceConfig.ExtraPorts); err != nil {
+		return nil, err
+	}
+
 	// Get annotations
 	annotations := map[string]string{}
 	maps.Copy(annotations, r.infra.GetProxyMetadata().Annotations)
 
-	provider := apihelpers.GetEnvoyProxyProvider(r.infra.GetProxyConfig())
-	envoyServiceConfig := apihelpers.GetEnvoyProxyKubeProvider(provider).EnvoyService
 	if envoyServiceConfig.Annotations != nil {
 		maps.Copy(annotations, envoyServiceConfig.Annotations)
 	}
@@ -435,7 +485,6 @@ func (r *ResourceRender) Service() (*corev1.Service, error) {
 	}
 
 	// apply merge patch to service
-	var err error
 	if svc, err = utils.MergeWithPatch(svc, envoyServiceConfig.Patch, r.EnvoyProxyPatchDisabled); err != nil {
 		return nil, err
 	}
