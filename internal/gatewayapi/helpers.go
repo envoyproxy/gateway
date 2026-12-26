@@ -6,6 +6,8 @@
 package gatewayapi
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"math"
@@ -281,14 +283,26 @@ func ValidateGRPCRouteFilter(filter *gwapiv1.GRPCRouteFilter, extGKs ...schema.G
 func GatewayOwnerLabels(namespace, name string) map[string]string {
 	return map[string]string{
 		OwningGatewayNamespaceLabel: namespace,
-		OwningGatewayNameLabel:      name,
+		OwningGatewayNameLabel:      GatewayNameLabelValue(name),
 	}
+}
+
+// GatewayNameLabelValue returns a Kubernetes label value for a Gateway name.
+func GatewayNameLabelValue(name string) string {
+	// Gateway names can be DNS subdomains up to 253 characters. Use a
+	// deterministic label for names exceeding the Kubernetes label limit.
+	// The uppercase prefix cannot occur in a valid Gateway name.
+	if len(name) > 63 {
+		sum := sha256.Sum256([]byte(name))
+		name = "H-" + hex.EncodeToString(sum[:])[:61]
+	}
+	return name
 }
 
 // GatewayClassOwnerLabel returns the GatewayCLass Owner label using
 // the provided name as the value.
 func GatewayClassOwnerLabel(name string) map[string]string {
-	return map[string]string{OwningGatewayClassLabel: name}
+	return map[string]string{OwningGatewayClassLabel: GatewayNameLabelValue(name)}
 }
 
 // OwnerLabels returns the owner labels based on the mergeGateways setting

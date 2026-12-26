@@ -136,7 +136,7 @@ func ProxyServiceAccount(irKey string, proxy *ir.ProxyInfra, patchDisabled bool)
 	if proxy == nil || proxy.Namespace == "" || proxy.Name == "" || irKey != proxy.Namespace+"/"+proxy.Name {
 		return types.NamespacedName{}, false
 	}
-	name, err := ProxyServiceAccountName(proxy.Config, proxy.Name, patchDisabled)
+	name, err := ProxyServiceAccountName(proxy.Config, utils.GatewayResourceName(proxy.Name), patchDisabled)
 	if err != nil || name == "" {
 		return types.NamespacedName{}, false
 	}

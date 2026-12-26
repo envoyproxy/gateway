@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -351,6 +352,37 @@ func TestFindOwningGateway(t *testing.T) {
 		expect  *gwapiv1.Gateway
 	}{
 		{
+			name: "empty namespace does not find a Gateway in another namespace",
+			configs: []client.Object{
+				test.GetGatewayClass("test-gc", controllerName, nil),
+				test.GetGateway(types.NamespacedName{Namespace: "other", Name: strings.Repeat("a", 64)}, "test-gc", 8080),
+			},
+			labels: map[string]string{
+				gatewayapi.OwningGatewayNameLabel:      gatewayapi.GatewayNameLabelValue(strings.Repeat("a", 64)),
+				gatewayapi.OwningGatewayNamespaceLabel: "",
+			},
+		},
+		{
+			name: "empty name does not find a Gateway",
+			configs: []client.Object{
+				test.GetGatewayClass("test-gc", controllerName, nil),
+				test.GetGateway(types.NamespacedName{Namespace: "default", Name: "test-gw"}, "test-gc", 8080),
+			},
+			labels: map[string]string{
+				gatewayapi.OwningGatewayNameLabel:      "",
+				gatewayapi.OwningGatewayNamespaceLabel: "default",
+			},
+		},
+		{
+			name: "returns Gateway with a hashed name label",
+			configs: []client.Object{
+				test.GetGatewayClass("test-gc", controllerName, nil),
+				test.GetGateway(types.NamespacedName{Namespace: "default", Name: strings.Repeat("a", 64)}, "test-gc", 8080),
+			},
+			labels: gatewayapi.GatewayOwnerLabels("default", strings.Repeat("a", 64)),
+			expect: test.GetGateway(types.NamespacedName{Namespace: "default", Name: strings.Repeat("a", 64)}, "test-gc", 8080),
+		},
+		{
 			name: "returns Gateway when it belongs to this controller",
 			configs: []client.Object{
 				test.GetGatewayClass("test-gc", controllerName, nil),
@@ -422,6 +454,17 @@ func TestFindOwningGateway(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGatewayClassNameFromLabel(t *testing.T) {
+	name := strings.Repeat("a", 64)
+	gc := test.GetGatewayClass(name, gwapiv1.GatewayController("example.com/foo"), nil)
+	r := gatewayAPIReconciler{
+		client: fakeclient.NewClientBuilder().WithScheme(envoygateway.GetScheme()).WithObjects(gc).Build(),
+	}
+	label := gatewayapi.GatewayClassOwnerLabel(name)[gatewayapi.OwningGatewayClassLabel]
+	require.Equal(t, name, r.gatewayClassNameFromLabel(context.Background(), label))
+	require.Equal(t, "short", r.gatewayClassNameFromLabel(context.Background(), "short"))
 }
 
 func TestEnvoyServiceForGatewayIncludesControllerNamespace(t *testing.T) {

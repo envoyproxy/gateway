@@ -8,6 +8,7 @@ package proxy
 import (
 	"fmt"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/containers/image/v5/docker/reference"
@@ -47,7 +48,7 @@ const (
 // WARNING: DO NOT USE THIS FUNCTION IN MOST OF THE CASES. Use ResourceRender.Name() instead.
 func ExpectedResourceHashedName(name string) string {
 	hashedName := utils.GetHashedName(name, 48)
-	return fmt.Sprintf("%s-%s", config.EnvoyPrefix, hashedName)
+	return fmt.Sprintf("%s-%s", config.EnvoyPrefix, strings.ReplaceAll(hashedName, ".", "-"))
 }
 
 // EnvoyAppLabel returns the labels used for all Envoy resources.
