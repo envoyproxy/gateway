@@ -5,5 +5,4 @@ global:
       pullPolicy: Always
 
 podDisruptionBudget:
-  minAvailable: 1
-  maxUnavailable: 1
+  minAvailable: "50%"

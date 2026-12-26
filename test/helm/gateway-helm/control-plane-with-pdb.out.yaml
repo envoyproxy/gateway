@@ -6,8 +6,7 @@ metadata:
   name: envoy-gateway
   namespace: envoy-gateway-system
 spec:
-  minAvailable: 1
-  maxUnavailable: 1
+  minAvailable: 50%
   selector:
     matchLabels:
       control-plane: envoy-gateway
