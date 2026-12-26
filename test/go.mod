@@ -10,7 +10,7 @@ require (
 	github.com/andybalholm/brotli v1.2.7
 	github.com/envoyproxy/gateway v0.0.0-00010101000000-000000000000
 	github.com/envoyproxy/go-control-plane v0.15.0
-	github.com/envoyproxy/go-control-plane/envoy v1.40.1-0.20261014170222-9c4befd3c419
+	github.com/envoyproxy/go-control-plane/envoy v1.40.1-0.20261218192819-6a30ce59cd3e
 	github.com/go-logfmt/logfmt v0.6.1
 	github.com/google/go-cmp v0.7.0
 	github.com/google/go-containerregistry v0.22.1
