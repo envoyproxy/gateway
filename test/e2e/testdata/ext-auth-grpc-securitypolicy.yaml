@@ -58,7 +58,10 @@ spec:
         loadBalancer:
           type: ConsistentHash
           consistentHash:
-            type: SourceIP
+            type: Headers
+            headers:
+            - name: Authorization
+            - name: content-type
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: BackendTLSPolicy
