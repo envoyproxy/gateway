@@ -1247,6 +1247,12 @@ func TestEnvoyGateway(t *testing.T) {
 }
 
 func TestValidateRemoteClusterDiscovery(t *testing.T) {
+	t.Run("custom Kubernetes provider without optional settings", func(t *testing.T) {
+		require.NoError(t, validateEnvoyGatewayCustomResourceProvider(egv1a1.EnvoyGatewayResourceProvider{
+			Type: egv1a1.ResourceProviderTypeKubernetes,
+		}))
+	})
+
 	newEnvoyGateway := func(discovery *egv1a1.RemoteClusterDiscovery) *egv1a1.EnvoyGateway {
 		eg := apihelpers.DefaultEnvoyGateway()
 		eg.Provider.Kubernetes.RemoteClusterDiscovery = discovery

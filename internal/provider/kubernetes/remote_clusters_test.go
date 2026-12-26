@@ -360,10 +360,21 @@ func TestRemoteClusterSecretWatchRecovery(t *testing.T) {
 		synctest.Wait()
 		require.Empty(t, m.resolve())
 
-		setWatchResponse(watch.NewRaceFreeFake(), nil)
+		recovered := watch.NewRaceFreeFake()
+		setWatchResponse(recovered, nil)
 		time.Sleep(2 * time.Minute)
 		synctest.Wait()
 		require.Contains(t, m.resolve(), "east")
+
+		// An expired watch forces a fresh LIST. Losing list permission must
+		// withdraw the cached credentials even before another watch can start.
+		kube.PrependReactor("list", "secrets", func(kubetesting.Action) (bool, runtime.Object, error) {
+			return true, nil, apierrors.NewForbidden(corev1.Resource("secrets"), "", errors.New("access denied"))
+		})
+		recovered.Error(&apierrors.NewResourceExpired("expired").ErrStatus)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		require.Empty(t, m.resolve())
 	})
 }
 
@@ -415,6 +426,12 @@ func TestRemoteClusterSliceEventsOnlyNotifyForReferencedServices(t *testing.T) {
 	<-m.events
 	m.handleEvent(testSlice("other-a", "other"))
 	require.Empty(t, m.events)
+
+	m.handleEvent(toolscache.DeletedFinalStateUnknown{Obj: testSlice("llama-a", "llama")})
+	require.Len(t, m.events, 1)
+	<-m.events
+	m.handleEvent(toolscache.DeletedFinalStateUnknown{Key: "ai/llama-a"})
+	require.Empty(t, m.events)
 }
 
 func testRemoteService(ns, name string, ports ...int32) *corev1.Service {
@@ -460,6 +477,8 @@ func TestRemoteClusterResolve(t *testing.T) {
 			"east": validTestKubeconfig, "west": validTestKubeconfig, "empty": "",
 		}),
 		kubeconfigSecret("istio-system", "bad-name", selectorLabels, map[string]string{"not a valid name!": validTestKubeconfig}),
+		// The lexicographically first selected Secret wins duplicate cluster IDs.
+		kubeconfigSecret("istio-system", "duplicate", selectorLabels, map[string]string{"east": "other credentials"}),
 		// Unlabelled Secrets are never picked up.
 		kubeconfigSecret("istio-system", "unrelated", nil, map[string]string{"stray": validTestKubeconfig}),
 		// Labelled Secrets outside credentialNamespaces are never picked up.
@@ -478,6 +497,7 @@ func TestRemoteClusterResolve(t *testing.T) {
 	desired := m.resolve()
 	require.ElementsMatch(t, []string{"east", "west"}, keys(desired))
 	require.Equal(t, types.NamespacedName{Namespace: "istio-system", Name: "any-secret-name"}, desired["east"].source)
+	require.Equal(t, validTestKubeconfig, string(desired["east"].kubeconfig))
 	require.Equal(t, validTestKubeconfig, string(desired["west"].kubeconfig))
 	// Rotation readiness and cache reads must never poll the local API.
 	for range 5 {
@@ -499,39 +519,59 @@ func TestRemoteClusterResolve(t *testing.T) {
 	require.Equal(t, 1, watches)
 }
 
-func TestRemoteClusterManagerRequiresSelector(t *testing.T) {
-	for _, selector := range []*metav1.LabelSelector{nil, {}} {
+func TestRemoteClusterManagerRejectsUnsafeWatchScope(t *testing.T) {
+	for _, tc := range []struct {
+		namespace string
+		selector  *metav1.LabelSelector
+		wantErr   string
+	}{
+		{"trusted", nil, "non-empty secretSelector"},
+		{"trusted", &metav1.LabelSelector{}, "non-empty secretSelector"},
+		{"trusted", &metav1.LabelSelector{MatchLabels: map[string]string{"invalid key": "true"}}, "invalid remoteClusterDiscovery.secretSelector"},
+		{"", &metav1.LabelSelector{MatchLabels: map[string]string{"remote": "true"}}, "credential namespace must not be empty"},
+	} {
 		_, err := newRemoteClusterManager(logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
 			kubefake.NewClientset(), &egv1a1.RemoteClusterDiscovery{
-				Enabled: true, CredentialNamespaces: []string{"trusted"}, SecretSelector: selector,
+				Enabled: true, CredentialNamespaces: []string{tc.namespace}, SecretSelector: tc.selector,
 			}, true)
-		require.ErrorContains(t, err, "non-empty secretSelector")
+		require.ErrorContains(t, err, tc.wantErr)
 	}
 }
 
-func TestRemoteClusterApplyRevokesPendingRotation(t *testing.T) {
-	m := newTestRemoteClusterManager(t)
-	old := addTestRemoteCluster(m, "east", fake.NewClientBuilder().Build())
-	active, cancelActive := context.WithCancel(t.Context())
-	old.cancel = cancelActive
-	pending, cancelPending := context.WithCancel(t.Context())
-	m.pending["east"] = &remoteCluster{name: "east", cancel: cancelPending}
-	require.True(t, m.apply(t.Context(), nil))
-	require.Empty(t, m.clusters)
-	require.Empty(t, m.pending)
-	require.ErrorIs(t, active.Err(), context.Canceled)
-	require.ErrorIs(t, pending.Err(), context.Canceled)
+func TestRemoteClusterCancelsActiveAndPendingCaches(t *testing.T) {
+	for _, reason := range []string{"revocation", "shutdown"} {
+		t.Run(reason, func(t *testing.T) {
+			m := newTestRemoteClusterManager(t)
+			active, cancelActive := context.WithCancel(t.Context())
+			pending, cancelPending := context.WithCancel(t.Context())
+			m.clusters["east"] = &remoteCluster{name: "east", cancel: cancelActive}
+			m.pending["east"] = &remoteCluster{name: "east", cancel: cancelPending}
+			if reason == "shutdown" {
+				m.stopAll()
+			} else {
+				require.True(t, m.apply(t.Context(), nil))
+			}
+			require.Empty(t, m.clusters)
+			require.Empty(t, m.pending)
+			require.ErrorIs(t, active.Err(), context.Canceled)
+			require.ErrorIs(t, pending.Err(), context.Canceled)
+		})
+	}
 }
 
 func TestRemoteClusterApplyDropsClusterWithInvalidKubeconfig(t *testing.T) {
-	m := newTestRemoteClusterManager(t)
-	addTestRemoteCluster(m, "east", fake.NewClientBuilder().Build())
-
-	desired := map[string]desiredCluster{"east": {kubeconfig: []byte("not a kubeconfig")}}
-	changed := m.apply(t.Context(), desired)
-
-	require.True(t, changed)
-	require.NotContains(t, m.clusters, "east")
+	for name, config := range map[string]string{
+		"malformed":              "not a kubeconfig",
+		"invalid CA certificate": validTestKubeconfig, // The placeholder CA is not PEM.
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newTestRemoteClusterManager(t)
+			addTestRemoteCluster(m, "east", fake.NewClientBuilder().Build())
+			desired := map[string]desiredCluster{"east": {kubeconfig: []byte(config)}}
+			require.True(t, m.apply(t.Context(), desired))
+			require.NotContains(t, m.clusters, "east")
+		})
+	}
 }
 
 func TestRemoteClusterApplyKeepsClusterWithUnchangedCredentials(t *testing.T) {
@@ -558,6 +598,8 @@ func TestRestConfigForRemoteCluster(t *testing.T) {
 		wantErr    string
 	}{
 		{name: "token and inline CA data are accepted", kubeconfig: []byte(validTestKubeconfig)},
+		{name: "missing clusters", kubeconfig: []byte("apiVersion: v1\nkind: Config"), wantErr: "defines no clusters"},
+		{name: "unknown context", kubeconfig: replace("current-context: remote", "current-context: missing"), wantErr: "context"},
 		{name: "http server", kubeconfig: replace("https://", "http://"), wantErr: "https URL"},
 		{name: "insecure TLS", kubeconfig: replace("    certificate-authority-data: Zm9v", "    insecure-skip-tls-verify: true"), wantErr: "disables TLS verification"},
 		{name: "CA file", kubeconfig: replace("certificate-authority-data: Zm9v", "certificate-authority: /etc/ssl/ca.pem"), wantErr: "certificate-authority file"},

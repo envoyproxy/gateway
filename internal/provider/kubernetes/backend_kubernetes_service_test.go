@@ -6,15 +6,19 @@
 package kubernetes
 
 import (
+	"context"
 	"os"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	fakeclient "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
@@ -102,6 +106,8 @@ func TestProcessBackendRefsAddsRemoteEndpointSlices(t *testing.T) {
 		Build()
 	remoteClusters := newTestRemoteClusterManager(t)
 	addTestRemoteCluster(remoteClusters, "us-east", remoteClient)
+	// A failed slice read must not discard the healthy local and remote endpoints.
+	addTestRemoteCluster(remoteClusters, "unavailable", failingListReader{Reader: remoteClient})
 
 	r := &gatewayAPIReconciler{
 		log:            logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
@@ -123,6 +129,28 @@ func TestProcessBackendRefsAddsRemoteEndpointSlices(t *testing.T) {
 	require.ElementsMatch(t, expected, names)
 	require.Len(t, gwcResource.Services, 1)
 	require.Equal(t, "true", gwcResource.Services[0].Labels[resource.RemoteClusterLabel])
+}
+
+func TestProcessBackendRefsRemoteServiceAccessDenied(t *testing.T) {
+	svc := testRemoteService("ai", "llama", 8000)
+	denied := fakeclient.NewClientBuilder().
+		WithIndex(&discoveryv1.EndpointSlice{}, serviceEndpointSliceIndex, serviceEndpointSliceIndexFunc).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+				return apierrors.NewForbidden(corev1.Resource("services"), svc.Name, nil)
+			},
+		}).Build()
+	healthy := fakeclient.NewClientBuilder().WithObjects(svc, testSlice("llama-east", svc.Name)).Build()
+	m := newTestRemoteClusterManager(t)
+	addTestRemoteCluster(m, "east", healthy)
+	addTestRemoteCluster(m, "west", denied)
+	r := &gatewayAPIReconciler{log: m.log, client: denied, remoteClusters: m}
+	refs := newResourceMapping()
+	refs.insertBackendRef(gwapiv1.BackendObjectReference{Name: "llama", Namespace: gatewayapi.NamespacePtr(svc.Namespace)})
+	res := resource.NewResources()
+	require.NoError(t, r.processBackendRefs(t.Context(), res, refs))
+	require.Empty(t, res.Services, "only a local NotFound permits a remote-only Service")
+	require.Empty(t, res.EndpointSlices)
 }
 
 func TestProcessBackendRefsRemoteOnlyService(t *testing.T) {

@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -28,9 +29,106 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/envoygateway/config"
+	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
+	"github.com/envoyproxy/gateway/internal/provider/kubernetes/test"
 )
+
+// Only the local cluster hosts Gateway API objects. Changes on the other API
+// server must reach the provider snapshot through the remote event source.
+func TestRemoteClusterProvider(t *testing.T) {
+	local, cfg, err := startEnv()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, local.Stop()) })
+	remote := &envtest.Environment{}
+	remoteCfg, err := remote.Start()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, remote.Stop()) })
+	api, err := client.New(remoteCfg, client.Options{})
+	require.NoError(t, err)
+	user, err := remote.AddUser(envtest.User{Name: "discovery", Groups: []string{"system:masters"}}, nil)
+	require.NoError(t, err)
+	kubeconfig, err := user.KubeConfig()
+	require.NoError(t, err)
+
+	svr, err := config.New(os.Stdout, os.Stderr)
+	require.NoError(t, err)
+	labels := map[string]string{"remote": "true"}
+	kube := svr.EnvoyGateway.Provider.Kubernetes
+	kube.LeaderElection.Disable = new(true)
+	kube.TopologyInjector = &egv1a1.EnvoyGatewayTopologyInjector{Disable: new(true)}
+	kube.RemoteClusterDiscovery = &egv1a1.RemoteClusterDiscovery{
+		Enabled: true, CredentialNamespaces: []string{"default"},
+		SecretSelector: &metav1.LabelSelector{MatchLabels: labels},
+	}
+	resources, provider, err := newProviderWithMetricsServerDisabled(t, cfg, svr)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- provider.Start(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		require.NoError(t, <-done)
+	})
+
+	cli := provider.manager.GetClient()
+	gc := test.GetGatewayClass("remote-test", egv1a1.GatewayControllerName, nil)
+	require.NoError(t, cli.Create(ctx, gc))
+	requireGatewayClassAccepted(t, cli, gc)
+	key := types.NamespacedName{Namespace: "default", Name: "llama"}
+	gw := test.GetGateway(key, gc.Name, 8080)
+	require.NoError(t, cli.Create(ctx, gw))
+	route := test.GetHTTPRoute(key, gw.Name, gwapiv1.BackendObjectReference{Name: "llama", Port: new(gwapiv1.PortNumber(8000))}, "")
+	require.NoError(t, cli.Create(ctx, route))
+	svc := testRemoteService(key.Namespace, key.Name, 8000)
+	require.NoError(t, api.Create(ctx, svc))
+	slice := testSlice("llama-east", key.Name)
+	slice.Namespace = key.Namespace
+	slice.AddressType = discoveryv1.AddressTypeIPv4
+	slice.Endpoints = []discoveryv1.Endpoint{{Addresses: []string{"192.0.2.1"}}}
+	require.NoError(t, api.Create(ctx, slice))
+	secret := kubeconfigSecret("default", "creds", labels, map[string]string{"east": string(kubeconfig)})
+	require.NoError(t, cli.Create(ctx, secret))
+	waitForAddress := func(want string) {
+		t.Helper()
+		requireResourceReady(t, resources, gc.Name, func(r *resource.Resources) bool {
+			return len(r.Services) == 1 && r.Services[0].Labels[resource.RemoteClusterLabel] == "true" &&
+				len(r.EndpointSlices) == 1 && r.EndpointSlices[0].Labels[resource.RemoteClusterLabel] == "east" &&
+				len(r.EndpointSlices[0].Endpoints) == 1 && len(r.EndpointSlices[0].Endpoints[0].Addresses) == 1 &&
+				r.EndpointSlices[0].Endpoints[0].Addresses[0] == want
+		})
+	}
+	waitForAddress("192.0.2.1")
+	slice.Endpoints[0].Addresses[0] = "192.0.2.2"
+	require.NoError(t, api.Update(ctx, slice))
+	waitForAddress("192.0.2.2")
+
+	// Losing the association must invalidate the previously referenced Service.
+	slice.Labels[discoveryv1.LabelServiceName] = "other"
+	require.NoError(t, api.Update(ctx, slice))
+	requireResourceReady(t, resources, gc.Name, func(r *resource.Resources) bool {
+		return len(r.Services) == 1 && len(r.EndpointSlices) == 0
+	})
+	noBackend := func(r *resource.Resources) bool {
+		return len(r.HTTPRoutes) == 1 && len(r.Services) == 0 && len(r.EndpointSlices) == 0
+	}
+	require.NoError(t, api.Delete(ctx, svc))
+	requireResourceReady(t, resources, gc.Name, noBackend)
+
+	// Restore the backend, then revoke the credentials while it is still healthy.
+	require.NoError(t, api.Create(ctx, testRemoteService(key.Namespace, key.Name, 8000)))
+	slice.Labels[discoveryv1.LabelServiceName] = key.Name
+	require.NoError(t, api.Update(ctx, slice))
+	waitForAddress("192.0.2.2")
+	require.NoError(t, cli.Delete(ctx, secret))
+	requireResourceReady(t, resources, gc.Name, noBackend)
+	require.NoError(t, cli.Delete(ctx, gw))
+	require.NoError(t, cli.Delete(ctx, gc))
+	require.Eventually(t, func() bool { return resources.GatewayAPIResources.Len() == 0 }, defaultWait, defaultTick)
+}
 
 // Run two independent caches against a real API server. A local TLS proxy
 // lets us interrupt watches and hold back only the replacement credential.
