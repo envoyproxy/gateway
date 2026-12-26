@@ -1,0 +1,1 @@
+Added support for `ClientTrafficPolicy.spec.clientIPDetection.xForwardedFor.trustedCIDRs` in `SecurityPolicy` authorization rules that use `clientIPGeoLocations`. Before, such policies were rejected. The GeoIP lookup uses the client address that Envoy detects with the trusted CIDRs.
