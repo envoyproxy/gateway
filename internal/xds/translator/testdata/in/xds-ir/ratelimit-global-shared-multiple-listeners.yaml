@@ -1,0 +1,70 @@
+# Two HTTP listeners share port 80, so they share one HCM in the default filter chain.
+# The first listener only has a non-shared global rate limit rule. The second listener
+# has a shared rule, so its route refers to the envoy.filters.http.ratelimit/test-namespace/policy-b
+# filter, which the shared HCM must contain.
+http:
+- name: "default/gateway-a/http"
+  address: "::"
+  port: 10080
+  externalPort: 80
+  hostnames:
+  - "foo.net"
+  path:
+    mergeSlashes: true
+    escapedSlashesAction: UnescapeAndRedirect
+  routes:
+  - name: "first-route"
+    hostname: "foo.net"
+    traffic:
+      rateLimit:
+        global:
+          rules:
+          - name: "test-namespace/policy-a/rule/0"
+            headerMatches:
+            - name: "x-user-id"
+              exact: "one"
+            limit:
+              requests: 5
+              unit: second
+    pathMatch:
+      exact: "foo/bar"
+    destination:
+      name: "first-route-dest"
+      settings:
+      - endpoints:
+        - host: "1.2.3.4"
+          port: 50000
+        name: "first-route-dest/backend/0"
+- name: "default/gateway-b/http"
+  address: "::"
+  port: 10080
+  externalPort: 80
+  hostnames:
+  - "bar.net"
+  path:
+    mergeSlashes: true
+    escapedSlashesAction: UnescapeAndRedirect
+  routes:
+  - name: "second-route"
+    hostname: "bar.net"
+    traffic:
+      rateLimit:
+        global:
+          rules:
+          - name: "test-namespace/policy-b/rule/0"
+            headerMatches:
+            - name: "x-user-id"
+              exact: "two"
+            limit:
+              requests: 10
+              unit: second
+            shared: true
+    pathMatch:
+      exact: "foo/baz"
+    destination:
+      name: "second-route-dest"
+      settings:
+      - endpoints:
+        - host: "1.2.3.4"
+          port: 50000
+        name: "second-route-dest/backend/0"

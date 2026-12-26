@@ -147,6 +147,11 @@ func TestTranslateXds(t *testing.T) {
 				Enabled: []egv1a1.RuntimeFlag{egv1a1.XDSNameSchemeV2},
 			},
 		},
+		"ratelimit-global-shared-multiple-listeners-xds-name-scheme-v2": {
+			runtimeFlags: &egv1a1.RuntimeFlags{
+				Enabled: []egv1a1.RuntimeFlag{egv1a1.XDSNameSchemeV2},
+			},
+		},
 		"http1-listener-settings-ctp-client-scope": {
 			runtimeFlags: &egv1a1.RuntimeFlags{
 				Enabled: []egv1a1.RuntimeFlag{egv1a1.ApplyClientTrafficPolicyHTTP1SettingsToClientsOnly},
