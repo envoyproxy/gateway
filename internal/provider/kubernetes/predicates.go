@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 	mcsapiv1a1 "sigs.k8s.io/mcs-api/pkg/apis/v1alpha1"
@@ -88,7 +89,10 @@ func isNamespaceSelectorBypassInfrastructureResource(obj any) bool {
 	}
 }
 
-func (r *gatewayAPIReconciler) hasSelectorAllowedRoutesListener(ctx context.Context) bool {
+// hasNamespaceSelectorListener reports whether any Gateway or ListenerSet admits
+// Routes, or any Gateway admits ListenerSets, by a namespace label selector, so
+// that a namespace label change can change what is attached.
+func (r *gatewayAPIReconciler) hasNamespaceSelectorListener(ctx context.Context) bool {
 	gtwList := &gwapiv1.GatewayList{}
 	if err := r.client.List(ctx, gtwList, &client.ListOptions{}); err != nil {
 		// If we can't list Gateways, we can't determine if
@@ -98,6 +102,9 @@ func (r *gatewayAPIReconciler) hasSelectorAllowedRoutesListener(ctx context.Cont
 
 	for i := range gtwList.Items {
 		gtw := &gtwList.Items[i]
+		if hasListenerNamespacesFromSelector(gtw.Spec.AllowedListeners) {
+			return true
+		}
 		for _, l := range gtw.Spec.Listeners {
 			if hasNamespacesFromSelector(l.AllowedRoutes) {
 				return true
@@ -125,6 +132,15 @@ func (r *gatewayAPIReconciler) hasSelectorAllowedRoutesListener(ctx context.Cont
 	}
 
 	return false
+}
+
+// hasListenerNamespacesFromSelector reports whether a Gateway admits ListenerSets
+// from namespaces chosen by a label selector (allowedListeners.namespaces.from: Selector).
+func hasListenerNamespacesFromSelector(al *gwapiv1.AllowedListeners) bool {
+	if al == nil || al.Namespaces == nil || al.Namespaces.From == nil {
+		return false
+	}
+	return *al.Namespaces.From == gwapiv1.NamespacesFromSelector
 }
 
 func hasNamespacesFromSelector(ar *gwapiv1.AllowedRoutes) bool {
@@ -203,6 +219,27 @@ func (r *gatewayAPIReconciler) validateGatewayForReconcile(gw *gwapiv1.Gateway) 
 	}
 
 	return true
+}
+
+// controlledGatewayPredicate returns the predicate selecting the Gateway events
+// that trigger a reconcile: those of Gateways using a GatewayClass matching the
+// configured GatewayClass controller name.
+//
+// A Gateway can be moved to another GatewayClass, so an update also counts when
+// only the class it moved away from matches. Otherwise a Gateway moved to a class
+// of another controller is never reconciled, which leaves its infrastructure and
+// the finalizer of its former GatewayClass behind.
+func (r *gatewayAPIReconciler) controlledGatewayPredicate() predicate.TypedPredicate[*gwapiv1.Gateway] {
+	p := predicate.NewTypedPredicateFuncs(r.validateGatewayForReconcile)
+	p.UpdateFunc = func(e event.TypedUpdateEvent[*gwapiv1.Gateway]) bool {
+		if r.validateGatewayForReconcile(e.ObjectNew) {
+			return true
+		}
+		// The former class only needs a look when the Gateway has moved.
+		return e.ObjectOld.Spec.GatewayClassName != e.ObjectNew.Spec.GatewayClassName &&
+			r.validateGatewayForReconcile(e.ObjectOld)
+	}
+	return p
 }
 
 // validateSecretForReconcile checks whether the Secret belongs to a valid Gateway.
