@@ -31,6 +31,7 @@
               configuration:
                 '@type': type.googleapis.com/google.protobuf.StringValue
                 value: '{"parameter1":{"key1":"value1","key2":"value2"},"parameter2":"value3"}'
+              failurePolicy: FAIL_CLOSED
               name: wasm-filter-1
               vmConfig:
                 code:
@@ -55,6 +56,7 @@
               configuration:
                 '@type': type.googleapis.com/google.protobuf.StringValue
                 value: '{"parameter1":"value1","parameter2":"value2"}'
+              failurePolicy: FAIL_CLOSED
               name: wasm-filter-2
               vmConfig:
                 code:

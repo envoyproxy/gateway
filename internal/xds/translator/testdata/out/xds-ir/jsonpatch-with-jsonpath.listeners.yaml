@@ -88,7 +88,7 @@
               configuration:
                 '@type': type.googleapis.com/google.protobuf.StringValue
                 value: '{"parameter1":{"key1":"value1"},"parameter2":{"key2":{"key3":"value3"}}}'
-              failOpen: true
+              failurePolicy: FAIL_OPEN
               name: wasm-filter-4
               vmConfig:
                 code:

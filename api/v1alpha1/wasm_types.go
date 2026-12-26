@@ -23,6 +23,8 @@ type WasmEnv struct {
 // Note: at the moment, Envoy Gateway does not support configuring Wasm runtime.
 // v8 is used as the VM runtime for the Wasm extensions.
 // +kubebuilder:validation:XValidation:rule="has(self.code) || (has(self.name) && self.name.matches('^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$'))",message="either code must be set, or name must be set and match the wasmModules name pattern"
+// +kubebuilder:validation:XValidation:rule="!(has(self.failurePolicy) && has(self.failOpen) && self.failOpen)",message="failOpen cannot be set to true when failurePolicy is set; use failurePolicy only."
+// +kubebuilder:validation:XValidation:rule="has(self.reload) ? self.failurePolicy == 'FailReload' : true",message="reload can only be set when failurePolicy is FailReload."
 type Wasm struct {
 	// Name is a unique name for this Wasm extension. It is used to identify the
 	// Wasm extension if multiple extensions are handled by the same vm_id and root_id.
@@ -79,9 +81,38 @@ type Wasm struct {
 	//
 	// If set to true, the Wasm extension will also be bypassed if the configuration is invalid.
 	//
+	// Prefer FailurePolicy, which supports the additional FailReload behavior.
+	// FailOpen cannot be set to true together with FailurePolicy.
+	//
 	// +optional
 	// +kubebuilder:default=false
 	FailOpen *bool `json:"failOpen,omitempty"`
+
+	// FailurePolicy defines the behavior when a fatal error occurs
+	// during the initialization or the execution of the Wasm extension.
+	//
+	// If FailOpen is set, the system bypasses the Wasm extension and allows the
+	// traffic to pass through. If FailClosed is set (default), the system blocks
+	// the traffic and returns an HTTP 5xx error.
+	//
+	// If FailReload is set, the Wasm VM is reloaded with an exponential backoff
+	// after a runtime error in the Wasm module, and traffic keeps failing
+	// (following the FailClosed behavior) until the VM is successfully reloaded.
+	// Note: Envoy applies FailReload only to runtime errors of the Wasm module;
+	// other failures, such as a module that cannot be loaded, fall back to the
+	// FailClosed behavior.
+	//
+	// FailurePolicy and the deprecated FailOpen field are mutually exclusive:
+	// FailOpen cannot be set to true together with FailurePolicy.
+	//
+	// +optional
+	FailurePolicy *WasmFailurePolicy `json:"failurePolicy,omitempty"`
+
+	// Reload configures the Wasm VM reload behavior when FailurePolicy is
+	// set to FailReload.
+	//
+	// +optional
+	Reload *WasmReloadConfig `json:"reload,omitempty"`
 
 	// Priority defines the location of the Wasm extension in the HTTP filter chain.
 	// If not specified, the Wasm extension will be inserted before the router filter.
@@ -90,6 +121,50 @@ type Wasm struct {
 	// Env configures the environment for the Wasm extension
 	// +optional
 	Env *WasmEnv `json:"env,omitempty"`
+}
+
+// WasmFailurePolicy defines the behavior when a fatal error occurs
+// during the initialization or the execution of a Wasm extension.
+// +kubebuilder:validation:Enum=FailClosed;FailOpen;FailReload
+type WasmFailurePolicy string
+
+const (
+	// WasmFailurePolicyFailClosed blocks the traffic and returns an HTTP 5xx
+	// error when the Wasm extension fails. This is the default behavior.
+	WasmFailurePolicyFailClosed WasmFailurePolicy = "FailClosed"
+
+	// WasmFailurePolicyFailOpen bypasses the Wasm extension and allows the
+	// traffic to pass through when the Wasm extension fails.
+	WasmFailurePolicyFailOpen WasmFailurePolicy = "FailOpen"
+
+	// WasmFailurePolicyFailReload reloads the Wasm VM after a runtime error in
+	// the Wasm module, and keeps blocking the traffic until the VM is
+	// successfully reloaded.
+	WasmFailurePolicyFailReload WasmFailurePolicy = "FailReload"
+)
+
+// WasmReloadConfig defines the Wasm VM reload behavior.
+type WasmReloadConfig struct {
+	// Backoff is the backoff strategy applied between Wasm VM reload attempts.
+	// If unset, Envoy's default of a 1s base interval is used.
+	//
+	// +optional
+	Backoff *WasmBackoff `json:"backoff,omitempty"`
+}
+
+// WasmBackoff defines a jittered exponential backoff strategy.
+type WasmBackoff struct {
+	// BaseInterval is the base interval between Wasm VM reload attempts.
+	// It must be greater than zero.
+	//
+	// If MaxInterval is set, BaseInterval must be less than or equal to it.
+	BaseInterval *gwapiv1.Duration `json:"baseInterval"`
+
+	// MaxInterval is the maximum interval between Wasm VM reload attempts.
+	// It must be greater than or equal to BaseInterval.
+	//
+	// +optional
+	MaxInterval *gwapiv1.Duration `json:"maxInterval,omitempty"`
 }
 
 // WasmVMSharingScope defines the scope within which Wasm extensions may share a VM.

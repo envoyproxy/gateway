@@ -22,7 +22,7 @@
               configuration:
                 '@type': type.googleapis.com/google.protobuf.StringValue
                 value: '{"parameter1":{"key1":"value1"},"parameter2":{"key2":{"key3":"value3"}}}'
-              failOpen: true
+              failurePolicy: FAIL_OPEN
               name: wasm-filter-4
               vmConfig:
                 code:
@@ -47,6 +47,7 @@
               configuration:
                 '@type': type.googleapis.com/google.protobuf.StringValue
                 value: '{"parameter1":{"key1":"value1","key2":"value2"},"parameter2":"value3"}'
+              failurePolicy: FAIL_CLOSED
               name: wasm-filter-1
               vmConfig:
                 code:
@@ -71,6 +72,7 @@
               configuration:
                 '@type': type.googleapis.com/google.protobuf.StringValue
                 value: '{"parameter1":"value1","parameter2":"value2"}'
+              failurePolicy: FAIL_CLOSED
               name: wasm-filter-2
               rootId: my-root-id
               vmConfig:
@@ -96,6 +98,7 @@
               configuration:
                 '@type': type.googleapis.com/google.protobuf.StringValue
                 value: ""
+              failurePolicy: FAIL_CLOSED
               name: envoyextensionpolicy/envoy-gateway/policy-for-gateway/wasm/2
               vmConfig:
                 code:

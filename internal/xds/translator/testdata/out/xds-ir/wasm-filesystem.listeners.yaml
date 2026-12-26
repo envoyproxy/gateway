@@ -22,7 +22,7 @@
               configuration:
                 '@type': type.googleapis.com/google.protobuf.StringValue
                 value: ""
-              failOpen: true
+              failurePolicy: FAIL_OPEN
               name: wasm-filter-2
               rootId: my-root-id
               vmConfig:
@@ -39,6 +39,7 @@
               configuration:
                 '@type': type.googleapis.com/google.protobuf.StringValue
                 value: '{"mode":"enforce"}'
+              failurePolicy: FAIL_CLOSED
               name: wasm-filter-1
               vmConfig:
                 code:

@@ -312,7 +312,7 @@ xdsIR:
         envoyExtensions:
           wasms:
           - config: null
-            failOpen: false
+            failurePolicy: FailClosed
             name: envoyextensionpolicy/default/policy-for-http-route-1/wasm/0
             path: /var/lib/envoy/shared-filter.wasm
             vmID: envoyextensionpolicy/default/wasm//var/lib/envoy/shared-filter.wasm
@@ -350,7 +350,7 @@ xdsIR:
         envoyExtensions:
           wasms:
           - config: null
-            failOpen: false
+            failurePolicy: FailClosed
             name: envoyextensionpolicy/default/policy-for-http-route-2/wasm/0
             path: /var/lib/envoy/shared-filter.wasm
             vmID: envoyextensionpolicy/default/wasm//var/lib/envoy/shared-filter.wasm
