@@ -4228,6 +4228,8 @@ func TestProcessPoliciesSkipDeepCopyOnList(t *testing.T) {
 				}
 				tree := resource.NewResources()
 				rm := newResourceMapping()
+				// The policy under test targets gw-1, so it must be part of this tree.
+				rm.allAssociatedGateways.Insert(types.NamespacedName{Namespace: ns, Name: "gw-1"}.String())
 
 				require.NoError(t, tc.process(r, t.Context(), tree, rm))
 				require.True(t, sawUnsafeDisableDeepCopy, "List interceptor for %T was never invoked", tc.newList())
@@ -4275,4 +4277,272 @@ func TestProcessPoliciesSkipDeepCopyOnList(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestPolicyTargetsInTree(t *testing.T) {
+	const ns = "default"
+
+	ref := func(group, kind, name string) gwapiv1.LocalPolicyTargetReferenceWithSectionName {
+		return gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+			LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+				Group: gwapiv1.Group(group),
+				Kind:  gwapiv1.Kind(kind),
+				Name:  gwapiv1.ObjectName(name),
+			},
+		}
+	}
+
+	resourceMap := newResourceMapping()
+	resourceMap.allAssociatedGateways.Insert(types.NamespacedName{Namespace: ns, Name: "gw-1"}.String())
+	resourceMap.allAssociatedHTTPRoutes.Insert(types.NamespacedName{Namespace: ns, Name: "route-1"}.String())
+
+	resourceTree := resource.NewResources()
+	resourceTree.GatewayClass = &gwapiv1.GatewayClass{ObjectMeta: metav1.ObjectMeta{Name: "gc-1"}}
+	resourceTree.Gateways = []*gwapiv1.Gateway{{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "gw-1", Labels: map[string]string{"team": "edge"}},
+	}}
+	resourceTree.HTTPRoutes = []*gwapiv1.HTTPRoute{
+		{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "route-1", Labels: map[string]string{"app": "web"}},
+		},
+		{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "other", Name: "route-2", Labels: map[string]string{"app": "web", "scope": "other"}},
+		},
+	}
+
+	testCases := []struct {
+		name    string
+		targets egv1a1.PolicyTargetReferences
+		expect  bool
+	}{
+		{
+			name:   "no target refs are kept",
+			expect: true,
+		},
+		{
+			name: "targetSelectors matching a gateway are kept",
+			targets: egv1a1.PolicyTargetReferences{
+				TargetSelectors: []egv1a1.TargetSelector{{Kind: resource.KindGateway}},
+			},
+			expect: true,
+		},
+		{
+			name: "targetSelectors matching no target are filtered",
+			targets: egv1a1.PolicyTargetReferences{
+				TargetSelectors: []egv1a1.TargetSelector{{
+					Kind:        resource.KindGateway,
+					MatchLabels: map[string]string{"team": "core"},
+				}},
+			},
+			expect: false,
+		},
+		{
+			name: "targetSelectors matching labels are kept",
+			targets: egv1a1.PolicyTargetReferences{
+				TargetSelectors: []egv1a1.TargetSelector{{
+					Kind:        resource.KindHTTPRoute,
+					MatchLabels: map[string]string{"app": "web"},
+				}},
+			},
+			expect: true,
+		},
+		{
+			name: "targetSelectors in another namespace are filtered",
+			targets: egv1a1.PolicyTargetReferences{
+				TargetSelectors: []egv1a1.TargetSelector{{
+					Kind:        resource.KindHTTPRoute,
+					MatchLabels: map[string]string{"scope": "other"},
+				}},
+			},
+			expect: false,
+		},
+		{
+			name: "targetSelectors from all namespaces are kept",
+			targets: egv1a1.PolicyTargetReferences{
+				TargetSelectors: []egv1a1.TargetSelector{{
+					Kind:        resource.KindHTTPRoute,
+					Namespaces:  &egv1a1.TargetSelectorNamespaces{From: egv1a1.TargetNamespaceFromAll},
+					MatchLabels: map[string]string{"scope": "other"},
+				}},
+			},
+			expect: true,
+		},
+		{
+			name: "targetSelectors for kinds resolved later are kept",
+			targets: egv1a1.PolicyTargetReferences{
+				TargetSelectors: []egv1a1.TargetSelector{{Kind: resource.KindService}},
+			},
+			expect: true,
+		},
+		{
+			name: "targetSelectors are kept even when the targetRefs don't match",
+			targets: egv1a1.PolicyTargetReferences{
+				TargetRefs:      []gwapiv1.LocalPolicyTargetReferenceWithSectionName{ref(gwapiv1.GroupName, resource.KindGateway, "gw-2")},
+				TargetSelectors: []egv1a1.TargetSelector{{Kind: resource.KindGateway}},
+			},
+			expect: true,
+		},
+		{
+			name: "targetRefs and targetSelectors that don't match are filtered",
+			targets: egv1a1.PolicyTargetReferences{
+				TargetRefs:      []gwapiv1.LocalPolicyTargetReferenceWithSectionName{ref(gwapiv1.GroupName, resource.KindGateway, "gw-2")},
+				TargetSelectors: []egv1a1.TargetSelector{{Kind: resource.KindGateway, MatchLabels: map[string]string{"team": "core"}}},
+			},
+			expect: false,
+		},
+		{
+			name: "gateway in tree",
+			targets: egv1a1.PolicyTargetReferences{
+				TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{ref(gwapiv1.GroupName, resource.KindGateway, "gw-1")},
+			},
+			expect: true,
+		},
+		{
+			name: "gateway not in tree",
+			targets: egv1a1.PolicyTargetReferences{
+				TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{ref(gwapiv1.GroupName, resource.KindGateway, "gw-2")},
+			},
+			expect: false,
+		},
+		{
+			name: "route in tree",
+			targets: egv1a1.PolicyTargetReferences{
+				TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{ref(gwapiv1.GroupName, resource.KindHTTPRoute, "route-1")},
+			},
+			expect: true,
+		},
+		{
+			name: "one matching target is enough",
+			targets: egv1a1.PolicyTargetReferences{
+				TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+					ref(gwapiv1.GroupName, resource.KindGateway, "gw-2"),
+					ref(gwapiv1.GroupName, resource.KindHTTPRoute, "route-1"),
+				},
+			},
+			expect: true,
+		},
+		{
+			name: "no matching target",
+			targets: egv1a1.PolicyTargetReferences{
+				TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+					ref(gwapiv1.GroupName, resource.KindGateway, "gw-2"),
+					ref(gwapiv1.GroupName, resource.KindHTTPRoute, "route-2"),
+				},
+			},
+			expect: false,
+		},
+		{
+			name: "service targets are kept",
+			targets: egv1a1.PolicyTargetReferences{
+				TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{ref("", resource.KindService, "svc-1")},
+			},
+			expect: true,
+		},
+		{
+			name: "gatewayclass in tree",
+			targets: egv1a1.PolicyTargetReferences{
+				TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{ref(gwapiv1.GroupName, resource.KindGatewayClass, "gc-1")},
+			},
+			expect: true,
+		},
+		{
+			name: "gatewayclass not in tree",
+			targets: egv1a1.PolicyTargetReferences{
+				TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{ref(gwapiv1.GroupName, resource.KindGatewayClass, "gc-2")},
+			},
+			expect: false,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.expect, policyTargetsInTree(ns, tc.targets, resourceTree, resourceMap))
+		})
+	}
+}
+
+func TestProcessBackendTrafficPoliciesFiltersUnrelatedTargets(t *testing.T) {
+	const ns = "default"
+
+	newPolicy := func(name string, target gwapiv1.LocalPolicyTargetReferenceWithSectionName) *egv1a1.BackendTrafficPolicy {
+		return &egv1a1.BackendTrafficPolicy{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name},
+			Spec: egv1a1.BackendTrafficPolicySpec{
+				PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+					TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{target},
+				},
+			},
+		}
+	}
+	target := func(group, kind, name string) gwapiv1.LocalPolicyTargetReferenceWithSectionName {
+		return gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+			LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+				Group: gwapiv1.Group(group),
+				Kind:  gwapiv1.Kind(kind),
+				Name:  gwapiv1.ObjectName(name),
+			},
+		}
+	}
+
+	fakeClient := fakeclient.NewClientBuilder().
+		WithScheme(envoygateway.GetScheme()).
+		WithObjects(
+			newPolicy("for-gateway", target(gwapiv1.GroupName, resource.KindGateway, "gw-1")),
+			newPolicy("for-route", target(gwapiv1.GroupName, resource.KindHTTPRoute, "route-1")),
+			newPolicy("for-other-route", target(gwapiv1.GroupName, resource.KindHTTPRoute, "route-2")),
+			newPolicy("for-service", target("", resource.KindService, "svc-1")),
+		).
+		Build()
+
+	r := &gatewayAPIReconciler{
+		log:    logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
+		client: fakeClient,
+	}
+	resourceTree := resource.NewResources()
+	resourceMap := newResourceMapping()
+	resourceMap.allAssociatedGateways.Insert(types.NamespacedName{Namespace: ns, Name: "gw-1"}.String())
+	resourceMap.allAssociatedHTTPRoutes.Insert(types.NamespacedName{Namespace: ns, Name: "route-1"}.String())
+
+	require.NoError(t, r.processBackendTrafficPolicies(t.Context(), resourceTree, resourceMap))
+
+	names := make([]string, 0, len(resourceTree.BackendTrafficPolicies))
+	for _, policy := range resourceTree.BackendTrafficPolicies {
+		names = append(names, policy.Name)
+	}
+	require.ElementsMatch(t, []string{"for-gateway", "for-route", "for-service"}, names)
+}
+
+func TestProcessEnvoyExtensionPoliciesKeepsTargetsOutsideTree(t *testing.T) {
+	const ns = "default"
+
+	policy := &egv1a1.EnvoyExtensionPolicy{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "for-other-route"},
+		Spec: egv1a1.EnvoyExtensionPolicySpec{
+			PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+				TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{{
+					LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+						Group: gwapiv1.GroupName,
+						Kind:  gwapiv1.Kind(resource.KindHTTPRoute),
+						Name:  "route-2",
+					},
+				}},
+			},
+		},
+	}
+
+	fakeClient := fakeclient.NewClientBuilder().
+		WithScheme(envoygateway.GetScheme()).
+		WithObjects(policy).
+		Build()
+
+	r := &gatewayAPIReconciler{
+		log:    logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
+		client: fakeClient,
+	}
+	resourceTree := resource.NewResources()
+	resourceMap := newResourceMapping()
+
+	require.NoError(t, r.processEnvoyExtensionPolicies(t.Context(), resourceTree, resourceMap))
+	require.Len(t, resourceTree.EnvoyExtensionPolicies, 1)
+	require.Equal(t, policy.Name, resourceTree.EnvoyExtensionPolicies[0].Name)
 }
