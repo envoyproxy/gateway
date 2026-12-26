@@ -43,6 +43,25 @@ func NamespacedName(obj client.Object) types.NamespacedName {
 	}
 }
 
+// GatewayResourceName keeps names usable as pod labels and Service names.
+// Reserve the generated format so a literal Gateway name cannot collide with
+// another Gateway's generated resource name.
+func GatewayResourceName(name string) string {
+	generated := len(name) == len("gateway-")+48 && strings.HasPrefix(name, "gateway-")
+	if generated {
+		for _, c := range name[len("gateway-"):] {
+			if !strings.ContainsRune("0123456789abcdef", c) {
+				generated = false
+				break
+			}
+		}
+	}
+	if len(name) > 0 && len(name) <= 63 && name[0] >= 'a' && name[0] <= 'z' && !strings.Contains(name, ".") && !generated {
+		return name
+	}
+	return "gateway-" + Digest256(name)[:48]
+}
+
 // GetHashedName returns a partially hashed name for the string including up to the given length of the original name characters before the hash.
 // Input `nsName` should be formatted as `{Namespace}/{ResourceName}`.
 func GetHashedName(nsName string, length int) string {

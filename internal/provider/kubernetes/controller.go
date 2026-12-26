@@ -2265,7 +2265,7 @@ func (r *gatewayAPIReconciler) processServiceClusterForGateway(ctx context.Conte
 	// Check if gateway namespaced mode is used. If it is, the service's name is the same as
 	// the gateway's and it lives in the gateway's namespace not the controller's.
 	if r.gatewayNamespaceMode {
-		proxySvcName, proxySvcNamespace = gateway.Name, gateway.Namespace
+		proxySvcName, proxySvcNamespace = utils.GatewayResourceName(gateway.Name), gateway.Namespace
 	}
 
 	// Check if the service name was specified in EnvoyProxy

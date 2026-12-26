@@ -8,6 +8,7 @@ package kubernetes
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -632,7 +633,10 @@ func (r *gatewayAPIReconciler) validateServiceForReconcile(obj client.Object) bo
 
 	// Merged gateways will have only this label, update status of all Gateways under found GatewayClass.
 	gcName, ok := labels[gatewayapi.OwningGatewayClassLabel]
-	if ok && r.isGatewayClassMerged(gcName) {
+	if ok {
+		gcName = r.gatewayClassNameFromLabel(ctx, gcName)
+	}
+	if gcName != "" && r.isGatewayClassMerged(gcName) {
 		if err := r.updateStatusForGatewaysUnderGatewayClass(ctx, gcName); err != nil {
 			r.log.Info("no Gateways found under GatewayClass", "name", gcName)
 			return false
@@ -934,7 +938,10 @@ func (r *gatewayAPIReconciler) validateObjectForReconcile(obj client.Object) boo
 
 	// Merged gateways will have only this label, update status of all Gateways under found GatewayClass.
 	gcName, ok := labels[gatewayapi.OwningGatewayClassLabel]
-	if ok && r.isGatewayClassMerged(gcName) {
+	if ok {
+		gcName = r.gatewayClassNameFromLabel(ctx, gcName)
+	}
+	if gcName != "" && r.isGatewayClassMerged(gcName) {
 		if err := r.updateStatusForGatewaysUnderGatewayClass(ctx, gcName); err != nil {
 			r.log.Info("no Gateways found under GatewayClass", "name", gcName)
 			return false
@@ -1009,24 +1016,59 @@ func (r *gatewayAPIReconciler) envoyServiceForGateway(ctx context.Context, gatew
 	return &services.Items[0], nil
 }
 
+// gatewayClassNameFromLabel resolves a hashed class label to its original name.
+func (r *gatewayAPIReconciler) gatewayClassNameFromLabel(ctx context.Context, name string) string {
+	if !strings.HasPrefix(name, "H-") {
+		return name
+	}
+	classes := new(gwapiv1.GatewayClassList)
+	if err := r.client.List(ctx, classes); err != nil {
+		return ""
+	}
+	for i := range classes.Items {
+		if gatewayapi.GatewayNameLabelValue(classes.Items[i].Name) == name {
+			return classes.Items[i].Name
+		}
+	}
+	return ""
+}
+
 // findOwningGateway finds a Gateway using the provided labels.
 // Returns the Gateway only if it belongs to this controller, or nil otherwise.
 func (r *gatewayAPIReconciler) findOwningGateway(ctx context.Context, labels map[string]string) *gwapiv1.Gateway {
 	gwName, ok := labels[gatewayapi.OwningGatewayNameLabel]
-	if !ok {
+	if !ok || gwName == "" {
 		return nil
 	}
 
 	gwNamespace, ok := labels[gatewayapi.OwningGatewayNamespaceLabel]
-	if !ok {
+	if !ok || gwNamespace == "" {
 		return nil
 	}
 
-	gatewayKey := types.NamespacedName{Namespace: gwNamespace, Name: gwName}
 	gtw := new(gwapiv1.Gateway)
-	if err := r.client.Get(ctx, gatewayKey, gtw); err != nil {
-		r.log.Info("gateway not found", "namespace", gtw.Namespace, "name", gtw.Name)
-		return nil
+	if strings.HasPrefix(gwName, "H-") {
+		// Hashed label values cannot be used directly as Gateway names.
+		gateways := new(gwapiv1.GatewayList)
+		if err := r.client.List(ctx, gateways, client.InNamespace(gwNamespace)); err != nil {
+			return nil
+		}
+		for i := range gateways.Items {
+			candidate := &gateways.Items[i]
+			if gatewayapi.GatewayOwnerLabels(gwNamespace, candidate.Name)[gatewayapi.OwningGatewayNameLabel] == gwName {
+				gtw = candidate
+				break
+			}
+		}
+		if gtw.Name == "" {
+			return nil
+		}
+	} else {
+		gatewayKey := types.NamespacedName{Namespace: gwNamespace, Name: gwName}
+		if err := r.client.Get(ctx, gatewayKey, gtw); err != nil {
+			r.log.Info("gateway not found", "namespace", gwNamespace, "name", gwName)
+			return nil
+		}
 	}
 
 	if !r.validateGatewayForReconcile(gtw) {
@@ -1331,7 +1373,10 @@ func (r *gatewayAPIReconciler) isProxyServiceCluster(labels map[string]string) b
 	}
 
 	gcName, ok := labels[gatewayapi.OwningGatewayClassLabel]
-	if ok && r.isGatewayClassMerged(gcName) {
+	if ok {
+		gcName = r.gatewayClassNameFromLabel(context.Background(), gcName)
+	}
+	if gcName != "" && r.isGatewayClassMerged(gcName) {
 		return true
 	}
 

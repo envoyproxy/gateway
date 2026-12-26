@@ -226,7 +226,7 @@ func (r *ResourceRender) validatePodSpec(pod *corev1.PodSpec) error {
 
 func (r *ResourceRender) Name() string {
 	if r.GatewayNamespaceMode {
-		return r.infra.Name
+		return utils.GatewayResourceName(r.infra.Name)
 	}
 
 	return ExpectedResourceHashedName(r.infra.Name)
@@ -292,7 +292,7 @@ func (r *ResourceRender) ServiceAccount() (*corev1.ServiceAccount, error) {
 func (r *ResourceRender) envoyLabels(extraLabels map[string]string) map[string]string {
 	appLabels := EnvoyAppLabel()
 	if r.GatewayNamespaceMode {
-		appLabels[gatewayapi.GatewayNameLabel] = r.Name()
+		appLabels[gatewayapi.GatewayNameLabel] = gatewayapi.GatewayNameLabelValue(r.infra.Name)
 	}
 	maps.Copy(appLabels, extraLabels)
 
