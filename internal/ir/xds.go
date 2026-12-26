@@ -1833,7 +1833,7 @@ type OIDC struct {
 	// CookieDomain sets the domain of the cookies set by the oauth filter.
 	CookieDomain *string `json:"cookieDomain,omitempty"`
 
-	// CookieConfigs allows overriding the SameSite attribute for OIDC cookies.
+	// CookieConfig allows overriding the SameSite attribute for OIDC cookies.
 	// If a specific cookie is not configured, it will use the default xds value of disabled.
 	// +optional
 	CookieConfig *egv1a1.OIDCCookieConfig `json:"cookieConfig,omitempty"`
