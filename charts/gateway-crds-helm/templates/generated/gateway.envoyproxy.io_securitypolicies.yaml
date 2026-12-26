@@ -2658,6 +2658,8 @@ spec:
                           Removals are applied last, so a header that is both set and removed by the
                           authorization service is not sent to the backend server.
                         items:
+                          minLength: 1
+                          pattern: ^:?[A-Za-z0-9!#$%&'*+\-.^_\x60|~]+$
                           type: string
                         minItems: 1
                         type: array

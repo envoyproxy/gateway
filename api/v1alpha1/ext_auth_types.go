@@ -184,6 +184,8 @@ type GRPCExtAuthService struct {
 	// authorization service is not sent to the backend server.
 	// +optional
 	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:Pattern=`^:?[A-Za-z0-9!#$%&'*+\-.^_\x60|~]+$`
 	HeadersToBackend []string `json:"headersToBackend,omitempty"`
 }
 
