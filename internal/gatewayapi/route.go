@@ -3143,6 +3143,7 @@ func (t *Translator) processDestination(name string, backendRefContext BackendRe
 	tls, tlsErr := t.applyBackendTLSSetting(
 		backendRef.BackendObjectReference,
 		backendNamespace,
+		protocol,
 		gwapiv1.ParentReference{
 			Group:       parentRef.Group,
 			Kind:        parentRef.Kind,
@@ -3369,16 +3370,12 @@ func (t *Translator) processServiceDestinationSetting(
 				backendNamespace, string(backendRef.Name)),
 			gwapiv1.RouteReasonUnsupportedValue)
 	}
-	var servicePort corev1.ServicePort
-	transport := corev1.ProtocolTCP
-	if defaultProtocol == ir.UDP {
-		transport = corev1.ProtocolUDP
-	}
-	for _, port := range service.Spec.Ports {
-		if port.Port == *backendRef.Port && getServicePortProtocol(port.Protocol) == transport {
-			servicePort = port
-			break
-		}
+	transport := serviceTransportProtocol(defaultProtocol)
+	servicePort := findServicePort(service, *backendRef.Port, transport)
+	if servicePort == nil {
+		return nil, status.NewRouteStatusError(
+			fmt.Errorf("%s Port %d not found on Service %s/%s", transport, *backendRef.Port, backendNamespace, backendRef.Name),
+			status.RouteReasonPortNotFound)
 	}
 
 	// support HTTPRouteBackendProtocolH2C/GRPC
@@ -3393,7 +3390,7 @@ func (t *Translator) processServiceDestinationSetting(
 	// marker even when the remote cluster currently has no ready endpoints.
 	if isServiceHeadless(service) || service.Labels[resource.RemoteClusterLabel] == "true" || !t.IsServiceRouting(envoyProxy, btpRoutingType) {
 		endpoints, addrType, source = t.serviceEndpoints(service, resource.KindService,
-			resource.EndpointPortName(service, &servicePort), getServicePortProtocol(servicePort.Protocol))
+			resource.EndpointPortName(service, servicePort), transport)
 		if len(endpoints) == 0 {
 			return nil, status.NewRouteStatusError(
 				fmt.Errorf("no ready endpoints for the related Service %s/%s", backendNamespace, backendRef.Name),
@@ -3675,6 +3672,7 @@ func (t *Translator) processBackendExtensions(
 func (t *Translator) getTargetBackendReference(
 	backendRef gwapiv1.BackendObjectReference,
 	backendNamespace string,
+	protocol ir.AppProtocol,
 ) gwapiv1.LocalPolicyTargetReferenceWithSectionName {
 	ref := gwapiv1.LocalPolicyTargetReferenceWithSectionName{
 		LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
@@ -3700,13 +3698,9 @@ func (t *Translator) getTargetBackendReference(
 	switch {
 	case backendRef.Kind == nil || *backendRef.Kind == resource.KindService:
 		if service := t.GetService(backendNamespace, string(backendRef.Name)); service != nil {
-			for _, port := range service.Spec.Ports {
-				if port.Port == *backendRef.Port {
-					if port.Name != "" {
-						ref.SectionName = SectionNamePtr(port.Name)
-						break
-					}
-				}
+			port := findServicePort(service, *backendRef.Port, serviceTransportProtocol(protocol))
+			if port != nil && port.Name != "" {
+				ref.SectionName = SectionNamePtr(port.Name)
 			}
 		}
 

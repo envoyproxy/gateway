@@ -152,6 +152,7 @@ func (t *Translator) processExtServiceDestination(
 	backendTLS, err = t.applyBackendTLSSetting(
 		backendRef.BackendObjectReference,
 		backendNamespace,
+		protocol,
 		// Gateway is not the appropriate parent reference here because the owner
 		// of the BackendRef is the policy, and there is no hierarchy
 		// relationship between the policy and a gateway.

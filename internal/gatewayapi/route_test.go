@@ -662,10 +662,12 @@ func TestRemoteDiscoveryServiceRouting(t *testing.T) {
 }
 
 func TestRemoteDiscoveryNamedPortTLSPolicy(t *testing.T) {
+	https := corev1.ServicePort{Name: "https", Port: 443, Protocol: corev1.ProtocolTCP}
+	quic := corev1.ServicePort{Name: "quic", Port: 443, Protocol: corev1.ProtocolUDP}
 	svc := &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "ai", Name: "llama", Labels: map[string]string{resource.RemoteClusterLabel: "true"}},
 		Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{
-			{Name: "https", Port: 443, Protocol: corev1.ProtocolTCP},
+			quic, https,
 			{Name: "https", Port: 8443, Protocol: corev1.ProtocolTCP},
 		}},
 	}
@@ -676,6 +678,10 @@ func TestRemoteDiscoveryNamedPortTLSPolicy(t *testing.T) {
 				LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{Kind: "Service", Name: "llama"},
 				SectionName:                SectionNamePtr("https"),
 			}},
+			Validation: gwapiv1.BackendTLSPolicyValidation{
+				Hostname:                "llama.example.com",
+				WellKnownCACertificates: new(gwapiv1.WellKnownCACertificatesSystem),
+			},
 		},
 	}
 	tr := &Translator{TranslatorContext: &TranslatorContext{}}
@@ -684,19 +690,38 @@ func TestRemoteDiscoveryNamedPortTLSPolicy(t *testing.T) {
 	tr.SetEndpointSlicesForBackend([]*discoveryv1.EndpointSlice{{
 		ObjectMeta: metav1.ObjectMeta{Namespace: svc.Namespace, Labels: map[string]string{discoveryv1.LabelServiceName: svc.Name}},
 		Ports: []discoveryv1.EndpointPort{
+			{Name: new("quic"), Port: new(int32(14443)), Protocol: new(corev1.ProtocolUDP)},
 			{Name: new("https"), Port: new(int32(10443))},
 			{Name: new("remote/8443"), Port: new(int32(18443))},
 		},
 		Endpoints: []discoveryv1.Endpoint{{Addresses: []string{"192.0.2.10"}}},
 	}})
-	for port, want := range map[int32]uint32{443: 10443, 8443: 18443} {
-		ref := gwapiv1.BackendObjectReference{Name: "llama", Port: PortNumPtr(port)}
-		require.Same(t, policy, tr.getBackendTLSPolicy(ref, svc.Namespace))
-		ds, err := tr.processServiceDestinationSetting(svc.Name, ref, svc.Namespace, ir.HTTP, nil, nil)
+	parent := &RouteParentContext{ParentReference: &gwapiv1.ParentReference{Name: "gateway"}}
+	meta := metav1.ObjectMeta{Namespace: svc.Namespace, Name: "route"}
+	httpRoute := &HTTPRouteContext{HTTPRoute: &gwapiv1.HTTPRoute{ObjectMeta: meta}}
+	udpRoute := &UDPRouteContext{UDPRoute: &gwapiv1.UDPRoute{ObjectMeta: meta}}
+	resolve := func(t *testing.T, route RouteContext, port int32, want uint32) *ir.DestinationSetting {
+		t.Helper()
+		ref := BackendRefWithFilters{BackendRef: &gwapiv1.BackendRef{
+			BackendObjectReference: gwapiv1.BackendObjectReference{Name: "llama", Port: PortNumPtr(port)},
+		}}
+		ds, _, err := tr.processDestination(svc.Name, ref, parent, route, resource.NewResources(), nil, nil, nil)
 		require.NoError(t, err)
 		require.Len(t, ds.Endpoints, 1)
 		require.Equal(t, want, ds.Endpoints[0].Port)
+		return ds
 	}
+	check := func(t *testing.T) {
+		for port, want := range map[int32]uint32{443: 10443, 8443: 18443} {
+			ds := resolve(t, httpRoute, port, want)
+			require.NotNil(t, ds.TLS)
+			require.Equal(t, new("llama.example.com"), ds.TLS.SNI)
+		}
+		require.Nil(t, resolve(t, udpRoute, 443, 14443).TLS)
+	}
+	t.Run("UDP first", check)
+	svc.Spec.Ports[0], svc.Spec.Ports[1] = https, quic
+	t.Run("TCP first", check)
 }
 
 func TestRemoteDiscoverySelectsTransportForSharedServicePort(t *testing.T) {
