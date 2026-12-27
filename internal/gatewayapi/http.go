@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/ir"
 )
@@ -98,6 +100,24 @@ func buildIRHTTP2Settings(http2Settings *egv1a1.HTTP2Settings) (*ir.HTTP2Setting
 				errs = errors.Join(errs, fmt.Errorf("invalid ConnectionKeepalive.IdleInterval: %w", err))
 			} else {
 				keepalive.IdleInterval = ir.MetaV1DurationPtr(d)
+			}
+		}
+		// Envoy's KeepaliveSettings requires a timeout, and every duration it sets must
+		// be at least 1ms; without these checks Envoy rejects the listener or cluster
+		// after the policy is reported as accepted.
+		if keepalive.Timeout == nil {
+			errs = errors.Join(errs, fmt.Errorf("ConnectionKeepalive.Timeout must be set when ConnectionKeepalive is configured"))
+		}
+		for _, f := range []struct {
+			name string
+			d    *metav1.Duration
+		}{
+			{"Interval", keepalive.Interval},
+			{"Timeout", keepalive.Timeout},
+			{"IdleInterval", keepalive.IdleInterval},
+		} {
+			if f.d != nil && f.d.Duration < time.Millisecond {
+				errs = errors.Join(errs, fmt.Errorf("ConnectionKeepalive.%s must be at least 1ms", f.name))
 			}
 		}
 		http2.ConnectionKeepalive = keepalive
