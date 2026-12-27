@@ -44,6 +44,9 @@ type HTTPFiltersContext struct {
 	ParentRef *RouteParentContext
 	Route     RouteContext
 	RuleIdx   int
+
+	// ruleName selects rule-level policies independently of RuleIdx, which names mirror clusters.
+	ruleName *gwapiv1.SectionName
 }
 
 // HTTPFilterIR contains the ir processing results.
@@ -127,6 +130,7 @@ func (t *Translator) ProcessHTTPFilters(
 	route RouteContext,
 	filters []gwapiv1.HTTPRouteFilter,
 	ruleIdx int,
+	ruleName *gwapiv1.SectionName,
 	resources *resource.Resources,
 	xdsIR resource.XdsIRMap,
 ) (*HTTPFiltersContext, []status.Error) {
@@ -134,6 +138,7 @@ func (t *Translator) ProcessHTTPFilters(
 		ParentRef:    parentRef,
 		Route:        route,
 		RuleIdx:      ruleIdx,
+		ruleName:     ruleName,
 		HTTPFilterIR: &HTTPFilterIR{},
 	}
 	var errs status.TypedErrorCollector
@@ -253,13 +258,15 @@ func (t *Translator) ProcessGRPCFilters(
 	parentRef *RouteParentContext,
 	route RouteContext,
 	filters []gwapiv1.GRPCRouteFilter,
+	ruleName *gwapiv1.SectionName,
 	resources *resource.Resources,
 	xdsIR resource.XdsIRMap,
 ) (*HTTPFiltersContext, []status.Error) {
+	// Leave RuleIdx at zero to preserve existing gRPC mirror cluster names.
 	httpFiltersContext := &HTTPFiltersContext{
-		ParentRef: parentRef,
-		Route:     route,
-
+		ParentRef:    parentRef,
+		Route:        route,
+		ruleName:     ruleName,
 		HTTPFilterIR: &HTTPFilterIR{},
 	}
 
@@ -1207,9 +1214,14 @@ func (t *Translator) processRequestMirrorFilter(
 	}
 
 	destName := fmt.Sprintf("%s-mirror-%d", irRouteDestinationName(filterContext.Route, filterContext.RuleIdx), filterIdx)
-	settingName := irDestinationSettingName(destName, -1 /*unused*/)
 	gatewayCtx := GetRouteParentContext(filterContext.Route, *filterContext.ParentRef.ParentReference, t.GatewayControllerName).GetGateway()
-	btpRoutingType := t.resolveBTPRoutingType(gatewayCtx, filterContext.Route, filterContext.ParentRef, nil)
+	btpRoutingType := t.resolveBTPRoutingType(gatewayCtx, filterContext.Route, filterContext.ParentRef, filterContext.ruleName)
+	if routeType == resource.KindGRPCRoute {
+		destName = t.grpcMirrorDestinationName(destName, gatewayCtx, filterContext.Route, btpRoutingType)
+	} else {
+		destName = t.routingDestinationName(destName, gatewayCtx, filterContext.Route, filterContext.ParentRef, filterContext.ruleName)
+	}
+	settingName := irDestinationSettingName(destName, -1 /*unused*/)
 	ds, _, err := t.processDestination(settingName, mirrorBackendRef, filterContext.ParentRef, filterContext.Route, resources, gatewayCtx, btpRoutingType, xdsIR)
 	if err != nil {
 		// Gateway API conformance: When backendRef Service exists but has no endpoints,
@@ -1236,6 +1248,30 @@ func (t *Translator) processRequestMirrorFilter(
 
 	filterContext.Mirrors = append(filterContext.Mirrors, &ir.MirrorPolicy{Destination: routeDst, Percentage: percent})
 	return nil
+}
+
+// gRPC mirror names omit the rule index. Reserve the plain name for the route's
+// routing type without a rule or listener override. When several parentRefs feed
+// the same xDS table, use the first attached parent in spec order as their common baseline.
+func (t *Translator) grpcMirrorDestinationName(name string, gateway *GatewayContext, route RouteContext, effective *egv1a1.RoutingType) string {
+	if gateway == nil {
+		return name
+	}
+	key := t.getIRKey(gateway.Gateway)
+	for _, ref := range route.GetParentReferences() {
+		parent := route.GetRouteParentContext(ref)
+		gw := parent.GetGateway()
+		if gw == nil || t.getIRKey(gw.Gateway) != key {
+			continue
+		}
+		service := t.IsServiceRouting(gateway.envoyProxy, effective)
+		baseline := t.resolveBTPRoutingType(gw, route, parent, nil)
+		if service != t.IsServiceRouting(gw.envoyProxy, baseline) {
+			return nameWithRoutingType(name, service)
+		}
+		break
+	}
+	return name
 }
 
 func (t *Translator) applyRequestMirrorModifier(filterContext *HTTPFiltersContext) status.Error {
