@@ -12,6 +12,7 @@ import (
 
 	endpointv3 "github.com/envoyproxy/go-control-plane/envoy/config/endpoint/v3"
 	resourcev3 "github.com/envoyproxy/go-control-plane/pkg/resource/v3"
+	"google.golang.org/protobuf/encoding/protojson"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/sets"
 
@@ -88,9 +89,21 @@ func dropPatchTargetedEndpointContexts(table *types.ResourceVersionTable, polici
 	}
 	for _, policy := range policies {
 		for _, patch := range policy.JSONPatches {
-			if patch.Type == resourcev3.EndpointType {
-				delete(table.EndpointContexts, patch.Name)
+			if patch.Type != resourcev3.EndpointType {
+				continue
 			}
+			// A whole-resource add uses the resource name inside value; patch.Name
+			// is ignored by processJSONPatches for this operation.
+			if patch.Operation.Op == ir.JSONPatchOpAdd && patch.Operation.IsPathNilOrEmpty() && patch.Operation.IsJSONPathNilOrEmpty() {
+				if patch.Operation.Value != nil {
+					assignment := new(endpointv3.ClusterLoadAssignment)
+					if err := protojson.Unmarshal(patch.Operation.Value.Raw, assignment); err == nil {
+						delete(table.EndpointContexts, assignment.ClusterName)
+					}
+				}
+				continue
+			}
+			delete(table.EndpointContexts, patch.Name)
 		}
 	}
 }

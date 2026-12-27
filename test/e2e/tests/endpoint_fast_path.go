@@ -9,18 +9,22 @@ package tests
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	eg "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 	"sigs.k8s.io/gateway-api/conformance/utils/http"
 	"sigs.k8s.io/gateway-api/conformance/utils/kubernetes"
 	"sigs.k8s.io/gateway-api/conformance/utils/suite"
@@ -129,6 +133,61 @@ var EndpointFastPathTest = suite.ConformanceTest{
 					"the full path did not publish the endpoint update")
 			}
 		}
+
+		// A full-resource add targets the CLA named inside value. Its Name field
+		// is ignored, so the fast path must not replace this patched assignment.
+		clusterName := "httproute/" + ConformanceInfraNamespace + "/endpoint-fast-path/rule/0"
+		emptyPath := ""
+		patchValue := []byte(fmt.Sprintf(`{"clusterName":%q,"endpoints":[{"lbEndpoints":[{"endpoint":{"address":{"socketAddress":{"address":%q,"portValue":3000}}},"loadBalancingWeight":1}],"loadBalancingWeight":1}]}`,
+			clusterName, endpoints[0].Addresses[0]))
+		group := gwapiv1.Group(gwapiv1.GroupName)
+		policy := &eg.EnvoyPatchPolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: "endpoint-fast-path-whole-resource-add", Namespace: ConformanceInfraNamespace},
+			Spec: eg.EnvoyPatchPolicySpec{
+				Type: eg.JSONPatchEnvoyPatchType,
+				TargetRef: gwapiv1.LocalPolicyTargetReference{
+					Group: group, Kind: gwapiv1.Kind("Gateway"), Name: "same-namespace",
+				},
+				JSONPatches: []eg.EnvoyJSONPatchConfig{{
+					Type: eg.ClusterLoadAssignmentEnvoyResourceType,
+					Name: "ignored-patch-name",
+					Operation: eg.JSONPatchOperation{
+						Op: "add", Path: &emptyPath, Value: &apiextensionsv1.JSON{Raw: patchValue},
+					},
+				}},
+			},
+		}
+		require.NoError(t, s.Client.Create(t.Context(), policy))
+		t.Cleanup(func() { require.NoError(t, client.IgnoreNotFound(s.Client.Delete(context.Background(), policy))) })
+		require.NoError(t, wait.PollUntilContextTimeout(t.Context(), 3*time.Second, 2*time.Minute, true,
+			func(ctx context.Context) (bool, error) {
+				if err := s.Client.Get(ctx, client.ObjectKeyFromObject(policy), policy); err != nil {
+					return false, err
+				}
+				if len(policy.Status.Ancestors) == 0 {
+					return false, nil
+				}
+				var accepted, programmed bool
+				for _, condition := range policy.Status.Ancestors[0].Conditions {
+					if condition.Status != metav1.ConditionTrue {
+						continue
+					}
+					accepted = accepted || condition.Type == string(gwapiv1.PolicyConditionAccepted)
+					programmed = programmed || condition.Type == string(eg.PolicyConditionProgrammed)
+				}
+				return accepted && programmed, nil
+			}), "whole-resource EnvoyPatchPolicy was not accepted and programmed")
+		expect("infra-backend-v1", 200)
+
+		fastBefore, fullBefore := fastPublications(t, s), fullPublications(t, s)
+		require.NoError(t, s.Client.Get(t.Context(), client.ObjectKeyFromObject(slice), slice))
+		slice.Endpoints = []discoveryv1.Endpoint{endpoints[1]}
+		require.NoError(t, s.Client.Update(t.Context(), slice))
+		require.NoError(t, wait.PollUntilContextTimeout(t.Context(), 3*time.Second, 2*time.Minute, true,
+			func(context.Context) (bool, error) { return fullPublications(t, s) > fullBefore, nil }),
+			"the endpoint update did not take the full path for the patched assignment")
+		require.Equal(t, fastBefore, fastPublications(t, s), "the fast path must not overwrite a whole-resource endpoint patch")
+		expect("infra-backend-v1", 200)
 	},
 }
 
