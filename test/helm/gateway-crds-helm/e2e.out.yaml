@@ -4490,20 +4490,31 @@ spec:
                       probes start being sent.
                       The duration format is
                       Defaults to `7200s`.
+                      Must be between 1s and 32767s, and is rounded down to whole seconds.
                     pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                     type: string
+                    x-kubernetes-validations:
+                    - message: idleTime must be between 1s and 32767s
+                      rule: duration(self) >= duration('1s') && duration(self) < duration('32768s')
                   interval:
                     description: |-
                       The duration between keep-alive probes.
                       Defaults to `75s`.
+                      Must be between 1s and 32767s, and is rounded down to whole seconds.
                     pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                     type: string
+                    x-kubernetes-validations:
+                    - message: interval must be between 1s and 32767s
+                      rule: duration(self) >= duration('1s') && duration(self) < duration('32768s')
                   probes:
                     description: |-
                       The total number of unacknowledged probes to send before deciding
                       the connection is dead.
                       Defaults to 9.
+                      Must be between 1 and 127.
                     format: int32
+                    maximum: 127
+                    minimum: 1
                     type: integer
                 type: object
               telemetry:
@@ -6875,20 +6886,31 @@ spec:
                       probes start being sent.
                       The duration format is
                       Defaults to `7200s`.
+                      Must be between 1s and 32767s, and is rounded down to whole seconds.
                     pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                     type: string
+                    x-kubernetes-validations:
+                    - message: idleTime must be between 1s and 32767s
+                      rule: duration(self) >= duration('1s') && duration(self) < duration('32768s')
                   interval:
                     description: |-
                       The duration between keep-alive probes.
                       Defaults to `75s`.
+                      Must be between 1s and 32767s, and is rounded down to whole seconds.
                     pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                     type: string
+                    x-kubernetes-validations:
+                    - message: interval must be between 1s and 32767s
+                      rule: duration(self) >= duration('1s') && duration(self) < duration('32768s')
                   probes:
                     description: |-
                       The total number of unacknowledged probes to send before deciding
                       the connection is dead.
                       Defaults to 9.
+                      Must be between 1 and 127.
                     format: int32
+                    maximum: 127
+                    minimum: 1
                     type: integer
                 type: object
               timeout:
@@ -9360,20 +9382,33 @@ spec:
                                 probes start being sent.
                                 The duration format is
                                 Defaults to `7200s`.
+                                Must be between 1s and 32767s, and is rounded down to whole seconds.
                               pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                               type: string
+                              x-kubernetes-validations:
+                              - message: idleTime must be between 1s and 32767s
+                                rule: duration(self) >= duration('1s') && duration(self)
+                                  < duration('32768s')
                             interval:
                               description: |-
                                 The duration between keep-alive probes.
                                 Defaults to `75s`.
+                                Must be between 1s and 32767s, and is rounded down to whole seconds.
                               pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                               type: string
+                              x-kubernetes-validations:
+                              - message: interval must be between 1s and 32767s
+                                rule: duration(self) >= duration('1s') && duration(self)
+                                  < duration('32768s')
                             probes:
                               description: |-
                                 The total number of unacknowledged probes to send before deciding
                                 the connection is dead.
                                 Defaults to 9.
+                                Must be between 1 and 127.
                               format: int32
+                              maximum: 127
+                              minimum: 1
                               type: integer
                           type: object
                         timeout:
@@ -11167,20 +11202,33 @@ spec:
                                 probes start being sent.
                                 The duration format is
                                 Defaults to `7200s`.
+                                Must be between 1s and 32767s, and is rounded down to whole seconds.
                               pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                               type: string
+                              x-kubernetes-validations:
+                              - message: idleTime must be between 1s and 32767s
+                                rule: duration(self) >= duration('1s') && duration(self)
+                                  < duration('32768s')
                             interval:
                               description: |-
                                 The duration between keep-alive probes.
                                 Defaults to `75s`.
+                                Must be between 1s and 32767s, and is rounded down to whole seconds.
                               pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                               type: string
+                              x-kubernetes-validations:
+                              - message: interval must be between 1s and 32767s
+                                rule: duration(self) >= duration('1s') && duration(self)
+                                  < duration('32768s')
                             probes:
                               description: |-
                                 The total number of unacknowledged probes to send before deciding
                                 the connection is dead.
                                 Defaults to 9.
+                                Must be between 1 and 127.
                               format: int32
+                              maximum: 127
+                              minimum: 1
                               type: integer
                           type: object
                         timeout:
@@ -26590,20 +26638,35 @@ spec:
                                                   probes start being sent.
                                                   The duration format is
                                                   Defaults to `7200s`.
+                                                  Must be between 1s and 32767s, and is rounded down to whole seconds.
                                                 pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                                 type: string
+                                                x-kubernetes-validations:
+                                                - message: idleTime must be between
+                                                    1s and 32767s
+                                                  rule: duration(self) >= duration('1s')
+                                                    && duration(self) < duration('32768s')
                                               interval:
                                                 description: |-
                                                   The duration between keep-alive probes.
                                                   Defaults to `75s`.
+                                                  Must be between 1s and 32767s, and is rounded down to whole seconds.
                                                 pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                                 type: string
+                                                x-kubernetes-validations:
+                                                - message: interval must be between
+                                                    1s and 32767s
+                                                  rule: duration(self) >= duration('1s')
+                                                    && duration(self) < duration('32768s')
                                               probes:
                                                 description: |-
                                                   The total number of unacknowledged probes to send before deciding
                                                   the connection is dead.
                                                   Defaults to 9.
+                                                  Must be between 1 and 127.
                                                 format: int32
+                                                maximum: 127
+                                                minimum: 1
                                                 type: integer
                                             type: object
                                           timeout:
@@ -28523,20 +28586,35 @@ spec:
                                                   probes start being sent.
                                                   The duration format is
                                                   Defaults to `7200s`.
+                                                  Must be between 1s and 32767s, and is rounded down to whole seconds.
                                                 pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                                 type: string
+                                                x-kubernetes-validations:
+                                                - message: idleTime must be between
+                                                    1s and 32767s
+                                                  rule: duration(self) >= duration('1s')
+                                                    && duration(self) < duration('32768s')
                                               interval:
                                                 description: |-
                                                   The duration between keep-alive probes.
                                                   Defaults to `75s`.
+                                                  Must be between 1s and 32767s, and is rounded down to whole seconds.
                                                 pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                                 type: string
+                                                x-kubernetes-validations:
+                                                - message: interval must be between
+                                                    1s and 32767s
+                                                  rule: duration(self) >= duration('1s')
+                                                    && duration(self) < duration('32768s')
                                               probes:
                                                 description: |-
                                                   The total number of unacknowledged probes to send before deciding
                                                   the connection is dead.
                                                   Defaults to 9.
+                                                  Must be between 1 and 127.
                                                 format: int32
+                                                maximum: 127
+                                                minimum: 1
                                                 type: integer
                                             type: object
                                           timeout:
@@ -30828,20 +30906,35 @@ spec:
                                             probes start being sent.
                                             The duration format is
                                             Defaults to `7200s`.
+                                            Must be between 1s and 32767s, and is rounded down to whole seconds.
                                           pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                           type: string
+                                          x-kubernetes-validations:
+                                          - message: idleTime must be between 1s and
+                                              32767s
+                                            rule: duration(self) >= duration('1s')
+                                              && duration(self) < duration('32768s')
                                         interval:
                                           description: |-
                                             The duration between keep-alive probes.
                                             Defaults to `75s`.
+                                            Must be between 1s and 32767s, and is rounded down to whole seconds.
                                           pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                           type: string
+                                          x-kubernetes-validations:
+                                          - message: interval must be between 1s and
+                                              32767s
+                                            rule: duration(self) >= duration('1s')
+                                              && duration(self) < duration('32768s')
                                         probes:
                                           description: |-
                                             The total number of unacknowledged probes to send before deciding
                                             the connection is dead.
                                             Defaults to 9.
+                                            Must be between 1 and 127.
                                           format: int32
+                                          maximum: 127
+                                          minimum: 1
                                           type: integer
                                       type: object
                                     timeout:
@@ -32847,20 +32940,33 @@ spec:
                                       probes start being sent.
                                       The duration format is
                                       Defaults to `7200s`.
+                                      Must be between 1s and 32767s, and is rounded down to whole seconds.
                                     pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                     type: string
+                                    x-kubernetes-validations:
+                                    - message: idleTime must be between 1s and 32767s
+                                      rule: duration(self) >= duration('1s') && duration(self)
+                                        < duration('32768s')
                                   interval:
                                     description: |-
                                       The duration between keep-alive probes.
                                       Defaults to `75s`.
+                                      Must be between 1s and 32767s, and is rounded down to whole seconds.
                                     pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                     type: string
+                                    x-kubernetes-validations:
+                                    - message: interval must be between 1s and 32767s
+                                      rule: duration(self) >= duration('1s') && duration(self)
+                                        < duration('32768s')
                                   probes:
                                     description: |-
                                       The total number of unacknowledged probes to send before deciding
                                       the connection is dead.
                                       Defaults to 9.
+                                      Must be between 1 and 127.
                                     format: int32
+                                    maximum: 127
+                                    minimum: 1
                                     type: integer
                                 type: object
                               timeout:
@@ -36803,20 +36909,33 @@ spec:
                                   probes start being sent.
                                   The duration format is
                                   Defaults to `7200s`.
+                                  Must be between 1s and 32767s, and is rounded down to whole seconds.
                                 pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                 type: string
+                                x-kubernetes-validations:
+                                - message: idleTime must be between 1s and 32767s
+                                  rule: duration(self) >= duration('1s') && duration(self)
+                                    < duration('32768s')
                               interval:
                                 description: |-
                                   The duration between keep-alive probes.
                                   Defaults to `75s`.
+                                  Must be between 1s and 32767s, and is rounded down to whole seconds.
                                 pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                 type: string
+                                x-kubernetes-validations:
+                                - message: interval must be between 1s and 32767s
+                                  rule: duration(self) >= duration('1s') && duration(self)
+                                    < duration('32768s')
                               probes:
                                 description: |-
                                   The total number of unacknowledged probes to send before deciding
                                   the connection is dead.
                                   Defaults to 9.
+                                  Must be between 1 and 127.
                                 format: int32
+                                maximum: 127
+                                minimum: 1
                                 type: integer
                             type: object
                           timeout:
@@ -38575,20 +38694,33 @@ spec:
                                   probes start being sent.
                                   The duration format is
                                   Defaults to `7200s`.
+                                  Must be between 1s and 32767s, and is rounded down to whole seconds.
                                 pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                 type: string
+                                x-kubernetes-validations:
+                                - message: idleTime must be between 1s and 32767s
+                                  rule: duration(self) >= duration('1s') && duration(self)
+                                    < duration('32768s')
                               interval:
                                 description: |-
                                   The duration between keep-alive probes.
                                   Defaults to `75s`.
+                                  Must be between 1s and 32767s, and is rounded down to whole seconds.
                                 pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                 type: string
+                                x-kubernetes-validations:
+                                - message: interval must be between 1s and 32767s
+                                  rule: duration(self) >= duration('1s') && duration(self)
+                                    < duration('32768s')
                               probes:
                                 description: |-
                                   The total number of unacknowledged probes to send before deciding
                                   the connection is dead.
                                   Defaults to 9.
+                                  Must be between 1 and 127.
                                 format: int32
+                                maximum: 127
+                                minimum: 1
                                 type: integer
                             type: object
                           timeout:
@@ -40700,20 +40832,33 @@ spec:
                                         probes start being sent.
                                         The duration format is
                                         Defaults to `7200s`.
+                                        Must be between 1s and 32767s, and is rounded down to whole seconds.
                                       pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                       type: string
+                                      x-kubernetes-validations:
+                                      - message: idleTime must be between 1s and 32767s
+                                        rule: duration(self) >= duration('1s') &&
+                                          duration(self) < duration('32768s')
                                     interval:
                                       description: |-
                                         The duration between keep-alive probes.
                                         Defaults to `75s`.
+                                        Must be between 1s and 32767s, and is rounded down to whole seconds.
                                       pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                       type: string
+                                      x-kubernetes-validations:
+                                      - message: interval must be between 1s and 32767s
+                                        rule: duration(self) >= duration('1s') &&
+                                          duration(self) < duration('32768s')
                                     probes:
                                       description: |-
                                         The total number of unacknowledged probes to send before deciding
                                         the connection is dead.
                                         Defaults to 9.
+                                        Must be between 1 and 127.
                                       format: int32
+                                      maximum: 127
+                                      minimum: 1
                                       type: integer
                                   type: object
                                 timeout:
@@ -42975,20 +43120,33 @@ spec:
                                   probes start being sent.
                                   The duration format is
                                   Defaults to `7200s`.
+                                  Must be between 1s and 32767s, and is rounded down to whole seconds.
                                 pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                 type: string
+                                x-kubernetes-validations:
+                                - message: idleTime must be between 1s and 32767s
+                                  rule: duration(self) >= duration('1s') && duration(self)
+                                    < duration('32768s')
                               interval:
                                 description: |-
                                   The duration between keep-alive probes.
                                   Defaults to `75s`.
+                                  Must be between 1s and 32767s, and is rounded down to whole seconds.
                                 pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                 type: string
+                                x-kubernetes-validations:
+                                - message: interval must be between 1s and 32767s
+                                  rule: duration(self) >= duration('1s') && duration(self)
+                                    < duration('32768s')
                               probes:
                                 description: |-
                                   The total number of unacknowledged probes to send before deciding
                                   the connection is dead.
                                   Defaults to 9.
+                                  Must be between 1 and 127.
                                 format: int32
+                                maximum: 127
+                                minimum: 1
                                 type: integer
                             type: object
                           timeout:
