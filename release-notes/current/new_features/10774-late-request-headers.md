@@ -1,0 +1,1 @@
+Added `lateRequestHeaders` to the `ClientTrafficPolicy` header settings, to modify request headers after all other HTTP filters have run, right before the request is routed upstream. Headers that the filters need, for example for external authorization, can then be removed before they reach the backends.

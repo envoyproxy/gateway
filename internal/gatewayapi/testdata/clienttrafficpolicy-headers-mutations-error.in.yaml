@@ -24,6 +24,13 @@ clientTrafficPolicies:
               name: "example-header-3"
               value: "valid"
             action: Add
+      lateRequestHeaders:
+        mutations:
+        - write:
+            header:
+              name: "Example:Header:4"
+              value: "valid"
+            action: Set
     targetRefs:
     - group: gateway.networking.k8s.io
       kind: Gateway
