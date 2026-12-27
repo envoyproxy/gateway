@@ -74,3 +74,67 @@ func TestDFPLoopbackRBACHostMatching(t *testing.T) {
 		})
 	}
 }
+
+// TestDFPLoopbackRBACAuthorityFallback covers the host rewrite header being absent or empty.
+// Envoy only rewrites :authority from that header when it carries a value, so the client's own
+// :authority is what the dynamic forward proxy resolves in that case and it has to be checked
+// for loopback too.
+func TestDFPLoopbackRBACAuthorityFallback(t *testing.T) {
+	route := &ir.HTTPRoute{
+		URLRewrite: &ir.URLRewrite{Host: &ir.HTTPHostModifier{Header: new("x-dynamic-host-header")}},
+	}
+	config, err := buildDFPLoopbackRBACPerRoute(route)
+	require.NoError(t, err)
+
+	matchers := config.GetRbac().GetMatcher().GetMatcherList().GetMatchers()
+	require.Len(t, matchers, 2)
+
+	and := matchers[1].GetPredicate().GetAndMatcher().GetPredicate()
+	require.Len(t, and, 2)
+
+	// The fallback only applies while the rewrite header has nothing to rewrite from.
+	notHeader := and[0].GetNotMatcher().GetSinglePredicate()
+	headerInput := &envoymatcherv3.HttpRequestHeaderMatchInput{}
+	require.NoError(t, notHeader.GetInput().GetTypedConfig().UnmarshalTo(headerInput))
+	require.Equal(t, "x-dynamic-host-header", headerInput.GetHeaderName())
+	nonEmpty, err := regexp.Compile(notHeader.GetValueMatch().GetSafeRegex().GetRegex())
+	require.NoError(t, err)
+	require.False(t, nonEmpty.MatchString(""))
+	require.True(t, nonEmpty.MatchString("backend.example.com"))
+
+	loopback := and[1].GetOrMatcher().GetPredicate()
+	patterns := make([]*regexp.Regexp, 0, len(loopback))
+	for _, predicate := range loopback {
+		single := predicate.GetSinglePredicate()
+		authorityInput := &envoymatcherv3.HttpRequestHeaderMatchInput{}
+		require.NoError(t, single.GetInput().GetTypedConfig().UnmarshalTo(authorityInput))
+		require.Equal(t, ":authority", authorityInput.GetHeaderName())
+		pattern, err := regexp.Compile(single.GetValueMatch().GetSafeRegex().GetRegex())
+		require.NoError(t, err)
+		patterns = append(patterns, pattern)
+	}
+
+	for _, tc := range []struct {
+		authority string
+		deny      bool
+	}{
+		{authority: "127.0.0.1:19000", deny: true},
+		{authority: "localhost:19000", deny: true},
+		{authority: "probe.localhost.:19000", deny: true},
+		{authority: "[::1]:19000", deny: true},
+		{authority: "example.com"},
+	} {
+		t.Run(tc.authority, func(t *testing.T) {
+			matched := false
+			for _, pattern := range patterns {
+				matched = matched || pattern.MatchString(tc.authority)
+			}
+			require.Equal(t, tc.deny, matched)
+		})
+	}
+
+	// A route that keeps the client's :authority already checks it, so there is nothing to add.
+	config, err = buildDFPLoopbackRBACPerRoute(&ir.HTTPRoute{})
+	require.NoError(t, err)
+	require.Len(t, config.GetRbac().GetMatcher().GetMatcherList().GetMatchers(), 1)
+}

@@ -123,22 +123,27 @@ func buildDFPLoopbackRBAC() (*hcmv3.HttpFilter, error) {
 	}, nil
 }
 
-func buildDFPLoopbackRBACPerRoute(irRoute *ir.HTTPRoute) (*rbacv3.RBACPerRoute, error) {
-	// The last pattern denies any comma-containing value: Envoy joins multi-valued headers
-	// with a comma, so the RBAC input sees the joined string while host-rewrite reads only
-	// the first value.
-	allPatterns := []string{
-		`^127\.0\.0\.1\.?(?::\d+)?$`,
-		// RFC 6761 reserves localhost and all names beneath .localhost for loopback.
-		`(?i)^(?:.*\.)?localhost\.?(?::\d+)?$`,
-		`(?i)^localhost\.localdomain\.?(?::\d+)?$`,
-		`(?i)^ip6-localhost\.?(?::\d+)?$`,
-		`(?i)^ip6-loopback\.?(?::\d+)?$`,
-		`^\[::1\]\.?(?::\d+)?$`,
-		`^::1\.?(?::\d+)?$`,
-		`.*,.*`,
-	}
+// dfpLoopbackHostPatterns are the host spellings the dynamic forward proxy loopback deny list
+// rejects. The last pattern denies any comma-containing value: Envoy joins multi-valued headers
+// with a comma, so the RBAC input sees the joined string while host-rewrite reads only
+// the first value.
+var dfpLoopbackHostPatterns = []string{
+	`^127\.0\.0\.1\.?(?::\d+)?$`,
+	// RFC 6761 reserves localhost and all names beneath .localhost for loopback.
+	`(?i)^(?:.*\.)?localhost\.?(?::\d+)?$`,
+	`(?i)^localhost\.localdomain\.?(?::\d+)?$`,
+	`(?i)^ip6-localhost\.?(?::\d+)?$`,
+	`(?i)^ip6-loopback\.?(?::\d+)?$`,
+	`^\[::1\]\.?(?::\d+)?$`,
+	`^::1\.?(?::\d+)?$`,
+	`.*,.*`,
+}
 
+// dfpNonEmptyHostPattern matches any non-empty header value. Negated, it selects the requests
+// for which Envoy leaves :authority alone, see buildDFPLoopbackRBACPerRoute.
+const dfpNonEmptyHostPattern = `^.+$`
+
+func buildDFPLoopbackRBACPerRoute(irRoute *ir.HTTPRoute) (*rbacv3.RBACPerRoute, error) {
 	denyAction, err := proto.ToAnyWithValidation(&rbacconfigv3.Action{
 		Name:   "DENY",
 		Action: rbacconfigv3.RBAC_DENY,
@@ -160,51 +165,45 @@ func buildDFPLoopbackRBACPerRoute(irRoute *ir.HTTPRoute) (*rbacv3.RBACPerRoute, 
 		headerToCheck = *irRoute.URLRewrite.Host.Header
 	}
 
-	predicates := make([]*matcherv3.Matcher_MatcherList_Predicate, 0, len(allPatterns))
-
-	headerInput, err := proto.ToAnyWithValidation(&envoymatcherv3.HttpRequestHeaderMatchInput{
-		HeaderName: headerToCheck,
-	})
+	headerInput, err := dfpHostMatchInput(headerToCheck)
 	if err != nil {
 		return nil, err
 	}
 
-	for _, pattern := range allPatterns {
-		predicates = append(predicates, &matcherv3.Matcher_MatcherList_Predicate{
-			MatchType: &matcherv3.Matcher_MatcherList_Predicate_SinglePredicate_{
-				SinglePredicate: &matcherv3.Matcher_MatcherList_Predicate_SinglePredicate{
-					Input: &cncfv3.TypedExtensionConfig{
-						Name:        "http_header",
-						TypedConfig: headerInput,
-					},
-					Matcher: &matcherv3.Matcher_MatcherList_Predicate_SinglePredicate_ValueMatch{
-						ValueMatch: &matcherv3.StringMatcher{
-							MatchPattern: &matcherv3.StringMatcher_SafeRegex{
-								SafeRegex: &matcherv3.RegexMatcher{
-									EngineType: &matcherv3.RegexMatcher_GoogleRe2{
-										GoogleRe2: &matcherv3.RegexMatcher_GoogleRE2{},
-									},
-									Regex: pattern,
+	matchers := []*matcherv3.Matcher_MatcherList_FieldMatcher{
+		{
+			Predicate: dfpLoopbackHostPredicate(headerInput),
+			OnMatch:   dfpDenyOnMatch("deny-loopback-host", denyAction),
+		},
+	}
+
+	// Envoy rewrites :authority from the host rewrite header only when that header is present
+	// and not empty, otherwise the request keeps the :authority the client sent and that is the
+	// host the dynamic forward proxy resolves. Deny a loopback :authority in exactly that case,
+	// gated on the rewrite header being absent or empty so a request that does carry a host to
+	// rewrite from is still judged on that host alone.
+	if hostFromCustomHeader {
+		authorityInput, err := dfpHostMatchInput(":authority")
+		if err != nil {
+			return nil, err
+		}
+		matchers = append(matchers, &matcherv3.Matcher_MatcherList_FieldMatcher{
+			Predicate: &matcherv3.Matcher_MatcherList_Predicate{
+				MatchType: &matcherv3.Matcher_MatcherList_Predicate_AndMatcher{
+					AndMatcher: &matcherv3.Matcher_MatcherList_Predicate_PredicateList{
+						Predicate: []*matcherv3.Matcher_MatcherList_Predicate{
+							{
+								MatchType: &matcherv3.Matcher_MatcherList_Predicate_NotMatcher{
+									NotMatcher: dfpHostRegexPredicate(headerInput, dfpNonEmptyHostPattern),
 								},
 							},
+							dfpLoopbackHostPredicate(authorityInput),
 						},
 					},
 				},
 			},
+			OnMatch: dfpDenyOnMatch("deny-loopback-authority", denyAction),
 		})
-	}
-
-	var predicate *matcherv3.Matcher_MatcherList_Predicate
-	if len(predicates) == 1 {
-		predicate = predicates[0]
-	} else {
-		predicate = &matcherv3.Matcher_MatcherList_Predicate{
-			MatchType: &matcherv3.Matcher_MatcherList_Predicate_OrMatcher{
-				OrMatcher: &matcherv3.Matcher_MatcherList_Predicate_PredicateList{
-					Predicate: predicates,
-				},
-			},
-		}
 	}
 
 	return &rbacv3.RBACPerRoute{
@@ -212,19 +211,7 @@ func buildDFPLoopbackRBACPerRoute(irRoute *ir.HTTPRoute) (*rbacv3.RBACPerRoute, 
 			Matcher: &matcherv3.Matcher{
 				MatcherType: &matcherv3.Matcher_MatcherList_{
 					MatcherList: &matcherv3.Matcher_MatcherList{
-						Matchers: []*matcherv3.Matcher_MatcherList_FieldMatcher{
-							{
-								Predicate: predicate,
-								OnMatch: &matcherv3.Matcher_OnMatch{
-									OnMatch: &matcherv3.Matcher_OnMatch_Action{
-										Action: &cncfv3.TypedExtensionConfig{
-											Name:        "deny-loopback-host",
-											TypedConfig: denyAction,
-										},
-									},
-								},
-							},
-						},
+						Matchers: matchers,
 					},
 				},
 				OnNoMatch: &matcherv3.Matcher_OnMatch{
@@ -238,4 +225,67 @@ func buildDFPLoopbackRBACPerRoute(irRoute *ir.HTTPRoute) (*rbacv3.RBACPerRoute, 
 			},
 		},
 	}, nil
+}
+
+// dfpHostMatchInput returns the matcher input that reads the given request header.
+func dfpHostMatchInput(headerName string) (*anypb.Any, error) {
+	return proto.ToAnyWithValidation(&envoymatcherv3.HttpRequestHeaderMatchInput{
+		HeaderName: headerName,
+	})
+}
+
+// dfpLoopbackHostPredicate matches any of the loopback host spellings on the given input.
+func dfpLoopbackHostPredicate(headerInput *anypb.Any) *matcherv3.Matcher_MatcherList_Predicate {
+	predicates := make([]*matcherv3.Matcher_MatcherList_Predicate, 0, len(dfpLoopbackHostPatterns))
+	for _, pattern := range dfpLoopbackHostPatterns {
+		predicates = append(predicates, dfpHostRegexPredicate(headerInput, pattern))
+	}
+
+	if len(predicates) == 1 {
+		return predicates[0]
+	}
+
+	return &matcherv3.Matcher_MatcherList_Predicate{
+		MatchType: &matcherv3.Matcher_MatcherList_Predicate_OrMatcher{
+			OrMatcher: &matcherv3.Matcher_MatcherList_Predicate_PredicateList{
+				Predicate: predicates,
+			},
+		},
+	}
+}
+
+func dfpHostRegexPredicate(headerInput *anypb.Any, pattern string) *matcherv3.Matcher_MatcherList_Predicate {
+	return &matcherv3.Matcher_MatcherList_Predicate{
+		MatchType: &matcherv3.Matcher_MatcherList_Predicate_SinglePredicate_{
+			SinglePredicate: &matcherv3.Matcher_MatcherList_Predicate_SinglePredicate{
+				Input: &cncfv3.TypedExtensionConfig{
+					Name:        "http_header",
+					TypedConfig: headerInput,
+				},
+				Matcher: &matcherv3.Matcher_MatcherList_Predicate_SinglePredicate_ValueMatch{
+					ValueMatch: &matcherv3.StringMatcher{
+						MatchPattern: &matcherv3.StringMatcher_SafeRegex{
+							SafeRegex: &matcherv3.RegexMatcher{
+								EngineType: &matcherv3.RegexMatcher_GoogleRe2{
+									GoogleRe2: &matcherv3.RegexMatcher_GoogleRE2{},
+								},
+								Regex: pattern,
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
+func dfpDenyOnMatch(name string, denyAction *anypb.Any) *matcherv3.Matcher_OnMatch {
+	return &matcherv3.Matcher_OnMatch{
+		OnMatch: &matcherv3.Matcher_OnMatch_Action{
+			Action: &cncfv3.TypedExtensionConfig{
+				Name:        name,
+				TypedConfig: denyAction,
+			},
+		},
+	}
 }
