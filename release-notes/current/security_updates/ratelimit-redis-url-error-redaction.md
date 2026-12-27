@@ -1,0 +1,1 @@
+Fixed the Envoy Gateway controller writing the global rate limit Redis URL, password included, to its log when `rateLimit.backend.redis.urlRef` names a Secret whose URL fails validation: `url.Parse` errors quote the URL they were given, and the infra runner logs that error. The error now names the position of the malformed host and no part of its value.
