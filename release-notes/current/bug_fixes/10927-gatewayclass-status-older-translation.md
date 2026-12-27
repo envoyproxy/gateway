@@ -1,0 +1,1 @@
+Fixed a GatewayClass status sometimes reverting to an older observedGeneration when an outdated translation finished after a newer one, including after transient errors during provider reconciliation.
