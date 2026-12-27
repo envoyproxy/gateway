@@ -688,6 +688,24 @@ func TestDeployment(t *testing.T) {
 			},
 		},
 		{
+			caseName: "with-pod-dns-config",
+			infra:    newTestInfra(),
+			deploy: &egv1a1.KubernetesDeploymentSpec{
+				Pod: &egv1a1.KubernetesPodSpec{
+					DNS: &egv1a1.KubernetesPodDNSConfig{
+						Policy: new(corev1.DNSNone),
+						Config: &corev1.PodDNSConfig{
+							Nameservers: []string{"192.0.2.53"},
+							Searches:    []string{"example.svc.cluster.local"},
+							Options: []corev1.PodDNSConfigOption{
+								{Name: "ndots", Value: new("5")},
+							},
+						},
+					},
+				},
+			},
+		},
+		{
 			caseName:  "with-extra-args",
 			infra:     newTestInfra(),
 			extraArgs: []string{"--key1", "val1", "--key2", "val2"},
@@ -1204,6 +1222,20 @@ func TestDaemonSet(t *testing.T) {
 			daemonset: &egv1a1.KubernetesDaemonSetSpec{
 				Pod: &egv1a1.KubernetesPodSpec{
 					PriorityClassName: new("high-priority"),
+				},
+			},
+		},
+		{
+			caseName: "with-pod-dns-config",
+			infra:    newTestInfra(),
+			daemonset: &egv1a1.KubernetesDaemonSetSpec{
+				Pod: &egv1a1.KubernetesPodSpec{
+					DNS: &egv1a1.KubernetesPodDNSConfig{
+						Policy: new(corev1.DNSClusterFirst),
+						Config: &corev1.PodDNSConfig{
+							Nameservers: []string{"192.0.2.53"},
+						},
+					},
 				},
 			},
 		},

@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/dominikbraun/graph"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	utilerrors "k8s.io/apimachinery/pkg/util/errors"
 	"k8s.io/utils/ptr"
@@ -165,6 +166,41 @@ func validateEnvoyProxySpecFatal(spec *egv1a1.EnvoyProxySpec) []error {
 		errs = append(errs, errors.New("mergeGateways and mergeBackends cannot both be enabled"))
 	}
 
+	// Mirrors the KubernetesPodDNSConfig CEL rule "policy None requires
+	// dns.config.nameservers", for the same reason as above.
+	if podDNSErrs := validatePodDNS(spec); len(podDNSErrs) != 0 {
+		errs = append(errs, podDNSErrs...)
+	}
+
+	return errs
+}
+
+// validatePodDNS mirrors the KubernetesPodDNSConfig CEL rule "policy None requires
+// dns.config.nameservers". The CEL rule only runs through Kubernetes admission,
+// which the embedded EnvoyProxy spec loaded from an EnvoyGateway file never goes
+// through, so a policy None without nameservers would reach the workload and be
+// rejected by Kubernetes at rollout time. Both workload kinds are checked.
+func validatePodDNS(spec *egv1a1.EnvoyProxySpec) []error {
+	var errs []error
+	if spec == nil || spec.Provider == nil || spec.Provider.Kubernetes == nil {
+		return errs
+	}
+	check := func(field string, pod *egv1a1.KubernetesPodSpec) {
+		if pod == nil || pod.DNS == nil {
+			return
+		}
+		dns := pod.DNS
+		if dns.Policy != nil && *dns.Policy == corev1.DNSNone &&
+			(dns.Config == nil || len(dns.Config.Nameservers) == 0) {
+			errs = append(errs, fmt.Errorf("%s: dns policy None requires dns.config.nameservers", field))
+		}
+	}
+	if spec.Provider.Kubernetes.EnvoyDeployment != nil {
+		check("envoyDeployment.pod", spec.Provider.Kubernetes.EnvoyDeployment.Pod)
+	}
+	if spec.Provider.Kubernetes.EnvoyDaemonSet != nil {
+		check("envoyDaemonSet.pod", spec.Provider.Kubernetes.EnvoyDaemonSet.Pod)
+	}
 	return errs
 }
 

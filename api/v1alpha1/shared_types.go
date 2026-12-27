@@ -196,6 +196,11 @@ type KubernetesPodSpec struct {
 	// +optional
 	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
 
+	// DNS configures the DNS settings of the proxy pods.
+	//
+	// +optional
+	DNS *KubernetesPodDNSConfig `json:"dns,omitempty"`
+
 	// Volumes that can be mounted by containers belonging to the pod.
 	// More info: https://kubernetes.io/docs/concepts/storage/volumes
 	//
@@ -236,6 +241,24 @@ type KubernetesPodSpec struct {
 	//
 	// +optional
 	PriorityClassName *string `json:"priorityClassName,omitempty"`
+}
+
+// KubernetesPodDNSConfig defines the DNS settings of the pod resource.
+// +kubebuilder:validation:XValidation:message="policy None requires dns.config.nameservers",rule="!has(self.policy) || self.policy != 'None' || (has(self.config) && has(self.config.nameservers) && size(self.config.nameservers) > 0)"
+type KubernetesPodDNSConfig struct {
+	// Policy sets the DNS policy of the proxy pods.
+	// Kubernetes defaults the policy to ClusterFirst when this is unset.
+	//
+	// +kubebuilder:validation:Enum=ClusterFirst;ClusterFirstWithHostNet;Default;None
+	// +optional
+	Policy *corev1.DNSPolicy `json:"policy,omitempty"`
+
+	// Config specifies the DNS parameters of the proxy pods.
+	// Parameters specified here are merged into the DNS configuration generated
+	// from Policy.
+	//
+	// +optional
+	Config *corev1.PodDNSConfig `json:"config,omitempty"`
 }
 
 // KubernetesContainerSpec defines the desired state of the Kubernetes container resource.

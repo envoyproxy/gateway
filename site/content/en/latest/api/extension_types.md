@@ -4422,6 +4422,21 @@ _Appears in:_
 | `value` | _[JSON](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#json-v1-apiextensions-k8s-io)_ |  true  |  | Object contains the raw configuration for merged object |
 
 
+#### KubernetesPodDNSConfig
+
+
+
+KubernetesPodDNSConfig defines the DNS settings of the pod resource.
+
+_Appears in:_
+- [KubernetesPodSpec](#kubernetespodspec)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `policy` | _[DNSPolicy](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#dnspolicy-v1-core)_ |  false  |  | Policy sets the DNS policy of the proxy pods.<br />Kubernetes defaults the policy to ClusterFirst when this is unset. |
+| `config` | _[PodDNSConfig](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#poddnsconfig-v1-core)_ |  false  |  | Config specifies the DNS parameters of the proxy pods.<br />Parameters specified here are merged into the DNS configuration generated<br />from Policy. |
+
+
 #### KubernetesPodDisruptionBudgetSpec
 
 
@@ -4458,6 +4473,7 @@ _Appears in:_
 | `securityContext` | _[PodSecurityContext](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#podsecuritycontext-v1-core)_ |  false  |  | SecurityContext holds pod-level security attributes and common container settings.<br />Optional: Defaults to empty.  See type description for default values of each field. |
 | `affinity` | _[Affinity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#affinity-v1-core)_ |  false  |  | If specified, the pod's scheduling constraints. |
 | `tolerations` | _[Toleration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#toleration-v1-core) array_ |  false  |  | If specified, the pod's tolerations. |
+| `dns` | _[KubernetesPodDNSConfig](#kubernetespoddnsconfig)_ |  false  |  | DNS configures the DNS settings of the proxy pods. |
 | `volumes` | _[Volume](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#volume-v1-core) array_ |  false  |  | Volumes that can be mounted by containers belonging to the pod.<br />More info: https://kubernetes.io/docs/concepts/storage/volumes |
 | `imagePullSecrets` | _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#localobjectreference-v1-core) array_ |  false  |  | ImagePullSecrets is an optional list of references to secrets<br />in the same namespace to use for pulling any of the images used by this PodSpec.<br />If specified, these secrets will be passed to individual puller implementations for them to use.<br />More info: https://kubernetes.io/docs/concepts/containers/images#specifying-imagepullsecrets-on-a-pod |
 | `nodeSelector` | _object (keys:string, values:string)_ |  false  |  | NodeSelector is a selector which must be true for the pod to fit on a node.<br />Selector which must match a node's labels for the pod to be scheduled on that node.<br />More info: https://kubernetes.io/docs/concepts/configuration/assign-pod-node/ |
