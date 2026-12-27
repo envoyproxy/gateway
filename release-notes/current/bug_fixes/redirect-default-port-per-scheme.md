@@ -1,0 +1,1 @@
+Fixed HTTP redirects dropping explicit ports 80 and 443 regardless of scheme, which sent clients to the wrong port (for example, `https://example.com:80` redirected to port 443). The redirect port is now omitted only when it is the default port of the configured redirect scheme; when no scheme is configured, an explicit port is preserved.

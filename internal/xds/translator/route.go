@@ -509,6 +509,23 @@ func idleTimeout(httpRoute *ir.HTTPRoute, httpListener *ir.HTTPListener) *durati
 	return nil
 }
 
+// shouldOmitRedirectPort reports whether the redirect port is the default port
+// of the configured redirect scheme. Without a configured scheme, Envoy keeps the
+// request's scheme, which is unknown here, so the configured port is preserved.
+func shouldOmitRedirectPort(redirection *ir.Redirect) bool {
+	if redirection.Port == nil || redirection.Scheme == nil {
+		return false
+	}
+	switch strings.ToLower(*redirection.Scheme) {
+	case "http":
+		return *redirection.Port == 80
+	case "https":
+		return *redirection.Port == 443
+	default:
+		return false
+	}
+}
+
 func buildXdsRedirectAction(httpRoute *ir.HTTPRoute) *routev3.RedirectAction {
 	var (
 		redirection = httpRoute.Redirect
@@ -540,9 +557,8 @@ func buildXdsRedirectAction(httpRoute *ir.HTTPRoute) *routev3.RedirectAction {
 	if redirection.Hostname != nil {
 		routeAction.HostRedirect = *redirection.Hostname
 	}
-	// Ignore the redirect port if it is a well-known port number, in order to
-	// prevent the port be added in the response's location header.
-	if redirection.Port != nil && *redirection.Port != 80 && *redirection.Port != 443 {
+	// Omit the scheme's default port so it is not added to the Location header.
+	if redirection.Port != nil && !shouldOmitRedirectPort(redirection) {
 		routeAction.PortRedirect = *redirection.Port
 	}
 	if redirection.StatusCode != nil {
