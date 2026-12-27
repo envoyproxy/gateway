@@ -197,6 +197,7 @@ func MergeGatewayStatus(old, new *gwapiv1.GatewayStatus) gwapiv1.GatewayStatus {
 // MergeOwnedConditions merges the conditions of the latest object with the computed ones.
 // Only the computed conditions of an owned type are used, and the old conditions of an owned type
 // are replaced by them, or removed if they are not computed anymore.
+// Owned conditions that retain their Status keep their previous LastTransitionTime.
 // The old conditions of a foreign type are kept as is and in place.
 // The computed conditions that are not in the old ones are appended.
 func MergeOwnedConditions(old, new []metav1.Condition, owned sets.Set[string]) []metav1.Condition {
@@ -219,6 +220,9 @@ func MergeOwnedConditions(old, new []metav1.Condition, owned sets.Set[string]) [
 		for i, c := range computed {
 			if !used[i] && c.Type == oldC.Type {
 				used[i] = true
+				if c.Status == oldC.Status && !oldC.LastTransitionTime.IsZero() {
+					c.LastTransitionTime = oldC.LastTransitionTime
+				}
 				merged = append(merged, c)
 				break
 			}

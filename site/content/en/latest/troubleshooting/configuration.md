@@ -157,6 +157,13 @@ default     httproute/backend   ResolvedRefs   False     BackendNotFound
 
 Follow the instructions [here](./../install/install-egctl.md) to install `egctl`.
 
+#### Data-Plane Configuration Rejections (xDS NACKs)
+Some configuration errors—such as an unsupported Envoy access log command operator or an invalid runtime filter setting—pass control-plane validation and are only detected when Envoy attempts to apply the xDS update. When Envoy rejects (NACKs) an xDS update:
+
+- Existing Envoy proxy pods continue serving traffic using their last known good configuration.
+- Envoy Gateway sets the affected `Gateway`'s `Programmed` condition to `False` with reason `Invalid` and includes Envoy's rejection details in the condition `message` (alongside incrementing the `xds_nack_total` metric).
+- Once a valid configuration is pushed and acknowledged by the connected Envoy proxies, `Programmed` returns to `True`.
+
 #### Using kube-state-metrics
 For large-scale deployments, kube-state-metrics can help monitor the status of Envoy Gateway resources. For more details, refer to the [Observability Guide](./../tasks/observability/gateway-api-metrics.md).
 

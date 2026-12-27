@@ -1,0 +1,58 @@
+# Dedicated Gateway and EnvoyProxy for testing xDS NACK propagation to Gateway status.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: xds-nack-gtw
+  namespace: gateway-conformance-infra
+spec:
+  gatewayClassName: "{GATEWAY_CLASS_NAME}"
+  listeners:
+    - name: http
+      port: 80
+      protocol: HTTP
+      allowedRoutes:
+        namespaces:
+          from: Same
+  infrastructure:
+    parametersRef:
+      group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      name: xds-nack-proxy
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: xds-nack-proxy
+  namespace: gateway-conformance-infra
+spec:
+  telemetry:
+    accessLog:
+      settings:
+        - format:
+            type: JSON
+            json:
+              status: "%RESPONSE_CODE%"
+          sinks:
+            - type: File
+              file:
+                path: /dev/stdout
+  shutdown:
+    drainTimeout: 5s
+    minDrainDuration: 1s
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: xds-nack-route
+  namespace: gateway-conformance-infra
+spec:
+  parentRefs:
+    - name: xds-nack-gtw
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /xds-nack
+      backendRefs:
+        - name: infra-backend-v1
+          port: 8080

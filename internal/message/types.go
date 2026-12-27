@@ -44,6 +44,10 @@ type ProviderResources struct {
 
 	// ExtensionStatuses is a group of gw-api extension resource statuses map.
 	ExtensionStatuses
+
+	// XdsNACKs maps an xDS IR key to the active data-plane configuration rejection
+	// reported by connected Envoy proxies for that IR.
+	XdsNACKs watchable.Map[string, *XdsNACK]
 }
 
 func (p *ProviderResources) GetResources() []*resource.Resources {
@@ -76,6 +80,7 @@ func (p *ProviderResources) Close() {
 	p.GatewayAPIStatuses.Close()
 	p.PolicyStatuses.Close()
 	p.ExtensionStatuses.Close()
+	p.XdsNACKs.Close()
 }
 
 // GatewayAPIStatuses contains gateway API resources statuses
@@ -283,6 +288,30 @@ func (x *InfraIRWithContext) Equal(other *InfraIRWithContext) bool {
 	return reflect.DeepEqual(x.Infra, other.Infra)
 }
 
+type XdsNACK struct {
+	TypeURL string
+	Code    int32
+	Message string
+}
+
+func (x *XdsNACK) DeepCopy() *XdsNACK {
+	if x == nil {
+		return nil
+	}
+	copyVal := *x
+	return &copyVal
+}
+
+func (x *XdsNACK) Equal(other *XdsNACK) bool {
+	if x == nil && other == nil {
+		return true
+	}
+	if x == nil || other == nil {
+		return false
+	}
+	return *x == *other
+}
+
 // InfraIR message
 type InfraIR struct {
 	watchable.Map[string, *InfraIRWithContext]
@@ -331,4 +360,6 @@ const (
 	GatewayClassStatusMessageName MessageName = "gatewayclass-status"
 	// EnvoyProxyStatusMessageName is a message containing updates to EnvoyProxy status
 	EnvoyProxyStatusMessageName MessageName = "envoyproxy-status"
+	// XdsNACKsMessageName is a message containing xDS data-plane NACK updates per IR key
+	XdsNACKsMessageName MessageName = "xds-nacks"
 )
