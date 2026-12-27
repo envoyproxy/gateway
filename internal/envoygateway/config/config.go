@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync/atomic"
 	"time"
 
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -63,6 +64,8 @@ type Server struct {
 	// RunnersReady is closed once every runner has started. The readiness probe waits on it
 	// because a synced provider cache does not mean the xDS server is up yet.
 	RunnersReady chan struct{}
+	// startupComplete is shared by Server copies across configuration reloads.
+	startupComplete *atomic.Bool
 	// Stdout is the writer for standard output.
 	Stdout io.Writer
 	// Stderr is the writer for error output.
@@ -129,6 +132,7 @@ func New(stdout, stderr io.Writer) (*Server, error) {
 		Elected:                      make(chan struct{}),
 		ProviderReady:                make(chan struct{}),
 		RunnersReady:                 make(chan struct{}),
+		startupComplete:              new(atomic.Bool),
 		KubernetesClient:             NewKubernetesClientHolder(),
 	}, nil
 }
@@ -264,4 +268,20 @@ func (s *Server) RunnersStarted() error {
 	default:
 		return errors.New("runners not started yet")
 	}
+}
+
+// CheckStartup evaluates the startup check until it first succeeds. Kubernetes
+// runs the startup probe once per container, while the providers that serve
+// /healthz can be recreated during configuration reloads.
+func (s *Server) CheckStartup(check func() error) error {
+	if s.startupComplete != nil && s.startupComplete.Load() {
+		return nil
+	}
+	if err := check(); err != nil {
+		return err
+	}
+	if s.startupComplete != nil {
+		s.startupComplete.Store(true)
+	}
+	return nil
 }

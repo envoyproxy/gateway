@@ -34,7 +34,7 @@ import (
 	"github.com/envoyproxy/gateway/internal/provider/kubernetes/test"
 )
 
-func TestProbesWaitForRequiredWatchesBeforeLeaderElection(t *testing.T) {
+func TestProbesAcrossProviderReload(t *testing.T) {
 	env, adminConfig, err := startEnv()
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, env.Stop()) })
@@ -44,6 +44,14 @@ func TestProbesWaitForRequiredWatchesBeforeLeaderElection(t *testing.T) {
 	cfg.EnvoyGateway.Provider.Kubernetes.TopologyInjector = &egv1a1.EnvoyGatewayTopologyInjector{Disable: new(true)}
 	cfg.EnvoyGateway.RuntimeFlags = &egv1a1.RuntimeFlags{Enabled: []egv1a1.RuntimeFlag{egv1a1.EndpointFastPath}}
 	close(cfg.RunnersReady) // The other Envoy Gateway runners are outside this provider test.
+
+	// The loader copies Server for each generation. startRunners replaces the
+	// generation's channels while keeping the process-wide state.
+	next := *cfg
+	next.Elected = make(chan struct{})
+	next.ProviderReady = make(chan struct{})
+	next.RunnersReady = make(chan struct{})
+	close(next.RunnersReady)
 
 	ctx := t.Context()
 	admin, err := client.New(adminConfig, client.Options{Scheme: envoygateway.GetScheme()})
@@ -126,7 +134,11 @@ func TestProbesWaitForRequiredWatchesBeforeLeaderElection(t *testing.T) {
 	providerCtx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	go func() { done <- provider.Start(providerCtx) }()
+	firstStopped := false
 	t.Cleanup(func() {
+		if firstStopped {
+			return
+		}
 		cancel()
 		select {
 		case err := <-done:
@@ -171,6 +183,55 @@ func TestProbesWaitForRequiredWatchesBeforeLeaderElection(t *testing.T) {
 	require.NoError(t, admin.Create(ctx, gatewayClass))
 	require.NoError(t, admin.Delete(ctx, lease))
 	requireGatewayClassAccepted(t, admin, gatewayClass)
+
+	cancel()
+	select {
+	case err := <-done:
+		firstStopped = true
+		require.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("first provider did not stop")
+	}
+
+	// Model an in-process reload by replacing the provider on the same address.
+	// Delay a real, authorized Kubernetes watch in the second generation.
+	release := make(chan struct{})
+	var blocked atomic.Bool
+	delayedConfig := rest.CopyConfig(user.Config())
+	delayedConfig.Wrap(func(transport http.RoundTripper) http.RoundTripper {
+		return probeTestTransport(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Path == "/apis/"+gwapiv1.GroupVersion.String()+"/gatewayclasses" {
+				blocked.Store(true)
+				select {
+				case <-release:
+				case <-req.Context().Done():
+					return nil, req.Context().Err()
+				}
+			}
+			return transport.RoundTrip(req)
+		})
+	})
+	_, reloaded, err := newProviderWithMetricsServerDisabled(t, delayedConfig, &next)
+	require.NoError(t, err)
+	reloadCtx, stopReload := context.WithCancel(ctx)
+	reloadDone := make(chan error, 1)
+	go func() { reloadDone <- reloaded.Start(reloadCtx) }()
+	t.Cleanup(func() {
+		stopReload()
+		select {
+		case err := <-reloadDone:
+			require.NoError(t, err)
+		case <-time.After(10 * time.Second):
+			t.Error("reloaded provider did not stop")
+		}
+	})
+	require.Eventually(t, blocked.Load, defaultWait, defaultTick)
+	require.Equal(t, http.StatusOK, probe("/healthz"), "reload should not fail liveness after initial startup")
+	require.Equal(t, http.StatusInternalServerError, probe("/readyz"))
+	close(release)
+	require.Eventually(t, func() bool {
+		return probe("/healthz") == http.StatusOK && probe("/readyz") == http.StatusOK
+	}, defaultWait, 100*time.Millisecond)
 }
 
 type probeTestTransport func(*http.Request) (*http.Response, error)

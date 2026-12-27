@@ -21,7 +21,6 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/selection"
 	"k8s.io/client-go/rest"
-	"k8s.io/klog/v2"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -129,7 +128,6 @@ func newProvider(ctx context.Context, restCfg *rest.Config, svrCfg *ec.Server,
 	}
 
 	log.SetLogger(mgrOpts.Logger)
-	klog.SetLogger(mgrOpts.Logger)
 
 	restCfg.QPS, restCfg.Burst = apihelpers.GetQPSAndBurst(kubernetesConfigParams.Client.RateLimit)
 
@@ -394,13 +392,15 @@ func newProvider(ctx context.Context, restCfg *rest.Config, svrCfg *ec.Server,
 		return nil, fmt.Errorf("failed to create gatewayapi controller: %w", err)
 	}
 
-	// The startup probe uses /healthz. Wait for initial watch sync on every
-	// replica, including followers, before this endpoint reports startup success.
+	// /healthz serves both startup and liveness probes. Gate the first
+	// successful response on startup and check each reload through /readyz.
 	startupCheck := func(req *http.Request) error {
-		if err := startup.check(req); err != nil {
-			return err
-		}
-		return svrCfg.RunnersStarted()
+		return svrCfg.CheckStartup(func() error {
+			if err := startup.check(req); err != nil {
+				return err
+			}
+			return svrCfg.RunnersStarted()
+		})
 	}
 	if err := mgr.AddHealthzCheck("healthz", startupCheck); err != nil {
 		return nil, fmt.Errorf("unable to set up health check: %w", err)

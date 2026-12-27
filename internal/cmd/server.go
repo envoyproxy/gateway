@@ -8,8 +8,10 @@ package cmd
 import (
 	"context"
 	"io"
+	"sync"
 
 	"github.com/spf13/cobra"
+	"k8s.io/klog/v2"
 
 	"github.com/envoyproxy/gateway/internal/admin"
 	"github.com/envoyproxy/gateway/internal/apihelpers"
@@ -41,6 +43,8 @@ type Runner interface {
 
 // cfgPath is the path to the EnvoyGateway configuration file.
 var cfgPath string
+
+var configureKlog sync.Once
 
 // GetServerCommand returns the server cobra command to be executed.
 // This command receives an async error handler to let the main process decide how to
@@ -89,6 +93,10 @@ func server(ctx context.Context, stdout, stderr io.Writer, cfgPath string, hook 
 	if err != nil {
 		return err
 	}
+
+	// klog's global logger must be configured before providers start. A
+	// reload can overlap with logging from a previous provider generation.
+	configureKlog.Do(func() { klog.SetLogger(cfg.Logger.Logger) })
 
 	l := loader.New(cfgPath, cfg, hook)
 	if err := l.Start(ctx, stdout); err != nil {
