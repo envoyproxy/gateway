@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 	"k8s.io/klog/v2"
 
+	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/admin"
 	"github.com/envoyproxy/gateway/internal/apihelpers"
 	"github.com/envoyproxy/gateway/internal/envoygateway/config"
@@ -96,7 +97,10 @@ func server(ctx context.Context, stdout, stderr io.Writer, cfgPath string, hook 
 
 	// klog's global logger must be configured before providers start. A
 	// reload can overlap with logging from a previous provider generation.
-	configureKlog.Do(func() { klog.SetLogger(cfg.Logger.Logger) })
+	configureKlog.Do(func() {
+		name := string(egv1a1.LogComponentProviderRunner)
+		klog.SetLogger(cfg.Logger.WithName(name).WithValues("runner", name).Logger)
+	})
 
 	l := loader.New(cfgPath, cfg, hook)
 	if err := l.Start(ctx, stdout); err != nil {
