@@ -568,6 +568,36 @@ type EnvoyGatewayKubernetesConfiguration struct {
 	// Default: 10 hours
 	// +optional
 	CacheSyncPeriod *gwapiv1.Duration `json:"cacheSyncPeriod,omitempty"`
+
+	// RemoteClusterDiscovery enables discovery of remote Service endpoints
+	// using kubeconfig Secrets selected by label. It is disabled by default.
+	//
+	// +optional
+	RemoteClusterDiscovery *RemoteClusterDiscovery `json:"remoteClusterDiscovery,omitempty"`
+}
+
+// RemoteClusterDiscovery configures discovery of Service endpoints from remote
+// Kubernetes clusters.
+type RemoteClusterDiscovery struct {
+	// Enabled resolves Service backendRefs across the local cluster and all
+	// clusters discovered from matching Secrets.
+	//
+	// +optional
+	Enabled bool `json:"enabled,omitempty"`
+
+	// CredentialNamespaces lists the namespaces where Envoy Gateway looks for
+	// kubeconfig Secrets. At least one namespace is required when enabled.
+	//
+	// +optional
+	// +kubebuilder:validation:MaxItems=64
+	CredentialNamespaces []string `json:"credentialNamespaces,omitempty"`
+
+	// SecretSelector selects kubeconfig Secrets in CredentialNamespaces.
+	// Each data key names a remote cluster and its value contains the kubeconfig.
+	// A non-empty selector is required when discovery is enabled.
+	//
+	// +optional
+	SecretSelector *metav1.LabelSelector `json:"secretSelector,omitempty"`
 }
 
 // EnvoyGatewayKubernetesProvider defines configuration for the Kubernetes provider.

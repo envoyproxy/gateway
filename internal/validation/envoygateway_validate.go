@@ -14,7 +14,9 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	utilvalidation "k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/utils/ptr"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
@@ -90,7 +92,34 @@ func ValidateEnvoyGateway(eg *egv1a1.EnvoyGateway) error {
 }
 
 func validateEnvoyGatewayKubernetesProvider(provider *egv1a1.EnvoyGatewayKubernetesProvider) error {
-	if provider == nil || provider.Watch == nil {
+	if provider == nil {
+		return nil
+	}
+	return validateKubernetesConfiguration(provider.EnvoyGatewayKubernetesConfiguration)
+}
+
+func validateKubernetesConfiguration(provider egv1a1.EnvoyGatewayKubernetesConfiguration) error {
+	if rcd := provider.RemoteClusterDiscovery; rcd != nil && rcd.Enabled {
+		if len(rcd.CredentialNamespaces) == 0 {
+			return fmt.Errorf("remoteClusterDiscovery.credentialNamespaces must be specified when remote cluster discovery is enabled")
+		}
+		for _, ns := range rcd.CredentialNamespaces {
+			if len(utilvalidation.IsDNS1123Label(ns)) != 0 {
+				return fmt.Errorf("invalid remoteClusterDiscovery.credentialNamespaces entry %q: expected a Kubernetes namespace name", ns)
+			}
+		}
+		if rcd.SecretSelector == nil {
+			return fmt.Errorf("remoteClusterDiscovery.secretSelector must be specified when remote cluster discovery is enabled")
+		}
+		selector, err := metav1.LabelSelectorAsSelector(rcd.SecretSelector)
+		if err != nil {
+			return fmt.Errorf("invalid remoteClusterDiscovery.secretSelector: %w", err)
+		}
+		if selector.Empty() {
+			return fmt.Errorf("remoteClusterDiscovery.secretSelector must not be empty; it would select every Secret in credentialNamespaces")
+		}
+	}
+	if provider.Watch == nil {
 		return nil
 	}
 
@@ -111,24 +140,10 @@ func validateEnvoyGatewayKubernetesProvider(provider *egv1a1.EnvoyGatewayKuberne
 }
 
 func validateEnvoyGatewayKubernetesProviderCustom(provider *egv1a1.EnvoyGatewayKubernetesCustomProvider) error {
-	if provider == nil || provider.Watch == nil {
+	if provider == nil {
 		return nil
 	}
-
-	watch := provider.Watch
-	switch watch.Type {
-	case egv1a1.KubernetesWatchModeTypeNamespaces:
-		if len(watch.Namespaces) == 0 {
-			return fmt.Errorf("namespaces should be specified when envoy gateway watch mode is 'Namespaces'")
-		}
-	case egv1a1.KubernetesWatchModeTypeNamespaceSelector:
-		if watch.NamespaceSelector == nil {
-			return fmt.Errorf("namespaceSelector should be specified when envoy gateway watch mode is 'NamespaceSelector'")
-		}
-	default:
-		return fmt.Errorf("envoy gateway watch mode invalid, should be 'Namespaces' or 'NamespaceSelector'")
-	}
-	return nil
+	return validateKubernetesConfiguration(provider.EnvoyGatewayKubernetesConfiguration)
 }
 
 func validateEnvoyGatewayCustomProvider(provider *egv1a1.EnvoyGatewayCustomProvider) error {

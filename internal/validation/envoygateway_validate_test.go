@@ -1246,6 +1246,90 @@ func TestEnvoyGateway(t *testing.T) {
 	assert.Equal(t, egv1a1.LogLevelInfo, gatewayLogging.Level[egv1a1.LogComponentGatewayDefault])
 }
 
+func TestValidateRemoteClusterDiscovery(t *testing.T) {
+	t.Run("custom Kubernetes provider without optional settings", func(t *testing.T) {
+		require.NoError(t, validateEnvoyGatewayCustomResourceProvider(egv1a1.EnvoyGatewayResourceProvider{
+			Type: egv1a1.ResourceProviderTypeKubernetes,
+		}))
+	})
+
+	newEnvoyGateway := func(discovery *egv1a1.RemoteClusterDiscovery) *egv1a1.EnvoyGateway {
+		eg := apihelpers.DefaultEnvoyGateway()
+		eg.Provider.Kubernetes.RemoteClusterDiscovery = discovery
+		return eg
+	}
+
+	tests := []struct {
+		name      string
+		discovery *egv1a1.RemoteClusterDiscovery
+		wantErr   string
+	}{
+		{
+			name: "disabled without credential namespaces",
+			discovery: &egv1a1.RemoteClusterDiscovery{
+				Enabled: false,
+			},
+		},
+		{
+			name: "enabled with credential namespace and selector",
+			discovery: &egv1a1.RemoteClusterDiscovery{
+				Enabled:              true,
+				CredentialNamespaces: []string{"istio-system"},
+				SecretSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{"remote": "true"}},
+			},
+		},
+		{
+			name:      "missing selector",
+			discovery: &egv1a1.RemoteClusterDiscovery{Enabled: true, CredentialNamespaces: []string{"trusted"}},
+			wantErr:   "secretSelector must be specified",
+		},
+		{
+			name: "invalid selector",
+			discovery: &egv1a1.RemoteClusterDiscovery{
+				Enabled: true, CredentialNamespaces: []string{"trusted"},
+				SecretSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"invalid key": "true"}},
+			},
+			wantErr: "invalid remoteClusterDiscovery.secretSelector",
+		},
+		{
+			name: "enabled without credential namespaces",
+			discovery: &egv1a1.RemoteClusterDiscovery{
+				Enabled: true,
+			},
+			wantErr: "remoteClusterDiscovery.credentialNamespaces must be specified",
+		},
+		{
+			name:      "empty namespace must not select all namespaces",
+			discovery: &egv1a1.RemoteClusterDiscovery{Enabled: true, CredentialNamespaces: []string{"trusted", ""}},
+			wantErr:   "invalid remoteClusterDiscovery.credentialNamespaces",
+		},
+		{
+			name:      "invalid namespace",
+			discovery: &egv1a1.RemoteClusterDiscovery{Enabled: true, CredentialNamespaces: []string{"a.b"}},
+			wantErr:   "invalid remoteClusterDiscovery.credentialNamespaces",
+		},
+		{
+			name:      "empty selector",
+			discovery: &egv1a1.RemoteClusterDiscovery{Enabled: true, CredentialNamespaces: []string{"trusted"}, SecretSelector: &metav1.LabelSelector{}},
+			wantErr:   "secretSelector must not be empty",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := ValidateEnvoyGateway(newEnvoyGateway(tt.discovery))
+			custom := &egv1a1.EnvoyGatewayKubernetesCustomProvider{}
+			custom.RemoteClusterDiscovery = tt.discovery
+			require.Equal(t, err, validateEnvoyGatewayKubernetesProviderCustom(custom))
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tt.wantErr)
+		})
+	}
+}
+
 func TestValidateEnvoyGatewayXDSServer(t *testing.T) {
 	t.Run("valid no overrides", func(t *testing.T) {
 		require.NoError(t, validateEnvoyGatewayXDSServer(nil))

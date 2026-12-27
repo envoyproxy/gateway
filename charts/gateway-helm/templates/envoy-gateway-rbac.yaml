@@ -2,6 +2,7 @@
 {{- $rbacCreate := ternary $rbac.create true (hasKey $rbac "create") -}}
 {{- if $rbacCreate -}}
 {{ $watchedNamespaces := list }}
+{{ $credentialNamespaces := list }}
 {{ if .Values.config.envoyGateway.provider.kubernetes }}
 {{ $kube := .Values.config.envoyGateway.provider.kubernetes }}
 {{ if $kube.watch }}
@@ -9,6 +10,9 @@
 {{ if gt (len $kube.watch.namespaces) 0 }}
 {{ $watchedNamespaces = $kube.watch.namespaces }}
 {{ end }}
+{{ end }}
+{{ if and $kube.remoteClusterDiscovery $kube.remoteClusterDiscovery.enabled $kube.remoteClusterDiscovery.credentialNamespaces }}
+{{ $credentialNamespaces = $kube.remoteClusterDiscovery.credentialNamespaces }}
 {{ end }}
 {{ end }}
 {{ end }}
@@ -41,6 +45,37 @@ subjects:
 - kind: ServiceAccount
   name: 'envoy-gateway'
   namespace: {{ include "eg.namespace" $ }}
+{{ end }}
+{{ range $_, $ns := $credentialNamespaces }}
+{{ if not (has $ns $watchedNamespaces) }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  creationTimestamp: null
+  name: {{ include "eg.fullname" $ }}-remote-cluster-credentials-role
+  namespace: {{ $ns | quote }}
+  labels:
+  {{- include "eg.labels" $ | nindent 4 }}
+rules:
+- {{ include "eg.rbac.namespaced.remoteclustercredentials" $ | nindent 2 | trim }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "eg.fullname" $ }}-remote-cluster-credentials-rolebinding
+  namespace: {{ $ns | quote }}
+  labels:
+  {{- include "eg.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "eg.fullname" $ }}-remote-cluster-credentials-role
+subjects:
+- kind: ServiceAccount
+  name: 'envoy-gateway'
+  namespace: {{ include "eg.namespace" $ }}
+{{ end }}
 {{ end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1

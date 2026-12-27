@@ -15,3 +15,11 @@ config:
           namespaces:
           - "default"
           - "app-ns"
+        remoteClusterDiscovery:
+          enabled: true
+          credentialNamespaces:
+          - "app-ns"
+          - "istio-system"
+          secretSelector:
+            matchLabels:
+              istio/multiCluster: "true"
