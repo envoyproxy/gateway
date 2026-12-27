@@ -1120,22 +1120,30 @@ func (r *gatewayAPIReconciler) handleNode(obj client.Object) bool {
 // this nudge Gateway.status.addresses would stay stale until a Service or
 // workload event.
 func (r *gatewayAPIReconciler) updateStatusForNodePortGateways(ctx context.Context) {
-	gateways := new(gwapiv1.GatewayList)
-	if err := r.client.List(ctx, gateways); err != nil {
-		r.log.Error(err, "failed to list gateways after node address change")
+	services := new(corev1.ServiceList)
+	listOpts := &client.ListOptions{}
+	if !r.gatewayNamespaceMode {
+		listOpts.Namespace = r.namespace
+	}
+	if err := r.client.List(ctx, services, listOpts); err != nil {
+		r.log.Error(err, "failed to list services after node address change")
 		return
 	}
-
-	for i := range gateways.Items {
-		gtw := &gateways.Items[i]
-		if !r.validateGatewayForReconcile(gtw) {
+	for i := range services.Items {
+		svc := &services.Items[i]
+		if svc.Spec.Type != corev1.ServiceTypeNodePort {
 			continue
 		}
-		svc, err := r.envoyServiceForGateway(ctx, gtw)
-		if err != nil || svc == nil || svc.Spec.Type != corev1.ServiceTypeNodePort {
+		labels := svc.GetLabels()
+		if gtw := r.findOwningGateway(ctx, labels); gtw != nil {
+			r.updateGatewayStatus(gtw)
 			continue
 		}
-		r.updateGatewayStatus(gtw)
+		if gcName, ok := labels[gatewayapi.OwningGatewayClassLabel]; ok && r.isGatewayClassMerged(gcName) {
+			if err := r.updateStatusForGatewaysUnderGatewayClass(ctx, gcName); err != nil {
+				r.log.Info("no Gateways found under GatewayClass", "name", gcName)
+			}
+		}
 	}
 }
 
