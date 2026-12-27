@@ -55,6 +55,8 @@ type Provider struct {
 const (
 	QPS   = 50
 	BURST = 100
+
+	leaderElectionID = "5b9825d2.gateway.envoyproxy.io"
 )
 
 // Exposed to allow disabling health probe listener in tests.
@@ -110,7 +112,7 @@ func newProvider(ctx context.Context, restCfg *rest.Config, svrCfg *ec.Server,
 		Scheme:                  envoygateway.GetScheme(),
 		Logger:                  svrCfg.Logger.Logger,
 		HealthProbeBindAddress:  healthProbeBindAddress,
-		LeaderElectionID:        "5b9825d2.gateway.envoyproxy.io",
+		LeaderElectionID:        leaderElectionID,
 		LeaderElectionNamespace: svrCfg.ControllerNamespace,
 		Client: client.Options{
 			Cache: &client.CacheOptions{
@@ -387,17 +389,28 @@ func newProvider(ctx context.Context, restCfg *rest.Config, svrCfg *ec.Server,
 	}
 
 	// Create and register the controllers with the manager.
-	if err := newGatewayAPIController(ctx, mgr, svrCfg, updateHandler.Writer(), resources); err != nil {
+	startup := new(controllerStartup)
+	if err := newGatewayAPIController(ctx, mgr, svrCfg, updateHandler.Writer(), resources, startup); err != nil {
 		return nil, fmt.Errorf("failed to create gatewayapi controller: %w", err)
 	}
 
-	// Add health check health probes.
-	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
+	// The startup probe uses /healthz. Wait for initial watch sync on every
+	// replica, including followers, before this endpoint reports startup success.
+	startupCheck := func(req *http.Request) error {
+		if err := startup.check(req); err != nil {
+			return err
+		}
+		return svrCfg.RunnersStarted()
+	}
+	if err := mgr.AddHealthzCheck("healthz", startupCheck); err != nil {
 		return nil, fmt.Errorf("unable to set up health check: %w", err)
 	}
 
 	// Add ready check to wait for a successful sync of the cache.
 	if err := mgr.AddReadyzCheck("cache-sync", cacheReadyCheck(mgr)); err != nil {
+		return nil, fmt.Errorf("unable to set up ready check: %w", err)
+	}
+	if err := mgr.AddReadyzCheck("watches", startup.check); err != nil {
 		return nil, fmt.Errorf("unable to set up ready check: %w", err)
 	}
 	if err := mgr.AddReadyzCheck("runners", func(_ *http.Request) error { return svrCfg.RunnersStarted() }); err != nil {

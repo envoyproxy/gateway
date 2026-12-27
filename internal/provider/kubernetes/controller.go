@@ -173,7 +173,7 @@ func (r *statusSubscriptionRunnable) Start(ctx context.Context) error {
 
 // newGatewayAPIController
 func newGatewayAPIController(ctx context.Context, mgr manager.Manager, cfg *config.Server, su Updater,
-	resources *message.ProviderResources,
+	resources *message.ProviderResources, startup *controllerStartup,
 ) error {
 	// Gather additional resources to watch from registered extensions
 	var extServerPoliciesGVKs []schema.GroupVersionKind
@@ -241,7 +241,7 @@ func newGatewayAPIController(ctx context.Context, mgr manager.Manager, cfg *conf
 	// controller-runtime doesn't allow run controller with same name for more than once
 	// see https://github.com/kubernetes-sigs/controller-runtime/blob/2b941650bce159006c88bd3ca0d132c7bc40e947/pkg/controller/name.go#L29
 	name := fmt.Sprintf("gatewayapi-%d", time.Now().Unix())
-	c, err := controller.New(name, mgr, controller.Options{
+	c, err := newWarmingController(mgr, name, controller.Options{
 		Reconciler:         r,
 		SkipNameValidation: skipNameValidation(),
 		NewQueue: func(controllerName string, rateLimiter workqueue.TypedRateLimiter[reconcile.Request]) workqueue.TypedRateLimitingInterface[reconcile.Request] {
@@ -251,7 +251,7 @@ func newGatewayAPIController(ctx context.Context, mgr manager.Manager, cfg *conf
 			}
 			return newDebouncingQueue(q, debounceAfter, debounceMax)
 		},
-	})
+	}, startup)
 	if err != nil {
 		return fmt.Errorf("error creating controller: %w", err)
 	}
@@ -262,7 +262,7 @@ func newGatewayAPIController(ctx context.Context, mgr manager.Manager, cfg *conf
 		return fmt.Errorf("error watching resources: %w", err)
 	}
 	if r.endpointFastPathEnabled() {
-		if err := r.watchEndpointUpdates(mgr, name+"-endpoints"); err != nil {
+		if err := r.watchEndpointUpdates(mgr, name+"-endpoints", startup); err != nil {
 			return fmt.Errorf("error watching endpoint updates: %w", err)
 		}
 	}

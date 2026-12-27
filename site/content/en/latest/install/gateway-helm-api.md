@@ -61,7 +61,7 @@ The Helm chart for Envoy Gateway
 | deployment.envoyGateway.securityContext.runAsNonRoot | bool | `true` |  |
 | deployment.envoyGateway.securityContext.runAsUser | int | `65532` |  |
 | deployment.envoyGateway.securityContext.seccompProfile.type | string | `"RuntimeDefault"` |  |
-| deployment.envoyGateway.startupProbe.failureThreshold | int | `30` |  |
+| deployment.envoyGateway.startupProbe.failureThreshold | int | `150` |  |
 | deployment.envoyGateway.startupProbe.httpGet.path | string | `"/healthz"` |  |
 | deployment.envoyGateway.startupProbe.httpGet.port | int | `8081` |  |
 | deployment.envoyGateway.startupProbe.periodSeconds | int | `1` |  |
