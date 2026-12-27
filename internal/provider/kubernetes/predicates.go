@@ -8,6 +8,7 @@ package kubernetes
 import (
 	"context"
 	"fmt"
+	"maps"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -839,6 +840,21 @@ func (r *gatewayAPIReconciler) isRouteReferencingBackend(nsName *types.Namespace
 	}
 
 	return false
+}
+
+// endpointSliceBackendPredicate filters out EndpointSlice events that don't affect
+// a referenced backend. An update is kept if either the old or the new slice
+// belongs to one: when a slice is relabeled or detached, only the old slice still
+// names the backend whose endpoints have to be removed.
+func (r *gatewayAPIReconciler) endpointSliceBackendPredicate() predicate.TypedPredicate[*discoveryv1.EndpointSlice] {
+	p := predicate.NewTypedPredicateFuncs(func(eps *discoveryv1.EndpointSlice) bool {
+		return r.validateEndpointSliceForReconcile(eps)
+	})
+	p.UpdateFunc = func(e event.TypedUpdateEvent[*discoveryv1.EndpointSlice]) bool {
+		return r.validateEndpointSliceForReconcile(e.ObjectNew) ||
+			(!maps.Equal(e.ObjectNew.Labels, e.ObjectOld.Labels) && r.validateEndpointSliceForReconcile(e.ObjectOld))
+	}
+	return p
 }
 
 // validateEndpointSliceForReconcile returns true if the endpointSlice references
