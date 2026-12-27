@@ -1,0 +1,1 @@
+Added support for `spec.ipTagging` in `ClientTrafficPolicy` and `envoy.filters.http.ip_tagging` in `EnvoyProxy.spec.filterOrder` to match incoming client IP addresses against IPv4/IPv6 CIDR ranges and tag requests with an HTTP header.

@@ -1,0 +1,83 @@
+http:
+- name: "first-listener"
+  address: "::"
+  port: 8081
+  hostnames:
+  - "*"
+  routes:
+  - name: "first-route"
+    hostname: "*"
+    destination:
+      name: "first-route-dest"
+      settings:
+      - endpoints:
+        - host: "1.1.1.1"
+          port: 8081
+        name: "first-route-dest/backend/0"
+  ipTagging:
+    requestType: Both
+    ipTags:
+    - name: "allowlist"
+      cidrs:
+      - cidr: "10.0.0.0/8"
+        maskLen: 8
+        isIPv6: false
+- name: "second-listener"
+  address: "::"
+  port: 8082
+  hostnames:
+  - "*"
+  routes:
+  - name: "second-route"
+    hostname: "*"
+    destination:
+      name: "second-route-dest"
+      settings:
+      - endpoints:
+        - host: "2.2.2.2"
+          port: 8082
+        name: "second-route-dest/backend/0"
+  ipTagging:
+    requestType: External
+    header:
+      name: "x-custom-ip-tags"
+      action: Append
+    ipTags:
+    - name: "internal"
+      cidrs:
+      - cidr: "10.0.0.0/8"
+        maskLen: 8
+        isIPv6: false
+      - cidr: "192.168.1.0/24"
+        maskLen: 24
+        isIPv6: false
+    - name: "ipv6-partner"
+      cidrs:
+      - cidr: "2001:db8::/32"
+        maskLen: 32
+        isIPv6: true
+- name: "third-listener"
+  address: "::"
+  port: 8083
+  hostnames:
+  - "*"
+  routes:
+  - name: "third-route"
+    hostname: "*"
+    destination:
+      name: "third-route-dest"
+      settings:
+      - endpoints:
+        - host: "3.3.3.3"
+          port: 8083
+        name: "third-route-dest/backend/0"
+  ipTagging:
+    requestType: Internal
+    header:
+      action: Sanitize
+    ipTags:
+    - name: "all-v4"
+      cidrs:
+      - cidr: "0.0.0.0/0"
+        maskLen: 0
+        isIPv6: false
