@@ -11,6 +11,7 @@ import (
 	"math"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -441,10 +442,14 @@ func (t *Translator) checkOverlappingTLSConfig(gateways []*GatewayContext) {
 	// If merging gateways, check overlapping hostnames and certificates between listeners in all merged gateways.
 	if t.MergeGateways {
 		httpsListeners := []*ListenerContext{}
+		tlsListeners := []*ListenerContext{}
 		for _, gateway := range gateways {
 			for _, listener := range gateway.listeners {
-				if listener.Protocol == gwapiv1.HTTPSProtocolType {
+				switch listener.Protocol {
+				case gwapiv1.HTTPSProtocolType:
 					httpsListeners = append(httpsListeners, listener)
+				case gwapiv1.TLSProtocolType:
+					tlsListeners = append(tlsListeners, listener)
 				}
 			}
 		}
@@ -453,13 +458,18 @@ func (t *Translator) checkOverlappingTLSConfig(gateways []*GatewayContext) {
 		// the controller SHOULD set the "OverlappingCertificates" Reason.
 		checkOverlappingHostnames(httpsListeners)
 		checkOverlappingCertificates(httpsListeners)
+		clearTLSOverlapsHostnamesForTLSPeers(httpsListeners, tlsListeners)
 	} else {
 		// Check overlapping hostnames and certificates between listeners in each gateway.
 		for _, gateway := range gateways {
 			httpsListeners := []*ListenerContext{}
+			tlsListeners := []*ListenerContext{}
 			for _, listener := range gateway.listeners {
-				if listener.Protocol == gwapiv1.HTTPSProtocolType {
+				switch listener.Protocol {
+				case gwapiv1.HTTPSProtocolType:
 					httpsListeners = append(httpsListeners, listener)
+				case gwapiv1.TLSProtocolType:
+					tlsListeners = append(tlsListeners, listener)
 				}
 			}
 			// Note: order of processing matters here.
@@ -467,8 +477,45 @@ func (t *Translator) checkOverlappingTLSConfig(gateways []*GatewayContext) {
 			// the controller SHOULD set the "OverlappingCertificates" Reason.
 			checkOverlappingHostnames(httpsListeners)
 			checkOverlappingCertificates(httpsListeners)
+			clearTLSOverlapsHostnamesForTLSPeers(httpsListeners, tlsListeners)
 		}
 	}
+}
+
+// clearTLSOverlapsHostnamesForTLSPeers drops the recorded overlapping hostnames of an HTTPS listener whose certificate
+// covers the hostname of a TLS listener on the same port. A 421 route cannot send a coalesced request to the TLS
+// listener, so the HTTPS listener keeps the ALPN downgrade.
+func clearTLSOverlapsHostnamesForTLSPeers(httpsListeners, tlsListeners []*ListenerContext) {
+	for _, listener := range httpsListeners {
+		if listener.httpIR == nil || len(listener.httpIR.TLSOverlapsHostnames) == 0 {
+			continue
+		}
+		for _, tlsListener := range tlsListeners {
+			if tlsListener.Port != listener.Port || hasInvalidCondition(tlsListener) {
+				continue
+			}
+			if tlsListener.Hostname == nil || slices.ContainsFunc(listener.tls.certDNSNames, func(dnsName string) bool {
+				return listenerHostnameOverlapsCertificate(*tlsListener.Hostname, dnsName)
+			}) {
+				listener.httpIR.TLSOverlapsHostnames = nil
+				break
+			}
+		}
+	}
+}
+
+// listenerHostnameOverlapsCertificate reports whether a certificate DNS name covers a hostname the listener accepts.
+// A listener wildcard matches one or more labels, while a certificate wildcard matches exactly one.
+func listenerHostnameOverlapsCertificate(listenerHostname gwapiv1.Hostname, dnsName string) bool {
+	dnsName = strings.ToLower(dnsName)
+	hostname := string(listenerHostname)
+	if hostname == dnsName {
+		return true
+	}
+	if hasWildcardPrefix(&listenerHostname) && wildcardHostnameMatchesHostname(hostname, dnsName) {
+		return true
+	}
+	return hostnameMatchesWithOther(&listenerHostname, new(gwapiv1.Hostname(dnsName)))
 }
 
 // checkOverlappingHostnames checks for overlapping hostnames between HTTPS listeners and sets
@@ -580,6 +627,8 @@ func checkOverlappingCertificates(httpsListeners []*ListenerContext) {
 		}
 	}
 
+	// Listeners overlapping an SDS certificate cannot list every overlapping hostname.
+	opaqueOverlaps := sets.New[*ListenerContext]()
 	for _, listener := range httpsListeners {
 		if hasInvalidCondition(listener) || validListenerCountByPort[listener.Port] < 2 {
 			continue
@@ -592,7 +641,7 @@ func checkOverlappingCertificates(httpsListeners []*ListenerContext) {
 				break
 			}
 			for _, dnsName := range listener.tls.certDNSNames {
-				if areOverlappingHostnames(sdsListener.Hostname, new(gwapiv1.Hostname(dnsName))) {
+				if listenerHostnameOverlapsCertificate(*sdsListener.Hostname, dnsName) {
 					disableHTTP2 = true
 					break
 				}
@@ -604,6 +653,7 @@ func checkOverlappingCertificates(httpsListeners []*ListenerContext) {
 		if !disableHTTP2 {
 			continue
 		}
+		opaqueOverlaps.Insert(listener)
 		if listener.httpIR != nil {
 			listener.httpIR.TLSOverlaps = true
 		}
@@ -701,6 +751,52 @@ func checkOverlappingCertificates(httpsListeners []*ListenerContext) {
 			}
 		}
 	}
+
+	setTLSOverlapsHostnames(httpsListeners, opaqueOverlaps)
+}
+
+// setTLSOverlapsHostnames records, for each listener, the hostnames of all the other listeners on the same port
+// whose certificate SANs overlap with it, and marks those listeners as having overlapping TLS config.
+// Unlike the OverlappingTLSConfig condition, which only reports one overlapping listener, this must cover
+// every overlap because an HTTP/2 client may coalesce requests for any of those hostnames onto this
+// listener's connections. Listeners with an opaque overlap get no hostnames, so they keep the ALPN downgrade.
+func setTLSOverlapsHostnames(httpsListeners []*ListenerContext, opaqueOverlaps sets.Set[*ListenerContext]) {
+	overlapsHostnames := make([]sets.Set[string], len(httpsListeners))
+	for i := range httpsListeners {
+		if httpsListeners[i].httpIR == nil || hasInvalidCondition(httpsListeners[i]) {
+			continue
+		}
+		for j := i + 1; j < len(httpsListeners); j++ {
+			if httpsListeners[j].httpIR == nil || hasInvalidCondition(httpsListeners[j]) {
+				continue
+			}
+			if httpsListeners[i].Port != httpsListeners[j].Port {
+				continue
+			}
+			if isOverlappingCertificate(httpsListeners[i].tls.certDNSNames, httpsListeners[j].tls.certDNSNames) == nil {
+				continue
+			}
+			if overlapsHostnames[i] == nil {
+				overlapsHostnames[i] = sets.New[string]()
+			}
+			if overlapsHostnames[j] == nil {
+				overlapsHostnames[j] = sets.New[string]()
+			}
+			overlapsHostnames[i].Insert(httpsListeners[j].httpIR.Hostnames...)
+			overlapsHostnames[j].Insert(httpsListeners[i].httpIR.Hostnames...)
+			// The status condition loop above may skip a pair when the peer was already reported for
+			// another listener, so mark the overlap here to keep the IR consistent with the recorded
+			// hostnames.
+			httpsListeners[i].httpIR.TLSOverlaps = true
+			httpsListeners[j].httpIR.TLSOverlaps = true
+		}
+	}
+
+	for i, hostnames := range overlapsHostnames {
+		if hostnames != nil && !opaqueOverlaps.Has(httpsListeners[i]) {
+			httpsListeners[i].httpIR.TLSOverlapsHostnames = sets.List(hostnames)
+		}
+	}
 }
 
 type overlappingCertificate struct {
@@ -710,8 +806,11 @@ type overlappingCertificate struct {
 
 func isOverlappingCertificate(cert1DNSNames, cert2DNSNames []string) *overlappingCertificate {
 	for _, dns1 := range cert1DNSNames {
+		// Keep the original SANs for listener status messages.
+		host1 := gwapiv1.Hostname(strings.ToLower(dns1))
 		for _, dns2 := range cert2DNSNames {
-			if areOverlappingHostnames(new(gwapiv1.Hostname(dns1)), new(gwapiv1.Hostname(dns2))) {
+			host2 := gwapiv1.Hostname(strings.ToLower(dns2))
+			if areOverlappingHostnames(&host1, &host2) {
 				return &overlappingCertificate{
 					san1: dns1,
 					san2: dns2,
