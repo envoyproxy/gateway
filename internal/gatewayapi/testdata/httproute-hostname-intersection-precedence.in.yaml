@@ -1,0 +1,142 @@
+# Tests that when a listener narrows several Route hostnames to the same host, routes are
+# sorted by the hostname configured on the Route before their matches:
+# 1. On the abc.example.com listener, the newer abc.example.com route ranks above the older
+#    *.example.com route, despite the older route's longer path, and the route with no
+#    hostnames ranks last, despite having the longest path.
+# 2. On the *.example.com listener, the newer *.example.com route ranks above the older
+#    *.com route, despite the older route's longer path.
+gateways:
+  - apiVersion: gateway.networking.k8s.io/v1
+    kind: Gateway
+    metadata:
+      namespace: envoy-gateway
+      name: gateway-1
+    spec:
+      gatewayClassName: envoy-gateway-class
+      listeners:
+        - name: exact
+          protocol: HTTP
+          port: 80
+          hostname: abc.example.com
+          allowedRoutes:
+            namespaces:
+              from: All
+        - name: wildcard
+          protocol: HTTP
+          port: 8080
+          hostname: "*.example.com"
+          allowedRoutes:
+            namespaces:
+              from: All
+httpRoutes:
+  - apiVersion: gateway.networking.k8s.io/v1
+    kind: HTTPRoute
+    metadata:
+      namespace: default
+      name: no-hostname-older
+      creationTimestamp: "2026-01-01T00:00:00Z"
+    spec:
+      parentRefs:
+        - namespace: envoy-gateway
+          name: gateway-1
+          sectionName: exact
+      rules:
+        - matches:
+            - path:
+                type: PathPrefix
+                value: /path/prefix/longer
+          backendRefs:
+            - name: service-3
+              port: 8080
+  - apiVersion: gateway.networking.k8s.io/v1
+    kind: HTTPRoute
+    metadata:
+      namespace: default
+      name: wildcard-hostname-older
+      creationTimestamp: "2026-01-01T00:00:00Z"
+    spec:
+      parentRefs:
+        - namespace: envoy-gateway
+          name: gateway-1
+          sectionName: exact
+      hostnames:
+        - "*.example.com"
+      rules:
+        - matches:
+            - path:
+                type: PathPrefix
+                value: /path/prefix
+              headers:
+                - type: Exact
+                  name: Header-B
+                  value: B
+          backendRefs:
+            - name: service-1
+              port: 8080
+  - apiVersion: gateway.networking.k8s.io/v1
+    kind: HTTPRoute
+    metadata:
+      namespace: default
+      name: exact-hostname-newer
+      creationTimestamp: "2026-01-02T00:00:00Z"
+    spec:
+      parentRefs:
+        - namespace: envoy-gateway
+          name: gateway-1
+          sectionName: exact
+      hostnames:
+        - abc.example.com
+      rules:
+        - matches:
+            - path:
+                type: PathPrefix
+                value: /path
+              headers:
+                - type: Exact
+                  name: Header-A
+                  value: A
+          backendRefs:
+            - name: service-2
+              port: 8080
+  - apiVersion: gateway.networking.k8s.io/v1
+    kind: HTTPRoute
+    metadata:
+      namespace: default
+      name: less-specific-wildcard-hostname-older
+      creationTimestamp: "2026-01-01T00:00:00Z"
+    spec:
+      parentRefs:
+        - namespace: envoy-gateway
+          name: gateway-1
+          sectionName: wildcard
+      hostnames:
+        - "*.com"
+      rules:
+        - matches:
+            - path:
+                type: PathPrefix
+                value: /path/prefix
+          backendRefs:
+            - name: service-1
+              port: 8080
+  - apiVersion: gateway.networking.k8s.io/v1
+    kind: HTTPRoute
+    metadata:
+      namespace: default
+      name: more-specific-wildcard-hostname-newer
+      creationTimestamp: "2026-01-02T00:00:00Z"
+    spec:
+      parentRefs:
+        - namespace: envoy-gateway
+          name: gateway-1
+          sectionName: wildcard
+      hostnames:
+        - "*.example.com"
+      rules:
+        - matches:
+            - path:
+                type: PathPrefix
+                value: /path
+          backendRefs:
+            - name: service-2
+              port: 8080
