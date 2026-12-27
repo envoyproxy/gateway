@@ -1,0 +1,165 @@
+gateways:
+  - apiVersion: gateway.networking.k8s.io/v1
+    kind: Gateway
+    metadata:
+      name: gateway-1
+      namespace: envoy-gateway
+    spec:
+      gatewayClassName: envoy-gateway-class
+      listeners:
+        - name: exact-hostname
+          protocol: TLS
+          hostname: abc.example.com
+          port: 90
+          tls:
+            mode: Passthrough
+          allowedRoutes:
+            namespaces:
+              from: All
+  - apiVersion: gateway.networking.k8s.io/v1
+    kind: Gateway
+    metadata:
+      name: gateway-2
+      namespace: envoy-gateway
+    spec:
+      gatewayClassName: envoy-gateway-class
+      listeners:
+        - name: wildcard-hostname
+          protocol: TLS
+          hostname: "*.example.com"
+          port: 90
+          tls:
+            mode: Passthrough
+          allowedRoutes:
+            namespaces:
+              from: All
+tlsRoutes:
+  # tlsroute-1 and tlsroute-2 resolve to the same listener hostname: an exact
+  # route must outrank a wildcard route despite having a newer creationTimestamp.
+  - apiVersion: gateway.networking.k8s.io/v1alpha2
+    kind: TLSRoute
+    metadata:
+      namespace: default
+      name: tlsroute-1
+      creationTimestamp: "2024-01-01T00:00:00Z"
+    spec:
+      parentRefs:
+        - namespace: envoy-gateway
+          name: gateway-1
+      hostnames:
+        - "*.example.com"
+      rules:
+        - backendRefs:
+            - name: service-1
+              port: 8080
+  - apiVersion: gateway.networking.k8s.io/v1alpha2
+    kind: TLSRoute
+    metadata:
+      namespace: default
+      name: tlsroute-2
+      creationTimestamp: "2024-01-02T00:00:00Z"
+    spec:
+      parentRefs:
+        - namespace: envoy-gateway
+          name: gateway-1
+      hostnames:
+        - abc.example.com
+      rules:
+        - backendRefs:
+            - name: service-2
+              port: 8080
+  # tlsroute-3 and tlsroute-4 intersect into the same listener hostname: a more
+  # specific wildcard route must outrank a less specific one despite having a
+  # newer creationTimestamp.
+  - apiVersion: gateway.networking.k8s.io/v1alpha2
+    kind: TLSRoute
+    metadata:
+      namespace: default
+      name: tlsroute-3
+      creationTimestamp: "2024-01-01T00:00:00Z"
+    spec:
+      parentRefs:
+        - namespace: envoy-gateway
+          name: gateway-2
+      hostnames:
+        - "*.com"
+      rules:
+        - backendRefs:
+            - name: service-1
+              port: 8080
+  - apiVersion: gateway.networking.k8s.io/v1alpha2
+    kind: TLSRoute
+    metadata:
+      namespace: default
+      name: tlsroute-4
+      creationTimestamp: "2024-01-02T00:00:00Z"
+    spec:
+      parentRefs:
+        - namespace: envoy-gateway
+          name: gateway-2
+      hostnames:
+        - "*.example.com"
+      rules:
+        - backendRefs:
+            - name: service-2
+              port: 8080
+services:
+  - apiVersion: v1
+    kind: Service
+    metadata:
+      namespace: default
+      name: service-1
+    spec:
+      selector:
+        app: service-1
+      ports:
+        - name: tcp
+          protocol: TCP
+          port: 8080
+  - apiVersion: v1
+    kind: Service
+    metadata:
+      namespace: default
+      name: service-2
+    spec:
+      selector:
+        app: service-2
+      ports:
+        - name: tcp
+          protocol: TCP
+          port: 8080
+endpointslices:
+  - apiVersion: discovery.k8s.io/v1
+    kind: EndpointSlice
+    metadata:
+      namespace: default
+      name: service-1
+      labels:
+        kubernetes.io/service-name: service-1
+    addressType: IPv4
+    ports:
+      - name: tcp
+        protocol: TCP
+        port: 8080
+    endpoints:
+      - addresses:
+          - 7.7.7.7
+        conditions:
+          ready: true
+  - apiVersion: discovery.k8s.io/v1
+    kind: EndpointSlice
+    metadata:
+      namespace: default
+      name: service-2
+      labels:
+        kubernetes.io/service-name: service-2
+    addressType: IPv4
+    ports:
+      - name: tcp
+        protocol: TCP
+        port: 8080
+    endpoints:
+      - addresses:
+          - 7.7.7.8
+        conditions:
+          ready: true
