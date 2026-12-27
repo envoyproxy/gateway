@@ -340,6 +340,38 @@ func TestControlledGatewayPredicate(t *testing.T) {
 	}
 }
 
+func TestNodeAddressesChangedPredicate(t *testing.T) {
+	node := func(addresses ...corev1.NodeAddress) *corev1.Node {
+		return &corev1.Node{
+			ObjectMeta: metav1.ObjectMeta{Name: "node-1"},
+			Status:     corev1.NodeStatus{Addresses: addresses},
+		}
+	}
+	internalIP := corev1.NodeAddress{Type: corev1.NodeInternalIP, Address: "192.0.2.5"}
+	externalIP := corev1.NodeAddress{Type: corev1.NodeExternalIP, Address: "203.0.113.50"}
+
+	p := nodeAddressesChangedPredicate()
+
+	// Address changes are reported through the status subresource, which does
+	// not bump metadata.generation.
+	require.True(t, p.Update(event.TypedUpdateEvent[*corev1.Node]{
+		ObjectOld: node(internalIP),
+		ObjectNew: node(internalIP, externalIP),
+	}), "adding an ExternalIP must pass the predicate")
+	require.True(t, p.Update(event.TypedUpdateEvent[*corev1.Node]{
+		ObjectOld: node(internalIP, externalIP),
+		ObjectNew: node(externalIP),
+	}), "removing an address must pass the predicate")
+	require.False(t, p.Update(event.TypedUpdateEvent[*corev1.Node]{
+		ObjectOld: node(internalIP, externalIP),
+		ObjectNew: node(internalIP, externalIP),
+	}), "unrelated node updates must be ignored")
+
+	require.True(t, p.Create(event.TypedCreateEvent[*corev1.Node]{Object: node(internalIP)}))
+	require.True(t, p.Delete(event.TypedDeleteEvent[*corev1.Node]{Object: node(internalIP)}))
+	require.True(t, p.Generic(event.TypedGenericEvent[*corev1.Node]{Object: node(internalIP)}))
+}
+
 func TestFindOwningGateway(t *testing.T) {
 	controllerName := gwapiv1.GatewayController("example.com/foo")
 	otherControllerName := gwapiv1.GatewayController("example.com/bar")
@@ -3116,5 +3148,69 @@ func TestHasNamespaceSelectorListener(t *testing.T) {
 			}
 			require.Equal(t, tc.expect, r.hasNamespaceSelectorListener(context.Background()))
 		})
+	}
+}
+
+func TestUpdateStatusForNodePortGateways(t *testing.T) {
+	gatewayClass := test.GetGatewayClass("test-gc", egv1a1.GatewayControllerName, nil)
+	nodePortGateway := test.GetGateway(types.NamespacedName{Namespace: "default", Name: "nodeport-gw"}, "test-gc", 8080)
+	clusterIPGateway := test.GetGateway(types.NamespacedName{Namespace: "default", Name: "clusterip-gw"}, "test-gc", 8080)
+
+	nodePortSvc := test.GetService(
+		types.NamespacedName{Namespace: "envoy-gateway-system", Name: "nodeport-svc"},
+		gatewayapi.OwnerLabels(nodePortGateway, false), nil)
+	nodePortSvc.Spec.Type = corev1.ServiceTypeNodePort
+	clusterIPSvc := test.GetService(
+		types.NamespacedName{Namespace: "envoy-gateway-system", Name: "clusterip-svc"},
+		gatewayapi.OwnerLabels(clusterIPGateway, false), nil)
+	clusterIPSvc.Spec.Type = corev1.ServiceTypeClusterIP
+
+	r := gatewayAPIReconciler{
+		classController: egv1a1.GatewayControllerName,
+		log:             logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
+		namespace:       "envoy-gateway-system",
+		resources:       &message.ProviderResources{},
+		client: fakeclient.NewClientBuilder().
+			WithScheme(envoygateway.GetScheme()).
+			WithObjects(gatewayClass, nodePortGateway, clusterIPGateway, nodePortSvc, clusterIPSvc).
+			Build(),
+	}
+
+	r.updateStatusForNodePortGateways(context.Background())
+
+	if _, ok := r.resources.GatewayStatuses.Load(types.NamespacedName{Namespace: "default", Name: "nodeport-gw"}); !ok {
+		t.Fatal("expected a status refresh for the NodePort Gateway")
+	}
+	if _, ok := r.resources.GatewayStatuses.Load(types.NamespacedName{Namespace: "default", Name: "clusterip-gw"}); ok {
+		t.Fatal("unexpected status refresh for the ClusterIP Gateway")
+	}
+}
+
+func TestHandleNodeRefreshesNodePortGatewayStatuses(t *testing.T) {
+	gatewayClass := test.GetGatewayClass("test-gc", egv1a1.GatewayControllerName, nil)
+	nodePortGateway := test.GetGateway(types.NamespacedName{Namespace: "default", Name: "nodeport-gw"}, "test-gc", 8080)
+	nodePortSvc := test.GetService(
+		types.NamespacedName{Namespace: "envoy-gateway-system", Name: "nodeport-svc"},
+		gatewayapi.OwnerLabels(nodePortGateway, false), nil)
+	nodePortSvc.Spec.Type = corev1.ServiceTypeNodePort
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-1"}}
+
+	r := gatewayAPIReconciler{
+		classController: egv1a1.GatewayControllerName,
+		log:             logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
+		namespace:       "envoy-gateway-system",
+		resources:       &message.ProviderResources{},
+		store:           newProviderStore(),
+		client: fakeclient.NewClientBuilder().
+			WithScheme(envoygateway.GetScheme()).
+			WithObjects(gatewayClass, nodePortGateway, nodePortSvc, node).
+			Build(),
+	}
+
+	if !r.handleNode(node) {
+		t.Fatal("expected handleNode to accept the node")
+	}
+	if _, ok := r.resources.GatewayStatuses.Load(types.NamespacedName{Namespace: "default", Name: "nodeport-gw"}); !ok {
+		t.Fatal("expected handleNode to refresh the NodePort Gateway status")
 	}
 }

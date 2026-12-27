@@ -2908,7 +2908,9 @@ func (r *gatewayAPIReconciler) watchResources(ctx context.Context, mgr manager.M
 	// Watch Node CRUDs to update Gateway Address exposed by Service of type NodePort.
 	// Node creation/deletion and ExternalIP updates would require update in the Gateway
 	nPredicates := []predicate.TypedPredicate[*corev1.Node]{
-		predicate.TypedGenerationChangedPredicate[*corev1.Node]{},
+		// Node address updates arrive through the status subresource and do not
+		// bump metadata.generation, so watch address changes, not generation changes.
+		nodeAddressesChangedPredicate(),
 		predicate.NewTypedPredicateFuncs(func(node *corev1.Node) bool {
 			return r.handleNode(node)
 		}),
