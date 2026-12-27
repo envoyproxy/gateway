@@ -5450,6 +5450,20 @@ func TestComposeSetElementOrderMatchesSequentialStrategicMerge(t *testing.T) {
 			},
 		},
 		{
+			name:      "override delete removes every duplicate base entry for the key",
+			base:      `{"name":"shutdown-manager","env":[{"name":"EXTRA","value":"1"},{"name":"EXTRA","value":"2"},{"name":"KEEP","value":"k"}]}`,
+			override:  `{"name":"shutdown-manager","env":[{"name":"EXTRA","$patch":"delete"}]}`,
+			wantOrder: []string{"KEEP"},
+		},
+		{
+			name:     "override delete and re-add drops the fields of every duplicate base entry",
+			base:     `{"name":"shutdown-manager","env":[{"name":"EXTRA","value":"1"},{"name":"EXTRA","valueFrom":{"fieldRef":{"fieldPath":"metadata.name"}}}]}`,
+			override: `{"name":"shutdown-manager","env":[{"name":"EXTRA","value":"3"},{"name":"EXTRA","$patch":"delete"}]}`,
+			wantOrderByTarget: map[string][]string{
+				"empty env": {"EXTRA"},
+			},
+		},
+		{
 			name:     "base null drops rendered env across three entries",
 			base:     `{"name":"shutdown-manager","env":null}`,
 			override: `{"name":"shutdown-manager","env":[{"name":"LIMIT","value":"128MiB"}]}`,

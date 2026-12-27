@@ -2044,6 +2044,17 @@ func mergeRawJSONListByKey(base, override []any, mergeKey string) []any {
 			result = append(result, item)
 			continue
 		}
+		if oMap["$patch"] == "delete" {
+			// A list may name the same key more than once, and strategic merge
+			// folds those entries into one element. The delete removes that
+			// element, so drop every accumulated entry for the key.
+			result = slices.DeleteFunc(result, func(r any) bool {
+				rMap, ok := r.(map[string]any)
+				return ok && rMap[mergeKey] == oKey
+			})
+			result = append(result, item)
+			continue
+		}
 		// Match the last entry with this key: after a delete and a re-add,
 		// later entries apply to the re-added element.
 		idx := -1
