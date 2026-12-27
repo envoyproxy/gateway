@@ -124,6 +124,75 @@ The Infra Manager is a provider-specific component responsible for managing the 
 
 The Infra Manager consumes the Infra IR as input to manage the data plane infrastructure.
 
+## Runners
+
+In code, each component runs as a runner: a goroutine started when Envoy Gateway starts. Runners don't call each
+other. They share three message maps, and each runner subscribes to the maps it needs and stores its results in
+others.
+
+```mermaid
+flowchart LR
+  P[provider runner] -- GatewayAPIResources --> G[gateway-api runner]
+  G -- XdsIR --> X[xds runner]
+  G -- InfraIR --> I[infrastructure runner]
+  G -- XdsIR --> R[global rate limit runner]
+  G -- route, gateway and policy statuses --> P
+  X -- EnvoyPatchPolicy statuses --> P
+  P -- EndpointUpdates --> X
+  A[admin runner] -. reads .-> P
+```
+
+| Runner              | Subscribes to                                                  | Publishes                                                      |
+|---------------------|----------------------------------------------------------------|----------------------------------------------------------------|
+| provider            | Status maps in `ProviderResources`                             | `ProviderResources.GatewayAPIResources`, `EndpointUpdates`     |
+| gateway-api         | `ProviderResources.GatewayAPIResources`                        | `XdsIR`, `InfraIR`, status maps in `ProviderResources`         |
+| xds                 | `XdsIR`, `ProviderResources.EndpointUpdates`                   | xDS snapshots to Envoy, `EnvoyPatchPolicyStatuses`             |
+| infrastructure      | `InfraIR`                                                      | Envoy proxy infrastructure, such as Deployments and Services   |
+| global rate limit   | `XdsIR`                                                        | Configuration for the [Envoy Rate Limit Service][rls]          |
+| admin               | Reads `ProviderResources` on request                           | The admin console and debug endpoints                          |
+
+The three message maps are:
+
+* `ProviderResources`: Gateway API resources and endpoint updates from the provider, plus the statuses that the
+  provider writes back to the API server.
+* `XdsIR`: the xDS IR for each Gateway, or for each GatewayClass when Gateways are merged.
+* `InfraIR`: the Infra IR for the Envoy proxies that serve each of those keys.
+
+Every runner also reports errors to a shared `RunnerErrors` map. How the maps work is described in the
+[Watching Components Design][wcd].
+
+### Status updates
+
+Statuses flow back through the same maps, in the opposite direction:
+
+```mermaid
+flowchart LR
+  G[gateway-api runner] -- route, gateway and policy statuses --> S[(status maps in ProviderResources)]
+  X[xds runner] -- EnvoyPatchPolicy statuses --> S
+  S --> W[provider status subscribers]
+  W -- Update --> U[status update handler]
+  U -- status subresource write --> K[Kubernetes API server]
+```
+
+1. After each translation, the gateway-api runner stores the status of every GatewayClass, Gateway, ListenerSet, route
+   and policy in the status maps of `ProviderResources`. Statuses of objects that the translation no longer produced
+   are deleted from the maps.
+1. The xds runner stores EnvoyPatchPolicy statuses, because only it knows whether a patch applied to the generated
+   xDS.
+1. The provider runs one subscriber per status map. Delete events are ignored, since there is nothing left to write.
+   Every other event becomes an update, carrying a function that sets the new status on the object, and is queued
+   to the status update handler.
+1. The status update handler is a single goroutine that only runs on the leader. It reads the object, applies the
+   update, skips the write if the status hasn't changed, and otherwise writes the status subresource. Conflicts and
+   transient API server errors are retried with a short backoff.
+
+The Gateway status is completed by the provider, not by translation: when writing it, the provider adds the addresses
+and the `Programmed` condition from the Envoy Service and Deployment or DaemonSet. When those objects change, the
+provider stores the Gateway's last status into `GatewayStatuses` again, so the Gateway status is rewritten without a
+new translation.
+
+The file provider runs the same subscribers, but its status handler logs each status instead of writing it.
+
 ## Design Decisions
 
 * Envoy Gateway can consume multiple [GatewayClass][gc] by comparing its configured controller name with
