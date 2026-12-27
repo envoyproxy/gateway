@@ -3118,3 +3118,98 @@ func TestHasNamespaceSelectorListener(t *testing.T) {
 		})
 	}
 }
+
+// TestRouteBackendEventsForReconcile tests that changes to a backend and its
+// EndpointSlices are reconciled for every route kind that can reference it.
+func TestRouteBackendEventsForReconcile(t *testing.T) {
+	backendName := types.NamespacedName{Namespace: "default", Name: "backend"}
+	serviceRef := test.GetServiceBackendRef(backendName, 80)
+	serviceImportRef := test.GetServiceImportBackendRef(backendName, 80)
+
+	routeMeta := metav1.ObjectMeta{Namespace: "default", Name: "route"}
+	routes := []struct {
+		kind string
+		new  func(ref gwapiv1.BackendObjectReference) client.Object
+	}{
+		{
+			kind: resource.KindHTTPRoute,
+			new: func(ref gwapiv1.BackendObjectReference) client.Object {
+				return &gwapiv1.HTTPRoute{ObjectMeta: routeMeta, Spec: gwapiv1.HTTPRouteSpec{Rules: []gwapiv1.HTTPRouteRule{
+					{BackendRefs: []gwapiv1.HTTPBackendRef{{BackendRef: gwapiv1.BackendRef{BackendObjectReference: ref}}}},
+				}}}
+			},
+		},
+		{
+			kind: resource.KindGRPCRoute,
+			new: func(ref gwapiv1.BackendObjectReference) client.Object {
+				return &gwapiv1.GRPCRoute{ObjectMeta: routeMeta, Spec: gwapiv1.GRPCRouteSpec{Rules: []gwapiv1.GRPCRouteRule{
+					{BackendRefs: []gwapiv1.GRPCBackendRef{{BackendRef: gwapiv1.BackendRef{BackendObjectReference: ref}}}},
+				}}}
+			},
+		},
+		{
+			kind: resource.KindTLSRoute,
+			new: func(ref gwapiv1.BackendObjectReference) client.Object {
+				return &gwapiv1.TLSRoute{ObjectMeta: routeMeta, Spec: gwapiv1.TLSRouteSpec{Rules: []gwapiv1.TLSRouteRule{
+					{BackendRefs: []gwapiv1.BackendRef{{BackendObjectReference: ref}}},
+				}}}
+			},
+		},
+		{
+			kind: resource.KindTCPRoute,
+			new: func(ref gwapiv1.BackendObjectReference) client.Object {
+				return &gwapiv1.TCPRoute{ObjectMeta: routeMeta, Spec: gwapiv1.TCPRouteSpec{Rules: []gwapiv1.TCPRouteRule{
+					{BackendRefs: []gwapiv1.BackendRef{{BackendObjectReference: ref}}},
+				}}}
+			},
+		},
+		{
+			kind: resource.KindUDPRoute,
+			new: func(ref gwapiv1.BackendObjectReference) client.Object {
+				return &gwapiv1.UDPRoute{ObjectMeta: routeMeta, Spec: gwapiv1.UDPRouteSpec{Rules: []gwapiv1.UDPRouteRule{
+					{BackendRefs: []gwapiv1.BackendRef{{BackendObjectReference: ref}}},
+				}}}
+			},
+		},
+	}
+
+	newReconciler := func(route client.Object) *gatewayAPIReconciler {
+		return &gatewayAPIReconciler{
+			classController:    egv1a1.GatewayControllerName,
+			log:                logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
+			grpcRouteCRDExists: true,
+			tlsRouteCRDExists:  true,
+			tcpRouteCRDExists:  true,
+			udpRouteCRDExists:  true,
+			client: fakeclient.NewClientBuilder().
+				WithScheme(envoygateway.GetScheme()).
+				WithObjects(route).
+				WithIndex(&gwapiv1.HTTPRoute{}, backendHTTPRouteIndex, backendHTTPRouteIndexFunc).
+				WithIndex(&gwapiv1.GRPCRoute{}, backendGRPCRouteIndex, backendGRPCRouteIndexFunc).
+				WithIndex(&gwapiv1.TLSRoute{}, backendTLSRouteIndex, backendTLSRouteIndexFunc).
+				WithIndex(&gwapiv1.TCPRoute{}, backendTCPRouteIndex, backendTCPRouteIndexFunc).
+				WithIndex(&gwapiv1.UDPRoute{}, backendUDPRouteIndex, backendUDPRouteIndexFunc).
+				Build(),
+		}
+	}
+
+	for _, route := range routes {
+		t.Run(route.kind+" with Service", func(t *testing.T) {
+			r := newReconciler(route.new(serviceRef))
+			require.True(t, r.validateEndpointSliceForReconcile(
+				test.GetEndpointSlice(types.NamespacedName{Namespace: "default", Name: "slice"}, backendName.Name, false)))
+		})
+
+		t.Run(route.kind+" with ServiceImport", func(t *testing.T) {
+			r := newReconciler(route.new(serviceImportRef))
+			for name, expect := range map[string]bool{backendName.Name: true, "other": false} {
+				require.Equal(t, expect, r.validateServiceImportForReconcile(&mcsapiv1a1.ServiceImport{
+					ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: name},
+				}), "ServiceImport %s", name)
+				require.Equal(t, expect, r.validateEndpointSliceForReconcile(
+					test.GetEndpointSlice(types.NamespacedName{Namespace: "default", Name: "slice"}, name, true)),
+					"EndpointSlice of ServiceImport %s", name)
+			}
+		})
+	}
+}
