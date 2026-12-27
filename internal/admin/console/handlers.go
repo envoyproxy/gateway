@@ -18,6 +18,11 @@ import (
 	"github.com/envoyproxy/gateway/internal/message"
 )
 
+// contentSecurityPolicy lets the console pages load only their own scripts, styles and API.
+// Inline scripts, event handlers and style attributes are blocked, so put them in the static files.
+const contentSecurityPolicy = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
+	"connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+
 // Handler manages the console web interface
 type Handler struct {
 	cfg               *config.Server
@@ -173,6 +178,8 @@ func (h *Handler) handleStats(w http.ResponseWriter, r *http.Request) {
 
 // renderTemplate renders a template with the given data
 func (h *Handler) renderTemplate(w http.ResponseWriter, tmpl string, data interface{}) error {
+	w.Header().Set("Content-Security-Policy", contentSecurityPolicy)
+
 	if len(h.templates) == 0 {
 		if err := h.loadTemplates(); err != nil {
 			// Set Content-Type before returning error
