@@ -124,6 +124,11 @@ type ClientTrafficPolicySpec struct {
 	//
 	// +optional
 	Scheme *SchemeHeaderTransform `json:"scheme,omitempty"`
+	// IPTagging configures Envoy's IP Tagging HTTP filter to match incoming requests
+	// against CIDR ranges and tag them with a header for downstream processing.
+	//
+	// +optional
+	IPTagging *IPTagging `json:"ipTagging,omitempty"`
 }
 
 // HeaderSettings provides configuration options for headers on the listener.
@@ -551,6 +556,95 @@ type ForwardProtoConfig struct {
 	// +kubebuilder:validation:MaxItems=16
 	// +kubebuilder:validation:items:XValidation:rule="self >= 1 && self <= 65535",message="port must be in the range [1, 65535]"
 	HTTPDestinationPorts []int32 `json:"httpDestinationPorts,omitempty"`
+}
+
+// IPTagging configures Envoy's IP Tagging HTTP filter.
+// Refer to https://www.envoyproxy.io/docs/envoy/latest/configuration/http/http_filters/ip_tagging_filter
+// for more details.
+type IPTagging struct {
+	// RequestType specifies the type of requests the filter should apply to.
+	// Valid values are "Both", "Internal", and "External".
+	// Defaults to "Both".
+	//
+	// +optional
+	// +kubebuilder:default=Both
+	RequestType *IPTaggingRequestType `json:"requestType,omitempty"`
+
+	// Header specifies the HTTP header to which matched IP tags are written,
+	// and how any pre-existing header of that name is handled.
+	// If unset, tags are appended to the "x-envoy-ip-tags" header and sanitized by default.
+	//
+	// +optional
+	Header *IPTaggingHeader `json:"header,omitempty"`
+
+	// IPTags defines the list of tag names and their associated IPv4/IPv6 CIDR ranges.
+	//
+	// +kubebuilder:validation:MinItems=1
+	// +listType=map
+	// +listMapKey=name
+	IPTags []IPTag `json:"ipTags"`
+}
+
+// IPTaggingRequestType specifies which requests the IP Tagging filter applies to.
+// +kubebuilder:validation:Enum=Both;Internal;External
+type IPTaggingRequestType string
+
+const (
+	// IPTaggingRequestTypeBoth applies the IP Tagging filter to both internal and external requests.
+	IPTaggingRequestTypeBoth IPTaggingRequestType = "Both"
+	// IPTaggingRequestTypeInternal applies the IP Tagging filter only to internal requests.
+	IPTaggingRequestTypeInternal IPTaggingRequestType = "Internal"
+	// IPTaggingRequestTypeExternal applies the IP Tagging filter only to external requests.
+	IPTaggingRequestTypeExternal IPTaggingRequestType = "External"
+)
+
+// IPTaggingHeader configures the header used by the IP Tagging filter.
+type IPTaggingHeader struct {
+	// Name is the HTTP header name to write IP tags to.
+	// If unset, Envoy defaults to "x-envoy-ip-tags".
+	// Pseudo-headers (names starting with ":") and the "Host" header are not allowed.
+	//
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=256
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9!#$%&'*+\-.^_\x60|~]+$`
+	// +kubebuilder:validation:XValidation:rule="self.lowerAscii() != 'host'",message="header cannot be the Host header"
+	Name *string `json:"name,omitempty"`
+
+	// Action controls whether the header is sanitized or appended to.
+	// Valid values are "Sanitize" and "Append".
+	// Defaults to "Sanitize".
+	//
+	// +optional
+	// +kubebuilder:default=Sanitize
+	Action *IPTaggingHeaderAction `json:"action,omitempty"`
+}
+
+// IPTaggingHeaderAction defines how IP tags are applied to the target header.
+// +kubebuilder:validation:Enum=Sanitize;Append
+type IPTaggingHeaderAction string
+
+const (
+	// IPTaggingHeaderActionSanitize removes any client-supplied header before writing matched tags.
+	IPTaggingHeaderActionSanitize IPTaggingHeaderAction = "Sanitize"
+	// IPTaggingHeaderActionAppend appends matched tags to the existing header if present, or adds it.
+	IPTaggingHeaderActionAppend IPTaggingHeaderAction = "Append"
+)
+
+// IPTag associates a tag name with a list of CIDR ranges.
+type IPTag struct {
+	// Name is the tag value written to the IP tag header when a request matches.
+	// NUL, CR, and LF characters are not allowed as they are invalid in HTTP header values.
+	//
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=256
+	// +kubebuilder:validation:Pattern=`^[^\r\n\x00]*$`
+	Name string `json:"name"`
+
+	// CIDRs is the list of IPv4 or IPv6 CIDR ranges that will be tagged with Name.
+	//
+	// +kubebuilder:validation:MinItems=1
+	CIDRs []CIDR `json:"cidrs"`
 }
 
 //+kubebuilder:object:root=true
