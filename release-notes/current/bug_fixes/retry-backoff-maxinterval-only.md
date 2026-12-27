@@ -1,0 +1,1 @@
+Fixed a retry backoff with only `maxInterval` set being accepted and then failing xDS validation, which blocked config updates for the whole gateway; `baseInterval` now defaults to 25ms, Envoy's default, when only `maxInterval` is set.
