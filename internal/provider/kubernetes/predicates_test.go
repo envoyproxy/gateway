@@ -7,6 +7,7 @@ package kubernetes
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"testing"
@@ -16,10 +17,13 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	fakeclient "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 	mcsapiv1a1 "sigs.k8s.io/mcs-api/pkg/apis/v1alpha1"
@@ -3115,6 +3119,167 @@ func TestHasNamespaceSelectorListener(t *testing.T) {
 					Build(),
 			}
 			require.Equal(t, tc.expect, r.hasNamespaceSelectorListener(context.Background()))
+		})
+	}
+}
+
+// TestHasNamespaceSelectorPolicy tests that a namespace label change is enqueued
+// for every policy kind whose targetSelectors can select targets by namespace labels.
+func TestHasNamespaceSelectorPolicy(t *testing.T) {
+	meta := metav1.ObjectMeta{Name: "policy", Namespace: "default"}
+	refs := func(namespaces ...*egv1a1.TargetSelectorNamespaces) egv1a1.PolicyTargetReferences {
+		var out egv1a1.PolicyTargetReferences
+		for _, ns := range namespaces {
+			out.TargetSelectors = append(out.TargetSelectors, egv1a1.TargetSelector{
+				Kind:        resource.KindGateway,
+				MatchLabels: map[string]string{"app": "demo"},
+				Namespaces:  ns,
+			})
+		}
+		return out
+	}
+	bySelector := &egv1a1.TargetSelectorNamespaces{
+		From:     egv1a1.TargetNamespaceFromSelector,
+		Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"tier": "preview"}},
+	}
+	fromAll := &egv1a1.TargetSelectorNamespaces{From: egv1a1.TargetNamespaceFromAll}
+	fromSame := &egv1a1.TargetSelectorNamespaces{From: egv1a1.TargetNamespaceFromSame}
+
+	extGVK := schema.GroupVersionKind{Group: "gateway.example.io", Version: "v1alpha1", Kind: "ExampleExtPolicy"}
+	extPolicy := func(spec map[string]any) *unstructured.Unstructured {
+		u := &unstructured.Unstructured{Object: map[string]any{"spec": spec}}
+		u.SetGroupVersionKind(extGVK)
+		u.SetName(meta.Name)
+		u.SetNamespace(meta.Namespace)
+		return u
+	}
+
+	testCases := []struct {
+		name    string
+		config  client.Object
+		noCRDs  bool
+		listErr error
+		expect  bool
+	}{
+		{
+			name: "no policies",
+		},
+		{
+			name: "targetRefs only",
+			config: &egv1a1.BackendTrafficPolicy{ObjectMeta: meta, Spec: egv1a1.BackendTrafficPolicySpec{
+				PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+					TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{{
+						LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{Kind: resource.KindGateway, Name: "gw"},
+					}},
+				},
+			}},
+		},
+		{
+			name: "targetSelectors that do not depend on namespace labels",
+			config: &egv1a1.BackendTrafficPolicy{ObjectMeta: meta, Spec: egv1a1.BackendTrafficPolicySpec{
+				PolicyTargetReferences: refs(nil, fromSame, fromAll),
+			}},
+		},
+		{
+			name: "BackendTrafficPolicy with a namespace selector",
+			config: &egv1a1.BackendTrafficPolicy{ObjectMeta: meta, Spec: egv1a1.BackendTrafficPolicySpec{
+				PolicyTargetReferences: refs(bySelector),
+			}},
+			expect: true,
+		},
+		{
+			name: "namespace selector that is not the first targetSelector",
+			config: &egv1a1.BackendTrafficPolicy{ObjectMeta: meta, Spec: egv1a1.BackendTrafficPolicySpec{
+				PolicyTargetReferences: refs(nil, fromAll, bySelector),
+			}},
+			expect: true,
+		},
+		{
+			name: "ClientTrafficPolicy with a namespace selector",
+			config: &egv1a1.ClientTrafficPolicy{ObjectMeta: meta, Spec: egv1a1.ClientTrafficPolicySpec{
+				PolicyTargetReferences: refs(bySelector),
+			}},
+			expect: true,
+		},
+		{
+			name: "SecurityPolicy with a namespace selector",
+			config: &egv1a1.SecurityPolicy{ObjectMeta: meta, Spec: egv1a1.SecurityPolicySpec{
+				PolicyTargetReferences: refs(bySelector),
+			}},
+			expect: true,
+		},
+		{
+			name: "EnvoyExtensionPolicy with a namespace selector",
+			config: &egv1a1.EnvoyExtensionPolicy{ObjectMeta: meta, Spec: egv1a1.EnvoyExtensionPolicySpec{
+				PolicyTargetReferences: refs(bySelector),
+			}},
+			expect: true,
+		},
+		{
+			name: "extension server policy with a namespace selector",
+			config: extPolicy(map[string]any{"targetSelectors": []any{map[string]any{
+				"kind": resource.KindGateway,
+				"namespaces": map[string]any{
+					"from":     "Selector",
+					"selector": map[string]any{"matchLabels": map[string]any{"tier": "preview"}},
+				},
+			}}}),
+			expect: true,
+		},
+		{
+			name: "extension server policy without a namespace selector",
+			config: extPolicy(map[string]any{"targetSelectors": []any{
+				map[string]any{"kind": resource.KindGateway},
+				map[string]any{"kind": resource.KindGateway, "namespaces": map[string]any{"from": "All"}},
+			}}),
+		},
+		{
+			name:   "extension server policy with malformed targetSelectors",
+			config: extPolicy(map[string]any{"targetSelectors": "invalid"}),
+		},
+		{
+			name:    "policies can not be listed",
+			listErr: errors.New("list failed"),
+			expect:  true,
+		},
+		{
+			name:    "policy CRDs are not installed",
+			noCRDs:  true,
+			listErr: errors.New("list failed"),
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			scheme := runtime.NewScheme()
+			require.NoError(t, egv1a1.AddToScheme(scheme))
+			scheme.AddKnownTypeWithName(extGVK, &unstructured.Unstructured{})
+			scheme.AddKnownTypeWithName(extGVK.GroupVersion().WithKind(extGVK.Kind+"List"), &unstructured.UnstructuredList{})
+
+			builder := fakeclient.NewClientBuilder().WithScheme(scheme)
+			if tc.config != nil {
+				builder = builder.WithObjects(tc.config)
+			}
+			if tc.listErr != nil {
+				builder = builder.WithInterceptorFuncs(interceptor.Funcs{
+					List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+						return tc.listErr
+					},
+				})
+			}
+
+			r := gatewayAPIReconciler{
+				log:          logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
+				client:       builder.Build(),
+				ctpCRDExists: !tc.noCRDs,
+				btpCRDExists: !tc.noCRDs,
+				spCRDExists:  !tc.noCRDs,
+				eepCRDExists: !tc.noCRDs,
+			}
+			if !tc.noCRDs {
+				r.extServerPolicies = []schema.GroupVersionKind{extGVK}
+			}
+			require.Equal(t, tc.expect, r.hasNamespaceSelectorPolicy(t.Context()))
 		})
 	}
 }
