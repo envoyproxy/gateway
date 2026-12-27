@@ -47,6 +47,19 @@ func (i *Infra) CreateOrUpdateRateLimitInfra(ctx context.Context) error {
 	ownerReferenceUID[ratelimit.ResourceKindServiceAccount] = serviceAccountUID
 
 	r := ratelimit.NewResourceRender(i.ControllerNamespace, i.EnvoyGateway, ownerReferenceUID)
+
+	// The rate limit service reads a single Redis CA file, so merge all the referenced
+	// CA certificates into one bundle ConfigMap that the Deployment mounts.
+	bundle, err := ratelimit.BuildRedisCABundle(ctx, i.Client.Client, i.EnvoyGateway.RateLimit, i.ControllerNamespace)
+	if err != nil {
+		return err
+	}
+	if cm := r.RedisCABundleConfigMap(bundle); cm != nil {
+		if err := i.applyIfOwned(ctx, cm); err != nil {
+			return err
+		}
+	}
+
 	return i.createOrUpdate(ctx, r)
 }
 
