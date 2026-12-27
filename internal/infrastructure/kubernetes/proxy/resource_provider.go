@@ -528,8 +528,17 @@ func (r *ResourceRender) Deployment() (*appsv1.Deployment, error) {
 		return nil, nil
 	}
 
+	// A user-supplied shutdown-manager init container already owns that name.
+	// Render the generated one as a regular container (the empty version selects
+	// that layout), so a patch written to remove it from containers still works
+	// and leaves the user's init container alone.
+	kubernetesVersion := r.KubernetesVersion
+	if hasShutdownManagerContainer(deploymentConfig.InitContainers) {
+		kubernetesVersion = ""
+	}
+
 	// Get expected bootstrap configurations rendered ProxyContainers
-	containers, sidecarInit, err := expectedProxyContainers(r.infra, deploymentConfig.Container, proxyConfig.Spec.Shutdown, r.ShutdownManager, r.TopologyInjectorDisabled, r.ControllerNamespace(), r.DNSDomain, r.GatewayNamespaceMode, r.KubernetesVersion)
+	containers, sidecarInit, err := expectedProxyContainers(r.infra, deploymentConfig.Container, proxyConfig.Spec.Shutdown, r.ShutdownManager, r.TopologyInjectorDisabled, r.ControllerNamespace(), r.DNSDomain, r.GatewayNamespaceMode, kubernetesVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -810,6 +819,14 @@ func mergeInitContainers(user, extra []corev1.Container) []corev1.Container {
 	return merged
 }
 
+// hasShutdownManagerContainer reports whether containers holds a container named
+// shutdown-manager.
+func hasShutdownManagerContainer(containers []corev1.Container) bool {
+	return slices.ContainsFunc(containers, func(c corev1.Container) bool {
+		return c.Name == shutdownManagerContainerName
+	})
+}
+
 const (
 	setElementOrderContainersKey     = "$setElementOrder/containers"
 	setElementOrderInitContainersKey = "$setElementOrder/initContainers"
@@ -855,6 +872,11 @@ func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPa
 		mergeType = *patch.Type
 	}
 	if mergeType != egv1a1.StrategicMerge && mergeType != egv1a1.JSONMerge {
+		return patch, nil
+	}
+	// The generated shutdown-manager is a regular container when the user supplies
+	// their own shutdown-manager init container, so the patch applies as written.
+	if hasShutdownManagerContainer(pod.Containers) {
 		return patch, nil
 	}
 	shutdownIdx := slices.IndexFunc(pod.InitContainers, func(c corev1.Container) bool {
@@ -1148,9 +1170,7 @@ func withShutdownManagerDeleteMarker(initContainers []any, idx int, enabled bool
 // entry into the generated defaults, as it did before shutdown-manager moved to
 // initContainers, instead of creating a partial container with no image.
 func restoreLegacyShutdownManagerContainer(pod *corev1.PodSpec, shutdownIdx int) {
-	if slices.ContainsFunc(pod.Containers, func(c corev1.Container) bool {
-		return c.Name == shutdownManagerContainerName
-	}) {
+	if hasShutdownManagerContainer(pod.Containers) {
 		return
 	}
 	legacy := *pod.InitContainers[shutdownIdx].DeepCopy()

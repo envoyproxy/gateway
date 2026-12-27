@@ -3296,6 +3296,57 @@ func TestShutdownManagerNativeSidecarPatchDirectives(t *testing.T) {
 		}
 	}
 
+	t.Run("user-supplied shutdown-manager init container is preserved", func(t *testing.T) {
+		userInit := []corev1.Container{
+			{Name: "setup", Image: "setup:v1"},
+			{
+				Name:          shutdownManagerContainerName,
+				Image:         "custom-shutdown:v1",
+				RestartPolicy: new(corev1.ContainerRestartPolicyAlways),
+			},
+		}
+
+		for _, tc := range []struct {
+			name      string
+			patchType egv1a1.MergeType
+			rawPatch  string
+		}{
+			{
+				name:      "StrategicMerge named delete",
+				patchType: egv1a1.StrategicMerge,
+				rawPatch: `{"spec":{"template":{"spec":{"containers":[
+					{"name":"shutdown-manager","$patch":"delete"}
+				]}}}}`,
+			},
+			{
+				name:      "StrategicMerge list replace without shutdown-manager",
+				patchType: egv1a1.StrategicMerge,
+				rawPatch: `{"spec":{"template":{"spec":{"containers":[
+					{"$patch":"replace"},
+					{"name":"envoy","image":"custom-envoy:v1"}
+				]}}}}`,
+			},
+			{
+				name:      "JSONMerge containers without shutdown-manager",
+				patchType: egv1a1.JSONMerge,
+				rawPatch: `{"spec":{"template":{"spec":{"containers":[
+					{"name":"envoy","image":"custom-envoy:v1"}
+				]}}}}`,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				pod := renderPodWithInit(t, "Deployment", &egv1a1.KubernetesPatchSpec{
+					Type:  new(tc.patchType),
+					Value: apiextensionsv1.JSON{Raw: []byte(tc.rawPatch)},
+				}, userInit)
+
+				require.Len(t, pod.Containers, 1)
+				require.Equal(t, envoyContainerName, pod.Containers[0].Name)
+				require.Equal(t, userInit, pod.InitContainers)
+			})
+		}
+	})
+
 	t.Run("probe httpGet null replaced by tcpSocket", func(t *testing.T) {
 		rawPatch := []byte(`{
 			"spec":{
