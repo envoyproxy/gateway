@@ -5403,6 +5403,27 @@ func TestComposeSetElementOrderMatchesSequentialStrategicMerge(t *testing.T) {
 			wantOrder: []string{"LIMIT", "GOMEMLIMIT"},
 		},
 		{
+			name:     "later empty setElementOrder appends new env",
+			base:     `{"name":"shutdown-manager","env":[{"name":"GOMEMLIMIT","value":"$(LIMIT)"}]}`,
+			override: `{"name":"shutdown-manager","$setElementOrder/env":[],"env":[{"name":"LIMIT","value":"128MiB"}]}`,
+			wantOrderByTarget: map[string][]string{
+				"empty env":   {"GOMEMLIMIT", "LIMIT"},
+				"default env": {"GOMEMLIMIT", "ENVOY_POD_NAMESPACE", "ENVOY_POD_NAME", "ENVOY_SERVICE_ZONE", "LIMIT"},
+			},
+		},
+		{
+			name:      "earlier entry orders and later empty setElementOrder adds new env",
+			base:      `{"name":"shutdown-manager","$setElementOrder/env":[{"name":"B"},{"name":"A"}],"env":[{"name":"B","value":"b"},{"name":"A","value":"a"}]}`,
+			override:  `{"name":"shutdown-manager","$setElementOrder/env":[],"env":[{"name":"C","value":"c"}]}`,
+			wantOrder: []string{"B", "A"},
+		},
+		{
+			name:      "earlier entry orders and later empty setElementOrder has no env",
+			base:      `{"name":"shutdown-manager","$setElementOrder/env":[{"name":"B"},{"name":"A"}],"env":[{"name":"B","value":"b"},{"name":"A","value":"a"}]}`,
+			override:  `{"name":"shutdown-manager","$setElementOrder/env":[]}`,
+			wantOrder: []string{"B", "A"},
+		},
+		{
 			name:      "plain lists keep base-only item before shared key",
 			base:      `{"name":"shutdown-manager","env":[{"name":"A","value":"a"},{"name":"B","value":"b1"}]}`,
 			override:  `{"name":"shutdown-manager","env":[{"name":"X","value":"x"},{"name":"B","value":"b2"}]}`,

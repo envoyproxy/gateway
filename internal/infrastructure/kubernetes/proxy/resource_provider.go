@@ -1571,13 +1571,6 @@ func composeSetElementOrder(base, override, merged map[string]any, rendered *cor
 		return
 	}
 
-	// An explicit empty $setElementOrder list in override places no ordering
-	// constraint on override's own entries; leave it as-is so validation still
-	// accepts any keys merged[field] carries.
-	if overrideHas && len(overrideOrder) == 0 {
-		return
-	}
-
 	var orderKeys []any
 	var renderedKeys []any
 	if rendered != nil {
@@ -1639,7 +1632,11 @@ func composeSetElementOrder(base, override, merged map[string]any, rendered *cor
 			}
 		}
 
-		orderKeys = mergeSortedKeySlices(baseOnly, overrideKeys, baseKeys)
+		if overrideHas && len(overrideOrder) == 0 {
+			orderKeys = simulateListOrder(baseKeys, override, field, mergeKey)
+		} else {
+			orderKeys = mergeSortedKeySlices(baseOnly, overrideKeys, baseKeys)
+		}
 	}
 
 	if hasList {
@@ -1845,8 +1842,20 @@ func simulateListOrder(prior []any, patch map[string]any, field, mergeKey string
 		listKeys = extractListMergeKeys(patchList, mergeKey)
 	}
 
+	// With an explicit empty $setElementOrder list, strategic merge treats every
+	// item as server-only: existing items keep their order and new ones go last.
+	if hasOrder && len(patchOrder) == 0 {
+		order := slices.Clone(origAfterDelete)
+		for _, k := range listKeys {
+			if !slices.Contains(order, k) {
+				order = append(order, k)
+			}
+		}
+		return order
+	}
+
 	var patchKeys []any
-	if hasOrder && len(patchOrder) > 0 {
+	if hasOrder {
 		for _, k := range extractListMergeKeys(patchOrder, mergeKey) {
 			if slices.Contains(origAfterDelete, k) || slices.Contains(listKeys, k) {
 				patchKeys = append(patchKeys, k)
