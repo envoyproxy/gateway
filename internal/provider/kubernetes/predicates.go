@@ -8,6 +8,7 @@ package kubernetes
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -1077,6 +1078,18 @@ func (r *gatewayAPIReconciler) updateGatewayStatus(gateway *gwapiv1.Gateway) {
 	r.resources.GatewayStatuses.Store(gwName, status)
 }
 
+// nodeAddressesChangedPredicate passes Node create, delete and generic events,
+// and update events that change the Node's status addresses. Node status
+// updates do not bump metadata.generation, so the generation predicate dropped
+// them and NodePort Gateway status.addresses stayed stale until restart.
+func nodeAddressesChangedPredicate() predicate.TypedPredicate[*corev1.Node] {
+	return predicate.TypedFuncs[*corev1.Node]{
+		UpdateFunc: func(e event.TypedUpdateEvent[*corev1.Node]) bool {
+			return !slices.Equal(e.ObjectOld.Status.Addresses, e.ObjectNew.Status.Addresses)
+		},
+	}
+}
+
 func (r *gatewayAPIReconciler) handleNode(obj client.Object) bool {
 	ctx := context.Background()
 	node, ok := obj.(*corev1.Node)
@@ -1088,15 +1101,63 @@ func (r *gatewayAPIReconciler) handleNode(obj client.Object) bool {
 	key := types.NamespacedName{Name: node.Name}
 	if err := r.client.Get(ctx, key, node); err != nil {
 		if kerrors.IsNotFound(err) {
-			r.store.removeNode(node)
+			if r.store.removeNode(node) {
+				r.updateStatusForNodePortGateways(ctx)
+			}
 			return true
 		}
 		r.log.Error(err, "unable to find node", "name", node.Name)
 		return false
 	}
 
-	r.store.addNode(node)
+	if r.store.addNode(node) {
+		r.updateStatusForNodePortGateways(ctx)
+	}
 	return true
+}
+
+// updateStatusForNodePortGateways triggers a Gateway status refresh for
+// Gateways exposed through a NodePort Service. A Node address update changes
+// the node address store but not the translated resource snapshot, so without
+// this nudge Gateway.status.addresses would stay stale until a Service or
+// workload event.
+func (r *gatewayAPIReconciler) updateStatusForNodePortGateways(ctx context.Context) {
+	services := new(corev1.ServiceList)
+	listOpts := &client.ListOptions{}
+	if !r.gatewayNamespaceMode {
+		listOpts.Namespace = r.namespace
+	}
+	if err := r.client.List(ctx, services, listOpts); err != nil {
+		r.log.Error(err, "failed to list services after node address change")
+		return
+	}
+	refreshed := make(map[types.NamespacedName]struct{})
+	refreshedClasses := make(map[string]struct{})
+	for i := range services.Items {
+		svc := &services.Items[i]
+		if svc.Spec.Type != corev1.ServiceTypeNodePort {
+			continue
+		}
+		labels := svc.GetLabels()
+		if gtw := r.findOwningGateway(ctx, labels); gtw != nil {
+			key := utils.NamespacedName(gtw)
+			if _, ok := refreshed[key]; ok {
+				continue
+			}
+			refreshed[key] = struct{}{}
+			r.updateGatewayStatus(gtw)
+			continue
+		}
+		if gcName, ok := labels[gatewayapi.OwningGatewayClassLabel]; ok && r.isGatewayClassMerged(gcName) {
+			if _, ok := refreshedClasses[gcName]; ok {
+				continue
+			}
+			refreshedClasses[gcName] = struct{}{}
+			if err := r.updateStatusForGatewaysUnderGatewayClass(ctx, gcName); err != nil {
+				r.log.Info("no Gateways found under GatewayClass", "name", gcName)
+			}
+		}
+	}
 }
 
 // validateConfigMapForReconcile checks whether the ConfigMap belongs to a valid EG resource.

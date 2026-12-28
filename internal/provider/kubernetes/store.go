@@ -7,6 +7,7 @@ package kubernetes
 
 import (
 	"net"
+	"slices"
 	"sync"
 
 	corev1 "k8s.io/api/core/v1"
@@ -34,7 +35,8 @@ func newProviderStore() *kubernetesProviderStore {
 	}
 }
 
-func (p *kubernetesProviderStore) addNode(n *corev1.Node) {
+// addNode stores the node's addresses and reports whether they changed.
+func (p *kubernetesProviderStore) addNode(n *corev1.Node) bool {
 	details := nodeDetails{name: n.Name}
 
 	var internalIPs, externalIPs status.NodeAddresses
@@ -65,13 +67,23 @@ func (p *kubernetesProviderStore) addNode(n *corev1.Node) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	prev, existed := p.nodes[n.Name]
 	p.nodes[n.Name] = details
+	return !existed || !addressesEqual(prev.addresses, details.addresses)
 }
 
-func (p *kubernetesProviderStore) removeNode(n *corev1.Node) {
+// addressesEqual reports whether two node address sets hold the same IPs.
+func addressesEqual(a, b status.NodeAddresses) bool {
+	return slices.Equal(a.IPv4, b.IPv4) && slices.Equal(a.IPv6, b.IPv6)
+}
+
+// removeNode forgets the node and reports whether it was stored.
+func (p *kubernetesProviderStore) removeNode(n *corev1.Node) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	_, existed := p.nodes[n.Name]
 	delete(p.nodes, n.Name)
+	return existed
 }
 
 func (p *kubernetesProviderStore) listNodeAddresses() status.NodeAddresses {
