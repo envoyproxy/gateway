@@ -1,0 +1,63 @@
+# rule-2 resolves a different routing type than the gateway, so its zero-weight backendRef stays inline
+# next to the merged cluster that takes the traffic.
+envoyProxyForGatewayClass:
+  apiVersion: gateway.envoyproxy.io/v1alpha1
+  kind: EnvoyProxy
+  metadata:
+    namespace: envoy-gateway-system
+    name: test
+  spec:
+    mergeBackends: {}
+gateways:
+  - apiVersion: gateway.networking.k8s.io/v1
+    kind: Gateway
+    metadata:
+      namespace: envoy-gateway
+      name: gateway-1
+    spec:
+      gatewayClassName: envoy-gateway-class
+      listeners:
+        - name: tls
+          protocol: TLS
+          port: 91
+          tls:
+            mode: Passthrough
+          allowedRoutes:
+            namespaces:
+              from: All
+tlsRoutes:
+  - apiVersion: gateway.networking.k8s.io/v1alpha2
+    kind: TLSRoute
+    metadata:
+      namespace: default
+      name: tlsroute-1
+    spec:
+      parentRefs:
+        - namespace: envoy-gateway
+          name: gateway-1
+      hostnames:
+        - "foo.com"
+      rules:
+        - name: rule-1
+          backendRefs:
+            - name: service-1
+              port: 8080
+              weight: 100
+        - name: rule-2
+          backendRefs:
+            - name: service-1
+              port: 8080
+              weight: 0
+backendTrafficPolicies:
+  - apiVersion: gateway.envoyproxy.io/v1alpha1
+    kind: BackendTrafficPolicy
+    metadata:
+      namespace: default
+      name: rule-2-service-routing
+    spec:
+      targetRefs:
+        - group: gateway.networking.k8s.io
+          kind: TLSRoute
+          name: tlsroute-1
+          sectionName: rule-2
+      routingType: Service

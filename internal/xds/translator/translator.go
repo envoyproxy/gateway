@@ -1173,7 +1173,7 @@ func (t *Translator) processTCPListenerXdsTranslation(
 			// The listener routes to one cluster; each zero-weight setting gets a cluster of its own, kept
 			// warm for a canary rollout (see sharedSettings).
 			shared, zero := sharedSettings(route.Destination)
-			if needsRouteCluster(route.Destination) {
+			if len(shared) > 0 || len(route.Destination.BackendClusterRefs) == 0 {
 				if err := processXdsCluster(tCtx,
 					route.Destination.Name,
 					shared,
@@ -1316,7 +1316,7 @@ func (t *Translator) processUDPListenerXdsTranslation(
 			// The listener routes to one cluster; each zero-weight setting gets a cluster of its own, kept
 			// warm for a canary rollout (see sharedSettings).
 			shared, zero := sharedSettings(udpListener.Route.Destination)
-			if needsRouteCluster(udpListener.Route.Destination) {
+			if len(shared) > 0 || len(udpListener.Route.Destination.BackendClusterRefs) == 0 {
 				if err := processXdsCluster(tCtx,
 					udpListener.Route.Destination.Name,
 					shared,
