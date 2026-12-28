@@ -2665,11 +2665,10 @@ func (r *gatewayAPIReconciler) watchResources(ctx context.Context, mgr manager.M
 				}
 				return r.enqueueClass(ctx, ns)
 			}),
-			predicate.NewTypedPredicateFuncs(func(_ *corev1.Namespace) bool {
-				// TODO: respect the namespaceLabel filter here, but we need to be careful
-				// about the case where the label is removed from a namespace, which should trigger a reconciliation.
-				return true
-			}))); err != nil {
+			// Only the labels of a namespace are used for selection, so ignore updates that don't change them.
+			// TODO: respect the namespaceLabel filter here, but we need to be careful
+			// about the case where the label is removed from a namespace, which should trigger a reconciliation.
+			predicate.TypedLabelChangedPredicate[*corev1.Namespace]{})); err != nil {
 		return fmt.Errorf("failed to watch Namespace: %w", err)
 	}
 
@@ -3238,6 +3237,9 @@ func (r *gatewayAPIReconciler) watchResources(ctx context.Context, mgr manager.M
 			return err
 		}
 		r.log.Info("Watching additional policy resource", "resource", gvk.String())
+	}
+	if err := r.addExtServerPolicyIndexers(ctx, mgr); err != nil {
+		return err
 	}
 	for _, gvk := range r.extBackendGVKs {
 		// Check if the backend resource CRD exists before registering the watch.

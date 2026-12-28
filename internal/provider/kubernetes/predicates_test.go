@@ -3321,7 +3321,18 @@ func TestHasNamespaceSelectorPolicy(t *testing.T) {
 			scheme.AddKnownTypeWithName(extGVK, &unstructured.Unstructured{})
 			scheme.AddKnownTypeWithName(extGVK.GroupVersion().WithKind(extGVK.Kind+"List"), &unstructured.UnstructuredList{})
 
+			extObj := &unstructured.Unstructured{}
+			extObj.SetGroupVersionKind(extGVK)
 			builder := fakeclient.NewClientBuilder().WithScheme(scheme)
+			for _, obj := range []client.Object{
+				&egv1a1.ClientTrafficPolicy{},
+				&egv1a1.BackendTrafficPolicy{},
+				&egv1a1.SecurityPolicy{},
+				&egv1a1.EnvoyExtensionPolicy{},
+				extObj,
+			} {
+				builder = builder.WithIndex(obj, namespaceSelectorPolicyIndex, namespaceSelectorPolicyIndexFunc)
+			}
 			if tc.config != nil {
 				builder = builder.WithObjects(tc.config)
 			}

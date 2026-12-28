@@ -6,15 +6,24 @@
 package kubernetes
 
 import (
+	"context"
+	"fmt"
+	"os"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	discoveryv1 "k8s.io/api/discovery/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 	mcsapiv1a1 "sigs.k8s.io/mcs-api/pkg/apis/v1alpha1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/logging"
 )
 
 func TestEndpointSliceIndexFuncs(t *testing.T) {
@@ -450,4 +459,38 @@ func TestGatewayTLSIndexFuncs(t *testing.T) {
 			require.Equal(t, tc.expectedClusterTrustBundle, clusterTrustBundleGatewayIndexFunc(gateway))
 		})
 	}
+}
+
+// fakeIndexManager records the indexed kinds and rejects duplicate or uninstalled ones, like the manager's cache.
+type fakeIndexManager struct {
+	manager.Manager
+	missing schema.GroupVersionKind
+	indexed []schema.GroupVersionKind
+}
+
+func (m *fakeIndexManager) GetFieldIndexer() client.FieldIndexer { return m }
+
+func (m *fakeIndexManager) IndexField(_ context.Context, obj client.Object, field string, _ client.IndexerFunc) error {
+	gvk := obj.GetObjectKind().GroupVersionKind()
+	if gvk == m.missing {
+		return &meta.NoKindMatchError{GroupKind: gvk.GroupKind(), SearchedVersions: []string{gvk.Version}}
+	}
+	if slices.Contains(m.indexed, gvk) {
+		return fmt.Errorf("indexer conflict: %s", field)
+	}
+	m.indexed = append(m.indexed, gvk)
+	return nil
+}
+
+func TestAddExtServerPolicyIndexers(t *testing.T) {
+	installed := schema.GroupVersionKind{Group: "gateway.example.io", Version: "v1alpha1", Kind: "Installed"}
+	missing := schema.GroupVersionKind{Group: "gateway.example.io", Version: "v1alpha1", Kind: "Missing"}
+
+	mgr := &fakeIndexManager{missing: missing}
+	r := &gatewayAPIReconciler{
+		log:               logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
+		extServerPolicies: []schema.GroupVersionKind{missing, installed, installed},
+	}
+	require.NoError(t, r.addExtServerPolicyIndexers(t.Context(), mgr))
+	require.Equal(t, []schema.GroupVersionKind{installed}, mgr.indexed)
 }

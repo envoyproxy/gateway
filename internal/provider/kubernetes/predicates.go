@@ -140,66 +140,36 @@ func (r *gatewayAPIReconciler) hasNamespaceSelectorListener(ctx context.Context)
 // namespace label selector (targetSelectors.namespaces.from: Selector), so that a
 // namespace label change can change what the policy is attached to.
 func (r *gatewayAPIReconciler) hasNamespaceSelectorPolicy(ctx context.Context) bool {
-	// If we can't list a policy kind, we can't determine if any of them select
-	// targets by namespace labels, so we return true.
+	var lists []client.ObjectList
 	if r.ctpCRDExists {
-		ctpList := &egv1a1.ClientTrafficPolicyList{}
-		if err := r.client.List(ctx, ctpList); err != nil {
-			return true
-		}
-		for i := range ctpList.Items {
-			if hasTargetNamespacesFromSelector(ctpList.Items[i].Spec.TargetSelectors) {
-				return true
-			}
-		}
+		lists = append(lists, &egv1a1.ClientTrafficPolicyList{})
 	}
-
 	if r.btpCRDExists {
-		btpList := &egv1a1.BackendTrafficPolicyList{}
-		if err := r.client.List(ctx, btpList); err != nil {
-			return true
-		}
-		for i := range btpList.Items {
-			if hasTargetNamespacesFromSelector(btpList.Items[i].Spec.TargetSelectors) {
-				return true
-			}
-		}
+		lists = append(lists, &egv1a1.BackendTrafficPolicyList{})
 	}
-
 	if r.spCRDExists {
-		spList := &egv1a1.SecurityPolicyList{}
-		if err := r.client.List(ctx, spList); err != nil {
-			return true
-		}
-		for i := range spList.Items {
-			if hasTargetNamespacesFromSelector(spList.Items[i].Spec.TargetSelectors) {
-				return true
-			}
-		}
+		lists = append(lists, &egv1a1.SecurityPolicyList{})
 	}
-
 	if r.eepCRDExists {
-		eepList := &egv1a1.EnvoyExtensionPolicyList{}
-		if err := r.client.List(ctx, eepList); err != nil {
-			return true
-		}
-		for i := range eepList.Items {
-			if hasTargetNamespacesFromSelector(eepList.Items[i].Spec.TargetSelectors) {
-				return true
-			}
-		}
+		lists = append(lists, &egv1a1.EnvoyExtensionPolicyList{})
 	}
-
 	for _, gvk := range r.extServerPolicies {
 		polList := &unstructured.UnstructuredList{}
 		polList.SetGroupVersionKind(gvk)
-		if err := r.client.List(ctx, polList); err != nil {
+		lists = append(lists, polList)
+	}
+
+	// The index only returns policies that use a namespace selector, so other policies are not copied.
+	for _, list := range lists {
+		if err := r.client.List(ctx, list, client.MatchingFields{
+			namespaceSelectorPolicyIndex: namespaceSelectorPolicyIndexKey,
+		}); err != nil {
+			// If we can't list a policy kind, we can't determine if any of them select
+			// targets by namespace labels, so we return true.
 			return true
 		}
-		for i := range polList.Items {
-			if hasUnstructuredTargetNamespacesFromSelector(&polList.Items[i]) {
-				return true
-			}
+		if meta.LenList(list) > 0 {
+			return true
 		}
 	}
 
