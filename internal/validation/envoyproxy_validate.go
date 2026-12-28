@@ -190,8 +190,18 @@ func validatePodDNS(spec *egv1a1.EnvoyProxySpec) []error {
 			return
 		}
 		dns := pod.DNS
-		if dns.Policy != nil && *dns.Policy == corev1.DNSNone &&
-			(dns.Config == nil || len(dns.Config.Nameservers) == 0) {
+		if dns.Policy == nil {
+			return
+		}
+		// The CRD schema restricts policy to the four supported values, but a
+		// file-backed EnvoyGateway template is decoded without admission.
+		switch *dns.Policy {
+		case corev1.DNSClusterFirst, corev1.DNSClusterFirstWithHostNet, corev1.DNSDefault, corev1.DNSNone:
+		default:
+			errs = append(errs, fmt.Errorf("%s: unsupported dns policy %q", field, *dns.Policy))
+			return
+		}
+		if *dns.Policy == corev1.DNSNone && (dns.Config == nil || len(dns.Config.Nameservers) == 0) {
 			errs = append(errs, fmt.Errorf("%s: dns policy None requires dns.config.nameservers", field))
 		}
 	}
