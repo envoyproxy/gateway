@@ -74,6 +74,8 @@ func buildXdsRoute(httpRoute *ir.HTTPRoute, httpListener *ir.HTTPListener, backe
 		router.Action = &routev3.Route_DirectResponse{DirectResponse: buildXdsDirectResponseAction(httpRoute.DirectResponse)}
 	case httpRoute.Redirect != nil:
 		router.Action = &routev3.Route_Redirect{Redirect: buildXdsRedirectAction(httpRoute)}
+		// Prepended so that response headers configured by the user take precedence.
+		router.ResponseHeadersToAdd = append(buildXdsRedirectResponseHeaders(httpRoute.Redirect), router.ResponseHeadersToAdd...)
 	case httpRoute.URLRewrite != nil:
 		routeAction := buildXdsURLRewriteAction(httpRoute, httpRoute.URLRewrite, httpRoute.PathMatch, backendIndex)
 		routeAction.IdleTimeout = idleTimeout(httpRoute, httpListener)
@@ -509,6 +511,24 @@ func idleTimeout(httpRoute *ir.HTTPRoute, httpListener *ir.HTTPListener) *durati
 	return nil
 }
 
+// shouldOmitRedirectPort reports whether the redirect port can be left out of the redirect
+// action because it is the default port of the configured scheme. Without a configured
+// hostname, Envoy would then reuse the port in the request's Host header, so the port is kept
+// and removed from the Location header by buildXdsRedirectResponseHeaders instead.
+func shouldOmitRedirectPort(redirection *ir.Redirect) bool {
+	if redirection.Port == nil || redirection.Scheme == nil || redirection.Hostname == nil {
+		return false
+	}
+	switch strings.ToLower(*redirection.Scheme) {
+	case "http":
+		return *redirection.Port == 80
+	case "https":
+		return *redirection.Port == 443
+	default:
+		return false
+	}
+}
+
 func buildXdsRedirectAction(httpRoute *ir.HTTPRoute) *routev3.RedirectAction {
 	var (
 		redirection = httpRoute.Redirect
@@ -540,9 +560,7 @@ func buildXdsRedirectAction(httpRoute *ir.HTTPRoute) *routev3.RedirectAction {
 	if redirection.Hostname != nil {
 		routeAction.HostRedirect = *redirection.Hostname
 	}
-	// Ignore the redirect port if it is a well-known port number, in order to
-	// prevent the port be added in the response's location header.
-	if redirection.Port != nil && *redirection.Port != 80 && *redirection.Port != 443 {
+	if redirection.Port != nil && !shouldOmitRedirectPort(redirection) {
 		routeAction.PortRedirect = *redirection.Port
 	}
 	if redirection.StatusCode != nil {
@@ -561,6 +579,45 @@ func buildXdsRedirectAction(httpRoute *ir.HTTPRoute) *routev3.RedirectAction {
 	}
 
 	return routeAction
+}
+
+// The Location header is left unchanged if it doesn't match the regex in these expressions.
+const (
+	// stripLocationHTTPPort removes port 80 from the Location header if its scheme is http.
+	stripLocationHTTPPort = `%CEL(re.extract(response.headers['location'], ` +
+		`R'^(http://)(\[[^]]*\]|[^/:]+):80(/.*)$', R'\1\2\3'))%`
+	// stripLocationHTTPSPort removes port 443 from the Location header if its scheme is https.
+	stripLocationHTTPSPort = `%CEL(re.extract(response.headers['location'], ` +
+		`R'^(https://)(\[[^]]*\]|[^/:]+):443(/.*)$', R'\1\2\3'))%`
+)
+
+// buildXdsRedirectResponseHeaders returns the response headers to add to a redirect response.
+// Envoy always adds the port of the redirect action to the Location header, so they remove it
+// where the Gateway API spec says it SHOULD NOT be added: port 80 for http and port 443 for https.
+// Without a configured scheme, the request's scheme is used, which is only known at runtime.
+func buildXdsRedirectResponseHeaders(redirection *ir.Redirect) []*corev3.HeaderValueOption {
+	if redirection.Port == nil || shouldOmitRedirectPort(redirection) {
+		return nil
+	}
+
+	var location string
+	scheme := strings.ToLower(ptr.Deref(redirection.Scheme, ""))
+	switch {
+	case *redirection.Port == 80 && scheme != "https":
+		location = stripLocationHTTPPort
+	case *redirection.Port == 443 && scheme != "http":
+		location = stripLocationHTTPSPort
+	default:
+		return nil
+	}
+
+	return []*corev3.HeaderValueOption{{
+		Header: &corev3.HeaderValue{
+			Key:   "location",
+			Value: location,
+		},
+		AppendAction: corev3.HeaderValueOption_OVERWRITE_IF_EXISTS,
+	}}
 }
 
 // useRegexRewriteForPrefixMatchReplace checks if the regex rewrite should be used for prefix match replace

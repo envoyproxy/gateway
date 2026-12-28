@@ -46,3 +46,80 @@
         prefixRewrite: /redirected
         responseCode: FOUND
         schemeRedirect: https
+    - match:
+        pathSeparatedPrefix: /https-on-80
+      name: redirect-route-6
+      redirect:
+        hostRedirect: example.com
+        portRedirect: 80
+        schemeRedirect: https
+    - match:
+        pathSeparatedPrefix: /http-on-443
+      name: redirect-route-7
+      redirect:
+        hostRedirect: example.com
+        portRedirect: 443
+        schemeRedirect: http
+    - match:
+        pathSeparatedPrefix: /http-on-80
+      name: redirect-route-8
+      redirect:
+        hostRedirect: example.com
+        schemeRedirect: http
+    - match:
+        pathSeparatedPrefix: /unset-scheme-on-80
+      name: redirect-route-9
+      redirect:
+        hostRedirect: example.com
+        portRedirect: 80
+      responseHeadersToAdd:
+      - appendAction: OVERWRITE_IF_EXISTS
+        header:
+          key: location
+          value: '%CEL(re.extract(response.headers[''location''], R''^(http://)(\[[^]]*\]|[^/:]+):80(/.*)$'',
+            R''\1\2\3''))%'
+    - match:
+        pathSeparatedPrefix: /unset-scheme-on-443
+      name: redirect-route-10
+      redirect:
+        hostRedirect: example.com
+        portRedirect: 443
+      responseHeadersToAdd:
+      - appendAction: OVERWRITE_IF_EXISTS
+        header:
+          key: location
+          value: '%CEL(re.extract(response.headers[''location''], R''^(https://)(\[[^]]*\]|[^/:]+):443(/.*)$'',
+            R''\1\2\3''))%'
+    - match:
+        pathSeparatedPrefix: /unset-host-and-scheme-on-80
+      name: redirect-route-11
+      redirect:
+        pathRedirect: /redirected
+        portRedirect: 80
+      responseHeadersToAdd:
+      - appendAction: OVERWRITE_IF_EXISTS
+        header:
+          key: location
+          value: '%CEL(re.extract(response.headers[''location''], R''^(http://)(\[[^]]*\]|[^/:]+):80(/.*)$'',
+            R''\1\2\3''))%'
+      - appendAction: OVERWRITE_IF_EXISTS_OR_ADD
+        header:
+          key: x-custom
+          value: custom
+    - match:
+        pathSeparatedPrefix: /unset-host-https-on-443
+      name: redirect-route-12
+      redirect:
+        portRedirect: 443
+        schemeRedirect: https
+      responseHeadersToAdd:
+      - appendAction: OVERWRITE_IF_EXISTS
+        header:
+          key: location
+          value: '%CEL(re.extract(response.headers[''location''], R''^(https://)(\[[^]]*\]|[^/:]+):443(/.*)$'',
+            R''\1\2\3''))%'
+    - match:
+        pathSeparatedPrefix: /unset-host-on-8080
+      name: redirect-route-13
+      redirect:
+        portRedirect: 8080

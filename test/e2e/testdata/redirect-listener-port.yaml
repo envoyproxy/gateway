@@ -1,0 +1,69 @@
+# Trust the X-Forwarded-Proto header set by a load balancer that terminates TLS.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: ClientTrafficPolicy
+metadata:
+  name: redirect-listener-port-ctp
+  namespace: gateway-conformance-infra
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: same-namespace
+  clientIPDetection:
+    xForwardedFor:
+      numTrustedHops: 1
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: redirect-listener-port
+  namespace: gateway-conformance-infra
+spec:
+  parentRefs:
+    - name: same-namespace
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /redirect-listener-port/path
+      filters:
+        - type: RequestRedirect
+          requestRedirect:
+            path:
+              type: ReplaceFullPath
+              replaceFullPath: /new
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /redirect-listener-port/https
+      filters:
+        - type: RequestRedirect
+          requestRedirect:
+            scheme: https
+            path:
+              type: ReplaceFullPath
+              replaceFullPath: /new
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /redirect-listener-port/https-80
+      filters:
+        - type: RequestRedirect
+          requestRedirect:
+            scheme: https
+            port: 80
+            path:
+              type: ReplaceFullPath
+              replaceFullPath: /new
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /redirect-listener-port/http-443
+      filters:
+        - type: RequestRedirect
+          requestRedirect:
+            scheme: http
+            port: 443
+            path:
+              type: ReplaceFullPath
+              replaceFullPath: /new
