@@ -1508,7 +1508,11 @@ func mergeContainerPatchEntry(base, override map[string]any, rendered *corev1.Co
 			baseList, baseIsList := baseVal.([]any)
 			overrideList, overrideIsList := overrideVal.([]any)
 			if baseIsList && overrideIsList {
-				merged[k] = mergeRawJSONListByKey(baseList, overrideList, mergeKey)
+				// Applied to a list the container already has, repeated entries
+				// for a key fold into one element. A new or replaced list keeps
+				// them all, and a later patch then edits only the first.
+				folds := len(renderedContainerListKeys(rendered, k)) > 0 && !hasListLevelPatch(baseList, mergeKey)
+				merged[k] = mergeRawJSONListByKey(baseList, overrideList, mergeKey, folds)
 				continue
 			}
 		}
@@ -2083,7 +2087,11 @@ func keyedDeletesFirst(list []any, mergeKey string) []any {
 	return append(deletes, others...)
 }
 
-func mergeRawJSONListByKey(base, override []any, mergeKey string) []any {
+// mergeRawJSONListByKey composes two raw patch lists by merge key. folds says
+// that strategic merge will fold repeated base entries for a key into one
+// element, so that an override entry must land on the last of them to win.
+// Otherwise it edits the first, as strategic merge does.
+func mergeRawJSONListByKey(base, override []any, mergeKey string, folds bool) []any {
 	if hasListLevelPatch(override, mergeKey) {
 		return override
 	}
@@ -2110,16 +2118,19 @@ func mergeRawJSONListByKey(base, override []any, mergeKey string) []any {
 			result = append(result, item)
 			continue
 		}
-		// Match the last entry with this key: after a delete and a re-add,
+		// A delete marker matches only when nothing re-added the key after it:
 		// later entries apply to the re-added element.
 		idx := -1
-		for i := len(result) - 1; i >= 0; i-- {
+		for i := range result {
 			bMap, ok := result[i].(map[string]any)
 			if !ok {
 				continue
 			}
-			if bKey, ok := bMap[mergeKey]; ok && isComparableJSONScalar(bKey) && bKey == oKey {
-				idx = i
+			if bKey, ok := bMap[mergeKey]; !ok || !isComparableJSONScalar(bKey) || bKey != oKey {
+				continue
+			}
+			idx = i
+			if !folds && bMap["$patch"] != "delete" {
 				break
 			}
 		}

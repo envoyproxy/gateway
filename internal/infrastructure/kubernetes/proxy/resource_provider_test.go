@@ -5467,6 +5467,22 @@ func TestComposeSetElementOrderMatchesSequentialStrategicMerge(t *testing.T) {
 			override: `{"name":"shutdown-manager","$setElementOrder/ports":[{"containerPort":80}],"ports":[{"containerPort":80,"protocol":"TCP"}]}`,
 		},
 		{
+			name:     "override edits a repeated port",
+			base:     `{"name":"shutdown-manager","ports":[{"containerPort":53,"protocol":"TCP"},{"containerPort":53,"protocol":"UDP"}]}`,
+			override: `{"name":"shutdown-manager","ports":[{"containerPort":53,"hostPort":5353}]}`,
+		},
+		{
+			name:      "override edits a repeated env",
+			base:      `{"name":"shutdown-manager","env":[{"name":"A","value":"first"},{"name":"A","value":"second"}]}`,
+			override:  `{"name":"shutdown-manager","env":[{"name":"A","value":"third"}]}`,
+			wantOrder: []string{"A"},
+		},
+		{
+			name:     "override edits a repeated env in a replaced list",
+			base:     `{"name":"shutdown-manager","env":[{"$patch":"replace"},{"name":"A","value":"first"},{"name":"A","value":"second"}]}`,
+			override: `{"name":"shutdown-manager","env":[{"name":"A","value":"third"}]}`,
+		},
+		{
 			name:     "replaced env list repeats a key and override orders a new env",
 			base:     `{"name":"shutdown-manager","env":[{"$patch":"replace"},{"name":"A","value":"first"},{"name":"A","value":"second"}]}`,
 			override: `{"name":"shutdown-manager","$setElementOrder/env":[{"name":"B"}],"env":[{"name":"B","value":"b"}]}`,
