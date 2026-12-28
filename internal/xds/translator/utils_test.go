@@ -9,9 +9,11 @@ import (
 	"testing"
 	"time"
 
+	routev3 "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/durationpb"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
@@ -139,4 +141,62 @@ func TestCreateExtServiceXDSClusterNoSettings(t *testing.T) {
 	rd := &ir.RouteDestination{Name: "securitypolicy/default/policy-1/extauth/0"}
 	err := createExtServiceXDSCluster(rd, &ir.TrafficFeatures{}, &types.ResourceVersionTable{})
 	require.EqualError(t, err, "external service destination securitypolicy/default/policy-1/extauth/0 has no settings")
+}
+
+// Golden files compare protojson, which sorts map keys, so they can't catch this.
+func TestPerRouteFilterConfigDeterministic(t *testing.T) {
+	code := "function envoy_on_request(handle) end"
+	tests := []struct {
+		name       string
+		filter     httpFilter
+		filterName string
+		irRoute    *ir.HTTPRoute
+	}{
+		{
+			name:       "lua filter context",
+			filter:     &lua{},
+			filterName: luaFilterName(0),
+			irRoute: &ir.HTTPRoute{
+				EnvoyExtensions: &ir.EnvoyExtensionFeatures{
+					Luas: []ir.Lua{{
+						Name:          "lua",
+						Code:          &code,
+						FilterContext: &apiextensionsv1.JSON{Raw: []byte(`{"a":"1","b":"2","c":"3"}`)},
+					}},
+				},
+			},
+		},
+		{
+			name:       "ext auth context extensions",
+			filter:     &extAuth{},
+			filterName: extAuthFilterName(&ir.ExtAuth{Name: "ext-auth"}),
+			irRoute: &ir.HTTPRoute{
+				Security: &ir.SecurityFeatures{
+					ExtAuth: &ir.ExtAuth{
+						Name: "ext-auth",
+						ContextExtensions: []*ir.ContextExtention{
+							{Name: "a", Value: ir.PrivateBytes("1")},
+							{Name: "b", Value: ir.PrivateBytes("2")},
+							{Name: "c", Value: ir.PrivateBytes("3")},
+						},
+					},
+				},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var want []byte
+			for i := range 100 {
+				route := &routev3.Route{}
+				require.NoError(t, tt.filter.patchRoute(route, tt.irRoute, nil))
+				got := route.TypedPerFilterConfig[tt.filterName].GetValue()
+				require.NotEmpty(t, got)
+				if i == 0 {
+					want = got
+				}
+				require.Equal(t, want, got)
+			}
+		})
+	}
 }

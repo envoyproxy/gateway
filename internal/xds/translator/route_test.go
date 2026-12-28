@@ -545,3 +545,24 @@ func TestBuildXdsRequestMirrorPolicies(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildHashPolicyCookieAttributesSorted(t *testing.T) {
+	route := &ir.HTTPRoute{
+		Traffic: &ir.TrafficFeatures{
+			ClusterTrafficFeatures: ir.ClusterTrafficFeatures{
+				LoadBalancer: &ir.LoadBalancer{ConsistentHash: &ir.ConsistentHash{Cookie: &egv1a1.Cookie{
+					Name:       "session",
+					Attributes: map[string]string{"SameSite": "Strict", "Path": "/", "Domain": "example.com"},
+				}}},
+			},
+		},
+	}
+	want := []*routev3.RouteAction_HashPolicy_CookieAttribute{
+		{Name: "Domain", Value: "example.com"},
+		{Name: "Path", Value: "/"},
+		{Name: "SameSite", Value: "Strict"},
+	}
+	for range 100 {
+		require.Equal(t, want, buildHashPolicy(route)[0].GetCookie().GetAttributes())
+	}
+}

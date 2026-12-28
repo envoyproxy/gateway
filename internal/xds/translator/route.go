@@ -8,7 +8,9 @@ package translator
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -802,10 +804,10 @@ func buildConsistentHashPolicy(ch *ir.ConsistentHash) []*routev3.RouteAction_Has
 		}
 		if ch.Cookie.Attributes != nil {
 			attributes := make([]*routev3.RouteAction_HashPolicy_CookieAttribute, 0, len(ch.Cookie.Attributes))
-			for name, value := range ch.Cookie.Attributes {
+			for _, name := range slices.Sorted(maps.Keys(ch.Cookie.Attributes)) {
 				attributes = append(attributes, &routev3.RouteAction_HashPolicy_CookieAttribute{
 					Name:  name,
-					Value: value,
+					Value: ch.Cookie.Attributes[name],
 				})
 			}
 			hashPolicy.GetCookie().Attributes = attributes
