@@ -3842,7 +3842,7 @@ func TestShutdownManagerNativeSidecarPatchDirectives(t *testing.T) {
 
 						require.Len(t, pod.Containers, 1)
 						require.Equal(t, envoyContainerName, pod.Containers[0].Name)
-						var names []string
+						names := make([]string, 0, len(pod.InitContainers))
 						var shutdown *corev1.Container
 						for i := range pod.InitContainers {
 							names = append(names, pod.InitContainers[i].Name)
@@ -5446,8 +5446,30 @@ func TestComposeSetElementOrderMatchesSequentialStrategicMerge(t *testing.T) {
 		{
 			name:      "base deletes key and adds B, override re-adds key with setElementOrder",
 			base:      `{"name":"shutdown-manager","env":[{"name":"A","$patch":"delete"},{"name":"B","value":"b"}]}`,
-			override:  `{"name":"shutdown-manager","$setElementOrder/env":[{"name":"A"}],"env":[{"name":"A","value":"readded"}]}`,
+			override:  `{"name":"shutdown-manager","$setElementOrder/env":[{"name":"A"}],"env":[{"name":"A","value":"new"}]}`,
 			wantOrder: []string{"A", "B"},
+		},
+		{
+			name:      "base repeats a key and override orders a new env",
+			base:      `{"name":"shutdown-manager","env":[{"name":"A","value":"first"},{"name":"A","value":"second"}]}`,
+			override:  `{"name":"shutdown-manager","$setElementOrder/env":[{"name":"B"}],"env":[{"name":"B","value":"b"}]}`,
+			wantOrder: []string{"B", "A"},
+		},
+		{
+			name:      "base repeats a key with different fields and override orders it",
+			base:      `{"name":"shutdown-manager","env":[{"name":"A","value":"first"},{"name":"A","value":null,"valueFrom":{"fieldRef":{"fieldPath":"metadata.name"}}}]}`,
+			override:  `{"name":"shutdown-manager","$setElementOrder/env":[{"name":"B"},{"name":"A"}],"env":[{"name":"B","value":"b"}]}`,
+			wantOrder: []string{"B", "A"},
+		},
+		{
+			name:     "repeated ports keep both protocols when an order follows",
+			base:     `{"name":"shutdown-manager","ports":[{"containerPort":53,"protocol":"TCP"},{"containerPort":53,"protocol":"UDP"}]}`,
+			override: `{"name":"shutdown-manager","$setElementOrder/ports":[{"containerPort":80}],"ports":[{"containerPort":80,"protocol":"TCP"}]}`,
+		},
+		{
+			name:     "replaced env list repeats a key and override orders a new env",
+			base:     `{"name":"shutdown-manager","env":[{"$patch":"replace"},{"name":"A","value":"first"},{"name":"A","value":"second"}]}`,
+			override: `{"name":"shutdown-manager","$setElementOrder/env":[{"name":"B"}],"env":[{"name":"B","value":"b"}]}`,
 		},
 		{
 			name:      "base orders and override replaces env list",
@@ -5619,7 +5641,10 @@ func TestComposeSetElementOrderMatchesSequentialStrategicMerge(t *testing.T) {
 			rawEntries := append([]string{tc.base, tc.override}, tc.extra...)
 			entryMaps := make([]map[string]any, len(rawEntries))
 			for i, raw := range rawEntries {
-				require.NoError(t, json.Unmarshal([]byte(raw), &entryMaps[i]))
+				// Decode numbers as the renderer does, so port keys compare equal.
+				decoded, err := decodeJSONValue(json.RawMessage(raw))
+				require.NoError(t, err)
+				entryMaps[i] = decoded.(map[string]any)
 			}
 
 			for targetName, target := range containers {
@@ -5647,6 +5672,7 @@ func TestComposeSetElementOrderMatchesSequentialStrategicMerge(t *testing.T) {
 					require.NoError(t, json.Unmarshal(seqJSON, &want))
 					require.NoError(t, json.Unmarshal(compJSON, &got))
 					require.Equal(t, want.Env, got.Env)
+					require.Equal(t, want.Ports, got.Ports)
 
 					wantOrder := tc.wantOrder
 					if perTarget, ok := tc.wantOrderByTarget[targetName]; ok {

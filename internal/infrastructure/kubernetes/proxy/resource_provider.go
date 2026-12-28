@@ -1675,14 +1675,14 @@ func composeSetElementOrder(base, override, merged map[string]any, rendered *cor
 
 	if rendered == nil {
 		if !listOnly {
-			merged[orderKey] = makeSetElementOrderList(orderKeys, mergeKey)
+			merged[orderKey] = makeSetElementOrderList(orderKeys, merged[field], mergeKey)
 		}
 		return
 	}
 
 	if !listOnly {
 		if len(orderKeys) > 0 {
-			merged[orderKey] = makeSetElementOrderList(orderKeys, mergeKey)
+			merged[orderKey] = makeSetElementOrderList(orderKeys, merged[field], mergeKey)
 		} else {
 			delete(merged, orderKey)
 		}
@@ -1690,7 +1690,7 @@ func composeSetElementOrder(base, override, merged map[string]any, rendered *cor
 	}
 
 	if len(orderKeys) > 0 && !slices.Equal(simulateListOrder(renderedKeys, merged, field, mergeKey), orderKeys) {
-		merged[orderKey] = makeSetElementOrderList(orderKeys, mergeKey)
+		merged[orderKey] = makeSetElementOrderList(orderKeys, merged[field], mergeKey)
 	}
 }
 
@@ -1716,10 +1716,22 @@ func extractListMergeKeys(items []any, mergeKey string) []any {
 	return keys
 }
 
-func makeSetElementOrderList(keys []any, mergeKey string) []any {
-	order := make([]any, len(keys))
-	for i, k := range keys {
-		order[i] = map[string]any{mergeKey: k}
+// makeSetElementOrderList builds the $setElementOrder list for keys. Strategic
+// merge matches the patch list against it entry by entry, so a key that list
+// names more than once is repeated here as often.
+func makeSetElementOrderList(keys []any, list any, mergeKey string) []any {
+	counts := map[any]int{}
+	items, _ := list.([]any)
+	for _, item := range items {
+		if k, ok := listItemMergeKey(item, mergeKey); ok {
+			counts[k]++
+		}
+	}
+	order := make([]any, 0, max(len(keys), len(items)))
+	for _, k := range keys {
+		for range max(1, counts[k]) {
+			order = append(order, map[string]any{mergeKey: k})
+		}
 	}
 	return order
 }
