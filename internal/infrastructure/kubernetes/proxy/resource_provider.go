@@ -1015,7 +1015,13 @@ func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPa
 			if initContainers, ok := podSpec["initContainers"].([]any); ok {
 				initListReplace = hasListLevelPatch(initContainers, "name")
 			}
-			if !hasDelete && !initListReplace {
+			switch {
+			case hasDelete:
+				// The delete runs first, so the entries re-add the container from
+				// nothing: a key an order list names but no entry has set yet does
+				// not exist.
+				renderedTarget = &corev1.Container{}
+			case !initListReplace:
 				renderedTarget = &pod.InitContainers[shutdownIdx]
 			}
 			for _, entry := range moved {

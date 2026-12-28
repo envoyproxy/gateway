@@ -3746,6 +3746,34 @@ func TestShutdownManagerNativeSidecarPatchDirectives(t *testing.T) {
 		}
 	})
 
+	t.Run("re-added shutdown-manager ignores ordered env keys that no entry has set yet", func(t *testing.T) {
+		patch := &egv1a1.KubernetesPatchSpec{
+			Type: new(egv1a1.StrategicMerge),
+			Value: apiextensionsv1.JSON{Raw: []byte(`{"spec":{"template":{"spec":{"containers":[
+				{"name":"shutdown-manager","$patch":"delete"},
+				{
+					"name":"shutdown-manager",
+					"image":"example.com/shutdown-manager:custom",
+					"$setElementOrder/env":[{"name":"GOMEMLIMIT"},{"name":"LIMIT"}],
+					"env":[{"name":"GOMEMLIMIT","value":"$(LIMIT)"}]
+				},
+				{"name":"shutdown-manager","env":[{"name":"LIMIT","value":"128MiB"}]}
+			]}}}}`)},
+		}
+		for _, kind := range []string{"Deployment", "DaemonSet"} {
+			t.Run(kind, func(t *testing.T) {
+				pod := renderPod(t, kind, patch.DeepCopy())
+
+				require.Len(t, pod.InitContainers, 1)
+				// LIMIT must come first or kubelet leaves $(LIMIT) unexpanded.
+				require.Equal(t, []corev1.EnvVar{
+					{Name: "LIMIT", Value: "128MiB"},
+					{Name: "GOMEMLIMIT", Value: "$(LIMIT)"},
+				}, pod.InitContainers[0].Env)
+			})
+		}
+	})
+
 	t.Run("re-adds shutdown-manager after a delete entry instead of merging into the generated sidecar", func(t *testing.T) {
 		containers := `"containers":[
 			{"name":"shutdown-manager","$patch":"delete"},
