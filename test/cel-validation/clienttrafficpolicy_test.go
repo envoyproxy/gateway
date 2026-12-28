@@ -124,7 +124,27 @@ func TestClientTrafficPolicyTarget(t *testing.T) {
 					TCPKeepalive: &egv1a1.TCPKeepalive{Probes: new(uint32(0))},
 				}
 			},
-			wantErrors: []string{"spec.tcpKeepalive.probes: Invalid value: 0: spec.tcpKeepalive.probes in body should be greater than or equal to 1"},
+			wantErrors: []string{"probes must be greater than 0"},
+		},
+		{
+			desc: "tcpKeepalive zero idleTime and interval",
+			mutate: func(ctp *egv1a1.ClientTrafficPolicy) {
+				ctp.Spec = egv1a1.ClientTrafficPolicySpec{
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Group: gwapiv1.Group("gateway.networking.k8s.io"),
+									Kind:  gwapiv1.Kind("Gateway"),
+									Name:  gwapiv1.ObjectName("eg"),
+								},
+							},
+						},
+					},
+					TCPKeepalive: &egv1a1.TCPKeepalive{IdleTime: new(gwapiv1.Duration("0s")), Interval: new(gwapiv1.Duration("0s"))},
+				}
+			},
+			wantErrors: []string{"idleTime must be greater than 0s", "interval must be greater than 0s"},
 		},
 		{
 			desc: "tcpKeepalive idleTime below one second",
@@ -144,7 +164,7 @@ func TestClientTrafficPolicyTarget(t *testing.T) {
 					TCPKeepalive: &egv1a1.TCPKeepalive{IdleTime: new(gwapiv1.Duration("500ms"))},
 				}
 			},
-			wantErrors: []string{"idleTime must be between 1s and 32767s"},
+			wantErrors: []string{"idleTime must be 0s or between 1s and 32767s"},
 		},
 		{
 			desc: "tcpKeepalive interval above the kernel limit",
@@ -164,7 +184,7 @@ func TestClientTrafficPolicyTarget(t *testing.T) {
 					TCPKeepalive: &egv1a1.TCPKeepalive{Interval: new(gwapiv1.Duration("10h"))},
 				}
 			},
-			wantErrors: []string{"interval must be between 1s and 32767s"},
+			wantErrors: []string{"interval must be 0s or between 1s and 32767s"},
 		},
 		{
 			desc: "targetRef unsupported kind",
