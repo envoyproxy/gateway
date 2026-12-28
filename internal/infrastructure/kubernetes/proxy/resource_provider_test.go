@@ -5318,6 +5318,54 @@ func TestShutdownManagerNativeSidecarPatchDirectives(t *testing.T) {
 		}
 	})
 
+	t.Run("StrategicMerge deleting and re-adding shutdown-manager keeps one native sidecar", func(t *testing.T) {
+		const readded = `{"name":"shutdown-manager","image":"custom-shutdown:v1","restartPolicy":"Always","readinessProbe":{"tcpSocket":{"port":19002}}}`
+		const marker = `{"name":"shutdown-manager","$patch":"delete"}`
+		for _, tc := range []struct {
+			name       string
+			podSpec    string
+			wantCPUReq string
+		}{
+			{name: "initContainers only", podSpec: `{"initContainers":[` + marker + `,` + readded + `]}`},
+			{name: "initContainers marker last", podSpec: `{"initContainers":[` + readded + `,` + marker + `]}`},
+			{name: "initContainers with envoy edit", podSpec: `{"initContainers":[` + marker + `,` + readded + `],"containers":[{"name":"envoy","image":"custom-envoy:v1"}]}`},
+			{
+				name:       "initContainers with shutdown-manager edit",
+				podSpec:    `{"initContainers":[` + marker + `,` + readded + `],"containers":[{"name":"shutdown-manager","resources":{"requests":{"cpu":"150m"}}}]}`,
+				wantCPUReq: "150m",
+			},
+			{name: "replaced containers", podSpec: `{"containers":[{"$patch":"replace"},{"name":"envoy","image":"custom-envoy:v1"},` + readded + `,` + marker + `]}`},
+			{name: "replaced containers marker first", podSpec: `{"containers":[{"$patch":"replace"},` + marker + `,{"name":"envoy","image":"custom-envoy:v1"},` + readded + `]}`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				patch := &egv1a1.KubernetesPatchSpec{
+					Type:  new(egv1a1.StrategicMerge),
+					Value: apiextensionsv1.JSON{Raw: []byte(`{"spec":{"template":{"spec":` + tc.podSpec + `}}}`)},
+				}
+				for _, kind := range []string{"Deployment", "DaemonSet"} {
+					t.Run(kind, func(t *testing.T) {
+						pod := renderPod(t, kind, patch)
+						assertNoDuplicateContainerNames(t, &pod)
+
+						require.Len(t, pod.Containers, 1)
+						require.Equal(t, envoyContainerName, pod.Containers[0].Name)
+						require.Len(t, pod.InitContainers, 1)
+						shutdown := pod.InitContainers[0]
+						require.Equal(t, shutdownManagerContainerName, shutdown.Name)
+						require.Equal(t, "custom-shutdown:v1", shutdown.Image)
+						require.Equal(t, new(corev1.ContainerRestartPolicyAlways), shutdown.RestartPolicy)
+						require.NotNil(t, shutdown.ReadinessProbe)
+						require.NotNil(t, shutdown.ReadinessProbe.TCPSocket)
+						require.Nil(t, shutdown.ReadinessProbe.HTTPGet)
+						if tc.wantCPUReq != "" {
+							require.Equal(t, resource.MustParse(tc.wantCPUReq), shutdown.Resources.Requests[corev1.ResourceCPU])
+						}
+					})
+				}
+			})
+		}
+	})
+
 	t.Run("StrategicMerge adding an init container keeps native sidecar", func(t *testing.T) {
 		patch := &egv1a1.KubernetesPatchSpec{
 			Type:  new(egv1a1.StrategicMerge),

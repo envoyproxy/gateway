@@ -937,9 +937,9 @@ func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPa
 	}
 
 	// The same holds for a StrategicMerge patch that removes the native sidecar
-	// (initContainers: null, a list-level $patch: replace, a named
-	// shutdown-manager $patch: delete, or a PodSpec $retainKeys without
-	// initContainers), including one that also merges keyed containers entries
+	// (initContainers: null, a list-level $patch: replace or a named
+	// shutdown-manager $patch: delete that adds no shutdown-manager back, or a
+	// PodSpec $retainKeys without initContainers), including one that also merges keyed containers entries
 	// such as containers[name=envoy]. Only a patch that replaces or deletes the
 	// whole containers list removed the legacy container, so skip those.
 	if mergeType == egv1a1.StrategicMerge && !strategicPatchReplacesContainers(podSpec) &&
@@ -1006,17 +1006,25 @@ func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPa
 		deleteOnly := false
 		var renderedTarget *corev1.Container
 		if containersListReplace {
-			movedEntry = nativeSidecarContainer(moved)
+			// Strategic merge drops delete markers from a replacement list and
+			// keeps the other entries. Only markers means no shutdown-manager.
+			kept := slices.DeleteFunc(slices.Clone(moved), isDeleteMarker)
+			if len(kept) == 0 {
+				kept = moved
+			}
+			movedEntry = nativeSidecarContainer(kept)
 		} else {
-			hasDelete := slices.ContainsFunc(moved, func(entry map[string]any) bool {
-				return entry["$patch"] == "delete"
-			})
-			initListReplace := false
+			hasDelete := slices.ContainsFunc(moved, isDeleteMarker)
+			initListReplace, initDelete := false, false
 			if initContainers, ok := podSpec["initContainers"].([]any); ok {
 				initListReplace = hasListLevelPatch(initContainers, "name")
+				initDelete = slices.ContainsFunc(initContainers, func(item any) bool {
+					entry, ok := item.(map[string]any)
+					return ok && entry["name"] == shutdownManagerContainerName && isDeleteMarker(entry)
+				})
 			}
 			switch {
-			case hasDelete:
+			case hasDelete || initDelete:
 				// The delete runs first, so the entries re-add the container from
 				// nothing: a key an order list names but no entry has set yet does
 				// not exist.
@@ -1025,7 +1033,7 @@ func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPa
 				renderedTarget = &pod.InitContainers[shutdownIdx]
 			}
 			for _, entry := range moved {
-				if entry["$patch"] == "delete" {
+				if isDeleteMarker(entry) {
 					continue
 				}
 				if movedEntry == nil {
@@ -1070,7 +1078,7 @@ func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPa
 			}
 
 			existingIdx := -1
-			listReplace := false
+			listReplace, namedDelete := false, false
 			for i, item := range initContainers {
 				entry, ok := item.(map[string]any)
 				if !ok {
@@ -1078,14 +1086,9 @@ func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPa
 				}
 				name, hasName := entry["name"].(string)
 				if hasName && name == shutdownManagerContainerName {
-					if entry["$patch"] == "delete" {
-						// The patch explicitly removes the native sidecar init container;
-						// leave the patch untouched and keep the generated defaults in
-						// the regular containers list the legacy entry merges into.
-						if !containersListReplace {
-							restoreLegacyShutdownManagerContainer(pod, shutdownIdx)
-						}
-						return patch, nil
+					if isDeleteMarker(entry) {
+						namedDelete = true
+						continue
 					}
 					if existingIdx < 0 {
 						existingIdx = i
@@ -1112,8 +1115,10 @@ func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPa
 				// Explicit initContainers fields take precedence over legacy containers fields.
 				initContainers[existingIdx] = protectNativeSidecarRestartPolicy(mergeContainerPatchEntry(movedEntry, existingEntry, renderedTarget))
 				initContainers = withShutdownManagerDeleteMarker(initContainers, existingIdx, (deleteFirst || deleteOnly) && !hasReplaceOrDeleteDirective(existingEntry))
-			case listReplace:
-				// List-level replace without shutdown-manager removes the native sidecar.
+			case listReplace || namedDelete:
+				// The patch removes the native sidecar and does not add it back. Leave
+				// the patch untouched and keep the generated defaults in the regular
+				// containers list the legacy entry merges into.
 				if !containersListReplace {
 					restoreLegacyShutdownManagerContainer(pod, shutdownIdx)
 				}
@@ -1190,7 +1195,8 @@ func restoreLegacyShutdownManagerContainer(pod *corev1.PodSpec, shutdownIdx int)
 }
 
 // strategicPatchDropsNativeSidecar reports whether a raw StrategicMerge PodSpec
-// patch removes the shutdown-manager native sidecar init container.
+// patch removes the shutdown-manager native sidecar init container without adding
+// it back.
 func strategicPatchDropsNativeSidecar(podSpec map[string]any) bool {
 	if retainKeys, ok := podSpec["$retainKeys"].([]any); ok && !slices.Contains(retainKeys, any("initContainers")) {
 		return true
@@ -1203,7 +1209,7 @@ func strategicPatchDropsNativeSidecar(podSpec map[string]any) bool {
 	if !ok {
 		return true
 	}
-	hasShutdownManager, listReplace := false, false
+	hasShutdownManager, removed := false, false
 	for _, item := range initContainers {
 		entry, ok := item.(map[string]any)
 		if !ok {
@@ -1213,17 +1219,18 @@ func strategicPatchDropsNativeSidecar(podSpec map[string]any) bool {
 		if name, hasName := entry["name"].(string); hasName {
 			if name == shutdownManagerContainerName {
 				if directive == "delete" {
-					return true
+					removed = true
+				} else {
+					hasShutdownManager = true
 				}
-				hasShutdownManager = true
 			}
 			continue
 		}
 		if directive == "replace" {
-			listReplace = true
+			removed = true
 		}
 	}
-	return listReplace && !hasShutdownManager
+	return removed && !hasShutdownManager
 }
 
 // strategicPatchReplacesContainers reports whether a raw StrategicMerge PodSpec
@@ -1265,6 +1272,12 @@ func hasNamedEntry(list any, name string) bool {
 // merge "$patch": "replace" directive.
 func hasReplaceDirective(m map[string]any) bool {
 	return m["$patch"] == "replace"
+}
+
+// isDeleteMarker reports whether the raw patch list entry carries a strategic
+// merge "$patch": "delete" directive.
+func isDeleteMarker(entry map[string]any) bool {
+	return entry["$patch"] == "delete"
 }
 
 // hasReplaceOrDeleteDirective reports whether the raw patch map carries a
