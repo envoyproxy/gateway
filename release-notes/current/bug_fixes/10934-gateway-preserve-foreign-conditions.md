@@ -1,0 +1,1 @@
+Fixed Gateway status updates removing Gateway and Listener conditions written by other controllers. Envoy Gateway now only updates the condition types it owns (the Gateway API condition types) and keeps any other condition as is and in place.

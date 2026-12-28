@@ -75,7 +75,7 @@
                             valueMatch:
                               safeRegex:
                                 googleRe2: {}
-                                regex: ^/admin(\?.*|#.*|;.*|$)
+                                regex: ^/admin(;[^/?#]*)?(\?.*|#.*)?$
                       - singlePredicate:
                           input:
                             name: http_header

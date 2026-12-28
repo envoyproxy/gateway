@@ -18,7 +18,7 @@
               permissions:
               - requestedServerName:
                   safeRegex:
-                    regex: (?i)^(localhost|localhost\.localdomain|ip6-localhost|ip6-loopback|127\.0\.0\.1|::1|\[::1\])\.?$
+                    regex: (?i)^((?:.*\.)?localhost|localhost\.localdomain|ip6-localhost|ip6-loopback|127\.0\.0\.1|::1|\[::1\])\.?$
               principals:
               - any: true
         statPrefix: tls-passthrough-10443

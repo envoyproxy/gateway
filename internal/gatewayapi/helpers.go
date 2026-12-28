@@ -29,7 +29,6 @@ import (
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
-	"github.com/envoyproxy/gateway/internal/gatewayapi/status"
 	"github.com/envoyproxy/gateway/internal/ir"
 	"github.com/envoyproxy/gateway/internal/utils"
 )
@@ -688,7 +687,7 @@ func (t *Translator) irTLSConfigs(config *ListenerTLSConfig, gwIR *ir.Xds, gatew
 			tlsListenerConfigs.Certificates[i] = t.getTLSCertificateFromExtensionRef(secret.extensionSecret, gwIR, gatewayCtx)
 			continue
 		}
-		tlsListenerConfigs.Certificates[i] = getTLSCertificateFromSecret(secret.kubernetesSecret)
+		tlsListenerConfigs.Certificates[i] = t.getTLSCertificateFromSecret(secret.kubernetesSecret)
 	}
 
 	if config.frontendTLSValidation != nil && config.frontendTLSValidation.ValidateError == nil {
@@ -725,9 +724,14 @@ func isValidClientCertificateRef(tlsSecret *corev1.Secret) bool {
 	return tlsSecret.Data[corev1.TLSCertKey] != nil && tlsSecret.Data[corev1.TLSPrivateKeyKey] != nil
 }
 
-func getTLSCertificateFromSecret(tlsSecret *corev1.Secret) ir.TLSCertificate {
+func (t *Translator) getTLSCertificateFromSecret(tlsSecret *corev1.Secret) ir.TLSCertificate {
 	if tlsSecret.Type == egv1a1.SDSSecretType {
-		sdsConfig, _ := ir.NewSDSConfig(tlsSecret)
+		sdsConfig, downgraded, _ := ir.NewSDSConfig(tlsSecret)
+		if downgraded {
+			t.Logger.Sugar().Warn("SDS reference secret has no tlsSettings for an https URL, falling back to http",
+				"secret", types.NamespacedName{Namespace: tlsSecret.Namespace, Name: tlsSecret.Name},
+			)
+		}
 		return ir.TLSCertificate{Name: irTLSListenerConfigName(tlsSecret), SDS: sdsConfig}
 	}
 
@@ -1786,17 +1790,6 @@ func getOverriddenTargetsMessageForRoute(
 		return fmt.Sprintf("these route rules: %v", routes)
 	}
 	return ""
-}
-
-// deprecatedField describes a deprecated field replaced by replacement, with no planned removal.
-func deprecatedField(replacement string) status.DeprecatedField {
-	return status.DeprecatedField{Replacement: replacement}
-}
-
-// deprecatedFieldScheduledForRemoval describes a deprecated field replaced by replacement that is
-// scheduled for removal in status.DeprecatedFieldsRemovalRelease.
-func deprecatedFieldScheduledForRemoval(replacement string) status.DeprecatedField {
-	return status.DeprecatedField{Replacement: replacement, RemovedIn: status.DeprecatedFieldsRemovalRelease}
 }
 
 // isExtensionSecretRef reports whether a listener certificate ref points at a kind

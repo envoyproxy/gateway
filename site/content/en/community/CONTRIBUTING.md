@@ -98,6 +98,45 @@ to the following guidelines for all code, APIs, and documentation:
   overwrite the body with the original commit message from the PR (cleaning it up if necessary)
   while preserving the PR author's final DCO sign-off.
 
+## Maintainer On-Call
+
+Maintainers take turns being on-call, one week each, starting Monday at 00:00 UTC. Any maintainer
+is welcome to do the tasks below at any time. The on-call maintainer doesn't have to answer every
+question or review every PR. There are more than one person can handle, so they do their best to
+keep things moving, and can point the rest to someone who can help.
+
+During their week, the on-call maintainer:
+
+* Triages new issues: applies `kind/` and `area/` labels, marks issues `help wanted` or
+  `good first issue` where that fits, and asks for missing details.
+* Helps new PRs find a reviewer, ideally including a maintainer from a different affiliation than
+  the author, and nudges PRs that have stalled.
+* Watches CI on `main` and the release branches, and files or fixes issues for breakages and
+  flaky tests.
+
+The rotation is kept in [`tools/oncall/rotation.yaml`][rotation] and must list exactly the
+maintainers in `OWNERS`; `make lint` checks it.
+
+To find out who is on-call:
+
+* Every Monday, a Slack message in the #gateway-maintainers channel announces this week's on-call
+  maintainer and the next one, with links to issues and PRs that need triage.
+* Subscribe to the on-call calendar at `https://gateway.envoyproxy.io/oncall.ics` (in Google
+  Calendar: Other calendars, then "+", then "From URL"). It updates when the rotation changes.
+* Run `cd tools && go run ./src/oncall schedule` to list the coming weeks.
+
+To change the rotation:
+
+* To swap days, open a PR that adds an override to `rotation.yaml`. Any maintainer can cover.
+* When a maintainer is added to or removed from `OWNERS`, update the rotation in the same PR with
+  `go run ./src/oncall add <login>` or `go run ./src/oncall remove <login>` (from `tools/`). These
+  keep everyone's coming weeks where they can, and print the weeks that changed so those people
+  can be told.
+* To be mentioned in the Slack announcement, add a Slack member ID under `slack` in
+  `rotation.yaml`.
+
+[rotation]: https://github.com/envoyproxy/gateway/blob/main/tools/oncall/rotation.yaml
+
 ## Decision making
 
 This is a new and complex project, and we need to make a lot of decisions very quickly.
