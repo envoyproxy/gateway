@@ -210,3 +210,22 @@ func TestRace(t *testing.T) {
 	got := s.listNodeAddresses()
 	require.Empty(t, got)
 }
+
+func TestAddNodeReportsAddressChanges(t *testing.T) {
+	store := newProviderStore()
+	withIP := func(ip string) *corev1.Node {
+		return &corev1.Node{
+			ObjectMeta: metav1.ObjectMeta{Name: "node1"},
+			Status: corev1.NodeStatus{Addresses: []corev1.NodeAddress{{
+				Address: ip,
+				Type:    corev1.NodeInternalIP,
+			}}},
+		}
+	}
+
+	require.True(t, store.addNode(withIP("1.1.1.1")), "first add must report a change")
+	require.False(t, store.addNode(withIP("1.1.1.1")), "unchanged addresses must not report a change")
+	require.True(t, store.addNode(withIP("1.1.1.2")), "changed addresses must report a change")
+	require.True(t, store.removeNode(withIP("1.1.1.2")), "removing a stored node must report a change")
+	require.False(t, store.removeNode(withIP("1.1.1.2")), "removing a missing node must not report a change")
+}

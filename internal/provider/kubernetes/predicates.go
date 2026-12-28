@@ -1101,16 +1101,18 @@ func (r *gatewayAPIReconciler) handleNode(obj client.Object) bool {
 	key := types.NamespacedName{Name: node.Name}
 	if err := r.client.Get(ctx, key, node); err != nil {
 		if kerrors.IsNotFound(err) {
-			r.store.removeNode(node)
-			r.updateStatusForNodePortGateways(ctx)
+			if r.store.removeNode(node) {
+				r.updateStatusForNodePortGateways(ctx)
+			}
 			return true
 		}
 		r.log.Error(err, "unable to find node", "name", node.Name)
 		return false
 	}
 
-	r.store.addNode(node)
-	r.updateStatusForNodePortGateways(ctx)
+	if r.store.addNode(node) {
+		r.updateStatusForNodePortGateways(ctx)
+	}
 	return true
 }
 
@@ -1129,6 +1131,8 @@ func (r *gatewayAPIReconciler) updateStatusForNodePortGateways(ctx context.Conte
 		r.log.Error(err, "failed to list services after node address change")
 		return
 	}
+	refreshed := make(map[types.NamespacedName]struct{})
+	refreshedClasses := make(map[string]struct{})
 	for i := range services.Items {
 		svc := &services.Items[i]
 		if svc.Spec.Type != corev1.ServiceTypeNodePort {
@@ -1136,10 +1140,19 @@ func (r *gatewayAPIReconciler) updateStatusForNodePortGateways(ctx context.Conte
 		}
 		labels := svc.GetLabels()
 		if gtw := r.findOwningGateway(ctx, labels); gtw != nil {
+			key := utils.NamespacedName(gtw)
+			if _, ok := refreshed[key]; ok {
+				continue
+			}
+			refreshed[key] = struct{}{}
 			r.updateGatewayStatus(gtw)
 			continue
 		}
 		if gcName, ok := labels[gatewayapi.OwningGatewayClassLabel]; ok && r.isGatewayClassMerged(gcName) {
+			if _, ok := refreshedClasses[gcName]; ok {
+				continue
+			}
+			refreshedClasses[gcName] = struct{}{}
 			if err := r.updateStatusForGatewaysUnderGatewayClass(ctx, gcName); err != nil {
 				r.log.Info("no Gateways found under GatewayClass", "name", gcName)
 			}
