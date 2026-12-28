@@ -4214,6 +4214,11 @@ func TestShutdownManagerNativeSidecarPatchDirectives(t *testing.T) {
 				raw:       `{"spec":{"template":{"spec":{"containers":[{"$patch":"replace"},{"name":"envoy","image":"custom-envoy:v1"}]}}}}`,
 			},
 			{
+				name:      "StrategicMerge replace marker named shutdown-manager",
+				mergeType: egv1a1.StrategicMerge,
+				raw:       `{"spec":{"template":{"spec":{"containers":[{"name":"shutdown-manager","$patch":"replace"},{"name":"envoy","image":"custom-envoy:v1"}]}}}}`,
+			},
+			{
 				name:      "JSONMerge keeps sidecar named in initContainers",
 				mergeType: egv1a1.JSONMerge,
 				raw:       `{"spec":{"template":{"spec":{"containers":[{"name":"envoy","image":"custom-envoy:v1"}],"initContainers":[{"name":"shutdown-manager","image":"custom-shutdown:v1","restartPolicy":"Always"}]}}}}`,
@@ -4434,6 +4439,34 @@ func TestShutdownManagerNativeSidecarPatchDirectives(t *testing.T) {
 							"spec":{
 								"containers":[
 									{"$patch":"replace"},
+									{
+										"name":"envoy",
+										"image":"custom-envoy:v1"
+									},
+									{
+										"name":"shutdown-manager",
+										"image":"custom-shutdown:v1",
+										"readinessProbe":{
+											"tcpSocket":{"port":19002}
+										}
+									}
+								]
+							}
+						}
+					}
+				}`),
+				wantInitOrder: []string{shutdownManagerContainerName},
+			},
+			{
+				name:      "replace marker with a container name",
+				patchType: new(egv1a1.StrategicMerge),
+				kinds:     []string{"Deployment", "DaemonSet"},
+				rawPatch: []byte(`{
+					"spec":{
+						"template":{
+							"spec":{
+								"containers":[
+									{"name":"envoy","$patch":"replace"},
 									{
 										"name":"envoy",
 										"image":"custom-envoy:v1"
@@ -5191,6 +5224,10 @@ func TestShutdownManagerNativeSidecarPatchDirectives(t *testing.T) {
 				podSpecKV: `"initContainers":[{"$patch":"replace"},{"name":"custom-init","image":"busybox:latest"}]`,
 			},
 			{
+				name:      "initContainers replace marker with a container name",
+				podSpecKV: `"initContainers":[{"name":"custom-init","$patch":"replace"},{"name":"custom-init","image":"busybox:latest"}]`,
+			},
+			{
 				name:      "initContainers null with user init container",
 				podSpecKV: `"initContainers":null`,
 				userInit:  []corev1.Container{{Name: "install-filter-foo", Image: "alpine:3.11.3"}},
@@ -5362,6 +5399,23 @@ func TestShutdownManagerNativeSidecarPatchDirectives(t *testing.T) {
 						}
 					})
 				}
+			})
+		}
+	})
+
+	t.Run("StrategicMerge env replace marker with a name replaces the generated env", func(t *testing.T) {
+		patch := &egv1a1.KubernetesPatchSpec{
+			Type: new(egv1a1.StrategicMerge),
+			Value: apiextensionsv1.JSON{Raw: []byte(`{"spec":{"template":{"spec":{"containers":[
+				{"name":"shutdown-manager","env":[{"name":"A","$patch":"replace"},{"name":"A","value":"a1"}]},
+				{"name":"shutdown-manager","env":[{"name":"A","value":"a2"}]}
+			]}}}}`)},
+		}
+		for _, kind := range []string{"Deployment", "DaemonSet"} {
+			t.Run(kind, func(t *testing.T) {
+				pod := renderPod(t, kind, patch)
+				require.Len(t, pod.InitContainers, 1)
+				require.Equal(t, []corev1.EnvVar{{Name: "A", Value: "a2"}}, pod.InitContainers[0].Env)
 			})
 		}
 	})
@@ -5894,6 +5948,14 @@ func TestMergeContainerPatchEntryPatchDirectives(t *testing.T) {
 			override: `{"name":"shutdown-manager","readinessProbe":{"$patch":"delete"}}`,
 			checkProbe: func(t *testing.T, probe *corev1.Probe) {
 				require.Equal(t, &corev1.Probe{}, probe)
+			},
+		},
+		{
+			name:     "probe null followed by $patch delete stays absent",
+			base:     `{"name":"shutdown-manager","readinessProbe":null}`,
+			override: `{"name":"shutdown-manager","readinessProbe":{"$patch":"delete"}}`,
+			checkProbe: func(t *testing.T, probe *corev1.Probe) {
+				require.Nil(t, probe)
 			},
 		},
 		{

@@ -924,6 +924,10 @@ func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPa
 		return patch, nil
 	}
 
+	if mergeType == egv1a1.StrategicMerge {
+		normalizeListReplaceMarkers(podSpec)
+	}
+
 	// A JSONMerge patch that sets initContainers (to null or to a list without
 	// shutdown-manager) replaces the rendered init containers and drops the
 	// native sidecar, e.g. a patch that only adds a setup init container. Keep
@@ -1160,6 +1164,32 @@ func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPa
 		Type:  patch.Type,
 		Value: apiextensionsv1.JSON{Raw: rewritten},
 	}, nil
+}
+
+// normalizeListReplaceMarkers rewrites every $patch: replace entry of the
+// container lists, and of the keyed lists in their shutdown-manager entries, to
+// a bare {"$patch": "replace"}. Strategic merge replaces the whole list whatever
+// else such an entry holds, its merge key included, and then drops the entry.
+func normalizeListReplaceMarkers(podSpec map[string]any) {
+	normalize := func(list any) {
+		items, _ := list.([]any)
+		for i, item := range items {
+			if entry, ok := item.(map[string]any); ok && hasReplaceDirective(entry) {
+				items[i] = map[string]any{"$patch": "replace"}
+			}
+		}
+	}
+	for _, field := range []string{"containers", "initContainers"} {
+		normalize(podSpec[field])
+		items, _ := podSpec[field].([]any)
+		for _, item := range items {
+			if isNamedElementOrderEntry(item, shutdownManagerContainerName) {
+				for listField := range containerListMergeKeys {
+					normalize(item.(map[string]any)[listField])
+				}
+			}
+		}
+	}
 }
 
 // withShutdownManagerDeleteMarker inserts a shutdown-manager $patch: delete
@@ -2036,6 +2066,11 @@ func composeRetainKeys(base, override, merged map[string]any, listMergeKeys map[
 func replaceAfterDelete(overrideVal any, mergeKey string) any {
 	switch v := overrideVal.(type) {
 	case map[string]any:
+		if isDeleteMarker(v) {
+			// The field is already gone, so it stays absent. The directive alone
+			// would leave an empty object in place of the generated value.
+			return nil
+		}
 		if _, hasPatch := v["$patch"]; hasPatch {
 			return v
 		}
