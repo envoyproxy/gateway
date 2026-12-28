@@ -8,11 +8,15 @@ package translator
 import (
 	"testing"
 
+	routev3 "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
 	hcmv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
 	"github.com/envoyproxy/go-control-plane/pkg/wellknown"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/types/known/anypb"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/ir"
 )
 
 func Test_sortHTTPFilters(t *testing.T) {
@@ -440,4 +444,24 @@ func httpFilterForTest(name egv1a1.EnvoyFilter) *hcmv3.HttpFilter {
 	return &hcmv3.HttpFilter{
 		Name: string(name),
 	}
+}
+
+func TestPatchRouteWithPerRouteConfigReturnsRateLimitError(t *testing.T) {
+	route := &routev3.Route{
+		Action: &routev3.Route_Route{Route: &routev3.RouteAction{}},
+		TypedPerFilterConfig: map[string]*anypb.Any{
+			egv1a1.EnvoyFilterRateLimit.String(): {},
+		},
+	}
+	irRoute := &ir.HTTPRoute{
+		Name: "route",
+		Traffic: &ir.TrafficFeatures{
+			RateLimit: &ir.RateLimit{
+				Global: &ir.GlobalRateLimit{Rules: []*ir.RateLimitRule{{Name: "rule/0"}}},
+			},
+		},
+	}
+
+	err := patchRouteWithPerRouteConfig(route, irRoute, &ir.HTTPListener{})
+	require.ErrorContains(t, err, "route already contains global rate limit filter config")
 }

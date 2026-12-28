@@ -351,11 +351,7 @@ func patchRouteWithPerRouteConfig(route *routev3.Route, irRoute *ir.HTTPRoute, h
 	// RateLimit filter is handled separately because it relies on the global
 	// rate limit server configuration if costs are not provided.
 	// TODO: merge this into filter.PatchRoute
-	if err := patchRouteWithRateLimit(httpListener, route, irRoute); err != nil {
-		return nil
-	}
-
-	return nil
+	return patchRouteWithRateLimit(httpListener, route, irRoute)
 }
 
 // isFilterType returns true if the filter is the provided filter type.
