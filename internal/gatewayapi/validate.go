@@ -33,7 +33,7 @@ func (t *Translator) validateBackendRef(backendRefContext BackendRefContext, rou
 ) status.Error {
 	backendRef := backendRefContext.GetBackendRef()
 
-	if err := t.validateBackendRefFilters(backendRefContext, routeKind); err != nil {
+	if err := t.validateBackendRefFilters(backendRefContext, route, resources, routeKind); err != nil {
 		return err
 	}
 	if err := t.validateBackendRefGroup(backendRef); err != nil {
@@ -92,7 +92,7 @@ func (t *Translator) validateBackendRefKind(backendRef *gwapiv1a2.BackendRef) st
 	return nil
 }
 
-func (t *Translator) validateBackendRefFilters(backendRef BackendRefContext, routeKind gwapiv1.Kind) status.Error {
+func (t *Translator) validateBackendRefFilters(backendRef BackendRefContext, route RouteContext, resources *resource.Resources, routeKind gwapiv1.Kind) status.Error {
 	filters := backendRef.GetFilters()
 	if filters == nil {
 		return nil
@@ -118,6 +118,12 @@ func (t *Translator) validateBackendRefFilters(backendRef BackendRefContext, rou
 					errors.New("URLRewrite path modifier is not supported within BackendRef"),
 					status.RouteReasonUnsupportedRefValue,
 				)
+			}
+
+			if filter.Type == gwapiv1.HTTPRouteFilterExtensionRef && filter.ExtensionRef != nil {
+				if err := validateBackendRefExtensionFilter(resources, route.GetNamespace(), filter.ExtensionRef); err != nil {
+					return err
+				}
 			}
 
 			if filter.Type != gwapiv1.HTTPRouteFilterRequestHeaderModifier &&
@@ -150,6 +156,41 @@ func (t *Translator) validateBackendRefFilters(backendRef BackendRefContext, rou
 			status.RouteReasonUnsupportedRefValue)
 	}
 
+	return nil
+}
+
+// validateBackendRefExtensionFilter rejects gateway.envoyproxy.io/HTTPRouteFilter fields
+// that cannot be applied to a backendRef (ClusterWeight) and would otherwise be silently dropped.
+func validateBackendRefExtensionFilter(resources *resource.Resources, ns string, extRef *gwapiv1.LocalObjectReference) status.Error {
+	if extRef == nil ||
+		resources == nil ||
+		string(extRef.Group) != egv1a1.GroupVersion.Group ||
+		string(extRef.Kind) != egv1a1.KindHTTPRouteFilter {
+		return nil
+	}
+	for _, hrf := range resources.HTTPRouteFilters {
+		if hrf.Namespace != ns || hrf.Name != string(extRef.Name) {
+			continue
+		}
+		var unsupportedField string
+		switch {
+		case hrf.Spec.DirectResponse != nil:
+			unsupportedField = "directResponse"
+		case len(hrf.Spec.Matches) > 0:
+			unsupportedField = "matches"
+		case hrf.Spec.URLRewrite != nil:
+			unsupportedField = "urlRewrite"
+		case hrf.Spec.RequestMirror != nil:
+			unsupportedField = "requestMirror"
+		}
+		if unsupportedField != "" {
+			return status.NewRouteStatusError(
+				fmt.Errorf("%s HTTPRouteFilter is not supported within BackendRef", unsupportedField),
+				status.RouteReasonUnsupportedRefValue,
+			)
+		}
+		return nil
+	}
 	return nil
 }
 
