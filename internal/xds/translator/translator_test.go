@@ -67,8 +67,9 @@ type rateLimitOutput struct {
 func TestTranslateXds(t *testing.T) {
 	testConfigs := map[string]testFileConfig{
 		"endpoint-fast-path": {
-			runtimeFlags:     &egv1a1.RuntimeFlags{Enabled: []egv1a1.RuntimeFlag{egv1a1.EndpointFastPath}},
-			endpointContexts: []string{"orders"},
+			runtimeFlags:              &egv1a1.RuntimeFlags{Enabled: []egv1a1.RuntimeFlag{egv1a1.EndpointFastPath}},
+			requireEnvoyPatchPolicies: true,
+			endpointContexts:          []string{},
 		},
 		"endpoint-fast-path-patched": {
 			runtimeFlags: &egv1a1.RuntimeFlags{Enabled: []egv1a1.RuntimeFlag{egv1a1.EndpointFastPath}},
