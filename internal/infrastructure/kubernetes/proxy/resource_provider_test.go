@@ -3715,6 +3715,37 @@ func TestShutdownManagerNativeSidecarPatchDirectives(t *testing.T) {
 		}
 	})
 
+	t.Run("shutdown-manager supplied in patch initContainers replaces the deleted generated sidecar", func(t *testing.T) {
+		patch := &egv1a1.KubernetesPatchSpec{
+			Type: new(egv1a1.StrategicMerge),
+			Value: apiextensionsv1.JSON{Raw: []byte(`{"spec":{"template":{"spec":{
+				"containers":[{"name":"shutdown-manager","$patch":"delete"}],
+				"initContainers":[{
+					"name":"shutdown-manager",
+					"image":"example.com/shutdown-manager:custom",
+					"restartPolicy":"Always",
+					"readinessProbe":{"tcpSocket":{"port":19002}}
+				}]
+			}}}}`)},
+		}
+		for _, kind := range []string{"Deployment", "DaemonSet"} {
+			t.Run(kind, func(t *testing.T) {
+				pod := renderPod(t, kind, patch.DeepCopy())
+
+				require.Len(t, pod.Containers, 1)
+				require.Equal(t, envoyContainerName, pod.Containers[0].Name)
+				require.Equal(t, []corev1.Container{{
+					Name:          shutdownManagerContainerName,
+					Image:         "example.com/shutdown-manager:custom",
+					RestartPolicy: new(corev1.ContainerRestartPolicyAlways),
+					ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{
+						TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromInt32(19002)},
+					}},
+				}}, pod.InitContainers)
+			})
+		}
+	})
+
 	t.Run("re-adds shutdown-manager after a delete entry instead of merging into the generated sidecar", func(t *testing.T) {
 		containers := `"containers":[
 			{"name":"shutdown-manager","$patch":"delete"},
@@ -5745,6 +5776,39 @@ func TestMergeContainerPatchEntryPatchDirectives(t *testing.T) {
 			override: `{"name":"shutdown-manager","readinessProbe":{"$patch":"delete"}}`,
 			checkProbe: func(t *testing.T, probe *corev1.Probe) {
 				require.Equal(t, &corev1.Probe{}, probe)
+			},
+		},
+		{
+			name:     "probe $patch delete followed by tcpSocket yields tcp-only probe",
+			base:     `{"name":"shutdown-manager","readinessProbe":{"$patch":"delete"}}`,
+			override: `{"name":"shutdown-manager","readinessProbe":{"tcpSocket":{"port":19002}}}`,
+			checkProbe: func(t *testing.T, probe *corev1.Probe) {
+				require.NotNil(t, probe)
+				require.Nil(t, probe.HTTPGet)
+				require.NotNil(t, probe.TCPSocket)
+				require.Zero(t, probe.InitialDelaySeconds)
+			},
+		},
+		{
+			// Strategic merge turns a nested $patch: delete into an empty map,
+			// not a removed field, so httpGet stays set in both results.
+			name:     "probe $patch replace followed by nested httpGet delete",
+			base:     `{"name":"shutdown-manager","readinessProbe":{"$patch":"replace","httpGet":{"path":"/healthz","port":19002}}}`,
+			override: `{"name":"shutdown-manager","readinessProbe":{"httpGet":{"$patch":"delete"},"tcpSocket":{"port":19002}}}`,
+			checkProbe: func(t *testing.T, probe *corev1.Probe) {
+				require.NotNil(t, probe)
+				require.Equal(t, &corev1.HTTPGetAction{}, probe.HTTPGet)
+				require.NotNil(t, probe.TCPSocket)
+			},
+		},
+		{
+			name:     "probe $patch replace followed by httpGet null yields tcp-only probe",
+			base:     `{"name":"shutdown-manager","readinessProbe":{"$patch":"replace","httpGet":{"path":"/healthz","port":19002}}}`,
+			override: `{"name":"shutdown-manager","readinessProbe":{"httpGet":null,"tcpSocket":{"port":19002}}}`,
+			checkProbe: func(t *testing.T, probe *corev1.Probe) {
+				require.NotNil(t, probe)
+				require.Nil(t, probe.HTTPGet)
+				require.NotNil(t, probe.TCPSocket)
 			},
 		},
 		{

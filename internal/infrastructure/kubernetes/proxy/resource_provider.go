@@ -1000,6 +1000,10 @@ func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPa
 		// sidecar instead of merging into it (and inheriting, for example, its
 		// httpGet readinessProbe next to a tcpSocket one).
 		deleteFirst := false
+		// deleteOnly records that the containers list only deletes shutdown-manager.
+		// A shutdown-manager the patch supplies in initContainers then replaces the
+		// generated native sidecar too.
+		deleteOnly := false
 		var renderedTarget *corev1.Container
 		if containersListReplace {
 			movedEntry = nativeSidecarContainer(moved)
@@ -1027,6 +1031,7 @@ func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPa
 			if movedEntry == nil {
 				// Only delete markers: the patch removes the container.
 				movedEntry = moved[0]
+				deleteOnly = true
 			} else {
 				deleteFirst = hasDelete && !hasReplaceDirective(movedEntry)
 			}
@@ -1100,7 +1105,7 @@ func (r *ResourceRender) redirectShutdownManagerPatch(patch *egv1a1.KubernetesPa
 				existingEntry := initContainers[existingIdx].(map[string]any)
 				// Explicit initContainers fields take precedence over legacy containers fields.
 				initContainers[existingIdx] = protectNativeSidecarRestartPolicy(mergeContainerPatchEntry(movedEntry, existingEntry, renderedTarget))
-				initContainers = withShutdownManagerDeleteMarker(initContainers, existingIdx, deleteFirst && !hasReplaceOrDeleteDirective(existingEntry))
+				initContainers = withShutdownManagerDeleteMarker(initContainers, existingIdx, (deleteFirst || deleteOnly) && !hasReplaceOrDeleteDirective(existingEntry))
 			case listReplace:
 				// List-level replace without shutdown-manager removes the native sidecar.
 				if !containersListReplace {
@@ -1904,8 +1909,11 @@ func mergeRawJSONValue(baseVal, overrideVal any) any {
 	if !baseIsMap || !overrideIsMap {
 		return overrideVal
 	}
-	if hasReplaceOrDeleteDirective(overrideMap) || baseMap["$patch"] == "delete" {
+	if hasReplaceOrDeleteDirective(overrideMap) {
 		return overrideMap
+	}
+	if baseMap["$patch"] == "delete" {
+		return replaceAfterDelete(overrideMap, "")
 	}
 	merged := make(map[string]any, len(baseMap)+len(overrideMap))
 	maps.Copy(merged, baseMap)
