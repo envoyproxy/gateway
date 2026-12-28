@@ -241,6 +241,8 @@ func buildDFPDNSCacheConfig(
 		Name:            name,
 		DnsLookupFamily: dnsLookupFamily,
 		DnsRefreshRate:  durationpb.New(30 * time.Second),
+		// Envoy defaults to 1024. This is a ceiling, not a preallocation.
+		MaxHosts: wrapperspb.UInt32(4096),
 	}
 
 	if dns != nil && dns.DNSRefreshRate != nil && dns.DNSRefreshRate.Duration > 0 {

@@ -8,6 +8,7 @@
       dnsCacheConfig:
         dnsLookupFamily: V4_PREFERRED
         dnsRefreshRate: 30s
+        maxHosts: 4096
         name: envoy-gateway-dfp-cache-v4_preferred-30000ms-default
         resolvedAddressFilter:
           ranges:
@@ -64,6 +65,7 @@
       dnsCacheConfig:
         dnsLookupFamily: V4_PREFERRED
         dnsRefreshRate: 30s
+        maxHosts: 4096
         name: envoy-gateway-dfp-cache-v4_preferred-30000ms-default
         resolvedAddressFilter:
           ranges:
@@ -143,6 +145,7 @@
       dnsCacheConfig:
         dnsLookupFamily: ALL
         dnsRefreshRate: 1s
+        maxHosts: 4096
         name: envoy-gateway-dfp-cache-all-1000ms-default/dns-policy-for-httproute-2
         resolvedAddressFilter:
           ranges:
@@ -199,6 +202,7 @@
       dnsCacheConfig:
         dnsLookupFamily: ALL
         dnsRefreshRate: 1s
+        maxHosts: 4096
         name: envoy-gateway-dfp-cache-all-1000ms-default/dns-policy-for-httproute-2
         resolvedAddressFilter:
           ranges:

@@ -8,6 +8,7 @@
       dnsCacheConfig:
         dnsLookupFamily: V4_PREFERRED
         dnsRefreshRate: 30s
+        maxHosts: 4096
         name: envoy-gateway-dfp-cache-v4_preferred-30000ms-default
         resolvedAddressFilter:
           ranges:
