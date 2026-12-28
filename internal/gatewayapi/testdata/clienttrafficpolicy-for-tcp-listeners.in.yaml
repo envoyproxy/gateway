@@ -28,8 +28,8 @@ clientTrafficPolicies:
       - ECDHE-RSA-AES128-GCM-SHA256
 
       signatureAlgorithms:
-      - ecdsa_secp256r1_sha256
-      - rsa_pss_rsae_sha256
+      - sig1
+      - sig2
     proxyProtocol:
       optional: false
     targetRefs:

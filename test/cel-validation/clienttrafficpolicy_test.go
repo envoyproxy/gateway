@@ -662,6 +662,333 @@ func TestClientTrafficPolicyTarget(t *testing.T) {
 			},
 		},
 		{
+			desc: "valid signatureAlgorithms including BoringSSL and OpenSSL-FIPS syntax",
+			mutate: func(ctp *egv1a1.ClientTrafficPolicy) {
+				ctp.Spec = egv1a1.ClientTrafficPolicySpec{
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Group: gwapiv1.Group("gateway.networking.k8s.io"),
+									Kind:  gwapiv1.Kind("Gateway"),
+									Name:  gwapiv1.ObjectName("eg"),
+								},
+							},
+						},
+					},
+					TLS: &egv1a1.ClientTLSSettings{
+						TLSSettings: egv1a1.TLSSettings{
+							SignatureAlgorithms: []string{
+								"mldsa65",
+								"ecdsa_secp256r1_sha256",
+								"RSA+SHA256",
+								"mldsa65:ecdsa_secp256r1_sha256",
+								"rsa_pss_pss_sha256 : ecdsa_secp256r1_sha256",
+								"?mldsa65",
+								"ML-DSA-65",
+								"slhdsa_sha2_128s",
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{},
+		},
+		{
+			desc: "valid empty signatureAlgorithms list",
+			mutate: func(ctp *egv1a1.ClientTrafficPolicy) {
+				ctp.Spec = egv1a1.ClientTrafficPolicySpec{
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Group: gwapiv1.Group("gateway.networking.k8s.io"),
+									Kind:  gwapiv1.Kind("Gateway"),
+									Name:  gwapiv1.ObjectName("eg"),
+								},
+							},
+						},
+					},
+					TLS: &egv1a1.ClientTLSSettings{
+						TLSSettings: egv1a1.TLSSettings{
+							SignatureAlgorithms: []string{},
+						},
+					},
+				}
+			},
+			wantErrors: []string{},
+		},
+		{
+			desc: "invalid empty string in signatureAlgorithms",
+			mutate: func(ctp *egv1a1.ClientTrafficPolicy) {
+				ctp.Spec = egv1a1.ClientTrafficPolicySpec{
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Group: gwapiv1.Group("gateway.networking.k8s.io"),
+									Kind:  gwapiv1.Kind("Gateway"),
+									Name:  gwapiv1.ObjectName("eg"),
+								},
+							},
+						},
+					},
+					TLS: &egv1a1.ClientTLSSettings{
+						TLSSettings: egv1a1.TLSSettings{
+							SignatureAlgorithms: []string{""},
+						},
+					},
+				}
+			},
+			wantErrors: []string{
+				`spec.tls.signatureAlgorithms[0]: Invalid value: ""`,
+				"in body should be at least 1 chars long",
+			},
+		},
+		{
+			desc: "invalid whitespace-only string in signatureAlgorithms",
+			mutate: func(ctp *egv1a1.ClientTrafficPolicy) {
+				ctp.Spec = egv1a1.ClientTrafficPolicySpec{
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Group: gwapiv1.Group("gateway.networking.k8s.io"),
+									Kind:  gwapiv1.Kind("Gateway"),
+									Name:  gwapiv1.ObjectName("eg"),
+								},
+							},
+						},
+					},
+					TLS: &egv1a1.ClientTLSSettings{
+						TLSSettings: egv1a1.TLSSettings{
+							SignatureAlgorithms: []string{"   "},
+						},
+					},
+				}
+			},
+			wantErrors: []string{
+				"spec.tls.signatureAlgorithms[0]: Invalid value:",
+				"in body should match",
+			},
+		},
+		{
+			desc: "invalid trailing colon in signatureAlgorithms",
+			mutate: func(ctp *egv1a1.ClientTrafficPolicy) {
+				ctp.Spec = egv1a1.ClientTrafficPolicySpec{
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Group: gwapiv1.Group("gateway.networking.k8s.io"),
+									Kind:  gwapiv1.Kind("Gateway"),
+									Name:  gwapiv1.ObjectName("eg"),
+								},
+							},
+						},
+					},
+					TLS: &egv1a1.ClientTLSSettings{
+						TLSSettings: egv1a1.TLSSettings{
+							SignatureAlgorithms: []string{"mldsa65:"},
+						},
+					},
+				}
+			},
+			wantErrors: []string{
+				"spec.tls.signatureAlgorithms[0]: Invalid value:",
+				"in body should match",
+			},
+		},
+		{
+			desc: "invalid leading colon in signatureAlgorithms",
+			mutate: func(ctp *egv1a1.ClientTrafficPolicy) {
+				ctp.Spec = egv1a1.ClientTrafficPolicySpec{
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Group: gwapiv1.Group("gateway.networking.k8s.io"),
+									Kind:  gwapiv1.Kind("Gateway"),
+									Name:  gwapiv1.ObjectName("eg"),
+								},
+							},
+						},
+					},
+					TLS: &egv1a1.ClientTLSSettings{
+						TLSSettings: egv1a1.TLSSettings{
+							SignatureAlgorithms: []string{":mldsa65"},
+						},
+					},
+				}
+			},
+			wantErrors: []string{
+				"spec.tls.signatureAlgorithms[0]: Invalid value:",
+				"in body should match",
+			},
+		},
+		{
+			desc: "invalid empty middle colon segment in signatureAlgorithms",
+			mutate: func(ctp *egv1a1.ClientTrafficPolicy) {
+				ctp.Spec = egv1a1.ClientTrafficPolicySpec{
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Group: gwapiv1.Group("gateway.networking.k8s.io"),
+									Kind:  gwapiv1.Kind("Gateway"),
+									Name:  gwapiv1.ObjectName("eg"),
+								},
+							},
+						},
+					},
+					TLS: &egv1a1.ClientTLSSettings{
+						TLSSettings: egv1a1.TLSSettings{
+							SignatureAlgorithms: []string{"mldsa65::ecdsa_secp256r1_sha256"},
+						},
+					},
+				}
+			},
+			wantErrors: []string{
+				"spec.tls.signatureAlgorithms[0]: Invalid value:",
+				"in body should match",
+			},
+		},
+		{
+			desc: "invalid whitespace-only colon segment in signatureAlgorithms",
+			mutate: func(ctp *egv1a1.ClientTrafficPolicy) {
+				ctp.Spec = egv1a1.ClientTrafficPolicySpec{
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Group: gwapiv1.Group("gateway.networking.k8s.io"),
+									Kind:  gwapiv1.Kind("Gateway"),
+									Name:  gwapiv1.ObjectName("eg"),
+								},
+							},
+						},
+					},
+					TLS: &egv1a1.ClientTLSSettings{
+						TLSSettings: egv1a1.TLSSettings{
+							SignatureAlgorithms: []string{"mldsa65: :ecdsa_secp256r1_sha256"},
+						},
+					},
+				}
+			},
+			wantErrors: []string{
+				"spec.tls.signatureAlgorithms[0]: Invalid value:",
+				"in body should match",
+			},
+		},
+		{
+			desc: "invalid newline in signatureAlgorithms",
+			mutate: func(ctp *egv1a1.ClientTrafficPolicy) {
+				ctp.Spec = egv1a1.ClientTrafficPolicySpec{
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Group: gwapiv1.Group("gateway.networking.k8s.io"),
+									Kind:  gwapiv1.Kind("Gateway"),
+									Name:  gwapiv1.ObjectName("eg"),
+								},
+							},
+						},
+					},
+					TLS: &egv1a1.ClientTLSSettings{
+						TLSSettings: egv1a1.TLSSettings{
+							SignatureAlgorithms: []string{"mldsa65\necdsa_secp256r1_sha256"},
+						},
+					},
+				}
+			},
+			wantErrors: []string{
+				"spec.tls.signatureAlgorithms[0]: Invalid value:",
+				"in body should match",
+			},
+		},
+		{
+			desc: "invalid NUL byte in signatureAlgorithms",
+			mutate: func(ctp *egv1a1.ClientTrafficPolicy) {
+				ctp.Spec = egv1a1.ClientTrafficPolicySpec{
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Group: gwapiv1.Group("gateway.networking.k8s.io"),
+									Kind:  gwapiv1.Kind("Gateway"),
+									Name:  gwapiv1.ObjectName("eg"),
+								},
+							},
+						},
+					},
+					TLS: &egv1a1.ClientTLSSettings{
+						TLSSettings: egv1a1.TLSSettings{
+							SignatureAlgorithms: []string{"mldsa65\x00:ecdsa_secp256r1_sha256"},
+						},
+					},
+				}
+			},
+			wantErrors: []string{
+				"spec.tls.signatureAlgorithms[0]: Invalid value:",
+				"in body should match",
+			},
+		},
+		{
+			desc: "invalid vertical tab segment in signatureAlgorithms",
+			mutate: func(ctp *egv1a1.ClientTrafficPolicy) {
+				ctp.Spec = egv1a1.ClientTrafficPolicySpec{
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Group: gwapiv1.Group("gateway.networking.k8s.io"),
+									Kind:  gwapiv1.Kind("Gateway"),
+									Name:  gwapiv1.ObjectName("eg"),
+								},
+							},
+						},
+					},
+					TLS: &egv1a1.ClientTLSSettings{
+						TLSSettings: egv1a1.TLSSettings{
+							SignatureAlgorithms: []string{"mldsa65:\v:ecdsa_secp256r1_sha256"},
+						},
+					},
+				}
+			},
+			wantErrors: []string{
+				"spec.tls.signatureAlgorithms[0]: Invalid value:",
+				"in body should match",
+			},
+		},
+		{
+			desc: "invalid internal whitespace in signatureAlgorithms",
+			mutate: func(ctp *egv1a1.ClientTrafficPolicy) {
+				ctp.Spec = egv1a1.ClientTrafficPolicySpec{
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Group: gwapiv1.Group("gateway.networking.k8s.io"),
+									Kind:  gwapiv1.Kind("Gateway"),
+									Name:  gwapiv1.ObjectName("eg"),
+								},
+							},
+						},
+					},
+					TLS: &egv1a1.ClientTLSSettings{
+						TLSSettings: egv1a1.TLSSettings{
+							SignatureAlgorithms: []string{"mldsa 65"},
+						},
+					},
+				}
+			},
+			wantErrors: []string{
+				"spec.tls.signatureAlgorithms[0]: Invalid value:",
+				"in body should match",
+			},
+		},
+		{
 			desc: "valid timeout",
 			mutate: func(ctp *egv1a1.ClientTrafficPolicy) {
 				d := gwapiv1.Duration("300s")

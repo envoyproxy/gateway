@@ -102,7 +102,8 @@ type TLSSettings struct {
 	// support.
 	// For Envoy TLS signature algorithm configuration semantics, see the Envoy documentation:
 	// https://www.envoyproxy.io/docs/envoy/latest/api-v3/extensions/transport_sockets/tls/v3/common.proto#extensions-transport-sockets-tls-v3-tlsparameters
-	// Supported signature algorithm names (Envoy/BoringSSL requires exact lowercase names):
+	// In default Envoy Proxy builds (BoringSSL), named signature schemes require exact lowercase names.
+	// Supported signature algorithm names include:
 	// - ecdsa_secp256r1_sha256
 	// - ecdsa_secp384r1_sha384
 	// - ecdsa_secp521r1_sha512
@@ -116,11 +117,15 @@ type TLSSettings struct {
 	// - mldsa44
 	// - mldsa65
 	// - mldsa87
-	// BoringSSL PKEY+HASH pairs (e.g., RSA+SHA256, ECDSA+SHA256, RSA-PSS+SHA256, PSS+SHA256) are also accepted.
+	// BoringSSL also accepts uppercase PKEY+HASH pairs (e.g., RSA+SHA256, ECDSA+SHA256, RSA-PSS+SHA256, PSS+SHA256).
+	// Envoy Proxy builds using OpenSSL or custom crypto providers may accept additional
+	// backend-specific algorithm names and syntax.
 	// Note: ML-DSA certificates require RFC 9881 seed-only PKCS#8 private keys
 	// in the referenced TLS Secret.
 	//
 	// +optional
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:Pattern=`^[ \t]*[^\x00-\x20\x7f:]+([ \t]*:[ \t]*[^\x00-\x20\x7f:]+)*[ \t]*$`
 	SignatureAlgorithms []string `json:"signatureAlgorithms,omitempty"`
 
 	// ALPNProtocols supplies the list of ALPN protocols that should be
