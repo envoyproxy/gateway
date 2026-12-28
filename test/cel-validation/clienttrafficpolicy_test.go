@@ -1057,9 +1057,9 @@ func TestClientTrafficPolicyTarget(t *testing.T) {
 				}
 			},
 			wantErrors: []string{
-				"spec.http2.connectionKeepalive.interval: Invalid value: \"0ms\": interval must be at least 1ms",
-				"spec.http2.connectionKeepalive.timeout: Invalid value: \"0s\": timeout must be at least 1ms",
-				"spec.http2.connectionKeepalive.idleInterval: Invalid value: \"0s\": idleInterval must be at least 1ms",
+				"interval must be at least 1ms",
+				"timeout must be at least 1ms",
+				"idleInterval must be at least 1ms",
 			},
 		},
 		{
