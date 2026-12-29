@@ -151,7 +151,7 @@ func (f *HTTPFetcher) Fetch(ctx context.Context, url string, allowInsecure bool,
 			}
 			return unboxIfPossible(body)
 		}
-		lastError = fmt.Errorf("wasm module download request failed: status code %v", resp.StatusCode)
+		lastError = &statusError{code: resp.StatusCode}
 		if retryable(resp.StatusCode) {
 			// Limit wasm module to 256mb; in reality it must be much smaller
 			body, err := io.ReadAll(io.LimitReader(resp.Body, maxWasmSize))

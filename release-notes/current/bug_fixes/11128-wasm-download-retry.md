@@ -1,0 +1,1 @@
+Fixed a short outage of an HTTP server or OCI registry blocking its Wasm modules for up to an hour. A failed download is now retried after 10 seconds, with the delay doubling up to 5 minutes, and the last downloaded version stays in use if the source can't be reached.

@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"github.com/google/go-containerregistry/pkg/name"
+	"golang.org/x/sync/singleflight"
 	"k8s.io/apimachinery/pkg/util/sets"
 
 	"github.com/envoyproxy/gateway/internal/logging"
@@ -56,8 +57,14 @@ type Cache interface {
 type localFileCache struct {
 	// Map from Wasm module key to cache entry.
 	modules map[moduleKey]*cacheEntry
-	// Map from downloading URL to checksum
+	// Map from fetchKey to the checksum of the last downloaded version.
 	checksums map[string]*checksumEntry
+	// Map from fetchKey to the last failed download.
+	failures map[string]*fetchFailure
+	// downloads makes concurrent requests with the same fetchKey share one download.
+	downloads singleflight.Group
+	// The delay before a failed download is retried. It doubles after each failure.
+	minRetryDelay, maxRetryDelay time.Duration
 	// http fetcher fetches Wasm module with HTTP get.
 	httpFetcher *HTTPFetcher
 
@@ -86,6 +93,9 @@ type checksumEntry struct {
 	checksum string
 	// Keeps the resource version per each resource for dealing with multiple resources which pointing the same image.
 	resourceVersionByResource map[string]string
+	// refused is true if the source refused the last download, for example because the
+	// pull secret was revoked. The cached version must not be used as a fallback then.
+	refused bool
 }
 
 // moduleKey is a unique identifier for a Wasm module consisting of the name and checksum.
@@ -104,6 +114,8 @@ type moduleKey struct {
 
 type cacheKey struct {
 	moduleKey
+	// fetchKey identifies the URL together with the config used to download it.
+	fetchKey string
 	// URL to download the wasm module.
 	// e.g. http://example.com/test.wasm or oci://docker.io/test:v1.0.0
 	downloadURL string
@@ -121,8 +133,8 @@ type cacheEntry struct {
 	modulePath string
 	// Last time that this local Wasm module is referenced.
 	last time.Time
-	// set of URLs referencing this entry
-	referencingURLs sets.Set[string]
+	// set of fetchKeys referencing this entry
+	referencingKeys sets.Set[string]
 	// isPrivate is true if the module is from a private registry.
 	isPrivate bool
 	// checksum is the sha256 checksum of the module.
@@ -139,11 +151,14 @@ func newLocalFileCache(options CacheOptions, logger logging.Logger) *localFileCa
 		httpFetcher: NewHTTPFetcher(options.HTTPRequestTimeout, options.HTTPRequestMaxRetries, logger),
 		modules:     make(map[moduleKey]*cacheEntry),
 		checksums:   make(map[string]*checksumEntry),
+		failures:    make(map[string]*fetchFailure),
 		permissionCheckCache: newPermissionCache(
 			permissionCacheOptions{},
 			logger),
-		CacheOptions: options,
-		logger:       logger,
+		CacheOptions:  options,
+		minRetryDelay: defaultMinRetryDelay,
+		maxRetryDelay: defaultMaxRetryDelay,
+		logger:        logger,
 	}
 
 	return cache
@@ -186,6 +201,7 @@ func (c *localFileCache) Get(downloadURL string, opts *GetOptions) (localFile, c
 
 	// Construct Wasm cache key with downloading URL and provided checksum of the module.
 	key := cacheKey{
+		fetchKey:    fetchKey(downloadURL, opts),
 		downloadURL: downloadURL,
 		moduleKey: moduleKey{
 			name:     moduleNameFromURL(downloadURL),
@@ -204,39 +220,131 @@ func (c *localFileCache) Get(downloadURL string, opts *GetOptions) (localFile, c
 }
 
 func (c *localFileCache) getOrFetch(key *cacheKey, opts *GetOptions) (*cacheEntry, error) {
-	var (
-		u         *url.URL
-		insecure  bool
-		isPrivate bool
-		err       error
-	)
-
-	if u, err = url.Parse(key.downloadURL); err != nil {
+	u, err := url.Parse(key.downloadURL)
+	if err != nil {
 		return nil, fmt.Errorf("fail to parse Wasm module fetch url: %s, error: %w", key.downloadURL, err)
 	}
-	insecure = c.allowInsecure(u.Host)
-
-	requestTimout := DefaultPullTimeout
-	if opts.RequestTimeout != 0 {
-		requestTimout = opts.RequestTimeout
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), requestTimout)
-	defer cancel()
 
 	// First check if the cache entry is already downloaded and policy does not require pulling always.
-	ce := c.getEntry(key, opts.PullPolicy, u)
-	if ce != nil {
-		// We still need to check if the pull secret is correct if it is a private OCI image.
-		if u.Scheme == "oci" && ce.isPrivate {
-			if _, err := c.permissionCheckCache.IsAllowed(ctx, u, opts.PullSecret, insecure, opts.CACert); err != nil {
-				return nil, err
-			}
-		}
-		return ce, nil
+	if ce := c.getEntry(key, opts.PullPolicy, u); ce != nil {
+		return c.checkAccess(ce, u, opts)
 	}
 
 	// Fetch the image now as it is not available in cache.
+	result, err, _ := c.downloads.Do(key.fetchKey, func() (any, error) {
+		return c.fetchUnlessDelayed(key, u, opts)
+	})
+	if err != nil {
+		// Keep using the last downloaded version during an outage. It was downloaded with the
+		// same secret and CA, so this doesn't give access to anyone who didn't have it.
+		if isTransient(err) {
+			if ce := c.lastVersion(key); ce != nil {
+				c.logger.Error(err, "failed to pull the Wasm module, using the last downloaded version", "resource", key.resourceName)
+				return c.checkAccess(ce, u, opts)
+			}
+		}
+		return nil, err
+	}
+
+	// The download may have been started by another resource, so record this one too.
+	fetched := result.(*fetchedModule)
+	c.recordResourceVersion(key, fetched.checksum)
+	return fetched.entry, nil
+}
+
+// checkAccess returns the cached module if the pull secret still gives access to it.
+func (c *localFileCache) checkAccess(ce *cacheEntry, u *url.URL, opts *GetOptions) (*cacheEntry, error) {
+	// We still need to check if the pull secret is correct if it is a private OCI image.
+	if u.Scheme == "oci" && ce.isPrivate {
+		ctx, cancel := context.WithTimeout(context.Background(), pullTimeout(opts))
+		defer cancel()
+		if _, err := c.permissionCheckCache.IsAllowed(ctx, u, opts.PullSecret, c.allowInsecure(u.Host), opts.CACert); err != nil {
+			return nil, err
+		}
+	}
+	return ce, nil
+}
+
+func pullTimeout(opts *GetOptions) time.Duration {
+	if opts.RequestTimeout != 0 {
+		return opts.RequestTimeout
+	}
+	return DefaultPullTimeout
+}
+
+// fetchedModule is a downloaded module and the checksum used to look it up.
+type fetchedModule struct {
+	entry    *cacheEntry
+	checksum string
+}
+
+// fetchUnlessDelayed downloads the module. If the last download failed and it's too
+// early to retry, it returns the error of that download instead.
+func (c *localFileCache) fetchUnlessDelayed(key *cacheKey, u *url.URL, opts *GetOptions) (*fetchedModule, error) {
+	c.mux.Lock()
+	failure := c.failures[key.fetchKey]
+	c.mux.Unlock()
+	if failure != nil && time.Now().Before(failure.retryAt) {
+		return nil, failure.err
+	}
+
+	// fetch sets the checksum of the key, so give it a copy.
+	fetched := *key
+	entry, err := c.fetch(&fetched, u, opts)
+
+	c.mux.Lock()
+	defer c.mux.Unlock()
+	if err == nil {
+		delete(c.failures, key.fetchKey)
+		return &fetchedModule{entry: entry, checksum: fetched.checksum}, nil
+	}
+
+	delay := c.minRetryDelay
+	if failure != nil {
+		delay = min(2*failure.delay, c.maxRetryDelay)
+	}
+	c.failures[key.fetchKey] = &fetchFailure{err: err, delay: delay, retryAt: time.Now().Add(delay)}
+	if ce := c.checksums[key.fetchKey]; ce != nil && !isTransient(err) {
+		ce.refused = true
+	}
+	return nil, err
+}
+
+// lastVersion returns the last version downloaded with the same config, or nil if there is
+// none or the source has refused the module since.
+func (c *localFileCache) lastVersion(key *cacheKey) *cacheEntry {
+	c.mux.Lock()
+	defer c.mux.Unlock()
+
+	last := c.checksums[key.fetchKey]
+	if last == nil || last.refused {
+		return nil
+	}
+	ce := c.modules[moduleKey{name: key.name, checksum: last.checksum}]
+	if ce != nil {
+		ce.last = time.Now()
+	}
+	return ce
+}
+
+// recordResourceVersion marks the version with the given checksum as pulled for the resource.
+func (c *localFileCache) recordResourceVersion(key *cacheKey, checksum string) {
+	c.mux.Lock()
+	defer c.mux.Unlock()
+	if ce := c.checksums[key.fetchKey]; ce != nil && ce.checksum == checksum {
+		ce.resourceVersionByResource[key.resourceName] = key.resourceVersion
+	}
+}
+
+// fetch downloads the module and adds it to the cache.
+func (c *localFileCache) fetch(key *cacheKey, u *url.URL, opts *GetOptions) (*cacheEntry, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), pullTimeout(opts))
+	defer cancel()
+
 	var (
+		insecure           = c.allowInsecure(u.Host)
+		isPrivate          bool
+		err                error
 		b                  []byte // Byte array of Wasm binary.
 		dChecksum          string // Hex-Encoded sha256 checksum of binary.
 		imageBinaryFetcher func() ([]byte, error)
@@ -339,14 +447,20 @@ func (c *localFileCache) prepareFetch(
 }
 
 func (c *localFileCache) updateChecksum(key *cacheKey) {
-	ce := c.checksums[key.downloadURL]
+	ce := c.checksums[key.fetchKey]
 	if ce == nil {
 		ce = new(checksumEntry)
 		ce.resourceVersionByResource = make(map[string]string)
-		c.checksums[key.downloadURL] = ce
+		c.checksums[key.fetchKey] = ce
 	}
 	ce.checksum = key.checksum
 	ce.resourceVersionByResource[key.resourceName] = key.resourceVersion
+}
+
+// updateDownloadedChecksum updates the checksum after a successful download.
+func (c *localFileCache) updateDownloadedChecksum(key *cacheKey) {
+	c.updateChecksum(key)
+	c.checksums[key.fetchKey].refused = false
 }
 
 // addEntry adds a wasmModule to cache with cacheKey, writes the module to the local file system,
@@ -357,26 +471,25 @@ func (c *localFileCache) addEntry(key *cacheKey, wasmModule []byte, isPrivate bo
 
 	// Check if the cache size exceeds the limit.
 	if c.size()+len(wasmModule) > c.MaxCacheSize {
-		return nil, fmt.Errorf("wasm cache size exceeded the limit: %d", c.MaxCacheSize)
+		return nil, &storageError{fmt.Errorf("wasm cache size exceeded the limit: %d", c.MaxCacheSize)}
 	}
-
-	c.updateChecksum(key)
 
 	// Check if the module has already been added. If so, avoid writing the file again.
 	if ce, ok := c.modules[key.moduleKey]; ok {
 		// Update last touched time.
 		ce.last = time.Now()
-		ce.referencingURLs.Insert(key.downloadURL)
+		ce.referencingKeys.Insert(key.fetchKey)
+		c.updateDownloadedChecksum(key)
 		return ce, nil
 	}
 
 	modulePath, err := getModulePath(c.CacheDir, key.moduleKey)
 	if err != nil {
-		return nil, err
+		return nil, &storageError{err}
 	}
 	// Materialize the Wasm module into a local file. Use checksum as name of the module.
 	if err := os.WriteFile(modulePath, wasmModule, 0o600); err != nil {
-		return nil, err
+		return nil, &storageError{err}
 	}
 
 	// Calculate the checksum of the wasm module. It is different from the checksum of the image.
@@ -384,13 +497,14 @@ func (c *localFileCache) addEntry(key *cacheKey, wasmModule []byte, isPrivate bo
 	ce := cacheEntry{
 		modulePath:      modulePath,
 		last:            time.Now(),
-		referencingURLs: sets.New[string](),
+		referencingKeys: sets.New[string](),
 		isPrivate:       isPrivate,
 		checksum:        wasmChecksum,
 		size:            len(wasmModule),
 	}
-	ce.referencingURLs.Insert(key.downloadURL)
+	ce.referencingKeys.Insert(key.fetchKey)
 	c.modules[key.moduleKey] = &ce
+	c.updateDownloadedChecksum(key)
 
 	wasmCacheEntries.Record(float64(len(c.modules)))
 
@@ -409,10 +523,10 @@ func (c *localFileCache) getEntry(key *cacheKey, pullPolicy PullPolicy, u *url.U
 		wasmCacheLookupTotal.With(hitTag.Value(strconv.FormatBool(cacheHit))).Increment()
 	}()
 
-	// If no checksum is provided, check if a wasm module with the same downloading URL has been pulled before.
+	// If no checksum is provided, check if a wasm module with the same downloading URL and config has been pulled before.
 	if len(key.checksum) == 0 {
-		// If an image with the same downloading URL was pulled before, there should be a checksum of the most recently pulled image.
-		if ce, found := c.checksums[key.downloadURL]; found {
+		// If an image with the same downloading URL and config was pulled before, there should be a checksum of the most recently pulled image.
+		if ce, found := c.checksums[key.fetchKey]; found {
 			// If it is an OCI image and the tag is "latest", default pull policy is Always.
 			// Otherwise, default pull policy is IfNotPresent.
 			if pullPolicy == Unspecified {
@@ -461,6 +575,7 @@ func (c *localFileCache) getEntry(key *cacheKey, pullPolicy PullPolicy, u *url.U
 	if existingModule, ok := c.modules[key.moduleKey]; ok {
 		// Update last touched time.
 		existingModule.last = time.Now()
+		existingModule.referencingKeys.Insert(key.fetchKey)
 		cacheHit = true
 		// Update the checksum map as the same downloading URL can be referenced
 		// by multiple EnvoyExtensionPolicy resources.
@@ -494,11 +609,19 @@ func (c *localFileCache) purge(ctx context.Context) {
 				if err := os.Remove(m.modulePath); err != nil {
 					c.logger.Error(err, "failed to purge Wasm module", "path", m.modulePath)
 				} else {
-					for downloadURL := range m.referencingURLs {
-						delete(c.checksums, downloadURL)
+					for key := range m.referencingKeys {
+						// Keep the entry if a newer version has been downloaded since.
+						if ce := c.checksums[key]; ce != nil && ce.checksum == k.checksum {
+							delete(c.checksums, key)
+						}
 					}
 					delete(c.modules, k)
 					c.logger.Info("successfully removed stale Wasm module", "path", m.modulePath)
+				}
+			}
+			for k, f := range c.failures {
+				if time.Since(f.retryAt) > c.ModuleExpiry {
+					delete(c.failures, k)
 				}
 			}
 			wasmCacheEntries.Record(float64(len(c.modules)))

@@ -22,11 +22,8 @@ import (
 )
 
 const (
-	serverHost                   = "envoy-gateway"
-	serverPort                   = 18002
-	defaultMaxFailedAttempts     = 10
-	defaultAttemptsResetInterval = 5 * time.Minute
-	defaultAttemptResetDelay     = 1 * time.Hour
+	serverHost = "envoy-gateway"
+	serverPort = 18002
 )
 
 var _ Cache = &HTTPServer{}
@@ -37,10 +34,7 @@ type ServerOptions struct {
 	// TLSConfig is the TLS configuration for the HTTP server.
 	TLSConfig *tls.Config
 	// ListenAddr is the address the HTTP server listens on. Defaults to ":18002".
-	ListenAddr                  string
-	MaxFailedAttempts           int
-	FailedAttemptsResetInterval time.Duration
-	FailedAttemptResetDelay     time.Duration
+	ListenAddr string
 }
 
 // setDefault sets the default values for the server options if they are not set.
@@ -48,21 +42,11 @@ func (o *ServerOptions) setDefault() {
 	if o.ListenAddr == "" {
 		o.ListenAddr = fmt.Sprintf(":%d", serverPort)
 	}
-	if o.MaxFailedAttempts == 0 {
-		o.MaxFailedAttempts = defaultMaxFailedAttempts
-	}
-	if o.FailedAttemptsResetInterval == 0 {
-		o.FailedAttemptsResetInterval = defaultAttemptsResetInterval
-	}
-	if o.FailedAttemptResetDelay == 0 {
-		o.FailedAttemptResetDelay = defaultAttemptResetDelay
-	}
 }
 
 // HTTPServer wraps a local file cache and serves the Wasm modules over HTTP.
 type HTTPServer struct {
 	ServerOptions
-	failedAttemptsMux sync.Mutex
 	// map from the mapping path to the wasm file path in the local cache.
 	// The mapping path is a generated unguessable path to prevent unauthorized users
 	// from accessing the Wasm module using EnvoyPatchPolicy. Unless the user is
@@ -70,11 +54,6 @@ type HTTPServer struct {
 	// is not exposed to the user.
 	mappingPath2Cache map[string]wasmModuleEntry
 	mappingPathMux    sync.RWMutex
-	// map from the original URL to the number of failed attempts to download the Wasm module.
-	// If the number of failed attempts exceeds the maximum number of attempts, we will not
-	// try to download the Wasm module again for attemptResetDelay. This is used
-	// to prevent the cache from being flooded by failed requests.
-	failedAttempts map[string]attemptEntry
 	// local file cache
 	cache Cache
 	// HTTP server to serve the Wasm modules to the Envoy Proxies.
@@ -84,16 +63,6 @@ type HTTPServer struct {
 	dnsDomain           string
 	// logger
 	logger logging.Logger
-}
-
-type attemptEntry struct {
-	fails int
-	last  time.Time
-	delay time.Duration
-}
-
-func (a *attemptEntry) expired() bool {
-	return time.Since(a.last) > a.delay
 }
 
 type wasmModuleEntry struct {
@@ -114,7 +83,6 @@ func NewHTTPServerWithFileCache(serverOptions ServerOptions, cacheOptions CacheO
 	return &HTTPServer{
 		ServerOptions:       serverOptions,
 		mappingPath2Cache:   make(map[string]wasmModuleEntry),
-		failedAttempts:      make(map[string]attemptEntry),
 		cache:               newLocalFileCache(cacheOptions, logger),
 		controllerNamespace: controllerNamespace,
 		dnsDomain:           dnsDomain,
@@ -155,7 +123,6 @@ func (s *HTTPServer) Start(ctx context.Context) {
 		_ = s.server.Shutdown(context.Background())
 	}()
 	s.cache.Start(ctx)
-	go s.resetFailedAttempts(ctx)
 }
 
 func (s *HTTPServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -183,37 +150,20 @@ func (s *HTTPServer) Get(originalURL string, opts *GetOptions) (servingURL, chec
 		localFile   string
 	)
 
-	s.failedAttemptsMux.Lock()
-	defer s.failedAttemptsMux.Unlock()
-	attempt, attempted := s.failedAttempts[originalURL]
-
-	if attempted && attempt.fails > s.MaxFailedAttempts {
-		err = fmt.Errorf("failed to get Wasm module %s after %d attempts", originalURL, s.MaxFailedAttempts)
-		s.logger.Error(err, "")
-		return "", "", err
-	}
-
 	// Get the local file path of the cached Wasm module.
 	// Even it's already cached, the file cache may still download the Wasm module
 	// again if it is expired or it needs to be updated.
 	if localFile, checksum, err = s.cache.Get(originalURL, opts); err != nil {
 		s.logger.Error(err, "Failed to get Wasm module", "URL", originalURL)
-		attempt, attempted = s.failedAttempts[originalURL]
-		if !attempted {
-			attempt = attemptEntry{fails: 0, last: time.Now(), delay: s.FailedAttemptResetDelay}
-		}
-		attempt.fails++
-		attempt.last = time.Now()
-		s.failedAttempts[originalURL] = attempt
 		return "", "", err
 	}
-	delete(s.failedAttempts, originalURL)
 
-	// Generate a new path with the hash of the original url and a salt to
-	// make the URL unpredictable.
+	// Generate a new path with the hash of the original url, its download config and a
+	// salt to make the URL unpredictable. The config is part of the path because the same
+	// url can give different modules, for example when it is pinned to different checksums.
 	// The unguessable path is used to prevent unauthorized users from accessing
 	// an unauthorized private Wasm module.
-	mappingPath = generateUnguessablePath(originalURL, s.Salt)
+	mappingPath = generateUnguessablePath(fetchKey(originalURL, opts), s.Salt)
 	s.mappingPathMux.Lock()
 	defer s.mappingPathMux.Unlock()
 	s.mappingPath2Cache[mappingPath] = wasmModuleEntry{
@@ -236,8 +186,8 @@ func (s *HTTPServer) Get(originalURL string, opts *GetOptions) (servingURL, chec
 }
 
 // Generate an unguessable downloading path for a Wasm module.
-func generateUnguessablePath(originalURL string, salt []byte) string {
-	saltedData := []byte(originalURL)
+func generateUnguessablePath(key string, salt []byte) string {
+	saltedData := []byte(key)
 	saltedData = append(saltedData, salt...)
 	hash := sha256.Sum256(saltedData)
 	return fmt.Sprintf("%s.wasm", base64.URLEncoding.EncodeToString(hash[:]))
@@ -251,27 +201,4 @@ func (s *HTTPServer) close() {
 
 func (s *HTTPServer) enableTLS() bool {
 	return s.TLSConfig != nil
-}
-
-// resetFailedAttempts resets the failed attempts.
-// After reset, the cache will try to download the failed Wasm module again the
-// next time it is requested.
-func (s *HTTPServer) resetFailedAttempts(ctx context.Context) {
-	ticker := time.NewTicker(s.FailedAttemptsResetInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ticker.C:
-			s.failedAttemptsMux.Lock()
-			for k, m := range s.failedAttempts {
-				if m.expired() {
-					s.logger.Info("Reset failed attempts", "URL", k)
-					delete(s.failedAttempts, k)
-				}
-			}
-			s.failedAttemptsMux.Unlock()
-		case <-ctx.Done():
-			return
-		}
-	}
 }
