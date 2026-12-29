@@ -10,10 +10,6 @@ spec:
   wasm:
   - name: wasm-parent
     rootID: parent-root
-    code:
-      type: HTTP
-      http:
-        url: https://wasm.parent.example.com/filter.wasm
     failOpen: false
   extProc:
   - backendRefs:

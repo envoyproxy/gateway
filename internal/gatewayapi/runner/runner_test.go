@@ -749,6 +749,18 @@ func TestWasmPolicyAcceptedWhenSecretArrivesDuringStart(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{Name: "eg"},
 				Spec:       gwapiv1.GatewayClassSpec{ControllerName: gwapiv1.GatewayController(cfg.EnvoyGateway.Gateway.ControllerName)},
 			},
+			EnvoyProxyForGatewayClass: &egv1a1.EnvoyProxy{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "eg"},
+				Spec: egv1a1.EnvoyProxySpec{
+					WasmModules: []egv1a1.WasmModuleEntry{{
+						Name: "test-filter",
+						Source: egv1a1.WasmModuleSource{
+							Type: new(egv1a1.HTTPWasmModuleSourceType),
+							HTTP: &egv1a1.HTTPWasmCodeSource{URL: wasmServer.URL + "/filter.wasm"},
+						},
+					}},
+				},
+			},
 			Gateways: []*gwapiv1.Gateway{{
 				ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "eg"},
 				Spec: gwapiv1.GatewaySpec{
@@ -768,12 +780,7 @@ func TestWasmPolicyAcceptedWhenSecretArrivesDuringStart(t *testing.T) {
 							},
 						}},
 					},
-					Wasm: []egv1a1.Wasm{{
-						Code: &egv1a1.WasmCodeSource{
-							Type: egv1a1.HTTPWasmCodeSourceType,
-							HTTP: &egv1a1.HTTPWasmCodeSource{URL: wasmServer.URL + "/filter.wasm"},
-						},
-					}},
+					Wasm: []egv1a1.Wasm{{Name: new("test-filter")}},
 				},
 			}},
 		}},

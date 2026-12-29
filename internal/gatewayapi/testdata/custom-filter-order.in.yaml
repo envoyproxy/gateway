@@ -13,6 +13,19 @@ envoyProxyForGatewayClass:
     name: custom-proxy-config
     namespace: envoy-gateway-system
   spec:
+    wasmModules:
+      - name: wasm-filter-1
+        source:
+          type: HTTP
+          http:
+            url: https://www.example.com/wasm-filter-1.wasm
+            sha256: 2d89c4c6ab2a1c615c7696ed37ade9e50654ac70384b5d45100eb08e62130ff4
+      - name: wasm-filter-2
+        source:
+          type: HTTP
+          http:
+            url: https://www.example.com/wasm-filter-2.wasm
+            sha256: 84274ca23246855cc491b3c6a657a89167e0b109a7ae380f1e64df77c910307e
     filterOrder:
       - name: envoy.filters.http.wasm
         before: envoy.filters.http.jwt_authn
@@ -140,22 +153,12 @@ envoyextensionpolicies:
           name: gateway-1
       wasm:
         - name: wasm-filter-1
-          code:
-            type: HTTP
-            http:
-              url: https://www.example.com/wasm-filter-1.wasm
-              sha256: 2d89c4c6ab2a1c615c7696ed37ade9e50654ac70384b5d45100eb08e62130ff4
           config:
             parameter1:
               key1: value1
               key2: value2
             parameter2: value3
         - name: wasm-filter-2
-          code:
-            type: HTTP
-            http:
-              url: https://www.example.com/wasm-filter-2.wasm
-              sha256: 84274ca23246855cc491b3c6a657a89167e0b109a7ae380f1e64df77c910307e
           config:
             parameter1: value1
             parameter2: value2

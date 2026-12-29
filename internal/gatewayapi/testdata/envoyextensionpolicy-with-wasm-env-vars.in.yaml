@@ -2,10 +2,43 @@ secrets:
 - apiVersion: v1
   kind: Secret
   metadata:
-    namespace: envoy-gateway
+    namespace: envoy-gateway-system
     name: my-pull-secret
   data:
     .dockerconfigjson: VGhpc0lzTm90QVJlYWxEb2NrZXJDb25maWdKc29u
+envoyProxyForGatewayClass:
+  apiVersion: gateway.envoyproxy.io/v1alpha1
+  kind: EnvoyProxy
+  metadata:
+    namespace: envoy-gateway-system
+    name: test
+  spec:
+    wasmModules:
+    - name: wasm-filter-1
+      source:
+        type: HTTP
+        http:
+          url: https://www.example.com/wasm-filter-1.wasm
+          sha256: 2d89c4c6ab2a1c615c7696ed37ade9e50654ac70384b5d45100eb08e62130ff4
+    - name: wasm-filter-2
+      source:
+        type: Image
+        image:
+          url: oci://www.example.com/wasm-filter-2:v1.0.0
+          pullSecretRef:
+            name: my-pull-secret
+          sha256: 314100af781b98a8ca175d5bf90a8bf76576e20a2f397a88223404edc6ebfd46
+    - name: wasm-filter-3
+      source:
+        type: Image
+        image:
+          url: www.example.com:8080/wasm-filter-3
+    - name: wasm-filter-4
+      source:
+        type: HTTP
+        http:
+          url: https://www.test.com/wasm-filter-4.wasm
+          sha256: b6922722ab58109abfaa8d9eb16f339b38b2bb1c17076b083b34438b934e7463
 gateways:
 - apiVersion: gateway.networking.k8s.io/v1
   kind: Gateway
@@ -73,32 +106,17 @@ envoyextensionpolicies:
       name: gateway-1
     wasm:
     - name: wasm-filter-1
-      code:
-        type: HTTP
-        http:
-          url: https://www.example.com/wasm-filter-1.wasm
-          sha256: 2d89c4c6ab2a1c615c7696ed37ade9e50654ac70384b5d45100eb08e62130ff4
       env:
         hostKeys:
         - SOME_KEY
         - ANOTHER_KEY
     - name: wasm-filter-2
       rootID: "my-root-id"
-      code:
-        type: Image
-        image:
-          url: oci://www.example.com/wasm-filter-2:v1.0.0
-          pullSecretRef:
-            name: my-pull-secret
-          sha256: 314100af781b98a8ca175d5bf90a8bf76576e20a2f397a88223404edc6ebfd46
       env:
         hostKeys:
         - SOME_KEY
         - ANOTHER_KEY
-    - code:
-        type: Image
-        image:
-          url: www.example.com:8080/wasm-filter-3
+    - name: wasm-filter-3
 - apiVersion: gateway.envoyproxy.io/v1alpha1
   kind: EnvoyExtensionPolicy
   metadata:
@@ -111,11 +129,6 @@ envoyextensionpolicies:
       name: httproute-1
     wasm:
     - name: wasm-filter-4
-      code:
-        type: HTTP
-        http:
-          url: https://www.test.com/wasm-filter-4.wasm
-          sha256: b6922722ab58109abfaa8d9eb16f339b38b2bb1c17076b083b34438b934e7463
       failOpen: true
       env:
         hostKeys:

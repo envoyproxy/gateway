@@ -17,12 +17,7 @@ envoyExtensionPolicies:
       kind: HTTPRoute
       name: httproute-1
     wasm:
-    - code:
-        http:
-          sha256: 2d89c4c6ab2a1c615c7696ed37ade9e50654ac70384b5d45100eb08e62130ff4
-          url: https://www.example.com/wasm-filter-1.wasm
-        type: HTTP
-      env:
+    - env:
         hostKeys:
         - SOME_KEY
         - ANOTHER_KEY
@@ -46,12 +41,6 @@ envoyExtensionPolicies:
         reason: Accepted
         status: "True"
         type: Accepted
-      - lastTransitionTime: null
-        message: spec.wasm.code is deprecated, use spec.wasm.name referencing a module
-          registered in EnvoyProxy spec.wasmModules instead
-        reason: DeprecatedField
-        status: "True"
-        type: Warning
       controllerName: gateway.envoyproxy.io/gatewayclass-controller
 - apiVersion: gateway.envoyproxy.io/v1alpha1
   kind: EnvoyExtensionPolicy
@@ -192,6 +181,22 @@ httpRoutes:
 infraIR:
   envoy-gateway/gateway-1:
     proxy:
+      config:
+        apiVersion: gateway.envoyproxy.io/v1alpha1
+        kind: EnvoyProxy
+        metadata:
+          name: test
+          namespace: envoy-gateway-system
+        spec:
+          logging: {}
+          wasmModules:
+          - name: wasm-filter-1
+            source:
+              http:
+                sha256: 2d89c4c6ab2a1c615c7696ed37ade9e50654ac70384b5d45100eb08e62130ff4
+                url: https://www.example.com/wasm-filter-1.wasm
+              type: HTTP
+        status: {}
       listeners:
       - name: envoy-gateway/gateway-1/http
         ports:

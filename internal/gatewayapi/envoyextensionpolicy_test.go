@@ -25,8 +25,8 @@ func TestBuildWasmVMSharing(t *testing.T) {
 		imageSHA  = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 		sharedID  = "envoyextensionpolicy/shop/wasm/" + moduleSHA
 	)
-	httpCode := &egv1a1.WasmCodeSource{
-		Type: egv1a1.HTTPWasmCodeSourceType,
+	httpSource := egv1a1.WasmModuleSource{
+		Type: new(egv1a1.HTTPWasmModuleSourceType),
 		HTTP: &egv1a1.HTTPWasmCodeSource{URL: "https://example.com/plugin.wasm"},
 	}
 	tests := []struct {
@@ -35,39 +35,39 @@ func TestBuildWasmVMSharing(t *testing.T) {
 		namespace    string
 		policyName   string
 		moduleSHA    string
-		code         *egv1a1.WasmCodeSource
+		source       egv1a1.WasmModuleSource
 		hostKeys     []string
 		wantVMID     string
 		wantHostKeys []string
 	}{
 		{
-			name: "omitted", namespace: "shop", policyName: "a", moduleSHA: moduleSHA, code: httpCode,
+			name: "omitted", namespace: "shop", policyName: "a", moduleSHA: moduleSHA, source: httpSource,
 			hostKeys: []string{"REGION", "API_TOKEN"}, wantHostKeys: []string{"REGION", "API_TOKEN"},
 		},
 		{
-			name: "Policy scope", sharingScope: new(egv1a1.WasmVMSharingScopePolicy), namespace: "shop", policyName: "a", moduleSHA: moduleSHA, code: httpCode,
+			name: "Policy scope", sharingScope: new(egv1a1.WasmVMSharingScopePolicy), namespace: "shop", policyName: "a", moduleSHA: moduleSHA, source: httpSource,
 			hostKeys: []string{"REGION", "API_TOKEN"}, wantHostKeys: []string{"REGION", "API_TOKEN"},
 		},
 		{
-			name: "Namespace scope with canonical host keys", sharingScope: new(egv1a1.WasmVMSharingScopeNamespace), namespace: "shop", policyName: "a", moduleSHA: moduleSHA, code: httpCode,
+			name: "Namespace scope with canonical host keys", sharingScope: new(egv1a1.WasmVMSharingScopeNamespace), namespace: "shop", policyName: "a", moduleSHA: moduleSHA, source: httpSource,
 			hostKeys: []string{"REGION", "API_TOKEN", "REGION"}, wantHostKeys: []string{"API_TOKEN", "REGION"}, wantVMID: sharedID,
 		},
 		{
-			name: "same module in another policy", sharingScope: new(egv1a1.WasmVMSharingScopeNamespace), namespace: "shop", policyName: "b", moduleSHA: moduleSHA, code: httpCode,
+			name: "same module in another policy", sharingScope: new(egv1a1.WasmVMSharingScopeNamespace), namespace: "shop", policyName: "b", moduleSHA: moduleSHA, source: httpSource,
 			hostKeys: []string{"API_TOKEN", "REGION"}, wantHostKeys: []string{"API_TOKEN", "REGION"}, wantVMID: sharedID,
 		},
 		{
-			name: "another namespace", sharingScope: new(egv1a1.WasmVMSharingScopeNamespace), namespace: "other", policyName: "a", moduleSHA: moduleSHA, code: httpCode,
+			name: "another namespace", sharingScope: new(egv1a1.WasmVMSharingScopeNamespace), namespace: "other", policyName: "a", moduleSHA: moduleSHA, source: httpSource,
 			wantVMID: "envoyextensionpolicy/other/wasm/" + moduleSHA,
 		},
 		{
-			name: "changed module at the same URL", sharingScope: new(egv1a1.WasmVMSharingScopeNamespace), namespace: "shop", policyName: "a", moduleSHA: otherSHA, code: httpCode,
+			name: "changed module at the same URL", sharingScope: new(egv1a1.WasmVMSharingScopeNamespace), namespace: "shop", policyName: "a", moduleSHA: otherSHA, source: httpSource,
 			wantVMID: "envoyextensionpolicy/shop/wasm/" + otherSHA,
 		},
 		{
 			name: "OCI uses extracted module checksum", sharingScope: new(egv1a1.WasmVMSharingScopeNamespace), namespace: "shop", policyName: "a", moduleSHA: moduleSHA,
-			code: &egv1a1.WasmCodeSource{
-				Type:  egv1a1.ImageWasmCodeSourceType,
+			source: egv1a1.WasmModuleSource{
+				Type:  new(egv1a1.ImageWasmModuleSourceType),
 				Image: &egv1a1.ImageWasmCodeSource{URL: "example.com/plugin:v1", SHA256: new(imageSHA)},
 			},
 			wantVMID: sharedID,
@@ -77,16 +77,20 @@ func TestBuildWasmVMSharing(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			policy := &egv1a1.EnvoyExtensionPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: tt.namespace, Name: tt.policyName}}
 			config := &egv1a1.Wasm{
+				Name:           new("registered-plugin"),
 				VMSharingScope: tt.sharingScope,
 				Env:            &egv1a1.WasmEnv{HostKeys: tt.hostKeys},
-				Code:           tt.code,
 			}
+			envoyProxy := &egv1a1.EnvoyProxy{Spec: egv1a1.EnvoyProxySpec{
+				WasmModules: []egv1a1.WasmModuleEntry{{Name: "registered-plugin", Source: tt.source}},
+			}}
+			gateway := &GatewayContext{envoyProxy: envoyProxy, gatewayEnvoyProxy: envoyProxy, envoyProxyFromGateway: true}
 			original := config.DeepCopy()
 			cache := &caCapturingMockWasmCache{GetFunc: func(_ string, _ *wasm.GetOptions) (string, string, error) {
 				return "https://envoy-gateway/plugin.wasm", tt.moduleSHA, nil
 			}}
 			translator := &Translator{TranslatorContext: &TranslatorContext{}, WasmCache: cache}
-			got, err := translator.buildWasm(irConfigNameForWasm(policy, 0), config, policy, 0, &resource.Resources{}, nil)
+			got, err := translator.buildWasm(irConfigNameForWasm(policy, 0), config, policy, 0, &resource.Resources{}, gateway)
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantVMID, got.VMID)
 			assert.Equal(t, tt.wantHostKeys, got.HostKeys)

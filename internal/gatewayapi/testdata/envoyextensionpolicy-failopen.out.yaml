@@ -33,12 +33,7 @@ envoyExtensionPolicies:
       kind: HTTPRoute
       name: httproute-with-valid-and-invalid-extension-failclose
     wasm:
-    - code:
-        http:
-          sha256: 2d89c4c6ab2a1c615c7696ed37ade9e50654ac70384b5d45100eb08e62130ff4
-          url: https://www.example.com/non-existent.wasm
-        type: HTTP
-      name: wasm-filter-1
+    - name: wasm-filter-1
   status:
     ancestors:
     - ancestorRef:
@@ -49,18 +44,12 @@ envoyExtensionPolicies:
         sectionName: http
       conditions:
       - lastTransitionTime: null
-        message: 'Wasm: module downloaded from https://www.example.com/non-existent.wasm
+        message: 'Wasm: wasm module "wasm-filter-1": module downloaded from https://www.example.com/non-existent.wasm
           has checksum 36ed359d2ddef6346c48c9c63ab424db2df51bb19d532e8744bfbbbd6ef0f45a,
           which does not match: 2d89c4c6ab2a1c615c7696ed37ade9e50654ac70384b5d45100eb08e62130ff4.'
         reason: Invalid
         status: "False"
         type: Accepted
-      - lastTransitionTime: null
-        message: spec.wasm.code is deprecated, use spec.wasm.name referencing a module
-          registered in EnvoyProxy spec.wasmModules instead
-        reason: DeprecatedField
-        status: "True"
-        type: Warning
       controllerName: gateway.envoyproxy.io/gatewayclass-controller
 - apiVersion: gateway.envoyproxy.io/v1alpha1
   kind: EnvoyExtensionPolicy
@@ -78,12 +67,7 @@ envoyExtensionPolicies:
       kind: HTTPRoute
       name: httproute-with-invalid-extensions-mixed-failclose-failopen
     wasm:
-    - code:
-        http:
-          sha256: 2d89c4c6ab2a1c615c7696ed37ade9e50654ac70384b5d45100eb08e62130ff4
-          url: https://www.example.com/non-existent.wasm
-        type: HTTP
-      failOpen: true
+    - failOpen: true
       name: wasm-filter-1
   status:
     ancestors:
@@ -96,17 +80,11 @@ envoyExtensionPolicies:
       conditions:
       - lastTransitionTime: null
         message: |-
-          Wasm: module downloaded from https://www.example.com/non-existent.wasm has checksum 36ed359d2ddef6346c48c9c63ab424db2df51bb19d532e8744bfbbbd6ef0f45a, which does not match: 2d89c4c6ab2a1c615c7696ed37ade9e50654ac70384b5d45100eb08e62130ff4
+          Wasm: wasm module "wasm-filter-1": module downloaded from https://www.example.com/non-existent.wasm has checksum 36ed359d2ddef6346c48c9c63ab424db2df51bb19d532e8744bfbbbd6ef0f45a, which does not match: 2d89c4c6ab2a1c615c7696ed37ade9e50654ac70384b5d45100eb08e62130ff4
           ExtProc: backend default/backend-not-exist not found.
         reason: Invalid
         status: "False"
         type: Accepted
-      - lastTransitionTime: null
-        message: spec.wasm.code is deprecated, use spec.wasm.name referencing a module
-          registered in EnvoyProxy spec.wasmModules instead
-        reason: DeprecatedField
-        status: "True"
-        type: Warning
       controllerName: gateway.envoyproxy.io/gatewayclass-controller
 - apiVersion: gateway.envoyproxy.io/v1alpha1
   kind: EnvoyExtensionPolicy
@@ -129,12 +107,7 @@ envoyExtensionPolicies:
       kind: HTTPRoute
       name: httproute-with-invalid-lua-invald-wasm-failopen
     wasm:
-    - code:
-        http:
-          sha256: 2d89c4c6ab2a1c615c7696ed37ade9e50654ac70384b5d45100eb08e62130ff4
-          url: https://www.example.com/non-existent.wasm
-        type: HTTP
-      failOpen: true
+    - failOpen: true
       name: wasm-filter-1
   status:
     ancestors:
@@ -147,18 +120,12 @@ envoyExtensionPolicies:
       conditions:
       - lastTransitionTime: null
         message: |-
-          Wasm: module downloaded from https://www.example.com/non-existent.wasm has checksum 36ed359d2ddef6346c48c9c63ab424db2df51bb19d532e8744bfbbbd6ef0f45a, which does not match: 2d89c4c6ab2a1c615c7696ed37ade9e50654ac70384b5d45100eb08e62130ff4
+          Wasm: wasm module "wasm-filter-1": module downloaded from https://www.example.com/non-existent.wasm has checksum 36ed359d2ddef6346c48c9c63ab424db2df51bb19d532e8744bfbbbd6ef0f45a, which does not match: 2d89c4c6ab2a1c615c7696ed37ade9e50654ac70384b5d45100eb08e62130ff4
           Lua: validation failed for lua body in policy with name envoyextensionpolicy/default/policy-for-httproute-with-invalid-lua-invald-wasm-failopen/lua/0: expected one of envoy_on_request() or envoy_on_response() to be defined
           ExtProc: backend default/backend-not-exist not found.
         reason: Invalid
         status: "False"
         type: Accepted
-      - lastTransitionTime: null
-        message: spec.wasm.code is deprecated, use spec.wasm.name referencing a module
-          registered in EnvoyProxy spec.wasmModules instead
-        reason: DeprecatedField
-        status: "True"
-        type: Warning
       controllerName: gateway.envoyproxy.io/gatewayclass-controller
 - apiVersion: gateway.envoyproxy.io/v1alpha1
   kind: EnvoyExtensionPolicy
@@ -176,12 +143,7 @@ envoyExtensionPolicies:
       kind: HTTPRoute
       name: httproute-with-all-invalid-extensions-failclose
     wasm:
-    - code:
-        http:
-          sha256: 2d89c4c6ab2a1c615c7696ed37ade9e50654ac70384b5d45100eb08e62130ff4
-          url: https://www.example.com/non-existent.wasm
-        type: HTTP
-      name: wasm-filter-1
+    - name: wasm-filter-1
   status:
     ancestors:
     - ancestorRef:
@@ -193,17 +155,11 @@ envoyExtensionPolicies:
       conditions:
       - lastTransitionTime: null
         message: |-
-          Wasm: module downloaded from https://www.example.com/non-existent.wasm has checksum 36ed359d2ddef6346c48c9c63ab424db2df51bb19d532e8744bfbbbd6ef0f45a, which does not match: 2d89c4c6ab2a1c615c7696ed37ade9e50654ac70384b5d45100eb08e62130ff4
+          Wasm: wasm module "wasm-filter-1": module downloaded from https://www.example.com/non-existent.wasm has checksum 36ed359d2ddef6346c48c9c63ab424db2df51bb19d532e8744bfbbbd6ef0f45a, which does not match: 2d89c4c6ab2a1c615c7696ed37ade9e50654ac70384b5d45100eb08e62130ff4
           ExtProc: backend default/backend-not-exist not found.
         reason: Invalid
         status: "False"
         type: Accepted
-      - lastTransitionTime: null
-        message: spec.wasm.code is deprecated, use spec.wasm.name referencing a module
-          registered in EnvoyProxy spec.wasmModules instead
-        reason: DeprecatedField
-        status: "True"
-        type: Warning
       controllerName: gateway.envoyproxy.io/gatewayclass-controller
 - apiVersion: gateway.envoyproxy.io/v1alpha1
   kind: EnvoyExtensionPolicy
@@ -221,12 +177,7 @@ envoyExtensionPolicies:
       kind: HTTPRoute
       name: httproute-with-valid-and-invalid-extension-failopen
     wasm:
-    - code:
-        http:
-          sha256: 2d89c4c6ab2a1c615c7696ed37ade9e50654ac70384b5d45100eb08e62130ff4
-          url: https://www.example.com/non-existent.wasm
-        type: HTTP
-      failOpen: true
+    - failOpen: true
       name: wasm-filter-1
   status:
     ancestors:
@@ -238,18 +189,12 @@ envoyExtensionPolicies:
         sectionName: http
       conditions:
       - lastTransitionTime: null
-        message: 'Wasm: module downloaded from https://www.example.com/non-existent.wasm
+        message: 'Wasm: wasm module "wasm-filter-1": module downloaded from https://www.example.com/non-existent.wasm
           has checksum 36ed359d2ddef6346c48c9c63ab424db2df51bb19d532e8744bfbbbd6ef0f45a,
           which does not match: 2d89c4c6ab2a1c615c7696ed37ade9e50654ac70384b5d45100eb08e62130ff4.'
         reason: Invalid
         status: "False"
         type: Accepted
-      - lastTransitionTime: null
-        message: spec.wasm.code is deprecated, use spec.wasm.name referencing a module
-          registered in EnvoyProxy spec.wasmModules instead
-        reason: DeprecatedField
-        status: "True"
-        type: Warning
       controllerName: gateway.envoyproxy.io/gatewayclass-controller
 - apiVersion: gateway.envoyproxy.io/v1alpha1
   kind: EnvoyExtensionPolicy
@@ -268,12 +213,7 @@ envoyExtensionPolicies:
       kind: HTTPRoute
       name: httproute-with-all-invalid-extensions-failopen
     wasm:
-    - code:
-        http:
-          sha256: 2d89c4c6ab2a1c615c7696ed37ade9e50654ac70384b5d45100eb08e62130ff4
-          url: https://www.example.com/non-existent.wasm
-        type: HTTP
-      failOpen: true
+    - failOpen: true
       name: wasm-filter-1
   status:
     ancestors:
@@ -285,18 +225,12 @@ envoyExtensionPolicies:
         sectionName: http
       conditions:
       - lastTransitionTime: null
-        message: 'Wasm: module downloaded from https://www.example.com/non-existent.wasm
+        message: 'Wasm: wasm module "wasm-filter-1": module downloaded from https://www.example.com/non-existent.wasm
           has checksum 36ed359d2ddef6346c48c9c63ab424db2df51bb19d532e8744bfbbbd6ef0f45a,
           which does not match: 2d89c4c6ab2a1c615c7696ed37ade9e50654ac70384b5d45100eb08e62130ff4.'
         reason: Invalid
         status: "False"
         type: Accepted
-      - lastTransitionTime: null
-        message: spec.wasm.code is deprecated, use spec.wasm.name referencing a module
-          registered in EnvoyProxy spec.wasmModules instead
-        reason: DeprecatedField
-        status: "True"
-        type: Warning
       controllerName: gateway.envoyproxy.io/gatewayclass-controller
 - apiVersion: gateway.envoyproxy.io/v1alpha1
   kind: EnvoyExtensionPolicy
@@ -603,6 +537,22 @@ httpRoutes:
 infraIR:
   default/gateway-1:
     proxy:
+      config:
+        apiVersion: gateway.envoyproxy.io/v1alpha1
+        kind: EnvoyProxy
+        metadata:
+          name: test
+          namespace: envoy-gateway-system
+        spec:
+          logging: {}
+          wasmModules:
+          - name: wasm-filter-1
+            source:
+              http:
+                sha256: 2d89c4c6ab2a1c615c7696ed37ade9e50654ac70384b5d45100eb08e62130ff4
+                url: https://www.example.com/non-existent.wasm
+              type: HTTP
+        status: {}
       listeners:
       - name: default/gateway-1/http
         ports:

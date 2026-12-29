@@ -1,3 +1,27 @@
+envoyProxyForGatewayClass:
+  apiVersion: gateway.envoyproxy.io/v1alpha1
+  kind: EnvoyProxy
+  metadata:
+    namespace: envoy-gateway-system
+    name: test
+  spec:
+    wasmModules:
+    - name: wasm-filter-1
+      source:
+        type: Image
+        image:
+          url: oci://www.example.com/wasm-filter-1:v1.0.0
+          pullSecretRef:
+            name: my-pull-secret-1
+          sha256: 314100af781b98a8ca175d5bf90a8bf76576e20a2f397a88223404edc6ebfd46
+    - name: wasm-filter-2
+      source:
+        type: Image
+        image:
+          url: oci://www.example.com/wasm-filter-2:v1.0.0
+          pullSecretRef:
+            name: my-pull-secret-2
+          sha256: 314100af781b98a8ca175d5bf90a8bf76576e20a2f397a88223404edc6ebfd46
 gateways:
 - apiVersion: gateway.networking.k8s.io/v1
   kind: Gateway
@@ -190,13 +214,6 @@ envoyExtensionPolicies:
     wasm:
     - name: wasm-filter-1
       rootID: "my-root-id"
-      code:
-        type: Image
-        image:
-          url: oci://www.example.com/wasm-filter-1:v1.0.0
-          pullSecretRef:
-            name: my-pull-secret-1
-          sha256: 314100af781b98a8ca175d5bf90a8bf76576e20a2f397a88223404edc6ebfd46
 - apiVersion: gateway.envoyproxy.io/v1alpha1
   kind: EnvoyExtensionPolicy
   metadata:
@@ -211,13 +228,6 @@ envoyExtensionPolicies:
     - name: wasm-filter-1
       failOpen: true
       rootID: "my-root-id"
-      code:
-        type: Image
-        image:
-          url: oci://www.example.com/wasm-filter-1:v1.0.0
-          pullSecretRef:
-            name: my-pull-secret-1
-          sha256: 314100af781b98a8ca175d5bf90a8bf76576e20a2f397a88223404edc6ebfd46
 - apiVersion: gateway.envoyproxy.io/v1alpha1
   kind: EnvoyExtensionPolicy
   metadata:
@@ -232,23 +242,9 @@ envoyExtensionPolicies:
     - name: wasm-filter-1
       failOpen: true
       rootID: "my-root-id"
-      code:
-        type: Image
-        image:
-          url: oci://www.example.com/wasm-filter-1:v1.0.0
-          pullSecretRef:
-            name: my-pull-secret-1
-          sha256: 314100af781b98a8ca175d5bf90a8bf76576e20a2f397a88223404edc6ebfd46
-    - name: wasm-filter-1
+    - name: wasm-filter-2
       failOpen: false
       rootID: "my-root-id"
-      code:
-        type: Image
-        image:
-          url: oci://www.example.com/wasm-filter-2:v1.0.0
-          pullSecretRef:
-            name: my-pull-secret-2
-          sha256: 314100af781b98a8ca175d5bf90a8bf76576e20a2f397a88223404edc6ebfd46
 - apiVersion: gateway.envoyproxy.io/v1alpha1
   kind: EnvoyExtensionPolicy
   metadata:
@@ -263,13 +259,6 @@ envoyExtensionPolicies:
     - name: wasm-filter-1
       failOpen: true
       rootID: "my-root-id"
-      code:
-        type: Image
-        image:
-          url: oci://www.example.com/wasm-filter-1:v1.0.0
-          pullSecretRef:
-            name: my-pull-secret-1
-          sha256: 314100af781b98a8ca175d5bf90a8bf76576e20a2f397a88223404edc6ebfd46
     lua:
     - type: Inline
       inline: "function envoy_on_response(response_handle)
@@ -289,13 +278,6 @@ envoyExtensionPolicies:
     - name: wasm-filter-1
       failOpen: true
       rootID: "my-root-id"
-      code:
-        type: Image
-        image:
-          url: oci://www.example.com/wasm-filter-1:v1.0.0
-          pullSecretRef:
-            name: my-pull-secret-1
-          sha256: 314100af781b98a8ca175d5bf90a8bf76576e20a2f397a88223404edc6ebfd46
 - apiVersion: gateway.envoyproxy.io/v1alpha1
   kind: EnvoyExtensionPolicy
   metadata:
@@ -309,10 +291,3 @@ envoyExtensionPolicies:
     wasm:
     - name: wasm-filter-1
       rootID: "my-root-id"
-      code:
-        type: Image
-        image:
-          url: oci://www.example.com/wasm-filter-1:v1.0.0
-          pullSecretRef:
-            name: my-pull-secret-1
-          sha256: 314100af781b98a8ca175d5bf90a8bf76576e20a2f397a88223404edc6ebfd46

@@ -1,4 +1,25 @@
 ---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: wasm-remote-sharing
+  namespace: gateway-conformance-infra
+spec:
+  ipFamily: IPv4
+  wasmModules:
+  - name: wasm-filter-shared-1
+    source:
+      type: HTTP
+      http:
+        url: http://static-file-server.gateway-conformance-infra/wasm/envoy_filter_http_wasm_example.wasm
+        sha256: 79c9f85128bb0177b6511afa85d587224efded376ac0ef76df56595f1e6315c0
+  - name: wasm-filter-shared-2
+    source:
+      type: HTTP
+      http:
+        url: http://static-file-server.gateway-conformance-infra/wasm/envoy_filter_http_wasm_example.wasm
+        sha256: 79c9f85128bb0177b6511afa85d587224efded376ac0ef76df56595f1e6315c0
+---
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
 metadata:
@@ -6,6 +27,11 @@ metadata:
   namespace: gateway-conformance-infra
 spec:
   gatewayClassName: "{GATEWAY_CLASS_NAME}"
+  infrastructure:
+    parametersRef:
+      group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      name: wasm-remote-sharing
   listeners:
   - name: http
     port: 80
@@ -66,11 +92,6 @@ spec:
     vmSharingScope: Namespace
     config:
       message: shared-1
-    code:
-      type: HTTP
-      http:
-        url: http://static-file-server.gateway-conformance-infra/wasm/envoy_filter_http_wasm_example.wasm
-        sha256: 79c9f85128bb0177b6511afa85d587224efded376ac0ef76df56595f1e6315c0
 ---
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: EnvoyExtensionPolicy
@@ -88,8 +109,3 @@ spec:
     vmSharingScope: Namespace
     config:
       message: shared-2
-    code:
-      type: HTTP
-      http:
-        url: http://static-file-server.gateway-conformance-infra/wasm/envoy_filter_http_wasm_example.wasm
-        sha256: 79c9f85128bb0177b6511afa85d587224efded376ac0ef76df56595f1e6315c0
