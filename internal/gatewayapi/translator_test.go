@@ -1488,3 +1488,52 @@ func TestInitIRsFailedGatewayKeepsEnvoyProxyConfig(t *testing.T) {
 	_, infraIR = translator.InitIRs(nil, []*GatewayContext{gwCtx})
 	require.Nil(t, infraIR["tenant-a/gateway-1"].Proxy.Config)
 }
+
+func TestInitIRsInvalidInfra(t *testing.T) {
+	gateway := func(name string) *GatewayContext {
+		return &GatewayContext{Gateway: &gwapiv1.Gateway{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: name},
+		}}
+	}
+
+	testCases := []struct {
+		name          string
+		mergeGateways bool
+		accepted      []*GatewayContext
+		failed        []*GatewayContext
+		invalid       map[string]bool
+	}{
+		{
+			name:     "separate infra",
+			accepted: []*GatewayContext{gateway("accepted")},
+			failed:   []*GatewayContext{gateway("failed")},
+			invalid:  map[string]bool{"default/accepted": false, "default/failed": true},
+		},
+		{
+			name:          "merged infra with an accepted gateway",
+			mergeGateways: true,
+			accepted:      []*GatewayContext{gateway("accepted")},
+			failed:        []*GatewayContext{gateway("failed-1"), gateway("failed-2")},
+			invalid:       map[string]bool{"eg": false},
+		},
+		{
+			name:          "merged infra without an accepted gateway",
+			mergeGateways: true,
+			failed:        []*GatewayContext{gateway("failed-1"), gateway("failed-2")},
+			invalid:       map[string]bool{"eg": true},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			translator := &Translator{GatewayClassName: "eg", MergeGateways: tc.mergeGateways}
+			_, infraIR := translator.InitIRs(tc.accepted, tc.failed)
+
+			got := make(map[string]bool, len(infraIR))
+			for key, infra := range infraIR {
+				got[key] = infra.Proxy.Invalid
+			}
+			require.Equal(t, tc.invalid, got)
+		})
+	}
+}

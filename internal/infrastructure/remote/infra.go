@@ -49,8 +49,14 @@ func (i *Infra) Close() error {
 	return err
 }
 
-// CreateOrUpdateProxyInfra delegates to the underlying InfraClient.
+// CreateOrUpdateProxyInfra delegates to the underlying InfraClient. It does nothing
+// until the proxy has a valid listener, because remote providers may not expect an
+// empty listener list, e.g. when creating a Service, which must have a port.
 func (i *Infra) CreateOrUpdateProxyInfra(ctx context.Context, infra *ir.Infra) error {
+	if infra != nil && infra.Proxy != nil && len(infra.Proxy.Listeners) == 0 {
+		return nil
+	}
+
 	ic, err := i.client(ctx)
 	if err != nil {
 		return err

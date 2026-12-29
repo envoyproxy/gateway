@@ -174,11 +174,21 @@ func TestInfra_CreateOrUpdateProxyInfra(t *testing.T) {
 	t.Run("success", func(t *testing.T) {
 		fc := new(fakeInfraClient{})
 		infra, _ := newInfraWithFake(t, fc)
-		input := new(ir.Infra{Proxy: new(ir.ProxyInfra{Name: "proxy", Namespace: "ns"})})
+		input := new(ir.Infra{Proxy: new(ir.ProxyInfra{Name: "proxy", Namespace: "ns", Listeners: []*ir.ProxyListener{{Name: "http"}}})})
 
 		require.NoError(t, infra.CreateOrUpdateProxyInfra(context.Background(), input))
 		assert.True(t, fc.createOrUpdateProxyCalled)
 		assert.Same(t, input, fc.gotProxyInfra)
+	})
+
+	t.Run("skips_infra_without_listeners", func(t *testing.T) {
+		fc := new(fakeInfraClient{})
+		infra, ff := newInfraWithFake(t, fc)
+		input := new(ir.Infra{Proxy: new(ir.ProxyInfra{Name: "proxy", Namespace: "ns"})})
+
+		require.NoError(t, infra.CreateOrUpdateProxyInfra(context.Background(), input))
+		assert.False(t, fc.createOrUpdateProxyCalled)
+		assert.Zero(t, ff.calls)
 	})
 
 	t.Run("propagates_error", func(t *testing.T) {

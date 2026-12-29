@@ -424,6 +424,14 @@ func (i *Infra) createOrUpdateService(ctx context.Context, r ResourceRender) (er
 		return err
 	}
 
+	// A Service must have at least one port, so wait until a listener is valid. Leave any existing
+	// Service as is, so that the Gateway keeps its address.
+	// See https://github.com/envoyproxy/gateway/issues/3044
+	if len(svc.Spec.Ports) == 0 {
+		i.logger.Info("skipping service because it has no ports", "name", svc.Name, "namespace", svc.Namespace)
+		return nil
+	}
+
 	defer func() {
 		deleteErr := i.Client.DeleteAllExcept(ctx, &corev1.ServiceList{}, client.ObjectKey{
 			Namespace: svc.Namespace,

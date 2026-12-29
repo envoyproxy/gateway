@@ -25,6 +25,7 @@ gateways:
 infraIR:
   envoy-gateway/gateway-1:
     proxy:
+      invalid: true
       metadata:
         labels:
           gateway.envoyproxy.io/owning-gateway-name: gateway-1

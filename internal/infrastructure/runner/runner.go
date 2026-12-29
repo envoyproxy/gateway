@@ -155,15 +155,15 @@ func (r *Runner) updateProxyInfraFromSubscription(ctx context.Context, sub <-cha
 				}
 			} else {
 				// Manage the proxy infra.
-				// Skip creating or updating infra if the Infra IR without any listener.
-				// e.g.https://github.com/envoyproxy/gateway/issues/3044 --- Invalid Listener
-				//     https://github.com/envoyproxy/gateway/issues/7735 --- Invalid EnvoyProxy
-				if len(val.Proxy.Listeners) == 0 {
+				// Skip creating or updating infra if the Infra IR is invalid, otherwise existing infra
+				// would be reset to the defaults.
+				// e.g. https://github.com/envoyproxy/gateway/issues/7735 --- Invalid EnvoyProxy
+				if val.Proxy.Invalid {
 					select {
 					case <-ctx.Done():
 						return
 					default:
-						traceLogger.Info("Infra IR was updated, but no listeners were found. Skipping infra creation.")
+						traceLogger.Info("Infra IR was updated, but it is invalid. Skipping infra creation.")
 					}
 					return
 				}
