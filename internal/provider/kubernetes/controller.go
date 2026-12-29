@@ -1361,11 +1361,13 @@ func (r *gatewayAPIReconciler) processBackendRef(
 
 	if backendNamespace != ownerNS {
 		from := ObjectKindNamespacedName{
+			group:     referenceGrantFromGroup(ownerKind),
 			kind:      ownerKind,
 			namespace: ownerNS,
 			name:      ownerName,
 		}
 		to := ObjectKindNamespacedName{
+			group:     gatewayapi.GroupDerefOr(backendRef.Group, corev1.GroupName),
 			kind:      gatewayapi.KindDerefOr(backendRef.Kind, resource.KindService),
 			namespace: backendNamespace,
 			name:      string(backendRef.Name),
@@ -1513,11 +1515,13 @@ func (r *gatewayAPIReconciler) processSecretRef(
 
 	if secretNS != ownerNS {
 		from := ObjectKindNamespacedName{
+			group:     referenceGrantFromGroup(ownerKind),
 			kind:      ownerKind,
 			namespace: ownerNS,
 			name:      ownerName,
 		}
 		to := ObjectKindNamespacedName{
+			group:     corev1.GroupName,
 			kind:      resource.KindSecret,
 			namespace: secretNS,
 			name:      secret.Name,
@@ -1714,11 +1718,13 @@ func (r *gatewayAPIReconciler) processConfigMapRef(
 
 	if configMapNS != ownerNS {
 		from := ObjectKindNamespacedName{
+			group:     referenceGrantFromGroup(ownerKind),
 			kind:      ownerKind,
 			namespace: ownerNS,
 			name:      ownerName,
 		}
 		to := ObjectKindNamespacedName{
+			group:     corev1.GroupName,
 			kind:      resource.KindConfigMap,
 			namespace: configMapNS,
 			name:      configMap.Name,
@@ -1818,7 +1824,9 @@ func (r *gatewayAPIReconciler) findReferenceGrant(ctx context.Context, from, to 
 		refGrant := &refGrantList.Items[i]
 		var fromAllowed bool
 		for _, refGrantFrom := range refGrant.Spec.From {
-			if string(refGrantFrom.Kind) == from.kind && string(refGrantFrom.Namespace) == from.namespace {
+			if string(refGrantFrom.Group) == from.group &&
+				string(refGrantFrom.Kind) == from.kind &&
+				string(refGrantFrom.Namespace) == from.namespace {
 				fromAllowed = true
 				break
 			}
@@ -1830,7 +1838,9 @@ func (r *gatewayAPIReconciler) findReferenceGrant(ctx context.Context, from, to 
 
 		var toAllowed bool
 		for _, refGrantTo := range refGrant.Spec.To {
-			if string(refGrantTo.Kind) == to.kind && (refGrantTo.Name == nil || *refGrantTo.Name == "" || string(*refGrantTo.Name) == to.name) {
+			if string(refGrantTo.Group) == to.group &&
+				string(refGrantTo.Kind) == to.kind &&
+				(refGrantTo.Name == nil || *refGrantTo.Name == "" || string(*refGrantTo.Name) == to.name) {
 				toAllowed = true
 				break
 			}
@@ -3957,11 +3967,13 @@ func (r *gatewayAPIReconciler) processExtensionSecretRef(
 	}
 
 	from := ObjectKindNamespacedName{
+		group:     referenceGrantFromGroup(ownerKind),
 		kind:      ownerKind,
 		namespace: ownerNS,
 		name:      ownerName,
 	}
 	to := ObjectKindNamespacedName{
+		group:     gatewayapi.GroupDerefOr(secretRef.Group, corev1.GroupName),
 		kind:      kind,
 		namespace: secretNS,
 		name:      string(secretRef.Name),
