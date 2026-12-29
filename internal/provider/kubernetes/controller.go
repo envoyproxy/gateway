@@ -2843,9 +2843,7 @@ func (r *gatewayAPIReconciler) watchResources(ctx context.Context, mgr manager.M
 	// Watch EndpointSlice CRUDs and process affected *Route objects.
 	esPredicates := []predicate.TypedPredicate[*discoveryv1.EndpointSlice]{
 		predicate.TypedGenerationChangedPredicate[*discoveryv1.EndpointSlice]{},
-		predicate.NewTypedPredicateFuncs(func(eps *discoveryv1.EndpointSlice) bool {
-			return r.validateEndpointSliceForReconcile(eps)
-		}),
+		r.endpointSliceBackendPredicate(),
 	}
 	if r.namespaceLabel != nil {
 		esPredicates = append(esPredicates, predicate.NewTypedPredicateFuncs(func(eps *discoveryv1.EndpointSlice) bool {
