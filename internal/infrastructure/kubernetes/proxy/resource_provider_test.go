@@ -5356,23 +5356,23 @@ func TestShutdownManagerNativeSidecarPatchDirectives(t *testing.T) {
 	})
 
 	t.Run("StrategicMerge deleting and re-adding shutdown-manager keeps one native sidecar", func(t *testing.T) {
-		const readded = `{"name":"shutdown-manager","image":"custom-shutdown:v1","restartPolicy":"Always","readinessProbe":{"tcpSocket":{"port":19002}}}`
+		const replacement = `{"name":"shutdown-manager","image":"custom-shutdown:v1","restartPolicy":"Always","readinessProbe":{"tcpSocket":{"port":19002}}}`
 		const marker = `{"name":"shutdown-manager","$patch":"delete"}`
 		for _, tc := range []struct {
 			name       string
 			podSpec    string
 			wantCPUReq string
 		}{
-			{name: "initContainers only", podSpec: `{"initContainers":[` + marker + `,` + readded + `]}`},
-			{name: "initContainers marker last", podSpec: `{"initContainers":[` + readded + `,` + marker + `]}`},
-			{name: "initContainers with envoy edit", podSpec: `{"initContainers":[` + marker + `,` + readded + `],"containers":[{"name":"envoy","image":"custom-envoy:v1"}]}`},
+			{name: "initContainers only", podSpec: `{"initContainers":[` + marker + `,` + replacement + `]}`},
+			{name: "initContainers marker last", podSpec: `{"initContainers":[` + replacement + `,` + marker + `]}`},
+			{name: "initContainers with envoy edit", podSpec: `{"initContainers":[` + marker + `,` + replacement + `],"containers":[{"name":"envoy","image":"custom-envoy:v1"}]}`},
 			{
 				name:       "initContainers with shutdown-manager edit",
-				podSpec:    `{"initContainers":[` + marker + `,` + readded + `],"containers":[{"name":"shutdown-manager","resources":{"requests":{"cpu":"150m"}}}]}`,
+				podSpec:    `{"initContainers":[` + marker + `,` + replacement + `],"containers":[{"name":"shutdown-manager","resources":{"requests":{"cpu":"150m"}}}]}`,
 				wantCPUReq: "150m",
 			},
-			{name: "replaced containers", podSpec: `{"containers":[{"$patch":"replace"},{"name":"envoy","image":"custom-envoy:v1"},` + readded + `,` + marker + `]}`},
-			{name: "replaced containers marker first", podSpec: `{"containers":[{"$patch":"replace"},` + marker + `,{"name":"envoy","image":"custom-envoy:v1"},` + readded + `]}`},
+			{name: "replaced containers", podSpec: `{"containers":[{"$patch":"replace"},{"name":"envoy","image":"custom-envoy:v1"},` + replacement + `,` + marker + `]}`},
+			{name: "replaced containers marker first", podSpec: `{"containers":[{"$patch":"replace"},` + marker + `,{"name":"envoy","image":"custom-envoy:v1"},` + replacement + `]}`},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				patch := &egv1a1.KubernetesPatchSpec{
