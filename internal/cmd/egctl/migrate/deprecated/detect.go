@@ -71,6 +71,11 @@ func detect(kind string, root *yaml.Node) fields {
 		each(spec, "backends", "spec", func(b *yaml.Node, path string) {
 			detectLoadBalancer(fs, migrate.GetMapping(b, "backendSettings"), path+".backendSettings")
 		})
+		each(spec, "wasm", "spec", func(w *yaml.Node, _ string) {
+			if migrate.IsSet(w, "code") {
+				fs.add("spec.wasm.code", "spec.wasm.name referencing a module registered in EnvoyProxy spec.wasmModules", "")
+			}
+		})
 	case egv1a1.KindEnvoyProxy:
 		detectEnvoyProxySpec(fs, spec, "spec")
 	}

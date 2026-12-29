@@ -223,6 +223,7 @@ const (
 	ruleConsistentHash
 	ruleTelemetryHost
 	ruleTelemetryPort
+	ruleWasmCode
 	ruleUnknown
 )
 
@@ -248,6 +249,8 @@ func classify(path string) (rule, string) {
 		return ruleClientValidation, "spec.tls.clientValidation"
 	case "spec.luaValidation":
 		return ruleLuaValidation, "spec"
+	case "spec.wasm.code":
+		return ruleWasmCode, path
 	}
 	for suffix, r := range map[string]rule{
 		".consistentHash.type: Header": ruleConsistentHash,
@@ -302,7 +305,11 @@ func (m *Migrator) rewrite(root *yaml.Node, paths []string) ([]migrate.Finding, 
 
 func (m *Migrator) apply(root *yaml.Node, g *group) migrate.Finding {
 	n := migrate.Lookup(root, g.base)
-	if g.rule == ruleUnknown {
+	switch g.rule {
+	case ruleWasmCode:
+		return errorf(g.base, "register the module in spec.wasmModules of the EnvoyProxy, then reference it by "+
+			"spec.wasm.name and remove code")
+	case ruleUnknown:
 		return errorf(g.base, "deprecated, but there is no automatic migration for it")
 	}
 	if n == nil || n.Kind != yaml.MappingNode {

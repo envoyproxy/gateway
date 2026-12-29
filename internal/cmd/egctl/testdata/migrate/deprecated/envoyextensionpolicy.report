@@ -1,0 +1,3 @@
+KIND                  NAMESPACE/NAME                                      FIELD           RESULT    NOTE
+EnvoyExtensionPolicy  default/inline-wasm (envoyextensionpolicy.in.yaml)  spec.targetRef  migrated  moved to spec.targetRefs
+EnvoyExtensionPolicy  default/inline-wasm (envoyextensionpolicy.in.yaml)  spec.wasm.code  error     register the module in spec.wasmModules of the EnvoyProxy, then reference it by spec.wasm.name and remove code

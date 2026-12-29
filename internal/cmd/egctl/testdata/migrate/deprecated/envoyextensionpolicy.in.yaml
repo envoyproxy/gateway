@@ -1,0 +1,35 @@
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyExtensionPolicy
+metadata:
+  name: inline-wasm
+  namespace: default
+spec:
+  targetRef:
+    group: gateway.networking.k8s.io
+    kind: HTTPRoute
+    name: backend
+  wasm:
+  - name: registered
+  - name: inline-http
+    code:
+      type: HTTP
+      http:
+        url: https://www.example.com/wasm-filter-1.wasm
+  - name: inline-image
+    code:
+      type: Image
+      image:
+        url: www.example.com/wasm-filter-2:v1.0.0
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyExtensionPolicy
+metadata:
+  name: registered-wasm
+  namespace: default
+spec:
+  targetRefs:
+  - group: gateway.networking.k8s.io
+    kind: HTTPRoute
+    name: backend
+  wasm:
+  - name: registered
