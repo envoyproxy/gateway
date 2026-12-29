@@ -615,20 +615,14 @@ type KubernetesWatchMode struct {
 	NamespaceSelector *metav1.LabelSelector `json:"namespaceSelector,omitempty"`
 
 	// SecretNamespaces limits the namespaces Envoy Gateway reads Secrets from, so it
-	// does not need cluster-wide read access to Secrets. It never widens what Type
-	// selects, and every other resource is still watched as set by Type:
+	// does not need cluster-wide read access to Secrets.
 	//
-	// - Type unset: Secrets are read only from SecretNamespaces, and every other
-	//   resource is watched in all namespaces.
-	// - Type Namespaces: SecretNamespaces must be a subset of the Namespaces field.
-	//   For example, with Namespaces [gateways, apps] and SecretNamespaces [gateways],
-	//   Secrets are read only from gateways, and other resources from both.
-	// - Type NamespaceSelector: Secrets are read only from namespaces that are listed
-	//   in SecretNamespaces and match NamespaceSelector; a listed namespace that doesn't
-	//   match is ignored. Other resources are watched in every matching namespace.
+	// When set, Secrets are read only from these namespaces, whatever Type is. Type
+	// still decides where every other resource is watched. The listed namespaces don't
+	// need to be watched namespaces, for example a namespace that only holds
+	// certificates and the ReferenceGrants that allow using them.
 	//
-	// The namespace where Envoy Gateway runs is always included, so Envoy Gateway can
-	// read the Secrets it manages for itself and its infrastructure. A reference to a
+	// The namespace where Envoy Gateway runs is always included. A reference to a
 	// Secret outside these namespaces does not resolve, and the referencing resource
 	// reports it in its status conditions. An empty list is the same as leaving it unset.
 	//

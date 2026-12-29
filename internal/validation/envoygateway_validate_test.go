@@ -929,7 +929,7 @@ func TestValidateEnvoyGateway(t *testing.T) {
 			expect: true,
 		},
 		{
-			name: "fail secretNamespaces entry is not a watched namespace",
+			name: "happy secretNamespaces outside the watched namespaces",
 			eg: &egv1a1.EnvoyGateway{
 				EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{
 					Gateway: apihelpers.DefaultGateway(),
@@ -947,7 +947,7 @@ func TestValidateEnvoyGateway(t *testing.T) {
 					},
 				},
 			},
-			expect: false,
+			expect: true,
 		},
 		{
 			name: "happy secretNamespaces with watch mode NamespaceSelector",

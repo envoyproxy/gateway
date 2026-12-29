@@ -126,16 +126,6 @@ func validateKubernetesWatchMode(watch *egv1a1.KubernetesWatchMode) error {
 	default:
 		return fmt.Errorf("envoy gateway watch mode invalid, should be 'Namespaces' or 'NamespaceSelector'")
 	}
-
-	// secretNamespaces can only narrow the watched namespaces. A selector can't
-	// be checked here because namespace labels change at runtime.
-	if watch.Type == egv1a1.KubernetesWatchModeTypeNamespaces {
-		for _, ns := range watch.SecretNamespaces {
-			if !slices.Contains(watch.Namespaces, ns) {
-				return fmt.Errorf("secret namespace %q is not in the watched namespaces", ns)
-			}
-		}
-	}
 	return nil
 }
 
