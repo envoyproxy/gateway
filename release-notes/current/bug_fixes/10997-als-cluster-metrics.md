@@ -1,0 +1,1 @@
+Fixed the EnvoyProxy `telemetry.metrics` cluster settings (`enablePerEndpointStats`, `enableRequestResponseSizesStats` and `enableCircuitBreakerRemainingStats`) not being applied to gRPC Access Log Service (ALS) access log clusters, matching OpenTelemetry access log clusters.

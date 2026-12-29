@@ -1315,6 +1315,44 @@ func Test_mergeRouteParentStatus(t *testing.T) {
 				},
 			},
 		},
+		{
+			name: "foreign conditions in our entry are kept as is and in place",
+			args: args{
+				old: []gwapiv1.RouteParentStatus{
+					{
+						ControllerName: "gateway.envoyproxy.io/gatewayclass-controller",
+						ParentRef:      gwapiv1.ParentReference{Name: "gateway1"},
+						Conditions: []metav1.Condition{
+							{Type: string(gwapiv1.RouteConditionAccepted), Status: metav1.ConditionTrue, Reason: "Accepted"},
+							{Type: "example.com/Audited", Status: metav1.ConditionTrue, Reason: "Checked"},
+							{Type: string(gwapiv1.RouteConditionResolvedRefs), Status: metav1.ConditionTrue, Reason: "ResolvedRefs"},
+						},
+					},
+				},
+				new: []gwapiv1.RouteParentStatus{
+					{
+						ControllerName: "gateway.envoyproxy.io/gatewayclass-controller",
+						ParentRef:      gwapiv1.ParentReference{Name: "gateway1"},
+						Conditions: []metav1.Condition{
+							{Type: string(gwapiv1.RouteConditionAccepted), Status: metav1.ConditionTrue, Reason: "Accepted"},
+							{Type: string(gwapiv1.RouteConditionResolvedRefs), Status: metav1.ConditionFalse, Reason: "BackendNotFound"},
+						},
+					},
+				},
+				specParentRefs: []gwapiv1.ParentReference{{Name: "gateway1"}},
+			},
+			want: []gwapiv1.RouteParentStatus{
+				{
+					ControllerName: "gateway.envoyproxy.io/gatewayclass-controller",
+					ParentRef:      gwapiv1.ParentReference{Name: "gateway1"},
+					Conditions: []metav1.Condition{
+						{Type: string(gwapiv1.RouteConditionAccepted), Status: metav1.ConditionTrue, Reason: "Accepted"},
+						{Type: "example.com/Audited", Status: metav1.ConditionTrue, Reason: "Checked"},
+						{Type: string(gwapiv1.RouteConditionResolvedRefs), Status: metav1.ConditionFalse, Reason: "BackendNotFound"},
+					},
+				},
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1563,6 +1601,30 @@ func Test_mergePolicyAncestorStatus(t *testing.T) {
 			want: []gwapiv1.PolicyAncestorStatus{
 				ancestor(ours, "gateway1", accepted, metav1.ConditionFalse),
 				ancestor(other, "gateway2", foreign, metav1.ConditionTrue),
+			},
+		},
+		{
+			name: "foreign conditions in our entry are kept as is and in place",
+			old: []gwapiv1.PolicyAncestorStatus{
+				{
+					ControllerName: ours,
+					AncestorRef:    gwapiv1.ParentReference{Name: "gateway1"},
+					Conditions: []metav1.Condition{
+						{Type: foreign, Status: metav1.ConditionTrue, Reason: "Reason", ObservedGeneration: 1},
+						{Type: accepted, Status: metav1.ConditionTrue, Reason: "Reason", ObservedGeneration: 1},
+					},
+				},
+			},
+			new: []gwapiv1.PolicyAncestorStatus{ancestor(ours, "gateway1", accepted, metav1.ConditionFalse)},
+			want: []gwapiv1.PolicyAncestorStatus{
+				{
+					ControllerName: ours,
+					AncestorRef:    gwapiv1.ParentReference{Name: "gateway1"},
+					Conditions: []metav1.Condition{
+						{Type: foreign, Status: metav1.ConditionTrue, Reason: "Reason", ObservedGeneration: 1},
+						{Type: accepted, Status: metav1.ConditionFalse, Reason: "Reason", ObservedGeneration: 1},
+					},
+				},
 			},
 		},
 	}

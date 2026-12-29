@@ -609,3 +609,107 @@ func TestTransformConfigMapData(t *testing.T) {
 		})
 	}
 }
+
+func TestTransformNode(t *testing.T) {
+	creation := metav1.Now()
+	addresses := []corev1.NodeAddress{
+		{Type: corev1.NodeInternalIP, Address: "10.0.0.1"},
+		{Type: corev1.NodeExternalIP, Address: "1.2.3.4"},
+		{Type: corev1.NodeHostName, Address: "node-1"},
+	}
+
+	testCases := []struct {
+		name     string
+		input    interface{}
+		expected interface{}
+	}{
+		{
+			name: "non-node object is returned unchanged",
+			input: &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"},
+				Data:       map[string]string{"key": "value"},
+			},
+			expected: &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"},
+				Data:       map[string]string{"key": "value"},
+			},
+		},
+		{
+			name: "node keeps only the fields the provider reads",
+			input: &corev1.Node{
+				TypeMeta: metav1.TypeMeta{Kind: "Node", APIVersion: "v1"},
+				ObjectMeta: metav1.ObjectMeta{
+					Name:              "node-1",
+					UID:               "uid-1",
+					ResourceVersion:   "42",
+					Generation:        3,
+					CreationTimestamp: creation,
+					Labels: map[string]string{
+						corev1.LabelTopologyZone:   "zone-a",
+						corev1.LabelHostname:       "node-1",
+						"node.example.com/feature": "true",
+					},
+					Annotations: map[string]string{
+						"node.alpha.kubernetes.io/ttl": "0",
+					},
+					ManagedFields: []metav1.ManagedFieldsEntry{{Manager: "kubelet"}},
+				},
+				Spec: corev1.NodeSpec{
+					PodCIDR:    "10.244.0.0/24",
+					ProviderID: "provider://node-1",
+				},
+				Status: corev1.NodeStatus{
+					Addresses: addresses,
+					Images: []corev1.ContainerImage{
+						{Names: []string{"registry.example.com/image:latest"}, SizeBytes: 1024},
+					},
+					NodeInfo: corev1.NodeSystemInfo{KubeletVersion: "v1.33.0"},
+				},
+			},
+			expected: &corev1.Node{
+				TypeMeta: metav1.TypeMeta{Kind: "Node", APIVersion: "v1"},
+				ObjectMeta: metav1.ObjectMeta{
+					Name:              "node-1",
+					UID:               "uid-1",
+					ResourceVersion:   "42",
+					Generation:        3,
+					CreationTimestamp: creation,
+					Labels: map[string]string{
+						corev1.LabelTopologyZone: "zone-a",
+					},
+				},
+				Status: corev1.NodeStatus{
+					Addresses: addresses,
+				},
+			},
+		},
+		{
+			name: "node without zone label has no labels",
+			input: &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:   "node-2",
+					Labels: map[string]string{corev1.LabelHostname: "node-2"},
+				},
+				Status: corev1.NodeStatus{
+					Addresses: addresses,
+				},
+			},
+			expected: &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "node-2",
+				},
+				Status: corev1.NodeStatus{
+					Addresses: addresses,
+				},
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := transformNode(tc.input)
+			require.NoError(t, err)
+			require.Equal(t, tc.expected, result)
+		})
+	}
+}
