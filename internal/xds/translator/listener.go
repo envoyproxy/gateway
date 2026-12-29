@@ -210,6 +210,76 @@ func originalIPDetectionExtensions(clientIPDetection *ir.ClientIPDetectionSettin
 	return extensionConfig
 }
 
+type tcpSocketSettings struct {
+	keepalive  *ir.TCPKeepalive
+	connection *ir.ClientConnection
+	timeout    *ir.ClientTimeout
+}
+
+func resolveTCPSocketSettings(httpListeners []*ir.HTTPListener, tcpListeners []*ir.TCPListener) map[listenerKey]tcpSocketSettings {
+	settings := make(map[listenerKey]tcpSocketSettings)
+	for _, l := range httpListeners {
+		if l == nil {
+			continue
+		}
+		key := listenerKey{Address: l.Address, Port: l.Port}
+		entry := settings[key]
+		mergeTCPSocketSettings(&entry, l.TCPKeepalive, l.Connection, l.Timeout)
+		settings[key] = entry
+	}
+	for _, l := range tcpListeners {
+		if l == nil {
+			continue
+		}
+		key := listenerKey{Address: l.Address, Port: l.Port}
+		entry := settings[key]
+		mergeTCPSocketSettings(&entry, l.TCPKeepalive, l.Connection, l.Timeout)
+		settings[key] = entry
+	}
+	return settings
+}
+
+func mergeTCPSocketSettings(
+	dst *tcpSocketSettings,
+	keepalive *ir.TCPKeepalive,
+	connection *ir.ClientConnection,
+	timeout *ir.ClientTimeout,
+) {
+	if dst.keepalive == nil && keepalive != nil {
+		dst.keepalive = keepalive
+	}
+
+	if connection != nil {
+		if connection.BufferLimitBytes != nil {
+			if dst.connection == nil {
+				dst.connection = &ir.ClientConnection{}
+			}
+			if dst.connection.BufferLimitBytes == nil {
+				dst.connection.BufferLimitBytes = connection.BufferLimitBytes
+			}
+		}
+
+		if connection.MaxAcceptPerSocketEvent != nil {
+			if dst.connection == nil {
+				dst.connection = &ir.ClientConnection{}
+			}
+			if dst.connection.MaxAcceptPerSocketEvent == nil ||
+				(*dst.connection.MaxAcceptPerSocketEvent == defaultMaxAcceptConnectionsPerSocketEvent &&
+					*connection.MaxAcceptPerSocketEvent != defaultMaxAcceptConnectionsPerSocketEvent) {
+				dst.connection.MaxAcceptPerSocketEvent = connection.MaxAcceptPerSocketEvent
+			}
+		}
+	}
+
+	if dst.timeout == nil && timeout != nil && timeout.TCP != nil && timeout.TCP.ConnectionInspectionTimeout != nil {
+		dst.timeout = &ir.ClientTimeout{
+			TCP: &ir.TCPClientTimeout{
+				ConnectionInspectionTimeout: timeout.TCP.ConnectionInspectionTimeout,
+			},
+		}
+	}
+}
+
 // buildXdsTCPListener creates a xds Listener resource
 func (t *Translator) buildXdsTCPListener(
 	listenerDetails *ir.CoreListenerDetails,
@@ -218,6 +288,12 @@ func (t *Translator) buildXdsTCPListener(
 	timeout *ir.ClientTimeout,
 	accesslog *ir.AccessLog,
 ) (*listenerv3.Listener, error) {
+	if settings, ok := t.tcpSocketSettings[listenerKey{Address: listenerDetails.Address, Port: listenerDetails.Port}]; ok {
+		keepalive = settings.keepalive
+		connection = settings.connection
+		timeout = settings.timeout
+	}
+
 	socketOptions := buildTCPSocketOptions(keepalive)
 	al, err := buildXdsAccessLog(accesslog, ir.ProxyAccessLogTypeListener)
 	if err != nil {

@@ -739,5 +739,19 @@ Request Header Fields Too Large
 Only one `ClientTrafficPolicy` can set `maxRequestHeaderLimit` per Envoy listener. When multiple plaintext (HTTP, non-TLS) listeners on the same Gateway share the same port, only a Gateway-scoped (not listener/`sectionName`-scoped) `ClientTrafficPolicy` may set this field, since Envoy Gateway collapses same-port plaintext listeners into a single Envoy listener.
 {{% /alert %}}
 
+## Shared Listener Socket Settings
+
+When multiple Gateway listeners share the same `address:port` (such as multiple HTTPS listeners or an HTTPS listener and a TLS Passthrough TCP listener sharing port `443`), Envoy Gateway collapses them into a single Envoy xDS listener. As a result, socket-level settings apply to the entire shared port:
+
+- `tcpKeepalive`
+- `connection.bufferLimit`
+- `connection.maxAcceptPerSocketEvent`
+- `timeout.tcp.connectionInspectionTimeout`
+- `enableProxyProtocol`
+
+When configuring these settings across listeners sharing the same `address:port`:
+- A listener that does not configure a given socket-level field will not overwrite an explicit configuration specified on another listener sharing the same port.
+- If multiple listeners sharing the same port configure different explicit values for the same socket-level setting, the first one encountered in translation order takes effect.
+
 [ClientTrafficPolicy]: ../../../api/extension_types#clienttrafficpolicy
 [BackendTrafficPolicy]: ../../../api/extension_types#backendtrafficpolicy

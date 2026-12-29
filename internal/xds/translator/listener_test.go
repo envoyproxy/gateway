@@ -6,17 +6,22 @@
 package translator
 
 import (
+	"context"
 	"errors"
 	"reflect"
 	"testing"
+	"time"
 
+	listenerv3 "github.com/envoyproxy/go-control-plane/envoy/config/listener/v3"
 	routev3 "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
 	hcmv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
 	tlsv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
 	typev3 "github.com/envoyproxy/go-control-plane/envoy/type/v3"
+	resourcev3 "github.com/envoyproxy/go-control-plane/pkg/resource/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
@@ -333,4 +338,404 @@ func Test_isReservedSecretName_matchesBootstrap(t *testing.T) {
 	}
 	assert.Contains(t, nsModeCfg, "name: jwt-sa-bearer\n")
 	assert.True(t, tr.isReservedSecretName("jwt-sa-bearer"))
+}
+
+func Test_resolveTCPSocketSettings(t *testing.T) {
+	t.Run("case 1: second listener sets all 4 fields", func(t *testing.T) {
+		l1 := &ir.HTTPListener{
+			CoreListenerDetails: ir.CoreListenerDetails{
+				Address: "0.0.0.0",
+				Port:    443,
+			},
+		}
+		l2 := &ir.HTTPListener{
+			CoreListenerDetails: ir.CoreListenerDetails{
+				Address: "0.0.0.0",
+				Port:    443,
+			},
+			TCPKeepalive: &ir.TCPKeepalive{
+				Probes: new(uint32(5)),
+			},
+			Connection: &ir.ClientConnection{
+				BufferLimitBytes:        new(uint32(65536)),
+				MaxAcceptPerSocketEvent: new(uint32(64)),
+			},
+			Timeout: &ir.ClientTimeout{
+				TCP: &ir.TCPClientTimeout{
+					ConnectionInspectionTimeout: &metav1.Duration{Duration: 5 * time.Second},
+				},
+			},
+		}
+		settings := resolveTCPSocketSettings([]*ir.HTTPListener{l1, l2}, nil)
+		key := listenerKey{Address: "0.0.0.0", Port: 443}
+		res, ok := settings[key]
+		require.True(t, ok)
+		require.NotNil(t, res.keepalive)
+		assert.Equal(t, uint32(5), *res.keepalive.Probes)
+		require.NotNil(t, res.connection)
+		require.NotNil(t, res.connection.BufferLimitBytes)
+		assert.Equal(t, uint32(65536), *res.connection.BufferLimitBytes)
+		require.NotNil(t, res.connection.MaxAcceptPerSocketEvent)
+		assert.Equal(t, uint32(64), *res.connection.MaxAcceptPerSocketEvent)
+		require.NotNil(t, res.timeout)
+		require.NotNil(t, res.timeout.TCP)
+		require.NotNil(t, res.timeout.TCP.ConnectionInspectionTimeout)
+		assert.Equal(t, 5*time.Second, res.timeout.TCP.ConnectionInspectionTimeout.Duration)
+	})
+
+	t.Run("case 2: bufferLimit with CRD default maxAcceptPerSocketEvent=1 overridden by explicit non-default", func(t *testing.T) {
+		// Test with MaxAcceptPerSocketEvent = 64
+		l1 := &ir.HTTPListener{
+			CoreListenerDetails: ir.CoreListenerDetails{Address: "0.0.0.0", Port: 443},
+			Connection: &ir.ClientConnection{
+				BufferLimitBytes:        new(uint32(65536)),
+				MaxAcceptPerSocketEvent: new(uint32(defaultMaxAcceptConnectionsPerSocketEvent)),
+			},
+		}
+		l2 := &ir.HTTPListener{
+			CoreListenerDetails: ir.CoreListenerDetails{Address: "0.0.0.0", Port: 443},
+			Connection: &ir.ClientConnection{
+				MaxAcceptPerSocketEvent: new(uint32(64)),
+			},
+		}
+		settings := resolveTCPSocketSettings([]*ir.HTTPListener{l1, l2}, nil)
+		res := settings[listenerKey{Address: "0.0.0.0", Port: 443}]
+		require.NotNil(t, res.connection)
+		require.NotNil(t, res.connection.BufferLimitBytes)
+		assert.Equal(t, uint32(65536), *res.connection.BufferLimitBytes)
+		require.NotNil(t, res.connection.MaxAcceptPerSocketEvent)
+		assert.Equal(t, uint32(64), *res.connection.MaxAcceptPerSocketEvent)
+
+		// Test with MaxAcceptPerSocketEvent = 0 (unlimited)
+		l2Unlimited := &ir.HTTPListener{
+			CoreListenerDetails: ir.CoreListenerDetails{Address: "0.0.0.0", Port: 443},
+			Connection: &ir.ClientConnection{
+				MaxAcceptPerSocketEvent: new(uint32(0)),
+			},
+		}
+		settingsUnlimited := resolveTCPSocketSettings([]*ir.HTTPListener{l1, l2Unlimited}, nil)
+		resUnlimited := settingsUnlimited[listenerKey{Address: "0.0.0.0", Port: 443}]
+		require.NotNil(t, resUnlimited.connection)
+		require.NotNil(t, resUnlimited.connection.BufferLimitBytes)
+		assert.Equal(t, uint32(65536), *resUnlimited.connection.BufferLimitBytes)
+		require.NotNil(t, resUnlimited.connection.MaxAcceptPerSocketEvent)
+		assert.Equal(t, uint32(0), *resUnlimited.connection.MaxAcceptPerSocketEvent)
+	})
+
+	t.Run("case 3: both listeners configure explicit non-default values, first wins", func(t *testing.T) {
+		l1 := &ir.HTTPListener{
+			CoreListenerDetails: ir.CoreListenerDetails{Address: "0.0.0.0", Port: 443},
+			TCPKeepalive:        &ir.TCPKeepalive{Probes: new(uint32(3))},
+			Connection: &ir.ClientConnection{
+				BufferLimitBytes:        new(uint32(65536)),
+				MaxAcceptPerSocketEvent: new(uint32(32)),
+			},
+			Timeout: &ir.ClientTimeout{
+				TCP: &ir.TCPClientTimeout{
+					ConnectionInspectionTimeout: &metav1.Duration{Duration: 5 * time.Second},
+				},
+			},
+		}
+		l2 := &ir.HTTPListener{
+			CoreListenerDetails: ir.CoreListenerDetails{Address: "0.0.0.0", Port: 443},
+			TCPKeepalive:        &ir.TCPKeepalive{Probes: new(uint32(5))},
+			Connection: &ir.ClientConnection{
+				BufferLimitBytes:        new(uint32(131072)),
+				MaxAcceptPerSocketEvent: new(uint32(64)),
+			},
+			Timeout: &ir.ClientTimeout{
+				TCP: &ir.TCPClientTimeout{
+					ConnectionInspectionTimeout: &metav1.Duration{Duration: 10 * time.Second},
+				},
+			},
+		}
+		settings := resolveTCPSocketSettings([]*ir.HTTPListener{l1, l2}, nil)
+		res := settings[listenerKey{Address: "0.0.0.0", Port: 443}]
+		require.NotNil(t, res.keepalive)
+		assert.Equal(t, uint32(3), *res.keepalive.Probes)
+		require.NotNil(t, res.connection)
+		require.NotNil(t, res.connection.BufferLimitBytes)
+		assert.Equal(t, uint32(65536), *res.connection.BufferLimitBytes)
+		require.NotNil(t, res.connection.MaxAcceptPerSocketEvent)
+		assert.Equal(t, uint32(32), *res.connection.MaxAcceptPerSocketEvent)
+		require.NotNil(t, res.timeout)
+		require.NotNil(t, res.timeout.TCP)
+		require.NotNil(t, res.timeout.TCP.ConnectionInspectionTimeout)
+		assert.Equal(t, 5*time.Second, res.timeout.TCP.ConnectionInspectionTimeout.Duration)
+	})
+
+	t.Run("case 4: cross-protocol shared port HTTP and TCP listeners", func(t *testing.T) {
+		lHTTP := &ir.HTTPListener{
+			CoreListenerDetails: ir.CoreListenerDetails{Address: "0.0.0.0", Port: 443},
+		}
+		lTCP := &ir.TCPListener{
+			CoreListenerDetails: ir.CoreListenerDetails{Address: "0.0.0.0", Port: 443},
+			TCPKeepalive:        &ir.TCPKeepalive{Probes: new(uint32(7))},
+			Connection: &ir.ClientConnection{
+				BufferLimitBytes:        new(uint32(262144)),
+				MaxAcceptPerSocketEvent: new(uint32(16)),
+			},
+			Timeout: &ir.ClientTimeout{
+				TCP: &ir.TCPClientTimeout{
+					ConnectionInspectionTimeout: &metav1.Duration{Duration: 3 * time.Second},
+				},
+			},
+		}
+		settings := resolveTCPSocketSettings([]*ir.HTTPListener{lHTTP}, []*ir.TCPListener{lTCP})
+		res := settings[listenerKey{Address: "0.0.0.0", Port: 443}]
+		require.NotNil(t, res.keepalive)
+		assert.Equal(t, uint32(7), *res.keepalive.Probes)
+		require.NotNil(t, res.connection)
+		require.NotNil(t, res.connection.BufferLimitBytes)
+		assert.Equal(t, uint32(262144), *res.connection.BufferLimitBytes)
+		require.NotNil(t, res.connection.MaxAcceptPerSocketEvent)
+		assert.Equal(t, uint32(16), *res.connection.MaxAcceptPerSocketEvent)
+		require.NotNil(t, res.timeout)
+		require.NotNil(t, res.timeout.TCP)
+		require.NotNil(t, res.timeout.TCP.ConnectionInspectionTimeout)
+		assert.Equal(t, 3*time.Second, res.timeout.TCP.ConnectionInspectionTimeout.Duration)
+	})
+
+	t.Run("case 5: different ports do not interfere", func(t *testing.T) {
+		l443 := &ir.HTTPListener{
+			CoreListenerDetails: ir.CoreListenerDetails{Address: "0.0.0.0", Port: 443},
+			TCPKeepalive:        &ir.TCPKeepalive{Probes: new(uint32(3))},
+			Connection:          &ir.ClientConnection{BufferLimitBytes: new(uint32(65536))},
+		}
+		l8443 := &ir.HTTPListener{
+			CoreListenerDetails: ir.CoreListenerDetails{Address: "0.0.0.0", Port: 8443},
+			TCPKeepalive:        &ir.TCPKeepalive{Probes: new(uint32(9))},
+			Connection:          &ir.ClientConnection{BufferLimitBytes: new(uint32(131072))},
+		}
+		settings := resolveTCPSocketSettings([]*ir.HTTPListener{l443, l8443}, nil)
+		res443 := settings[listenerKey{Address: "0.0.0.0", Port: 443}]
+		res8443 := settings[listenerKey{Address: "0.0.0.0", Port: 8443}]
+		assert.Equal(t, uint32(3), *res443.keepalive.Probes)
+		assert.Equal(t, uint32(65536), *res443.connection.BufferLimitBytes)
+		assert.Equal(t, uint32(9), *res8443.keepalive.Probes)
+		assert.Equal(t, uint32(131072), *res8443.connection.BufferLimitBytes)
+	})
+
+	t.Run("case 6: input ClientConnection and ClientTimeout are not mutated in place", func(t *testing.T) {
+		conn1 := &ir.ClientConnection{
+			BufferLimitBytes: new(uint32(65536)),
+		}
+		conn2 := &ir.ClientConnection{
+			MaxAcceptPerSocketEvent: new(uint32(64)),
+		}
+		timeout1 := &ir.ClientTimeout{
+			TCP: &ir.TCPClientTimeout{
+				ConnectionInspectionTimeout: &metav1.Duration{Duration: 5 * time.Second},
+			},
+		}
+		timeout2 := &ir.ClientTimeout{
+			TCP: &ir.TCPClientTimeout{
+				ConnectionInspectionTimeout: &metav1.Duration{Duration: 10 * time.Second},
+			},
+		}
+
+		l1 := &ir.HTTPListener{
+			CoreListenerDetails: ir.CoreListenerDetails{Address: "0.0.0.0", Port: 443},
+			Connection:          conn1,
+			Timeout:             timeout1,
+		}
+		l2 := &ir.HTTPListener{
+			CoreListenerDetails: ir.CoreListenerDetails{Address: "0.0.0.0", Port: 443},
+			Connection:          conn2,
+			Timeout:             timeout2,
+		}
+
+		settings := resolveTCPSocketSettings([]*ir.HTTPListener{l1, l2}, nil)
+		res := settings[listenerKey{Address: "0.0.0.0", Port: 443}]
+
+		// Assert that input structs were not modified
+		assert.Equal(t, uint32(65536), *conn1.BufferLimitBytes)
+		assert.Nil(t, conn1.MaxAcceptPerSocketEvent)
+		assert.Nil(t, conn2.BufferLimitBytes)
+		assert.Equal(t, uint32(64), *conn2.MaxAcceptPerSocketEvent)
+		assert.Equal(t, 5*time.Second, timeout1.TCP.ConnectionInspectionTimeout.Duration)
+		assert.Equal(t, 10*time.Second, timeout2.TCP.ConnectionInspectionTimeout.Duration)
+
+		// Assert that merged structs are separate copies
+		assert.NotSame(t, conn1, res.connection)
+		assert.NotSame(t, conn2, res.connection)
+		assert.NotSame(t, timeout1, res.timeout)
+		assert.NotSame(t, timeout2, res.timeout)
+	})
+}
+
+func Test_TranslateSharedSocketListenerSettings(t *testing.T) {
+	t.Run("scenario A: two HTTPS listeners sharing 0.0.0.0:443", func(t *testing.T) {
+		l1 := &ir.HTTPListener{
+			CoreListenerDetails: ir.CoreListenerDetails{
+				Name:    "https-1",
+				Address: "0.0.0.0",
+				Port:    443,
+			},
+			Hostnames: []string{"foo.example.com"},
+			TLS: &ir.TLSConfig{
+				ALPNProtocols: []string{"h2", "http/1.1"},
+				Certificates: []ir.TLSCertificate{
+					{
+						Name:        "cert-1",
+						Certificate: []byte("cert"),
+						PrivateKey:  []byte("key"),
+					},
+				},
+			},
+		}
+		l2 := &ir.HTTPListener{
+			CoreListenerDetails: ir.CoreListenerDetails{
+				Name:    "https-2",
+				Address: "0.0.0.0",
+				Port:    443,
+			},
+			Hostnames: []string{"bar.example.com"},
+			TLS: &ir.TLSConfig{
+				ALPNProtocols: []string{"h2", "http/1.1"},
+				Certificates: []ir.TLSCertificate{
+					{
+						Name:        "cert-2",
+						Certificate: []byte("cert"),
+						PrivateKey:  []byte("key"),
+					},
+				},
+			},
+			TCPKeepalive: &ir.TCPKeepalive{
+				Probes: new(uint32(5)),
+			},
+			Connection: &ir.ClientConnection{
+				BufferLimitBytes:        new(uint32(65536)),
+				MaxAcceptPerSocketEvent: new(uint32(64)),
+			},
+			Timeout: &ir.ClientTimeout{
+				TCP: &ir.TCPClientTimeout{
+					ConnectionInspectionTimeout: &metav1.Duration{Duration: 5 * time.Second},
+				},
+			},
+		}
+		xdsIR := &ir.Xds{
+			HTTP: []*ir.HTTPListener{l1, l2},
+		}
+
+		tCtx, err := (&Translator{}).Translate(context.Background(), xdsIR)
+		require.NoError(t, err)
+		listeners := tCtx.XdsResources[resourcev3.ListenerType]
+		require.Len(t, listeners, 1)
+		listener := listeners[0].(*listenerv3.Listener)
+
+		require.NotEmpty(t, listener.SocketOptions)
+		require.NotNil(t, listener.PerConnectionBufferLimitBytes)
+		assert.Equal(t, uint32(65536), listener.PerConnectionBufferLimitBytes.Value)
+		require.NotNil(t, listener.MaxConnectionsToAcceptPerSocketEvent)
+		assert.Equal(t, uint32(64), listener.MaxConnectionsToAcceptPerSocketEvent.Value)
+		require.NotNil(t, listener.ListenerFiltersTimeout)
+		assert.Equal(t, 5*time.Second, listener.ListenerFiltersTimeout.AsDuration())
+	})
+
+	t.Run("scenario B: HTTPS listener and TCP listener sharing 0.0.0.0:443", func(t *testing.T) {
+		l1 := &ir.HTTPListener{
+			CoreListenerDetails: ir.CoreListenerDetails{
+				Name:    "https-1",
+				Address: "0.0.0.0",
+				Port:    443,
+			},
+			Hostnames: []string{"foo.example.com"},
+			TLS: &ir.TLSConfig{
+				ALPNProtocols: []string{"h2", "http/1.1"},
+				Certificates: []ir.TLSCertificate{
+					{
+						Name:        "cert-1",
+						Certificate: []byte("cert"),
+						PrivateKey:  []byte("key"),
+					},
+				},
+			},
+		}
+		l2 := &ir.TCPListener{
+			CoreListenerDetails: ir.CoreListenerDetails{
+				Name:    "tcp-1",
+				Address: "0.0.0.0",
+				Port:    443,
+			},
+			Connection: &ir.ClientConnection{
+				BufferLimitBytes:        new(uint32(131072)),
+				MaxAcceptPerSocketEvent: new(uint32(0)),
+			},
+		}
+		xdsIR := &ir.Xds{
+			HTTP: []*ir.HTTPListener{l1},
+			TCP:  []*ir.TCPListener{l2},
+		}
+
+		tCtx, err := (&Translator{}).Translate(context.Background(), xdsIR)
+		require.NoError(t, err)
+		listeners := tCtx.XdsResources[resourcev3.ListenerType]
+		require.Len(t, listeners, 1)
+		listener := listeners[0].(*listenerv3.Listener)
+
+		require.NotNil(t, listener.PerConnectionBufferLimitBytes)
+		assert.Equal(t, uint32(131072), listener.PerConnectionBufferLimitBytes.Value)
+		assert.Nil(t, listener.MaxConnectionsToAcceptPerSocketEvent)
+	})
+
+	t.Run("scenario C: first HTTPS sets bufferLimit and default maxAccept=1, second sets maxAccept=32", func(t *testing.T) {
+		l1 := &ir.HTTPListener{
+			CoreListenerDetails: ir.CoreListenerDetails{
+				Name:    "https-1",
+				Address: "0.0.0.0",
+				Port:    443,
+			},
+			Hostnames: []string{"foo.example.com"},
+			TLS: &ir.TLSConfig{
+				ALPNProtocols: []string{"h2", "http/1.1"},
+				Certificates: []ir.TLSCertificate{
+					{
+						Name:        "cert-1",
+						Certificate: []byte("cert"),
+						PrivateKey:  []byte("key"),
+					},
+				},
+			},
+			Connection: &ir.ClientConnection{
+				BufferLimitBytes:        new(uint32(65536)),
+				MaxAcceptPerSocketEvent: new(uint32(defaultMaxAcceptConnectionsPerSocketEvent)),
+			},
+		}
+		l2 := &ir.HTTPListener{
+			CoreListenerDetails: ir.CoreListenerDetails{
+				Name:    "https-2",
+				Address: "0.0.0.0",
+				Port:    443,
+			},
+			Hostnames: []string{"bar.example.com"},
+			TLS: &ir.TLSConfig{
+				ALPNProtocols: []string{"h2", "http/1.1"},
+				Certificates: []ir.TLSCertificate{
+					{
+						Name:        "cert-2",
+						Certificate: []byte("cert"),
+						PrivateKey:  []byte("key"),
+					},
+				},
+			},
+			Connection: &ir.ClientConnection{
+				MaxAcceptPerSocketEvent: new(uint32(32)),
+			},
+		}
+		xdsIR := &ir.Xds{
+			HTTP: []*ir.HTTPListener{l1, l2},
+		}
+
+		tCtx, err := (&Translator{}).Translate(context.Background(), xdsIR)
+		require.NoError(t, err)
+		listeners := tCtx.XdsResources[resourcev3.ListenerType]
+		require.Len(t, listeners, 1)
+		listener := listeners[0].(*listenerv3.Listener)
+
+		require.NotNil(t, listener.PerConnectionBufferLimitBytes)
+		assert.Equal(t, uint32(65536), listener.PerConnectionBufferLimitBytes.Value)
+		require.NotNil(t, listener.MaxConnectionsToAcceptPerSocketEvent)
+		assert.Equal(t, uint32(32), listener.MaxConnectionsToAcceptPerSocketEvent.Value)
+	})
 }

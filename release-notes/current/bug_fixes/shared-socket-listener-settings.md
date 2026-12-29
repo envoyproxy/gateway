@@ -1,0 +1,1 @@
+Fixed an issue where multiple listeners sharing the same address and port silently overwrote socket-level settings (`tcpKeepalive`, `connection.bufferLimit`, `connection.maxAcceptPerSocketEvent`, and `timeout.tcp.connectionInspectionTimeout`) with defaults if the first processed listener did not configure ClientTrafficPolicy or those specific settings.
