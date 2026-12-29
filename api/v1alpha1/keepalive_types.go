@@ -18,6 +18,7 @@ type TCPKeepalive struct {
 	// 0 is not supported in ClientTrafficPolicy.
 	//
 	// +optional
+	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=127
 	Probes *uint32 `json:"probes,omitempty"`
 	// The duration a connection needs to be idle before keep-alive
@@ -28,7 +29,7 @@ type TCPKeepalive struct {
 	// Rounded down to whole seconds. 0s is not supported in ClientTrafficPolicy.
 	//
 	// +optional
-	// +kubebuilder:validation:XValidation:rule="duration(self) == duration('0s') || (duration(self) >= duration('1s') && duration(self) < duration('32768s'))",message="idleTime must be 0s or between 1s and 32767s"
+	// +kubebuilder:validation:XValidation:rule="duration(self) == duration('0s') || (duration(self) >= duration('1s') && duration(self) < duration('32768s'))",message="idleTime must be between 1s and 32767s, or 0s where supported"
 	IdleTime *gwapiv1.Duration `json:"idleTime,omitempty"`
 	// The duration between keep-alive probes.
 	// Defaults to `75s`.
@@ -36,6 +37,6 @@ type TCPKeepalive struct {
 	// Rounded down to whole seconds. 0s is not supported in ClientTrafficPolicy.
 	//
 	// +optional
-	// +kubebuilder:validation:XValidation:rule="duration(self) == duration('0s') || (duration(self) >= duration('1s') && duration(self) < duration('32768s'))",message="interval must be 0s or between 1s and 32767s"
+	// +kubebuilder:validation:XValidation:rule="duration(self) == duration('0s') || (duration(self) >= duration('1s') && duration(self) < duration('32768s'))",message="interval must be between 1s and 32767s, or 0s where supported"
 	Interval *gwapiv1.Duration `json:"interval,omitempty"`
 }

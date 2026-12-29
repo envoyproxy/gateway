@@ -961,7 +961,12 @@ func buildKeepAlive(tcpKeepAlive *egv1a1.TCPKeepalive) (*ir.TCPKeepalive, error)
 
 	irTCPKeepalive := &ir.TCPKeepalive{}
 
+	// The API rejects out-of-range values. They are checked again here for policies stored
+	// before the CRD was upgraded, because Envoy fails to create a listener with such values.
 	if tcpKeepAlive.Probes != nil {
+		if *tcpKeepAlive.Probes < 1 || *tcpKeepAlive.Probes > 127 {
+			return nil, fmt.Errorf("invalid Probes value %d: must be between 1 and 127", *tcpKeepAlive.Probes)
+		}
 		irTCPKeepalive.Probes = tcpKeepAlive.Probes
 	}
 
@@ -970,6 +975,9 @@ func buildKeepAlive(tcpKeepAlive *egv1a1.TCPKeepalive) (*ir.TCPKeepalive, error)
 		if err != nil {
 			return nil, fmt.Errorf("invalid IdleTime value %s", *tcpKeepAlive.IdleTime)
 		}
+		if d < time.Second || d >= 32768*time.Second {
+			return nil, fmt.Errorf("invalid IdleTime value %s: must be between 1s and 32767s", *tcpKeepAlive.IdleTime)
+		}
 		irTCPKeepalive.IdleTime = new(uint32(d.Seconds()))
 	}
 
@@ -977,6 +985,9 @@ func buildKeepAlive(tcpKeepAlive *egv1a1.TCPKeepalive) (*ir.TCPKeepalive, error)
 		d, err := time.ParseDuration(string(*tcpKeepAlive.Interval))
 		if err != nil {
 			return nil, fmt.Errorf("invalid Interval value %s", *tcpKeepAlive.Interval)
+		}
+		if d < time.Second || d >= 32768*time.Second {
+			return nil, fmt.Errorf("invalid Interval value %s: must be between 1s and 32767s", *tcpKeepAlive.Interval)
 		}
 		irTCPKeepalive.Interval = new(uint32(d.Seconds()))
 	}

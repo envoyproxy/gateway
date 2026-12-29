@@ -1663,7 +1663,8 @@ spec:
                     pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                     type: string
                     x-kubernetes-validations:
-                    - message: idleTime must be 0s or between 1s and 32767s
+                    - message: idleTime must be between 1s and 32767s, or 0s where
+                        supported
                       rule: duration(self) == duration('0s') || (duration(self) >=
                         duration('1s') && duration(self) < duration('32768s'))
                   interval:
@@ -1675,7 +1676,8 @@ spec:
                     pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                     type: string
                     x-kubernetes-validations:
-                    - message: interval must be 0s or between 1s and 32767s
+                    - message: interval must be between 1s and 32767s, or 0s where
+                        supported
                       rule: duration(self) == duration('0s') || (duration(self) >=
                         duration('1s') && duration(self) < duration('32768s'))
                   probes:
@@ -1687,6 +1689,7 @@ spec:
                       0 is not supported in ClientTrafficPolicy.
                     format: int32
                     maximum: 127
+                    minimum: 0
                     type: integer
                 type: object
                 x-kubernetes-validations:

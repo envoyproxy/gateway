@@ -578,7 +578,7 @@ func backendTrafficPolicyCases() []backendTrafficPolicyCase {
 					},
 				}
 			},
-			wantErrors: []string{"spec.tcpKeepalive.probes in body should be less than or equal to 127", "idleTime must be 0s or between 1s and 32767s", "interval must be 0s or between 1s and 32767s"},
+			wantErrors: []string{"spec.tcpKeepalive.probes in body should be less than or equal to 127", "idleTime must be between 1s and 32767s, or 0s where supported", "interval must be between 1s and 32767s, or 0s where supported"},
 		},
 		{
 			desc: "valid service targetRefs with CDS-only fields",

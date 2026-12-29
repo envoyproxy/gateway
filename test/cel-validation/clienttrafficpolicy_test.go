@@ -164,7 +164,7 @@ func TestClientTrafficPolicyTarget(t *testing.T) {
 					TCPKeepalive: &egv1a1.TCPKeepalive{IdleTime: new(gwapiv1.Duration("500ms"))},
 				}
 			},
-			wantErrors: []string{"idleTime must be 0s or between 1s and 32767s"},
+			wantErrors: []string{"idleTime must be between 1s and 32767s, or 0s where supported"},
 		},
 		{
 			desc: "tcpKeepalive interval above the kernel limit",
@@ -184,7 +184,7 @@ func TestClientTrafficPolicyTarget(t *testing.T) {
 					TCPKeepalive: &egv1a1.TCPKeepalive{Interval: new(gwapiv1.Duration("10h"))},
 				}
 			},
-			wantErrors: []string{"interval must be 0s or between 1s and 32767s"},
+			wantErrors: []string{"interval must be between 1s and 32767s, or 0s where supported"},
 		},
 		{
 			desc: "targetRef unsupported kind",
