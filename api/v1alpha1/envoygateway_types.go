@@ -620,10 +620,11 @@ type KubernetesWatchMode struct {
 	//
 	// - Type unset: Secrets are read only from SecretNamespaces, and every other
 	//   resource is watched in all namespaces.
-	// - Namespaces: every namespace in SecretNamespaces must also be in Namespaces.
-	//   Secrets are read only from SecretNamespaces, other resources from Namespaces.
-	// - NamespaceSelector: Secrets are read only from namespaces that are listed in
-	//   SecretNamespaces and match NamespaceSelector; a listed namespace that doesn't
+	// - Type Namespaces: SecretNamespaces must be a subset of the Namespaces field.
+	//   For example, with Namespaces [gateways, apps] and SecretNamespaces [gateways],
+	//   Secrets are read only from gateways, and other resources from both.
+	// - Type NamespaceSelector: Secrets are read only from namespaces that are listed
+	//   in SecretNamespaces and match NamespaceSelector; a listed namespace that doesn't
 	//   match is ignored. Other resources are watched in every matching namespace.
 	//
 	// The namespace where Envoy Gateway runs is always included, so Envoy Gateway can
