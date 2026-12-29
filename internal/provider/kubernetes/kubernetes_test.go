@@ -119,6 +119,7 @@ func TestProvider(t *testing.T) {
 		"clustertrustbundle v1":                testClusterTrustBundleV1,
 		"backend metadata change":              testBackendMetadataChange,
 		"listenerset metadata change":          testListenerSetMetadataChange,
+		"policy namespace selector":            testPolicyNamespaceSelector,
 	}
 	for name, tc := range testcases {
 		t.Run(name, func(t *testing.T) {
@@ -1828,6 +1829,80 @@ func testListenerSetMetadataChange(ctx context.Context, t *testing.T, provider *
 				maps.Equal(got.GetLabels(), step.labels) &&
 				maps.Equal(got.GetAnnotations(), step.annotations)
 		}, defaultWait, defaultTick, "%s was not reconciled", step.name)
+	}
+}
+
+// testPolicyNamespaceSelector verifies that a namespace label change triggers a reconcile when a
+// policy selects its targets by namespace labels, even if no listener uses a namespace selector.
+func testPolicyNamespaceSelector(ctx context.Context, t *testing.T, provider *Provider, resources *message.ProviderResources) {
+	cli := provider.manager.GetClient()
+
+	gc := test.GetGatewayClass("policy-ns-selector-test", egv1a1.GatewayControllerName, nil)
+	require.NoError(t, cli.Create(ctx, gc))
+	defer func() {
+		require.NoError(t, cli.Delete(ctx, gc))
+	}()
+
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "policy-ns-selector-test"}}
+	require.NoError(t, cli.Create(ctx, ns))
+
+	gw := test.GetGateway(types.NamespacedName{Namespace: ns.Name, Name: "policy-ns-selector-test"}, gc.Name, 8080)
+	require.NoError(t, cli.Create(ctx, gw))
+	defer func() {
+		require.NoError(t, cli.Delete(ctx, gw))
+	}()
+
+	btp := &egv1a1.BackendTrafficPolicy{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "policy-ns-selector-test"},
+		Spec: egv1a1.BackendTrafficPolicySpec{
+			PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+				TargetSelectors: []egv1a1.TargetSelector{{
+					Group:       new(gwapiv1.Group(gwapiv1.GroupName)),
+					Kind:        resource.KindGateway,
+					MatchLabels: map[string]string{"app": "demo"},
+					Namespaces: &egv1a1.TargetSelectorNamespaces{
+						From:     egv1a1.TargetNamespaceFromSelector,
+						Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"tier": "preview"}},
+					},
+				}},
+			},
+		},
+	}
+	require.NoError(t, cli.Create(ctx, btp))
+	defer func() {
+		require.NoError(t, cli.Delete(ctx, btp))
+	}()
+	requireResourceReady(t, resources, gc.Name, func(res *resource.Resources) bool {
+		return len(res.Gateways) == 1 &&
+			findObject(res.BackendTrafficPolicies, utils.NamespacedName(btp)) != nil
+	})
+
+	nsHasTier := func(want string) func() bool {
+		return func() bool {
+			res, ok := getGatewayClassFromResources(resources, gc.Name)
+			if !ok {
+				return false
+			}
+			got := findObject(res.Namespaces, types.NamespacedName{Name: ns.Name})
+			return got != nil && got.GetLabels()["tier"] == want
+		}
+	}
+
+	for _, step := range []struct {
+		name string
+		tier string
+	}{
+		{name: "add label", tier: "preview"},
+		{name: "remove label"},
+	} {
+		patch := client.MergeFrom(ns.DeepCopy())
+		if step.tier == "" {
+			delete(ns.Labels, "tier")
+		} else {
+			metav1.SetMetaDataLabel(&ns.ObjectMeta, "tier", step.tier)
+		}
+		require.NoError(t, cli.Patch(ctx, ns, patch), step.name)
+		require.Eventually(t, nsHasTier(step.tier), defaultWait, defaultTick, "%s was not reconciled", step.name)
 	}
 }
 

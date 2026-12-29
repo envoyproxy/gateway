@@ -2647,9 +2647,10 @@ func (r *gatewayAPIReconciler) watchResources(ctx context.Context, mgr manager.M
 		source.Kind(mgr.GetCache(), &corev1.Namespace{},
 			handler.TypedEnqueueRequestsFromMapFunc(func(ctx context.Context, ns *corev1.Namespace) []reconcile.Request {
 				// Gateway listener restricts route attachment with allowedRoutes.namespaces.from: Selector,
-				// or a Gateway restricts ListenerSet attachment with allowedListeners.namespaces.from: Selector:
-				// changing a namespace's labels after a Route or ListenerSet in it has been evaluated should
-				// trigger re-evaluation.
+				// or a Gateway restricts ListenerSet attachment with allowedListeners.namespaces.from: Selector,
+				// or a policy selects its targets with targetSelectors.namespaces.from: Selector:
+				// changing a namespace's labels after a Route, ListenerSet or policy target in it has been
+				// evaluated should trigger re-evaluation.
 				// It's hard to determine which Gateway/GatewayClass(es) are affected by a namespace label change,
 				// so we enqueue all GatewayClasses for reconciliation.
 				// Any namespace holding a candidate Route is already tracked in allAssociatedNamespaces by
@@ -2659,16 +2660,15 @@ func (r *gatewayAPIReconciler) watchResources(ctx context.Context, mgr manager.M
 				// namespace that actually contains a candidate route always shows up as a genuine diff in
 				// Resources.Namespaces and triggers a retranslation; a label change on any other namespace
 				// touches nothing tracked and correctly no-ops via the normal reflect.DeepEqual dedup.
-				if !r.hasNamespaceSelectorListener(ctx) {
+				if !r.hasNamespaceSelectorListener(ctx) && !r.hasNamespaceSelectorPolicy(ctx) {
 					return nil
 				}
 				return r.enqueueClass(ctx, ns)
 			}),
-			predicate.NewTypedPredicateFuncs(func(_ *corev1.Namespace) bool {
-				// TODO: respect the namespaceLabel filter here, but we need to be careful
-				// about the case where the label is removed from a namespace, which should trigger a reconciliation.
-				return true
-			}))); err != nil {
+			// Only the labels of a namespace are used for selection, so ignore updates that don't change them.
+			// TODO: respect the namespaceLabel filter here, but we need to be careful
+			// about the case where the label is removed from a namespace, which should trigger a reconciliation.
+			predicate.TypedLabelChangedPredicate[*corev1.Namespace]{})); err != nil {
 		return fmt.Errorf("failed to watch Namespace: %w", err)
 	}
 
@@ -3237,6 +3237,9 @@ func (r *gatewayAPIReconciler) watchResources(ctx context.Context, mgr manager.M
 			return err
 		}
 		r.log.Info("Watching additional policy resource", "resource", gvk.String())
+	}
+	if err := r.addExtServerPolicyIndexers(ctx, mgr); err != nil {
+		return err
 	}
 	for _, gvk := range r.extBackendGVKs {
 		// Check if the backend resource CRD exists before registering the watch.

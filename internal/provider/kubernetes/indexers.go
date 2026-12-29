@@ -10,6 +10,8 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/utils/ptr"
@@ -68,6 +70,10 @@ const (
 	configMapEepIndex                = "configMapEepIndex"
 	configMapHTTPRouteFilterIndex    = "configMapHTTPRouteFilterIndex"
 	secretHTTPRouteFilterIndex       = "secretHTTPRouteFilterIndex"
+	// namespaceSelectorPolicyIndex holds the policies that select their targets by namespace labels.
+	namespaceSelectorPolicyIndex = "namespaceSelectorPolicyIndex"
+	// namespaceSelectorPolicyIndexKey is the only key of namespaceSelectorPolicyIndex.
+	namespaceSelectorPolicyIndexKey = "true"
 	// ClusterTrustBundle related indexers
 	clusterTrustBundleEepIndex     = "clusterTrustBundleEepIndex"
 	clusterTrustBundleBackendIndex = "clusterTrustBundleBackendIndex"
@@ -904,6 +910,9 @@ func addSecurityPolicyIndexers(ctx context.Context, mgr manager.Manager) error {
 		configMapSecurityPolicyIndexFunc); err != nil {
 		return err
 	}
+	if err := mgr.GetFieldIndexer().IndexField(ctx, &egv1a1.SecurityPolicy{}, namespaceSelectorPolicyIndex, namespaceSelectorPolicyIndexFunc); err != nil {
+		return err
+	}
 
 	return nil
 }
@@ -1057,6 +1066,9 @@ func addCtpIndexers(ctx context.Context, mgr manager.Manager) error {
 		return err
 	}
 	if err := mgr.GetFieldIndexer().IndexField(ctx, &egv1a1.ClientTrafficPolicy{}, clusterTrustBundleCtpIndex, clusterTrustBundleCtpIndexFunc); err != nil {
+		return err
+	}
+	if err := mgr.GetFieldIndexer().IndexField(ctx, &egv1a1.ClientTrafficPolicy{}, namespaceSelectorPolicyIndex, namespaceSelectorPolicyIndexFunc); err != nil {
 		return err
 	}
 
@@ -1256,6 +1268,9 @@ func clusterTrustBundleBackendIndexFunc(rawObj client.Object) []string {
 // affected by a particular ConfigMap CRUD.
 func addBtpIndexers(ctx context.Context, mgr manager.Manager) error {
 	if err := mgr.GetFieldIndexer().IndexField(ctx, &egv1a1.BackendTrafficPolicy{}, configMapBtpIndex, configMapBtpIndexFunc); err != nil {
+		return err
+	}
+	if err := mgr.GetFieldIndexer().IndexField(ctx, &egv1a1.BackendTrafficPolicy{}, namespaceSelectorPolicyIndex, namespaceSelectorPolicyIndexFunc); err != nil {
 		return err
 	}
 
@@ -1479,6 +1494,9 @@ func addEnvoyExtensionPolicyIndexers(ctx context.Context, mgr manager.Manager) e
 		clusterTrustBundleEepIndexFunc); err != nil {
 		return err
 	}
+	if err := mgr.GetFieldIndexer().IndexField(ctx, &egv1a1.EnvoyExtensionPolicy{}, namespaceSelectorPolicyIndex, namespaceSelectorPolicyIndexFunc); err != nil {
+		return err
+	}
 
 	return nil
 }
@@ -1565,4 +1583,46 @@ func clusterTrustBundleEepIndexFunc(rawObj client.Object) []string {
 		}
 	}
 	return refs
+}
+
+// addExtServerPolicyIndexers indexes the extension server policies.
+func (r *gatewayAPIReconciler) addExtServerPolicyIndexers(ctx context.Context, mgr manager.Manager) error {
+	// The same policy resource can be registered by more than one extension,
+	// but an index can only be added once.
+	for gvk := range sets.New(r.extServerPolicies...) {
+		u := &unstructured.Unstructured{}
+		u.SetGroupVersionKind(gvk)
+		if err := mgr.GetFieldIndexer().IndexField(ctx, u, namespaceSelectorPolicyIndex, namespaceSelectorPolicyIndexFunc); err != nil {
+			// The watch waits for a CRD that is not installed yet, so don't fail here. Listing by the
+			// missing index returns an error, which hasNamespaceSelectorPolicy counts as a match.
+			if meta.IsNoMatchError(err) {
+				r.log.Info("policy resource CRD not found, skipping index", "resource", gvk.String())
+				continue
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+// namespaceSelectorPolicyIndexFunc indexes the policies that select their targets by a
+// namespace label selector (targetSelectors.namespaces.from: Selector).
+func namespaceSelectorPolicyIndexFunc(rawObj client.Object) []string {
+	var found bool
+	switch policy := rawObj.(type) {
+	case *egv1a1.ClientTrafficPolicy:
+		found = hasTargetNamespacesFromSelector(policy.Spec.TargetSelectors)
+	case *egv1a1.BackendTrafficPolicy:
+		found = hasTargetNamespacesFromSelector(policy.Spec.TargetSelectors)
+	case *egv1a1.SecurityPolicy:
+		found = hasTargetNamespacesFromSelector(policy.Spec.TargetSelectors)
+	case *egv1a1.EnvoyExtensionPolicy:
+		found = hasTargetNamespacesFromSelector(policy.Spec.TargetSelectors)
+	case *unstructured.Unstructured:
+		found = hasUnstructuredTargetNamespacesFromSelector(policy)
+	}
+	if !found {
+		return nil
+	}
+	return []string{namespaceSelectorPolicyIndexKey}
 }
