@@ -101,9 +101,12 @@ type ProxyMetricSink struct {
 	OpenTelemetry *ProxyOpenTelemetrySink `json:"openTelemetry,omitempty"`
 }
 
+// The CEL rule below still accepts port 4317, the former CRD default: objects stored before the default
+// was removed carry it even if the user never set it, and would otherwise be rejected on update.
+
 // ProxyOpenTelemetrySink defines the configuration for OpenTelemetry sink.
 //
-// +kubebuilder:validation:XValidation:rule="!has(self.host) && !has(self.port)",message="host and port are no longer supported, use backendRefs"
+// +kubebuilder:validation:XValidation:rule="!has(self.host) && (!has(self.port) || self.port == 4317)",message="host and port are no longer supported, use backendRefs"
 // +kubebuilder:validation:XValidation:rule="has(self.backendRefs) && self.backendRefs.size() > 0",message="backendRefs needs to be set"
 // +kubebuilder:validation:XValidation:message="BackendRefs must be used, backendRef is not supported.",rule="!has(self.backendRef)"
 // +kubebuilder:validation:XValidation:message="BackendRefs only support Service and Backend kind.",rule="has(self.backendRefs) ? self.backendRefs.all(f, f.kind == 'Service' || f.kind == 'Backend') : true"

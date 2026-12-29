@@ -3361,3 +3361,65 @@ func TestProxyHealthCheckLog(t *testing.T) {
 		})
 	}
 }
+
+// TestEnvoyProxyLegacyTelemetryPort checks that port 4317, the former CRD default that stored objects
+// may still carry, doesn't block updates of sinks that use backendRefs.
+func TestEnvoyProxyLegacyTelemetryPort(t *testing.T) {
+	const rejected = "host and port are no longer supported, use backendRefs"
+	cluster := egv1a1.BackendCluster{BackendRefs: []egv1a1.BackendRef{{
+		BackendObjectReference: gwapiv1.BackendObjectReference{
+			Name: "otel-collector",
+			Kind: new(gwapiv1.Kind("Service")),
+			Port: new(gwapiv1.PortNumber(4317)),
+		},
+	}}}
+	sinks := map[string]func(cluster egv1a1.BackendCluster, host *string, port int32) *egv1a1.ProxyTelemetry{
+		"tracing": func(cluster egv1a1.BackendCluster, host *string, port int32) *egv1a1.ProxyTelemetry {
+			return &egv1a1.ProxyTelemetry{Tracing: &egv1a1.ProxyTracing{Provider: egv1a1.TracingProvider{
+				Type: egv1a1.TracingProviderTypeOpenTelemetry, BackendCluster: cluster, Host: host, Port: port,
+			}}}
+		},
+		"metrics": func(cluster egv1a1.BackendCluster, host *string, port int32) *egv1a1.ProxyTelemetry {
+			return &egv1a1.ProxyTelemetry{Metrics: &egv1a1.ProxyMetrics{Sinks: []egv1a1.ProxyMetricSink{{
+				Type:          egv1a1.MetricSinkTypeOpenTelemetry,
+				OpenTelemetry: &egv1a1.ProxyOpenTelemetrySink{BackendCluster: cluster, Host: host, Port: port},
+			}}}}
+		},
+		"accesslog": func(cluster egv1a1.BackendCluster, host *string, port int32) *egv1a1.ProxyTelemetry {
+			return &egv1a1.ProxyTelemetry{AccessLog: &egv1a1.ProxyAccessLog{Settings: []egv1a1.ProxyAccessLogSetting{{
+				Sinks: []egv1a1.ProxyAccessLogSink{{
+					Type:          egv1a1.ProxyAccessLogSinkTypeOpenTelemetry,
+					OpenTelemetry: &egv1a1.OpenTelemetryEnvoyProxyAccessLog{BackendCluster: cluster, Host: host, Port: port},
+				}},
+			}}}}
+		},
+	}
+	tests := []struct {
+		name    string
+		cluster egv1a1.BackendCluster
+		host    *string
+		port    int32
+		wantErr string
+	}{
+		{name: "former-default-port", cluster: cluster, port: 4317},
+		{name: "former-default-port-without-backendrefs", port: 4317, wantErr: "backendRefs needs to be set"},
+		{name: "other-port", cluster: cluster, port: 4318, wantErr: rejected},
+		{name: "host-with-former-default-port", cluster: cluster, host: new("otel.example.com"), port: 4317, wantErr: rejected},
+	}
+	for sink, telemetry := range sinks {
+		for _, tc := range tests {
+			t.Run(sink+"-"+tc.name, func(t *testing.T) {
+				proxy := &egv1a1.EnvoyProxy{
+					ObjectMeta: metav1.ObjectMeta{Name: sink + "-" + tc.name, Namespace: metav1.NamespaceDefault},
+					Spec:       egv1a1.EnvoyProxySpec{Telemetry: telemetry(tc.cluster, tc.host, tc.port)},
+				}
+				err := c.Create(t.Context(), proxy)
+				if tc.wantErr == "" {
+					require.NoError(t, err)
+					return
+				}
+				require.ErrorContains(t, err, tc.wantErr)
+			})
+		}
+	}
+}

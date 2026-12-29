@@ -28683,7 +28683,8 @@ spec:
                                     x-kubernetes-validations:
                                     - message: host and port are no longer supported,
                                         use backendRefs
-                                      rule: '!has(self.host) && !has(self.port)'
+                                      rule: '!has(self.host) && (!has(self.port) ||
+                                        self.port == 4317)'
                                     - message: backendRefs needs to be set
                                       rule: has(self.backendRefs) && self.backendRefs.size()
                                         > 0
@@ -30991,7 +30992,8 @@ spec:
                               x-kubernetes-validations:
                               - message: host and port are no longer supported, use
                                   backendRefs
-                                rule: '!has(self.host) && !has(self.port)'
+                                rule: '!has(self.host) && (!has(self.port) || self.port
+                                  == 4317)'
                               - message: backendRefs needs to be set
                                 rule: has(self.backendRefs) && self.backendRefs.size()
                                   > 0
@@ -33088,7 +33090,8 @@ spec:
                         type: object
                         x-kubernetes-validations:
                         - message: host and port are no longer supported, use backendRefs
-                          rule: '!has(self.host) && !has(self.port)'
+                          rule: '!has(self.host) && (!has(self.port) || self.port
+                            == 4317)'
                         - message: backendRefs needs to be set
                           rule: has(self.backendRefs) && self.backendRefs.size() >
                             0

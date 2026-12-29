@@ -72,7 +72,7 @@ func detect(kind string, root *yaml.Node) fields {
 			detectLoadBalancer(fs, migrate.GetMapping(b, "backendSettings"), path+".backendSettings")
 		})
 	case egv1a1.KindEnvoyProxy:
-		detectEnvoyProxySpec(fs, spec, "spec")
+		detectEnvoyProxySpec(fs, spec, "spec", false)
 	}
 	return fs
 }
@@ -121,9 +121,8 @@ func detectSecurityPolicy(fs fields, spec *yaml.Node) {
 // detectBackendCluster records the deprecated fields of the BackendCluster at path: the host and
 // port of a telemetry sink if isSink, and the consistent hash fields of backendSettings, which is
 // inlined into the BackendCluster. backendRef isn't reported: the CRD rejects it on every
-// BackendCluster but the external auth ones, and the translator never reads it there. The default
-// EnvoyProxy spec of the EnvoyGateway configuration was added after backendRef was deprecated, so
-// it never supported it either.
+// BackendCluster but the external auth ones, and the translator never reads it there. The callers
+// report it where the CRD doesn't reject it, see detectSecurityPolicy and detectEnvoyProxySpec.
 //
 // A port is reported whenever it is set, including to its CRD default, 4317, which every sink read
 // from a cluster has: the field is removed from the API, so a manifest that still sets it fails
@@ -162,7 +161,10 @@ func detectLoadBalancer(fs fields, settings *yaml.Node, path string) {
 
 // detectEnvoyProxySpec records the deprecated fields of the EnvoyProxy spec at path, which is
 // "spec" for an EnvoyProxy resource and "envoyProxy" for the EnvoyGateway default.
-func detectEnvoyProxySpec(fs fields, spec *yaml.Node, path string) {
+//
+// embedded reports whether spec is the EnvoyGateway default. It bypasses the EnvoyProxy CRD, which
+// rejects backendRef, so Envoy Gateway used to ignore backendRef there, and now fails to start.
+func detectEnvoyProxySpec(fs fields, spec *yaml.Node, path string, embedded bool) {
 	if migrate.Has(spec, "luaValidation") {
 		fs.add(path+".luaValidation", path+".lua.validationType", "")
 	}
@@ -170,14 +172,20 @@ func detectEnvoyProxySpec(fs fields, spec *yaml.Node, path string) {
 	if telemetry == nil {
 		return
 	}
-	detectBackendCluster(fs, migrate.Lookup(telemetry, "tracing.provider"), path+".telemetry.tracing.provider", true)
+	detectSink := func(sink *yaml.Node, path string, hasHost bool) {
+		detectBackendCluster(fs, sink, path, hasHost)
+		if embedded && migrate.Has(sink, "backendRef") {
+			fs.add(path+".backendRef", path+".backendRefs", removalRelease10211)
+		}
+	}
+	detectSink(migrate.Lookup(telemetry, "tracing.provider"), path+".telemetry.tracing.provider", true)
 	each(migrate.GetMapping(telemetry, "metrics"), "sinks", path+".telemetry.metrics", func(s *yaml.Node, p string) {
-		detectBackendCluster(fs, migrate.GetMapping(s, "openTelemetry"), p+".openTelemetry", true)
+		detectSink(migrate.GetMapping(s, "openTelemetry"), p+".openTelemetry", true)
 	})
 	each(migrate.GetMapping(telemetry, "accessLog"), "settings", path+".telemetry.accessLog", func(setting *yaml.Node, p string) {
 		each(setting, "sinks", p, func(s *yaml.Node, p string) {
-			detectBackendCluster(fs, migrate.GetMapping(s, "openTelemetry"), p+".openTelemetry", true)
-			detectBackendCluster(fs, migrate.GetMapping(s, "als"), p+".als", false)
+			detectSink(migrate.GetMapping(s, "openTelemetry"), p+".openTelemetry", true)
+			detectSink(migrate.GetMapping(s, "als"), p+".als", false)
 		})
 	})
 }
@@ -206,7 +214,7 @@ func detectEnvoyGateway(eg *yaml.Node) []warning {
 	// DeprecatedField warning.
 	fs := fields{}
 	if ep := migrate.GetMapping(eg, "envoyProxy"); ep != nil {
-		detectEnvoyProxySpec(fs, ep, "envoyProxy")
+		detectEnvoyProxySpec(fs, ep, "envoyProxy", true)
 	}
 	for _, path := range slices.Sorted(maps.Keys(fs)) {
 		warnings = append(warnings, warning{path, fs[path].Message(path)})
