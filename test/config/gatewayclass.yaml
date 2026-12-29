@@ -73,6 +73,28 @@ spec:
     drainTimeout: 5s
     minDrainDuration: 1s
 ---
+kind: Namespace
+apiVersion: v1
+metadata:
+  name: monitoring
+---
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: allow-envoyproxy-telemetry
+  namespace: monitoring
+spec:
+  from:
+    - group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      namespace: envoy-gateway-system
+    - group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      namespace: gateway-conformance-infra
+  to:
+    - group: ""
+      kind: Service
+---
 kind: GatewayClass
 apiVersion: gateway.networking.k8s.io/v1
 metadata:

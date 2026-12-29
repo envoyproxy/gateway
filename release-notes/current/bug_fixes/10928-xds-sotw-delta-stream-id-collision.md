@@ -1,0 +1,1 @@
+Fixed an Envoy proxy silently no longer receiving xDS updates after a state-of-the-world (SotW) xDS stream was opened and closed with the same stream ID as the proxy's incremental (delta) xDS stream. The proxy kept serving its last received configuration until it reconnected.

@@ -33,7 +33,7 @@ title: "SecurityPolicy"
 
 SecurityPolicy can be attached to Gateway API resources using two targeting mechanisms:
 
-1. **Direct Reference (`targetRefs`)**: Explicitly reference specific resources by name and kind.
+1. **Direct Reference (`targetRefs`)**: Each entry must specify the API `group`, `kind`, and `name` of the target resource.
 2. **Label Selection (`targetSelectors`)**: Match resources based on their labels (see [targetSelectors API reference](../../api/extension_types#targetselector))
 
 The policy applies to all resources that match either targeting method. You can target various Gateway API resource types including `Gateway`, `ListenerSet`, `HTTPRoute`, `GRPCRoute`, `TCPRoute`, and `UDPRoute`.
@@ -45,6 +45,12 @@ Route-level policies apply to the targeted route regardless of whether that rout
 Note: TCPRoute and UDPRoute support is limited to authorization using client IP allow/deny lists (IP-based authorization). Other SecurityPolicy features such as JWT, API Key, Basic Auth, or OIDC are not applicable to L4 targets, since there is no HTTP request to inspect. For a UDPRoute the client IP is the source address of the datagram, and a denied source is dropped without a reply.
 
 **Important**: A SecurityPolicy can only target resources in the same namespace as the policy itself.
+
+### Authorization Path Evaluation
+
+Path-based `SecurityPolicy` authorization rules (`authorization.rules[].operation.path`) are evaluated against the path in the client request, before any path changes made by `HTTPRoute` `URLRewrite` or `RequestRedirect` filters. Authorization decisions therefore use the path sent by the client, not the path received by the backend after a rewrite.
+
+For example, a Gateway-level rule that denies `PathPrefix: /admin` denies direct requests to `/admin`, but it does not deny a request to `/pub/secret` when the matching `HTTPRoute` rewrites that path to `/admin/secret` before forwarding it upstream.
 
 ### Precedence
 
@@ -86,11 +92,12 @@ metadata:
   creationTimestamp: "2023-01-01T10:00:00Z"
 spec:
   targetRefs:
-    - kind: HTTPRoute
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
       name: my-route
   cors:
     allowOrigins:
-      - exact: https://example.com
+      - "https://example.com"
 
 ---
 # Policy created later - lower precedence
@@ -101,11 +108,12 @@ metadata:
   creationTimestamp: "2023-01-01T11:00:00Z"
 spec:
   targetRefs:
-    - kind: HTTPRoute
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
       name: my-route
   cors:
     allowOrigins:
-      - exact: https://different.com
+      - "https://different.com"
 ```
 
 In this example, `alpha-policy` would take precedence due to its earlier creation time, so the HTTPRoute would use the CORS setting from `alpha-policy`.
@@ -134,12 +142,13 @@ metadata:
   name: rule-policy
 spec:
   targetRefs:
-    - kind: HTTPRoute
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
       name: my-route
       sectionName: rule-1  # Targets specific named rule
   cors:
     allowOrigins:
-    - exact: https://rule.example.com
+    - "https://rule.example.com"
 
 ---
 # Route-level policy (high precedence)
@@ -149,11 +158,12 @@ metadata:
   name: route-policy
 spec:
   targetRefs:
-    - kind: HTTPRoute
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
       name: my-route  # No sectionName = entire route
   cors:
     allowOrigins:
-    - exact: https://route.example.com
+    - "https://route.example.com"
 
 ---
 # Listener-level policy (medium precedence)
@@ -163,12 +173,13 @@ metadata:
   name: listener-policy
 spec:
   targetRefs:
-    - kind: Gateway
+    - group: gateway.networking.k8s.io
+      kind: Gateway
       name: my-gateway
       sectionName: https-listener  # Targets specific listener
   cors:
     allowOrigins:
-    - exact: https://listener.example.com
+    - "https://listener.example.com"
 
 ---
 # Gateway-level policy (lowest precedence)
@@ -178,11 +189,12 @@ metadata:
   name: gateway-policy
 spec:
   targetRefs:
-    - kind: Gateway
+    - group: gateway.networking.k8s.io
+      kind: Gateway
       name: my-gateway  # No sectionName = entire gateway
   cors:
     allowOrigins:
-    - exact: https://gateway.example.com
+    - "https://gateway.example.com"
 ```
 
 In this example, the specific rule `rule-1` within HTTPRoute `my-route` would use the CORS settings from the route rule-level policy (`https://rule.example.com`), overriding the route-level, listener-level, and gateway-level settings.
@@ -198,12 +210,13 @@ metadata:
   namespace: default
 spec:
   targetRefs:
-    - kind: Gateway
+    - group: gateway.networking.k8s.io
+      kind: Gateway
       name: my-gateway
       sectionName: https  # Applies only to "https" listener
   cors:
     allowOrigins:
-      - exact: https://example.com
+      - "https://example.com"
 ---
 # Policy B: Applies to the entire gateway
 apiVersion: gateway.envoyproxy.io/v1alpha1
@@ -213,11 +226,12 @@ metadata:
   namespace: default
 spec:
   targetRefs:
-    - kind: Gateway
+    - group: gateway.networking.k8s.io
+      kind: Gateway
       name: my-gateway  # Applies to all listeners
   cors:
     allowOrigins:
-      - exact: https://default.com
+      - "https://default.com"
 ```
 
 In the example, policy A affects only the HTTPS listener, while policy B applies to the rest of the listeners in the gateway. Since Policy A is more specific, the system will show Overridden=True for Policy B on the https listener.
@@ -278,7 +292,7 @@ spec:
     name: my-route
   cors:
     allowOrigins:
-    - exact: https://example.com
+    - "https://example.com"
     allowMethods:
     - GET
     - POST

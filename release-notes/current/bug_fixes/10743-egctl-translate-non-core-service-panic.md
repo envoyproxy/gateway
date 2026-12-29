@@ -1,0 +1,1 @@
+Fixed `egctl x translate --add-missing-resources` panicking on a backendRef with `kind: Service` in a non-core group and no port, and synthesizing a dummy core Service for such references; only core Service references now get a dummy Service.

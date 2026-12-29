@@ -8,7 +8,7 @@ A Helm chart for Envoy Gateway CRDs
 
 ## Maintainers
 
-| Name | Email | Url |
+| Name | Email | URL |
 | ---- | ------ | --- |
 | envoy-gateway-steering-committee |  | <https://github.com/envoyproxy/gateway/blob/main/GOVERNANCE.md> |
 | envoy-gateway-maintainers |  | <https://github.com/envoyproxy/gateway/blob/main/CODEOWNERS> |
@@ -73,4 +73,3 @@ helm template eg-crds oci://docker.io/envoyproxy/gateway-crds-helm \
 | crds.envoyGateway.enabled | bool | `false` |  |
 | crds.gatewayAPI.channel | string | `"experimental"` |  |
 | crds.gatewayAPI.enabled | bool | `false` |  |
-

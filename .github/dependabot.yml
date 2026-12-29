@@ -11,6 +11,18 @@ updates:
       - /site
     schedule:
       interval: weekly
+  # Example images share the same base images, so bump them together in one PR.
+  - package-ecosystem: docker
+    directories:
+      - "examples/*"
+      # examples/* does not recurse, so list nested Dockerfile directories explicitly.
+      - "examples/extension-server/tools/docker/extension-server"
+    schedule:
+      interval: weekly
+    groups:
+      examples:
+        patterns:
+          - "*"
   - package-ecosystem: github-actions
     directories:
       - /
@@ -56,6 +68,26 @@ updates:
       k8s.io:
         patterns:
           - "k8s.io/*"
+  # Build/lint tooling has many (mostly indirect) dependencies; bump them all together in one PR.
+  - package-ecosystem: gomod
+    directories:
+      - /tools
+    schedule:
+      interval: weekly
+    allow:
+      # Include indirect dependencies so vulnerable transitive modules get bumped as well.
+      - dependency-type: all
+    ignore:
+      # Ignore cel-go, since it should be updated alongside k8s.io/apiserver
+      - dependency-name: "github.com/google/cel-go"
+      # Ignore controller-tools, since a new version regenerates all CRDs and must be bumped manually
+      - dependency-name: "sigs.k8s.io/controller-tools"
+      # Ignore code-generator, since a new version regenerates the Kubernetes clients and must be bumped manually
+      - dependency-name: "k8s.io/code-generator"
+    groups:
+      tools:
+        patterns:
+          - "*"
   - package-ecosystem: npm
     directories:
       - /site

@@ -208,6 +208,8 @@ func Shutdown(healthCheckFailureDelay, drainTimeout, minDrainDuration time.Durat
 	}
 
 	// Signal to shutdownReadyHandler that drain process is complete
+	// TODO: fix following
+	// nolint: gosec
 	if _, err := os.Create(ShutdownReadyFile); err != nil {
 		logger.Error(err, "error creating shutdown ready file")
 		return err

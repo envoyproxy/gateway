@@ -256,8 +256,8 @@ var (
 		Redirect: &Redirect{
 			Scheme:   new("https"),
 			Hostname: new("redirect.example.com"),
-			Path: &HTTPPathModifier{
-				FullReplace: new("/redirect"),
+			Path: &ExtendedHTTPPathModifier{
+				HTTPPathModifier: HTTPPathModifier{FullReplace: new("/redirect")},
 			},
 			Port:       new(uint32(8443)),
 			StatusCode: new(int32(301)),
@@ -284,7 +284,7 @@ var (
 		Redirect: &Redirect{
 			Scheme:     new("err"),
 			Hostname:   new("redirect.example.com"),
-			Path:       &HTTPPathModifier{},
+			Path:       &ExtendedHTTPPathModifier{},
 			Port:       new(uint32(8443)),
 			StatusCode: new(int32(305)),
 		},
@@ -298,9 +298,11 @@ var (
 		Redirect: &Redirect{
 			Scheme:   new("https"),
 			Hostname: new("redirect.example.com"),
-			Path: &HTTPPathModifier{
-				FullReplace:        new("/redirect"),
-				PrefixMatchReplace: new("/redirect"),
+			Path: &ExtendedHTTPPathModifier{
+				HTTPPathModifier: HTTPPathModifier{
+					FullReplace:        new("/redirect"),
+					PrefixMatchReplace: new("/redirect"),
+				},
 			},
 			Port:       new(uint32(8443)),
 			StatusCode: new(int32(301)),
@@ -2454,6 +2456,37 @@ func TestHTTP3Incompatibilities(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			require.Len(t, HTTP3Incompatibilities(tc.settings, false, false), tc.wantReasons)
+		})
+	}
+}
+
+func TestCircuitBreakerUDPOnly(t *testing.T) {
+	tests := []struct {
+		name string
+		in   *CircuitBreaker
+		want *CircuitBreaker
+	}{
+		{name: "nil", in: nil, want: nil},
+		{name: "no maxConnections", in: &CircuitBreaker{MaxPendingRequests: new(uint32(1))}, want: nil},
+		{
+			name: "keeps only maxConnections",
+			in: &CircuitBreaker{
+				MaxConnections:      new(uint32(100)),
+				MaxPendingRequests:  new(uint32(1)),
+				MaxParallelRequests: new(uint32(2)),
+				PerEndpoint:         &PerEndpointCircuitBreakers{MaxConnections: new(uint32(3))},
+			},
+			want: &CircuitBreaker{MaxConnections: new(uint32(100))},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := tc.in.UDPOnly()
+			require.Equal(t, tc.want, got)
+			if got != nil {
+				// The result must not alias the policy's value.
+				require.NotSame(t, tc.in.MaxConnections, got.MaxConnections)
+			}
 		})
 	}
 }

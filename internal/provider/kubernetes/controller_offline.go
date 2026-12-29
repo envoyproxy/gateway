@@ -13,7 +13,9 @@ import (
 	discoveryv1 "k8s.io/api/discovery/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/runtime/serializer"
 	"k8s.io/apimachinery/pkg/util/sets"
+	clienttesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -21,6 +23,7 @@ import (
 	gwapiv1b1 "sigs.k8s.io/gateway-api/apis/v1beta1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/apihelpers"
 	"github.com/envoyproxy/gateway/internal/crypto"
 	"github.com/envoyproxy/gateway/internal/envoygateway"
 	"github.com/envoyproxy/gateway/internal/envoygateway/config"
@@ -55,7 +58,7 @@ func NewOfflineGatewayAPIController(
 		extSecretGVKs          []schema.GroupVersionKind
 	)
 
-	extensionManagers := cfg.EnvoyGateway.GetExtensionManagers()
+	extensionManagers := apihelpers.GetExtensionManagers(&cfg.EnvoyGateway.EnvoyGatewaySpec)
 	for i := range extensionManagers {
 		em := &extensionManagers[i]
 		for _, rsrc := range em.Resources {
@@ -77,7 +80,7 @@ func NewOfflineGatewayAPIController(
 	}
 	allExtensions := slices.Concat(extGVKs, extServerPoliciesGVKs, extBackendPoliciesGVKs, extSecretGVKs)
 
-	cli := newOfflineGatewayAPIClient(allExtensions, cfg.EnvoyGateway.RuntimeFlags.IsEnabled(egv1a1.EndpointSliceIndex))
+	cli := newOfflineGatewayAPIClient(allExtensions, apihelpers.IsRuntimeFlagEnabled(cfg.EnvoyGateway.RuntimeFlags, egv1a1.EndpointSliceIndex))
 
 	// Seed the fake client with the secrets that the CertGen job would create
 	// in Kubernetes mode. This prevents spurious errors during reconciliation
@@ -180,8 +183,14 @@ func newOfflineGatewayAPIClient(extensionPolicies []schema.GroupVersionKind, ena
 
 	builder := fake.NewClientBuilder().
 		WithScheme(scheme).
+		// Use a plain object tracker. The default field-managed tracker runs every
+		// object through a deduced type converter, which panics on uint64 fields
+		// (e.g. ConsistentHash.TableSize). Server-side apply isn't used offline.
+		WithObjectTracker(clienttesting.NewObjectTracker(scheme, serializer.NewCodecFactory(scheme).UniversalDecoder())).
 		WithIndex(&gwapiv1.Gateway{}, classGatewayIndex, gatewayIndexFunc).
 		WithIndex(&gwapiv1.Gateway{}, secretGatewayIndex, secretGatewayIndexFunc).
+		WithIndex(&gwapiv1.Gateway{}, configMapGatewayIndex, configMapGatewayIndexFunc).
+		WithIndex(&gwapiv1.Gateway{}, clusterTrustBundleGatewayIndex, clusterTrustBundleGatewayIndexFunc).
 		WithIndex(&gwapiv1.ListenerSet{}, gatewayListenerSetIndex, gatewayListenerSetIndexFunc).
 		WithIndex(&gwapiv1.ListenerSet{}, secretListenerSetIndex, secretListenerSetIndexFunc).
 		WithIndex(&gwapiv1.HTTPRoute{}, gatewayHTTPRouteIndex, gatewayHTTPRouteIndexFunc).

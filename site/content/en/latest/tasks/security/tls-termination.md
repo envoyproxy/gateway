@@ -364,6 +364,64 @@ To prevent HTTP/2 connection coalescing across HTTPS listeners that share a port
 
 Affected listeners report the Envoy Gateway condition `gateway.envoyproxy.io/TLSCertificateNamesUnknown=True` with reason `SDSCertificateOpaque`. Configure ALPN explicitly with ClientTrafficPolicy to override the default.
 
+### Connecting to an External SDS Server
+
+The `url` above points at a Unix domain socket served by a process running alongside Envoy in the same pod. To fetch secrets from an SDS server reachable over the network instead, set `url` to `http://<host>:<port>` or `https://<host>:<port>`. Envoy Gateway builds and owns the Envoy cluster for this address itself, the same way it does for the Unix domain socket case:
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: sds-cert
+type: gateway.envoyproxy.io/sds
+stringData:
+  url: http://external-sds.example.com:8234
+  secretName: default
+```
+
+An `http` URL never secures the connection to the SDS server: any `tlsSettings` supplied alongside it is ignored.
+
+To secure the connection with TLS, use an `https` URL and add a `tlsSettings` field containing a JSON object with filesystem paths to the client certificate, private key, and CA certificate Envoy uses to authenticate the connection:
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: sds-cert
+type: gateway.envoyproxy.io/sds
+stringData:
+  url: https://external-sds.example.com:8234
+  secretName: default
+  tlsSettings: |
+    {
+      "certificatePath": "/certs/sds/tls.crt",
+      "privateKeyPath": "/certs/sds/tls.key",
+      "caCertificatePath": "/certs/sds-ca/ca.crt"
+    }
+```
+
+An `https` URL without a `tlsSettings` field falls back to a plaintext connection, the same as `http`, and Envoy Gateway logs an error noting the downgrade.
+
+These are paths to raw certificate/key files mounted into the Envoy Proxy pod, not the certificate bytes themselves: mount them the same way the socket directory is mounted for a Unix domain socket SDS server (an EnvoyProxy pod patch), or any other certificate file. This material can't be sourced from SDS itself, since that would make establishing the SDS connection depend on the SDS connection.
+
+Envoy Gateway delivers this material to Envoy as secrets over Envoy's existing xDS connection back to Envoy Gateway, referencing the raw `certificatePath`/`privateKeyPath`/`caCertificatePath` files directly — no separate generated descriptor file or extra volume mount is needed. Envoy reads and watches those raw files itself, so it picks up rotations the same way it does for any other file-sourced certificate.
+
+Envoy also verifies the SDS server's certificate hostname: it sends the address's hostname as the TLS ClientHello SNI and checks it against the certificate's DNS SAN. If `url` uses an IP address instead of a hostname, or the certificate's SAN doesn't match the address, add `sni` to `tlsSettings` to set the hostname explicitly:
+
+```yaml
+  tlsSettings: |
+    {
+      "certificatePath": "/certs/sds/tls.crt",
+      "privateKeyPath": "/certs/sds/tls.key",
+      "caCertificatePath": "/certs/sds-ca/ca.crt",
+      "sni": "external-sds.example.com"
+    }
+```
+
+A CA certificate and a client certificate can share the same external SDS server: create separate Secrets with the same `http(s)://` URL but different `secretName` values, one referenced from `caCertificateRefs` and the other from `clientCertificateRef`. `processSDSClusters` deduplicates by URL, so Envoy Gateway resolves both references against the single cluster.
+
+Secrets sharing a URL like this must agree on `tlsSettings`, since both references secure the same underlying connection. If they don't, Envoy Gateway doesn't fail translation: it keeps the `tlsSettings` of whichever Secret was created first (ties broken by namespace, then name) and ignores the rest, the same oldest-wins precedence Envoy Gateway already applies when other Gateway API resources conflict.
+
 [TCPRoute]: https://gateway-api.sigs.k8s.io/reference/api-spec/main/spec/#tcproute
 [TLSRoute]: https://gateway-api.sigs.k8s.io/reference/api-spec/main/spec/#tlsroute
 [tls-passthrough]: ../tls-passthrough/

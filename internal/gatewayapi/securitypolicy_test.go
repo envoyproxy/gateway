@@ -204,6 +204,30 @@ func Test_extractRedirectPath(t *testing.T) {
 			wantErr:     false,
 		},
 		{
+			name:        "with query",
+			redirectURL: "https://www.example.com/petstore/oauth2/callback?external=true",
+			want:        "/petstore/oauth2/callback",
+			wantErr:     false,
+		},
+		{
+			name:        "with query and header value syntax",
+			redirectURL: "%REQ(x-forwarded-proto)%://%REQ(:authority)%/petstore/oauth2/callback?a=1&b=2",
+			want:        "/petstore/oauth2/callback",
+			wantErr:     false,
+		},
+		{
+			name:        "with fragment",
+			redirectURL: "https://www.example.com/petstore/oauth2/callback#section",
+			want:        "/petstore/oauth2/callback",
+			wantErr:     false,
+		},
+		{
+			name:        "query without path",
+			redirectURL: "https://www.example.com/?external=true",
+			want:        "",
+			wantErr:     true,
+		},
+		{
 			name:        "without path",
 			redirectURL: "https://www.example.com/",
 			want:        "",
@@ -747,6 +771,40 @@ func Test_JWTProvider(t *testing.T) {
 				},
 			},
 			wantError: true,
+		},
+		{
+			name: "sanitize with cookie extraction",
+			Providers: []egv1a1.JWTProvider{
+				{
+					Name:   "test",
+					Issuer: "https://www.test.local",
+					RemoteJWKS: &egv1a1.RemoteJWKS{
+						URI: "https://test.local/jwt/public-key/jwks.json",
+					},
+					ExtractFrom: &egv1a1.JWTExtractor{
+						Cookies: []string{"session"},
+					},
+					Sanitize: new(true),
+				},
+			},
+			wantError: true,
+		},
+		{
+			name: "sanitize with header extraction",
+			Providers: []egv1a1.JWTProvider{
+				{
+					Name:   "test",
+					Issuer: "https://www.test.local",
+					RemoteJWKS: &egv1a1.RemoteJWKS{
+						URI: "https://test.local/jwt/public-key/jwks.json",
+					},
+					ExtractFrom: &egv1a1.JWTExtractor{
+						Headers: []egv1a1.JWTHeaderExtractor{{Name: "Authorization", ValuePrefix: new("Bearer ")}},
+					},
+					Sanitize: new(true),
+				},
+			},
+			wantError: false,
 		},
 	}
 

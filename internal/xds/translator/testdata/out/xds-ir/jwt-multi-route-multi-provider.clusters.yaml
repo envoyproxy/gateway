@@ -111,6 +111,10 @@
         tlsParams:
           tlsMaximumProtocolVersion: TLSv1_3
         validationContext:
+          matchTypedSubjectAltNames:
+          - matcher:
+              exact: 192.168.1.250
+            sanType: IP_ADDRESS
           trustedCa:
             filename: /etc/ssl/certs/ca-certificates.crt
       sni: 192.168.1.250

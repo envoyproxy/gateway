@@ -21,9 +21,10 @@ func Validate(regex string) error {
 
 // PathExactRegex creates a regex pattern that matches an exact path while also allowing
 // query strings, fragments, and semicolon-separated parameters that may appear in the
-// :path pseudo-header.
+// :path pseudo-header. A ";param" suffix must not contain '/', '?' or '#', so
+// "/a;p=1/child" is a descendant path and does not match "/a".
 func PathExactRegex(path string) string {
-	return "^" + regexp.QuoteMeta(path) + "(\\?.*|#.*|;.*|$)"
+	return "^" + regexp.QuoteMeta(path) + "(;[^/?#]*)?(\\?.*|#.*)?$"
 }
 
 // PathSeparatedPrefixRegex creates a regex pattern that Envoy's PathSeparatedPrefix behavior.

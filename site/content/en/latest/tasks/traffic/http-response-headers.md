@@ -16,8 +16,8 @@ upstream service.
 
 ## Adding Response Headers
 
-The `ResponseHeaderModifier` filter can add new headers to a response before it is sent to the upstream. If the response
-does not have the header configured by the filter, then that header will be added to the response. If the response
+The `ResponseHeaderModifier` filter can add new headers to a response before it is sent to the downstream client. If the
+response does not have the header configured by the filter, then that header will be added to the response. If the response
 already has the header configured by the filter, then the value of the header in the filter will be appended to the
 value of the header in the response.
 
@@ -251,10 +251,9 @@ $ curl -vvv --header "Host: headers.example" "http://${GATEWAY_HOST}/get" -H 'X-
 
 Headers can be removed from a response by simply supplying a list of header names.
 
-Setting headers is similar to adding headers. If the response does not have the header configured by the filter, then it
-will be added, but unlike [adding response headers](#adding-response-headers) which will append the value of the header
-if the response already contains it, setting a header will cause the value to be replaced by the value configured in the
-filter.
+If the response has a header whose name is in the list configured by the filter, then that header will be removed, along
+with all of its values, before the response is sent to the downstream client. If the response does not have the header,
+then the filter has no effect on it.
 
 {{< tabpane text=true >}}
 {{% tab header="Apply from stdin" %}}
@@ -324,8 +323,8 @@ spec:
 {{< /tabpane >}}
 
 Querying `headers.example/get` should result in a `200` response from the example Gateway and the output from the
-example app should indicate that the header `remove-header` that was sent by curl was removed before the upstream
-received the response.
+example app should indicate that the header `remove-header` set by the example app was removed before the
+downstream client received the response.
 
 ```console
 $ curl -vvv --header "Host: headers.example" "http://${GATEWAY_HOST}/get" -H 'X-Echo-Set-Header: remove-header: value1'

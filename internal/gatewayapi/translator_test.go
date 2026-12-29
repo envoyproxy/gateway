@@ -34,6 +34,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/endpoint"
 	"github.com/envoyproxy/gateway/internal/envoygateway/config"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
 	"github.com/envoyproxy/gateway/internal/ir"
@@ -43,6 +44,7 @@ import (
 	"github.com/envoyproxy/gateway/internal/utils/file"
 	"github.com/envoyproxy/gateway/internal/utils/test"
 	"github.com/envoyproxy/gateway/internal/wasm"
+	"github.com/envoyproxy/gateway/internal/xds/bootstrap"
 )
 
 func mustUnmarshal(t *testing.T, val []byte, out any) {
@@ -53,18 +55,19 @@ func TestTranslate(t *testing.T) {
 	useLocalOIDCDiscovery(t)
 
 	testCasesConfig := []struct {
-		name                            string
-		EnvoyPatchPolicyEnabled         bool
-		BackendEnabled                  bool
-		GatewayNamespaceMode            bool
-		RunningOnHost                   bool
-		LuaEnvoyExtensionPolicyDisabled bool
-		SDSEnabled                      bool
-		PerResourceSystemCASecret       bool
-		RateLimitClusterSettings        *egv1a1.ClusterSettings
-		EnvoyProxyPatchDisabled         bool
-		CTPHTTP1ClientScopeOnly         bool
-		OIDCTokenCookieChunkingDisabled bool
+		name                              string
+		EnvoyPatchPolicyEnabled           bool
+		BackendEnabled                    bool
+		GatewayNamespaceMode              bool
+		RunningOnHost                     bool
+		LuaEnvoyExtensionPolicyDisabled   bool
+		SDSEnabled                        bool
+		PerResourceSystemCASecret         bool
+		RateLimitClusterSettings          *egv1a1.ClusterSettings
+		EnvoyProxyPatchDisabled           bool
+		CTPHTTP1ClientScopeOnly           bool
+		OIDCTokenCookieChunkingDisabled   bool
+		PermissiveTelemetryReferenceGrant bool
 	}{
 		{
 			name:                    "envoypatchpolicy-invalid-feature-disabled",
@@ -101,6 +104,10 @@ func TestTranslate(t *testing.T) {
 			name:           "sds-invalid",
 			BackendEnabled: true,
 			SDSEnabled:     true,
+		},
+		{
+			name:       "sds-external",
+			SDSEnabled: true,
 		},
 		{
 			name: "envoyextensionpolicy-with-extproc-with-backendtlspolicy-shared-secret",
@@ -203,6 +210,10 @@ func TestTranslate(t *testing.T) {
 			name:                            "securitypolicy-with-oidc-token-cookie-chunking-disabled",
 			OIDCTokenCookieChunkingDisabled: true,
 		},
+		{
+			name:                              "envoyproxy-telemetry-backend-no-referencegrant-permissive",
+			PermissiveTelemetryReferenceGrant: true,
+		},
 	}
 
 	inputFiles, err := filepath.Glob(filepath.Join("testdata", "*.in.yaml"))
@@ -233,6 +244,7 @@ func TestTranslate(t *testing.T) {
 			envoyProxyPatchDisabled := false
 			ctpHTTP1ClientScopeOnly := false
 			oidcTokenCookieChunkingDisabled := false
+			permissiveTelemetryReferenceGrant := false
 
 			for _, config := range testCasesConfig {
 				if config.name == strings.Split(filepath.Base(inputFile), ".")[0] {
@@ -247,6 +259,7 @@ func TestTranslate(t *testing.T) {
 					envoyProxyPatchDisabled = config.EnvoyProxyPatchDisabled
 					ctpHTTP1ClientScopeOnly = config.CTPHTTP1ClientScopeOnly
 					oidcTokenCookieChunkingDisabled = config.OIDCTokenCookieChunkingDisabled
+					permissiveTelemetryReferenceGrant = config.PermissiveTelemetryReferenceGrant
 				}
 			}
 			// The config loader applies the schema defaults before settings reach the translator.
@@ -257,26 +270,28 @@ func TestTranslate(t *testing.T) {
 			}
 
 			translator := &Translator{
-				GatewayControllerName:           egv1a1.GatewayControllerName,
-				GatewayClassName:                "envoy-gateway-class",
-				GlobalRateLimitEnabled:          true,
-				RateLimitClusterSettings:        rateLimitClusterSettings,
-				EnvoyPatchPolicyEnabled:         envoyPatchPolicyEnabled,
-				BackendEnabled:                  backendEnabled,
-				ExtensionBackendsEnabled:        true,
-				SDSSecretRefEnabled:             sdsEnabled,
-				PerResourceSystemCASecret:       perResourceSystemCASecret,
-				ControllerNamespace:             "envoy-gateway-system",
-				MergeGateways:                   IsMergeGatewaysEnabled(resources),
-				MergeBackends:                   ResolveMergeBackendsConfig(resources),
-				GatewayNamespaceMode:            gatewayNamespaceMode,
-				WasmCache:                       &mockWasmCache{},
-				RunningOnHost:                   runningOnHost,
-				LuaEnvoyExtensionPolicyDisabled: luaEnvoyExtensionPolicyDisabled,
-				EnvoyProxyPatchDisabled:         envoyProxyPatchDisabled,
-				CTPHTTP1ClientScopeOnly:         ctpHTTP1ClientScopeOnly,
-				OIDCTokenCookieChunkingDisabled: oidcTokenCookieChunkingDisabled,
-				Logger:                          logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
+				BootstrapValidator:                bootstrap.Validator{},
+				GatewayControllerName:             egv1a1.GatewayControllerName,
+				GatewayClassName:                  "envoy-gateway-class",
+				GlobalRateLimitEnabled:            true,
+				RateLimitClusterSettings:          rateLimitClusterSettings,
+				EnvoyPatchPolicyEnabled:           envoyPatchPolicyEnabled,
+				BackendEnabled:                    backendEnabled,
+				ExtensionBackendsEnabled:          true,
+				SDSSecretRefEnabled:               sdsEnabled,
+				PerResourceSystemCASecret:         perResourceSystemCASecret,
+				ControllerNamespace:               "envoy-gateway-system",
+				MergeGateways:                     IsMergeGatewaysEnabled(resources),
+				MergeBackends:                     ResolveMergeBackendsConfig(resources),
+				GatewayNamespaceMode:              gatewayNamespaceMode,
+				WasmCache:                         &mockWasmCache{},
+				RunningOnHost:                     runningOnHost,
+				LuaEnvoyExtensionPolicyDisabled:   luaEnvoyExtensionPolicyDisabled,
+				EnvoyProxyPatchDisabled:           envoyProxyPatchDisabled,
+				CTPHTTP1ClientScopeOnly:           ctpHTTP1ClientScopeOnly,
+				OIDCTokenCookieChunkingDisabled:   oidcTokenCookieChunkingDisabled,
+				PermissiveTelemetryReferenceGrant: permissiveTelemetryReferenceGrant,
+				Logger:                            logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
 			}
 
 			// Add common test fixtures
@@ -615,6 +630,17 @@ func TestTranslate(t *testing.T) {
 				},
 			})
 
+			if testName(inputFile) == "endpoint-fast-path" {
+				for _, service := range resources.Services {
+					backendEndpoints := endpoint.NewBackendEndpoints(ir.ServiceKey{
+						Kind:      resource.KindService,
+						Namespace: service.Namespace, Name: service.Name,
+					},
+						resources.GetEndpointSlicesForBackend(service.Namespace, service.Name, resource.KindService))
+					backendEndpoints.Revision = 42
+					resources.BackendEndpoints = append(resources.BackendEndpoints, *backendEndpoints)
+				}
+			}
 			got, _ := translator.Translate(t.Context(), resources)
 			require.NoError(t, field.SetValue(got, "LastTransitionTime", metav1.NewTime(time.Time{})))
 
@@ -657,6 +683,7 @@ func TestTranslateWithExtensionKinds(t *testing.T) {
 			mustUnmarshal(t, input, resources)
 
 			translator := &Translator{
+				BootstrapValidator:     bootstrap.Validator{},
 				GatewayControllerName:  egv1a1.GatewayControllerName,
 				GatewayClassName:       "envoy-gateway-class",
 				GlobalRateLimitEnabled: true,
@@ -1389,8 +1416,9 @@ func TestGetRelevantGatewaysClearsStaleEnvoyProxyWarning(t *testing.T) {
 	}
 
 	translator := &Translator{
-		GatewayClassName: "eg",
-		Logger:           logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
+		GatewayClassName:   "eg",
+		BootstrapValidator: bootstrap.Validator{},
+		Logger:             logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
 	}
 
 	t.Run("GatewayClass", func(t *testing.T) {
@@ -1431,4 +1459,32 @@ func TestGetRelevantGatewaysClearsStaleEnvoyProxyWarning(t *testing.T) {
 		})
 		require.Equal(t, []string{string(egv1a1.EnvoyProxyConditionAccepted)}, conditionTypes(ep))
 	})
+}
+
+func TestInitIRsFailedGatewayKeepsEnvoyProxyConfig(t *testing.T) {
+	gwCtx := &GatewayContext{Gateway: &gwapiv1.Gateway{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "gateway-1"},
+	}}
+	gwCtx.envoyProxy = &egv1a1.EnvoyProxy{
+		Spec: egv1a1.EnvoyProxySpec{
+			Provider: &egv1a1.EnvoyProxyProvider{
+				Type: egv1a1.EnvoyProxyProviderTypeKubernetes,
+				Kubernetes: &egv1a1.EnvoyProxyKubernetesProvider{
+					EnvoyServiceAccount: &egv1a1.KubernetesServiceAccountSpec{Name: func() *string { s := "custom-sa"; return &s }()},
+				},
+			},
+		},
+	}
+
+	translator := &Translator{
+		GatewayClassName:     "eg",
+		ControllerNamespace:  "envoy-gateway-system",
+		GatewayNamespaceMode: true,
+	}
+	_, infraIR := translator.InitIRs(nil, []*GatewayContext{gwCtx})
+	require.Equal(t, gwCtx.envoyProxy, infraIR["tenant-a/gateway-1"].Proxy.Config)
+
+	translator.GatewayNamespaceMode = false
+	_, infraIR = translator.InitIRs(nil, []*GatewayContext{gwCtx})
+	require.Nil(t, infraIR["tenant-a/gateway-1"].Proxy.Config)
 }

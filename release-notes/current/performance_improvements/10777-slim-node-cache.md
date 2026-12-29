@@ -1,0 +1,1 @@
+Reduced controller memory on large clusters by caching Nodes with only the fields Envoy Gateway reads (name, addresses and the topology zone label), dropping other labels, annotations, spec and status fields such as image lists.

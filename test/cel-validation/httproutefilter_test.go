@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
@@ -36,6 +37,54 @@ func TestHTTPRouteFilter(t *testing.T) {
 		mutateStatus func(httproutefilter *egv1a1.HTTPRouteFilter)
 		wantErrors   []string
 	}{
+		{
+			desc: "valid regex redirect",
+			mutate: func(hrf *egv1a1.HTTPRouteFilter) {
+				hrf.Spec.Redirect = &egv1a1.HTTPRedirectFilter{Path: egv1a1.HTTPPathModifier{
+					Type:              egv1a1.RegexHTTPPathModifier,
+					ReplaceRegexMatch: &egv1a1.ReplaceRegexMatch{Pattern: `^/blogs/([0-9]+)$`, Substitution: `/post-\1`},
+				}}
+			},
+		},
+		{
+			desc: "redirect conflicts with rewrite",
+			mutate: func(hrf *egv1a1.HTTPRouteFilter) {
+				hrf.Spec.Redirect = &egv1a1.HTTPRedirectFilter{Path: egv1a1.HTTPPathModifier{
+					Type:              egv1a1.RegexHTTPPathModifier,
+					ReplaceRegexMatch: &egv1a1.ReplaceRegexMatch{Pattern: "old", Substitution: "new"},
+				}}
+				hrf.Spec.URLRewrite = &egv1a1.HTTPURLRewriteFilter{}
+			},
+			wantErrors: []string{"redirect cannot be combined with urlRewrite or directResponse"},
+		},
+		{
+			desc: "redirect conflicts with direct response",
+			mutate: func(hrf *egv1a1.HTTPRouteFilter) {
+				hrf.Spec.Redirect = &egv1a1.HTTPRedirectFilter{Path: egv1a1.HTTPPathModifier{
+					Type:              egv1a1.RegexHTTPPathModifier,
+					ReplaceRegexMatch: &egv1a1.ReplaceRegexMatch{Pattern: "old", Substitution: "new"},
+				}}
+				hrf.Spec.DirectResponse = &egv1a1.HTTPDirectResponseFilter{}
+			},
+			wantErrors: []string{"redirect cannot be combined with urlRewrite or directResponse"},
+		},
+		{
+			desc: "redirect missing regex settings",
+			mutate: func(hrf *egv1a1.HTTPRouteFilter) {
+				hrf.Spec.Redirect = &egv1a1.HTTPRedirectFilter{Path: egv1a1.HTTPPathModifier{Type: egv1a1.RegexHTTPPathModifier}}
+			},
+			wantErrors: []string{"If HTTPPathModifier type is ReplaceRegexMatch, replaceRegexMatch field needs to be set."},
+		},
+		{
+			desc: "redirect empty substitution",
+			mutate: func(hrf *egv1a1.HTTPRouteFilter) {
+				hrf.Spec.Redirect = &egv1a1.HTTPRedirectFilter{Path: egv1a1.HTTPPathModifier{
+					Type:              egv1a1.RegexHTTPPathModifier,
+					ReplaceRegexMatch: &egv1a1.ReplaceRegexMatch{Pattern: "old"},
+				}}
+			},
+			wantErrors: []string{"redirect substitution must not be empty"},
+		},
 		{
 			desc: "Valid RegexHTTPPathModifier",
 			mutate: func(httproutefilter *egv1a1.HTTPRouteFilter) {
@@ -563,6 +612,72 @@ func TestHTTPRouteFilterGRPCJSONTranscoder(t *testing.T) {
 				})
 			},
 			wantErrors: []string{"valueRef must refer to a core ConfigMap"},
+		},
+		{
+			desc: "body sizes are accepted",
+			mutate: func(hrf *egv1a1.HTTPRouteFilter) {
+				hrf.Spec.GRPCJSONTranscoder = transcoder(gwapiv1.LocalObjectReference{
+					Kind: "ConfigMap",
+					Name: "descriptor",
+				})
+				hrf.Spec.GRPCJSONTranscoder.BodySize = &egv1a1.GRPCJSONTranscoderBodySize{
+					MaxRequest:  new(resource.MustParse("1Mi")),
+					MaxResponse: new(resource.MustParse("64Mi")),
+				}
+			},
+			wantErrors: []string{},
+		},
+		{
+			desc: "zero request body size is rejected",
+			mutate: func(hrf *egv1a1.HTTPRouteFilter) {
+				hrf.Spec.GRPCJSONTranscoder = transcoder(gwapiv1.LocalObjectReference{
+					Kind: "ConfigMap",
+					Name: "descriptor",
+				})
+				hrf.Spec.GRPCJSONTranscoder.BodySize = &egv1a1.GRPCJSONTranscoderBodySize{
+					MaxRequest: new(resource.MustParse("0")),
+				}
+			},
+			wantErrors: []string{"spec.grpcJSONTranscoder.bodySize.maxRequest in body should match '^[1-9]+[0-9]*([EPTGMK]i|[EPTGMk])?$'"},
+		},
+		{
+			desc: "negative response body size is rejected",
+			mutate: func(hrf *egv1a1.HTTPRouteFilter) {
+				hrf.Spec.GRPCJSONTranscoder = transcoder(gwapiv1.LocalObjectReference{
+					Kind: "ConfigMap",
+					Name: "descriptor",
+				})
+				hrf.Spec.GRPCJSONTranscoder.BodySize = &egv1a1.GRPCJSONTranscoderBodySize{
+					MaxResponse: new(resource.MustParse("-1Mi")),
+				}
+			},
+			wantErrors: []string{"spec.grpcJSONTranscoder.bodySize.maxResponse in body should match '^[1-9]+[0-9]*([EPTGMK]i|[EPTGMk])?$'"},
+		},
+		{
+			desc: "SSE stream format is accepted",
+			mutate: func(hrf *egv1a1.HTTPRouteFilter) {
+				hrf.Spec.GRPCJSONTranscoder = transcoder(gwapiv1.LocalObjectReference{
+					Kind: "ConfigMap",
+					Name: "descriptor",
+				})
+				hrf.Spec.GRPCJSONTranscoder.PrintOptions = &egv1a1.JSONPrintOptions{
+					StreamFormat: new(egv1a1.JSONStreamFormatSSE),
+				}
+			},
+			wantErrors: []string{},
+		},
+		{
+			desc: "unknown stream format is rejected",
+			mutate: func(hrf *egv1a1.HTTPRouteFilter) {
+				hrf.Spec.GRPCJSONTranscoder = transcoder(gwapiv1.LocalObjectReference{
+					Kind: "ConfigMap",
+					Name: "descriptor",
+				})
+				hrf.Spec.GRPCJSONTranscoder.PrintOptions = &egv1a1.JSONPrintOptions{
+					StreamFormat: new(egv1a1.JSONStreamFormat("JSONLines")),
+				}
+			},
+			wantErrors: []string{`spec.grpcJSONTranscoder.printOptions.streamFormat: Unsupported value: "JSONLines": supported values: "Array", "NewlineDelimited", "SSE"`},
 		},
 	}
 

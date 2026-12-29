@@ -1,0 +1,34 @@
+# The published endpoints for port name "http" use target port 9000, while the
+# test's fast update brings "http" endpoints on 8080. The name now points at
+# another target port, so the fast path must leave it to full translation.
+http:
+- name: listener
+  address: 0.0.0.0
+  port: 10080
+  hostnames: ["*"]
+  routes:
+  - name: route
+    hostname: "*"
+    destination:
+      name: orders
+      settings:
+      - name: orders/backend/0
+        addressType: IP
+        protocol: HTTP
+        weight: 1
+        metadata:
+          kind: Service
+          namespace: default
+          name: orders
+          sectionName: "80"
+        endpoints:
+        - host: 10.0.0.1
+          port: 9000
+        endpointSource:
+          service:
+            kind: Service
+            namespace: default
+            name: orders
+          portName: http
+          protocol: TCP
+          revision: 1

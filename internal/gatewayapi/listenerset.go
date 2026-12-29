@@ -83,6 +83,7 @@ func (t *Translator) processListenerSet(ls *gwapiv1.ListenerSet, gatewayMap map[
 			TLS:           listener.TLS,
 			AllowedRoutes: listener.AllowedRoutes,
 			Hostname:      listener.Hostname,
+			Filters:       listener.Filters,
 		}
 
 		listenerCtx := &ListenerContext{

@@ -1,0 +1,1 @@
+The gateway-helm chart now renders `config.envoyGateway` values as templates, so a parent chart can set a value in the Envoy Gateway configuration, such as a rate limit container environment variable, from one of its global values.
