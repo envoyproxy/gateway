@@ -431,7 +431,8 @@ func (c *localFileCache) getEntry(key *cacheKey, pullPolicy PullPolicy, u *url.U
 			case Always:
 				// If the resource version is not changed, use the cached wasm module.
 				// Otherwise, pull the new one from its original URL.
-				if key.resourceVersion == ce.resourceVersionByResource[key.resourceName] {
+				// A resource that hasn't used this URL yet always pulls, even if its version is empty.
+				if version, ok := ce.resourceVersionByResource[key.resourceName]; ok && version == key.resourceVersion {
 					needPull = false
 				}
 			}
