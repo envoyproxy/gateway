@@ -220,7 +220,7 @@ type HTTPWasmCodeSource struct {
 	// SHA256 checksum that will be used to verify the Wasm code.
 	//
 	// If not specified, Envoy Gateway will not verify the downloaded Wasm code.
-	// kubebuilder:validation:Pattern=`^[a-f0-9]{64}$`
+	// +kubebuilder:validation:Pattern=`^[a-f0-9]{64}$`
 	// +optional
 	SHA256 *string `json:"sha256"`
 
@@ -241,7 +241,7 @@ type ImageWasmCodeSource struct {
 	// It must match the digest of the OCI image.
 	//
 	// If not specified, Envoy Gateway will not verify the downloaded OCI image.
-	// kubebuilder:validation:Pattern=`^[a-f0-9]{64}$`
+	// +kubebuilder:validation:Pattern=`^[a-f0-9]{64}$`
 	// +optional
 	SHA256 *string `json:"sha256"`
 

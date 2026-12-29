@@ -15,6 +15,7 @@ import (
 	mcsapiv1a1 "sigs.k8s.io/mcs-api/pkg/apis/v1alpha1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
 )
 
 func TestEndpointSliceIndexFuncs(t *testing.T) {
@@ -450,4 +451,29 @@ func TestGatewayTLSIndexFuncs(t *testing.T) {
 			require.Equal(t, tc.expectedClusterTrustBundle, clusterTrustBundleGatewayIndexFunc(gateway))
 		})
 	}
+}
+
+func TestClusterTrustBundleCtpIndexFunc(t *testing.T) {
+	refs := func(prefix string) []gwapiv1.SecretObjectReference {
+		return []gwapiv1.SecretObjectReference{
+			{Name: gwapiv1.ObjectName(prefix + "-default-kind")},
+			{Name: gwapiv1.ObjectName(prefix + "-secret"), Kind: new(gwapiv1.Kind(resource.KindSecret))},
+			{Name: gwapiv1.ObjectName(prefix + "-configmap"), Kind: new(gwapiv1.Kind(resource.KindConfigMap))},
+			{Name: gwapiv1.ObjectName(prefix + "-ctb"), Kind: new(gwapiv1.Kind(resource.KindClusterTrustBundle))},
+		}
+	}
+
+	ctp := &egv1a1.ClientTrafficPolicy{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "ctp"},
+		Spec: egv1a1.ClientTrafficPolicySpec{
+			TLS: &egv1a1.ClientTLSSettings{
+				ClientValidation: &egv1a1.ClientValidationContext{
+					CACertificateRefs: refs("ca"),
+					Crl:               &egv1a1.CrlContext{Refs: refs("crl")},
+				},
+			},
+		},
+	}
+
+	require.ElementsMatch(t, []string{"ca-ctb", "crl-ctb"}, clusterTrustBundleCtpIndexFunc(ctp))
 }

@@ -13,7 +13,9 @@ import (
 	discoveryv1 "k8s.io/api/discovery/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/runtime/serializer"
 	"k8s.io/apimachinery/pkg/util/sets"
+	clienttesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -181,6 +183,10 @@ func newOfflineGatewayAPIClient(extensionPolicies []schema.GroupVersionKind, ena
 
 	builder := fake.NewClientBuilder().
 		WithScheme(scheme).
+		// Use a plain object tracker. The default field-managed tracker runs every
+		// object through a deduced type converter, which panics on uint64 fields
+		// (e.g. ConsistentHash.TableSize). Server-side apply isn't used offline.
+		WithObjectTracker(clienttesting.NewObjectTracker(scheme, serializer.NewCodecFactory(scheme).UniversalDecoder())).
 		WithIndex(&gwapiv1.Gateway{}, classGatewayIndex, gatewayIndexFunc).
 		WithIndex(&gwapiv1.Gateway{}, secretGatewayIndex, secretGatewayIndexFunc).
 		WithIndex(&gwapiv1.Gateway{}, configMapGatewayIndex, configMapGatewayIndexFunc).

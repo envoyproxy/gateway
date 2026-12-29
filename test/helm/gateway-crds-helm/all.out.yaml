@@ -8,7 +8,7 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     api-approved.kubernetes.io: https://github.com/kubernetes-sigs/gateway-api/pull/5371
-    gateway.networking.k8s.io/bundle-version: v1.7.0
+    gateway.networking.k8s.io/bundle-version: v1.7.1
     gateway.networking.k8s.io/channel: experimental
   labels:
     gateway.networking.k8s.io/policy: Direct
@@ -1445,7 +1445,7 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     api-approved.kubernetes.io: https://github.com/kubernetes-sigs/gateway-api/pull/5371
-    gateway.networking.k8s.io/bundle-version: v1.7.0
+    gateway.networking.k8s.io/bundle-version: v1.7.1
     gateway.networking.k8s.io/channel: experimental
   name: gatewayclasses.gateway.networking.k8s.io
 spec:
@@ -1962,7 +1962,7 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     api-approved.kubernetes.io: https://github.com/kubernetes-sigs/gateway-api/pull/5371
-    gateway.networking.k8s.io/bundle-version: v1.7.0
+    gateway.networking.k8s.io/bundle-version: v1.7.1
     gateway.networking.k8s.io/channel: experimental
   name: gateways.gateway.networking.k8s.io
 spec:
@@ -2847,9 +2847,8 @@ spec:
                                       to be.
 
                                       It is expected that implementations will buffer the request body up to
-                                      `forwardBody.maxSize` bytes. Bodies over that size must be rejected with a
-                                      4xx series error (413 or 403 are common examples), and fail processing
-                                      of the filter.
+                                      `forwardBody.maxSize` bytes. Bodies over that size must be rejected with
+                                      a 413 status code, and fail processing of the filter.
 
                                       If unset, or `forwardBody.maxSize` is set to `0`, then the body will not
                                       be forwarded.
@@ -2860,15 +2859,10 @@ spec:
                                         description: |-
                                           MaxSize specifies how large in bytes the largest body that will be buffered
                                           and sent to the authorization server. If the body size is larger than
-                                          `maxSize`, then the body sent to the authorization server must be
-                                          truncated to `maxSize` bytes.
+                                          `maxSize`, then the request must be rejected with a 413 status code,
+                                          and fail processing of the filter.
 
-                                          Experimental note: This behavior needs to be checked against
-                                          various dataplanes; it may need to be changed.
-                                          See https://github.com/kubernetes-sigs/gateway-api/pull/4001#discussion_r2291405746
-                                          for more.
-
-                                          If 0, the body will not be sent to the authorization server.
+                                          If unset, or set to 0, the body will not be sent to the authorization server.
                                         format: int32
                                         minimum: 0
                                         type: integer
@@ -2935,11 +2929,32 @@ spec:
                                         x-kubernetes-list-type: set
                                       allowedResponseHeaders:
                                         description: |-
-                                          AllowedResponseHeaders specifies what headers from the authorization response
-                                          will be copied into the request to the backend.
+                                          AllowedResponseHeaders specifies which headers from the authorization
+                                          response will be copied into the request to the backend.
 
-                                          If this list is empty, then all headers from the authorization server
-                                          except Authority or Host must be copied.
+                                          If this list is empty, then no headers are to be copied from the
+                                          authorization response.
+
+                                          In order to prevent request smuggling, configuration MUST be rejected if
+                                          any of the following control headers are listed:
+                                          * `Content-Length`
+                                          * `Transfer-Encoding`
+                                          * `TE`
+                                          * `Connection`
+                                          * `Keep-Alive`
+                                          * `Upgrade`
+                                          * `Proxy-Connection`
+                                          * `Trailer`
+                                          * `HTTP2-Settings`
+                                          * `Expect`
+                                          * `Host`
+                                          * `Authority`
+                                          * `:authority`
+                                          * `Proxy-Authenticate`
+                                          * `Proxy-Authorization`
+
+                                          Headers named by the authorization response's `Connection` header
+                                          MUST also be rejected.
                                         items:
                                           type: string
                                         maxItems: 64
@@ -4941,9 +4956,8 @@ spec:
                                       to be.
 
                                       It is expected that implementations will buffer the request body up to
-                                      `forwardBody.maxSize` bytes. Bodies over that size must be rejected with a
-                                      4xx series error (413 or 403 are common examples), and fail processing
-                                      of the filter.
+                                      `forwardBody.maxSize` bytes. Bodies over that size must be rejected with
+                                      a 413 status code, and fail processing of the filter.
 
                                       If unset, or `forwardBody.maxSize` is set to `0`, then the body will not
                                       be forwarded.
@@ -4954,15 +4968,10 @@ spec:
                                         description: |-
                                           MaxSize specifies how large in bytes the largest body that will be buffered
                                           and sent to the authorization server. If the body size is larger than
-                                          `maxSize`, then the body sent to the authorization server must be
-                                          truncated to `maxSize` bytes.
+                                          `maxSize`, then the request must be rejected with a 413 status code,
+                                          and fail processing of the filter.
 
-                                          Experimental note: This behavior needs to be checked against
-                                          various dataplanes; it may need to be changed.
-                                          See https://github.com/kubernetes-sigs/gateway-api/pull/4001#discussion_r2291405746
-                                          for more.
-
-                                          If 0, the body will not be sent to the authorization server.
+                                          If unset, or set to 0, the body will not be sent to the authorization server.
                                         format: int32
                                         minimum: 0
                                         type: integer
@@ -5029,11 +5038,32 @@ spec:
                                         x-kubernetes-list-type: set
                                       allowedResponseHeaders:
                                         description: |-
-                                          AllowedResponseHeaders specifies what headers from the authorization response
-                                          will be copied into the request to the backend.
+                                          AllowedResponseHeaders specifies which headers from the authorization
+                                          response will be copied into the request to the backend.
 
-                                          If this list is empty, then all headers from the authorization server
-                                          except Authority or Host must be copied.
+                                          If this list is empty, then no headers are to be copied from the
+                                          authorization response.
+
+                                          In order to prevent request smuggling, configuration MUST be rejected if
+                                          any of the following control headers are listed:
+                                          * `Content-Length`
+                                          * `Transfer-Encoding`
+                                          * `TE`
+                                          * `Connection`
+                                          * `Keep-Alive`
+                                          * `Upgrade`
+                                          * `Proxy-Connection`
+                                          * `Trailer`
+                                          * `HTTP2-Settings`
+                                          * `Expect`
+                                          * `Host`
+                                          * `Authority`
+                                          * `:authority`
+                                          * `Proxy-Authenticate`
+                                          * `Proxy-Authorization`
+
+                                          Headers named by the authorization response's `Connection` header
+                                          MUST also be rejected.
                                         items:
                                           type: string
                                         maxItems: 64
@@ -6178,7 +6208,7 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     api-approved.kubernetes.io: https://github.com/kubernetes-sigs/gateway-api/pull/5371
-    gateway.networking.k8s.io/bundle-version: v1.7.0
+    gateway.networking.k8s.io/bundle-version: v1.7.1
     gateway.networking.k8s.io/channel: experimental
   name: grpcroutes.gateway.networking.k8s.io
 spec:
@@ -8527,7 +8557,7 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     api-approved.kubernetes.io: https://github.com/kubernetes-sigs/gateway-api/pull/5371
-    gateway.networking.k8s.io/bundle-version: v1.7.0
+    gateway.networking.k8s.io/bundle-version: v1.7.1
     gateway.networking.k8s.io/channel: experimental
   name: httproutes.gateway.networking.k8s.io
 spec:
@@ -9430,9 +9460,8 @@ spec:
                                         to be.
 
                                         It is expected that implementations will buffer the request body up to
-                                        `forwardBody.maxSize` bytes. Bodies over that size must be rejected with a
-                                        4xx series error (413 or 403 are common examples), and fail processing
-                                        of the filter.
+                                        `forwardBody.maxSize` bytes. Bodies over that size must be rejected with
+                                        a 413 status code, and fail processing of the filter.
 
                                         If unset, or `forwardBody.maxSize` is set to `0`, then the body will not
                                         be forwarded.
@@ -9443,15 +9472,10 @@ spec:
                                           description: |-
                                             MaxSize specifies how large in bytes the largest body that will be buffered
                                             and sent to the authorization server. If the body size is larger than
-                                            `maxSize`, then the body sent to the authorization server must be
-                                            truncated to `maxSize` bytes.
+                                            `maxSize`, then the request must be rejected with a 413 status code,
+                                            and fail processing of the filter.
 
-                                            Experimental note: This behavior needs to be checked against
-                                            various dataplanes; it may need to be changed.
-                                            See https://github.com/kubernetes-sigs/gateway-api/pull/4001#discussion_r2291405746
-                                            for more.
-
-                                            If 0, the body will not be sent to the authorization server.
+                                            If unset, or set to 0, the body will not be sent to the authorization server.
                                           format: int32
                                           minimum: 0
                                           type: integer
@@ -9518,11 +9542,32 @@ spec:
                                           x-kubernetes-list-type: set
                                         allowedResponseHeaders:
                                           description: |-
-                                            AllowedResponseHeaders specifies what headers from the authorization response
-                                            will be copied into the request to the backend.
+                                            AllowedResponseHeaders specifies which headers from the authorization
+                                            response will be copied into the request to the backend.
 
-                                            If this list is empty, then all headers from the authorization server
-                                            except Authority or Host must be copied.
+                                            If this list is empty, then no headers are to be copied from the
+                                            authorization response.
+
+                                            In order to prevent request smuggling, configuration MUST be rejected if
+                                            any of the following control headers are listed:
+                                            * `Content-Length`
+                                            * `Transfer-Encoding`
+                                            * `TE`
+                                            * `Connection`
+                                            * `Keep-Alive`
+                                            * `Upgrade`
+                                            * `Proxy-Connection`
+                                            * `Trailer`
+                                            * `HTTP2-Settings`
+                                            * `Expect`
+                                            * `Host`
+                                            * `Authority`
+                                            * `:authority`
+                                            * `Proxy-Authenticate`
+                                            * `Proxy-Authorization`
+
+                                            Headers named by the authorization response's `Connection` header
+                                            MUST also be rejected.
                                           items:
                                             type: string
                                           maxItems: 64
@@ -10972,9 +11017,8 @@ spec:
                                   to be.
 
                                   It is expected that implementations will buffer the request body up to
-                                  `forwardBody.maxSize` bytes. Bodies over that size must be rejected with a
-                                  4xx series error (413 or 403 are common examples), and fail processing
-                                  of the filter.
+                                  `forwardBody.maxSize` bytes. Bodies over that size must be rejected with
+                                  a 413 status code, and fail processing of the filter.
 
                                   If unset, or `forwardBody.maxSize` is set to `0`, then the body will not
                                   be forwarded.
@@ -10985,15 +11029,10 @@ spec:
                                     description: |-
                                       MaxSize specifies how large in bytes the largest body that will be buffered
                                       and sent to the authorization server. If the body size is larger than
-                                      `maxSize`, then the body sent to the authorization server must be
-                                      truncated to `maxSize` bytes.
+                                      `maxSize`, then the request must be rejected with a 413 status code,
+                                      and fail processing of the filter.
 
-                                      Experimental note: This behavior needs to be checked against
-                                      various dataplanes; it may need to be changed.
-                                      See https://github.com/kubernetes-sigs/gateway-api/pull/4001#discussion_r2291405746
-                                      for more.
-
-                                      If 0, the body will not be sent to the authorization server.
+                                      If unset, or set to 0, the body will not be sent to the authorization server.
                                     format: int32
                                     minimum: 0
                                     type: integer
@@ -11060,11 +11099,32 @@ spec:
                                     x-kubernetes-list-type: set
                                   allowedResponseHeaders:
                                     description: |-
-                                      AllowedResponseHeaders specifies what headers from the authorization response
-                                      will be copied into the request to the backend.
+                                      AllowedResponseHeaders specifies which headers from the authorization
+                                      response will be copied into the request to the backend.
 
-                                      If this list is empty, then all headers from the authorization server
-                                      except Authority or Host must be copied.
+                                      If this list is empty, then no headers are to be copied from the
+                                      authorization response.
+
+                                      In order to prevent request smuggling, configuration MUST be rejected if
+                                      any of the following control headers are listed:
+                                      * `Content-Length`
+                                      * `Transfer-Encoding`
+                                      * `TE`
+                                      * `Connection`
+                                      * `Keep-Alive`
+                                      * `Upgrade`
+                                      * `Proxy-Connection`
+                                      * `Trailer`
+                                      * `HTTP2-Settings`
+                                      * `Expect`
+                                      * `Host`
+                                      * `Authority`
+                                      * `:authority`
+                                      * `Proxy-Authenticate`
+                                      * `Proxy-Authorization`
+
+                                      Headers named by the authorization response's `Connection` header
+                                      MUST also be rejected.
                                     items:
                                       type: string
                                     maxItems: 64
@@ -13767,9 +13827,8 @@ spec:
                                         to be.
 
                                         It is expected that implementations will buffer the request body up to
-                                        `forwardBody.maxSize` bytes. Bodies over that size must be rejected with a
-                                        4xx series error (413 or 403 are common examples), and fail processing
-                                        of the filter.
+                                        `forwardBody.maxSize` bytes. Bodies over that size must be rejected with
+                                        a 413 status code, and fail processing of the filter.
 
                                         If unset, or `forwardBody.maxSize` is set to `0`, then the body will not
                                         be forwarded.
@@ -13780,15 +13839,10 @@ spec:
                                           description: |-
                                             MaxSize specifies how large in bytes the largest body that will be buffered
                                             and sent to the authorization server. If the body size is larger than
-                                            `maxSize`, then the body sent to the authorization server must be
-                                            truncated to `maxSize` bytes.
+                                            `maxSize`, then the request must be rejected with a 413 status code,
+                                            and fail processing of the filter.
 
-                                            Experimental note: This behavior needs to be checked against
-                                            various dataplanes; it may need to be changed.
-                                            See https://github.com/kubernetes-sigs/gateway-api/pull/4001#discussion_r2291405746
-                                            for more.
-
-                                            If 0, the body will not be sent to the authorization server.
+                                            If unset, or set to 0, the body will not be sent to the authorization server.
                                           format: int32
                                           minimum: 0
                                           type: integer
@@ -13855,11 +13909,32 @@ spec:
                                           x-kubernetes-list-type: set
                                         allowedResponseHeaders:
                                           description: |-
-                                            AllowedResponseHeaders specifies what headers from the authorization response
-                                            will be copied into the request to the backend.
+                                            AllowedResponseHeaders specifies which headers from the authorization
+                                            response will be copied into the request to the backend.
 
-                                            If this list is empty, then all headers from the authorization server
-                                            except Authority or Host must be copied.
+                                            If this list is empty, then no headers are to be copied from the
+                                            authorization response.
+
+                                            In order to prevent request smuggling, configuration MUST be rejected if
+                                            any of the following control headers are listed:
+                                            * `Content-Length`
+                                            * `Transfer-Encoding`
+                                            * `TE`
+                                            * `Connection`
+                                            * `Keep-Alive`
+                                            * `Upgrade`
+                                            * `Proxy-Connection`
+                                            * `Trailer`
+                                            * `HTTP2-Settings`
+                                            * `Expect`
+                                            * `Host`
+                                            * `Authority`
+                                            * `:authority`
+                                            * `Proxy-Authenticate`
+                                            * `Proxy-Authorization`
+
+                                            Headers named by the authorization response's `Connection` header
+                                            MUST also be rejected.
                                           items:
                                             type: string
                                           maxItems: 64
@@ -15309,9 +15384,8 @@ spec:
                                   to be.
 
                                   It is expected that implementations will buffer the request body up to
-                                  `forwardBody.maxSize` bytes. Bodies over that size must be rejected with a
-                                  4xx series error (413 or 403 are common examples), and fail processing
-                                  of the filter.
+                                  `forwardBody.maxSize` bytes. Bodies over that size must be rejected with
+                                  a 413 status code, and fail processing of the filter.
 
                                   If unset, or `forwardBody.maxSize` is set to `0`, then the body will not
                                   be forwarded.
@@ -15322,15 +15396,10 @@ spec:
                                     description: |-
                                       MaxSize specifies how large in bytes the largest body that will be buffered
                                       and sent to the authorization server. If the body size is larger than
-                                      `maxSize`, then the body sent to the authorization server must be
-                                      truncated to `maxSize` bytes.
+                                      `maxSize`, then the request must be rejected with a 413 status code,
+                                      and fail processing of the filter.
 
-                                      Experimental note: This behavior needs to be checked against
-                                      various dataplanes; it may need to be changed.
-                                      See https://github.com/kubernetes-sigs/gateway-api/pull/4001#discussion_r2291405746
-                                      for more.
-
-                                      If 0, the body will not be sent to the authorization server.
+                                      If unset, or set to 0, the body will not be sent to the authorization server.
                                     format: int32
                                     minimum: 0
                                     type: integer
@@ -15397,11 +15466,32 @@ spec:
                                     x-kubernetes-list-type: set
                                   allowedResponseHeaders:
                                     description: |-
-                                      AllowedResponseHeaders specifies what headers from the authorization response
-                                      will be copied into the request to the backend.
+                                      AllowedResponseHeaders specifies which headers from the authorization
+                                      response will be copied into the request to the backend.
 
-                                      If this list is empty, then all headers from the authorization server
-                                      except Authority or Host must be copied.
+                                      If this list is empty, then no headers are to be copied from the
+                                      authorization response.
+
+                                      In order to prevent request smuggling, configuration MUST be rejected if
+                                      any of the following control headers are listed:
+                                      * `Content-Length`
+                                      * `Transfer-Encoding`
+                                      * `TE`
+                                      * `Connection`
+                                      * `Keep-Alive`
+                                      * `Upgrade`
+                                      * `Proxy-Connection`
+                                      * `Trailer`
+                                      * `HTTP2-Settings`
+                                      * `Expect`
+                                      * `Host`
+                                      * `Authority`
+                                      * `:authority`
+                                      * `Proxy-Authenticate`
+                                      * `Proxy-Authorization`
+
+                                      Headers named by the authorization response's `Connection` header
+                                      MUST also be rejected.
                                     items:
                                       type: string
                                     maxItems: 64
@@ -17225,7 +17315,7 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     api-approved.kubernetes.io: https://github.com/kubernetes-sigs/gateway-api/pull/5371
-    gateway.networking.k8s.io/bundle-version: v1.7.0
+    gateway.networking.k8s.io/bundle-version: v1.7.1
     gateway.networking.k8s.io/channel: experimental
   name: listenersets.gateway.networking.k8s.io
 spec:
@@ -17665,9 +17755,8 @@ spec:
                                       to be.
 
                                       It is expected that implementations will buffer the request body up to
-                                      `forwardBody.maxSize` bytes. Bodies over that size must be rejected with a
-                                      4xx series error (413 or 403 are common examples), and fail processing
-                                      of the filter.
+                                      `forwardBody.maxSize` bytes. Bodies over that size must be rejected with
+                                      a 413 status code, and fail processing of the filter.
 
                                       If unset, or `forwardBody.maxSize` is set to `0`, then the body will not
                                       be forwarded.
@@ -17678,15 +17767,10 @@ spec:
                                         description: |-
                                           MaxSize specifies how large in bytes the largest body that will be buffered
                                           and sent to the authorization server. If the body size is larger than
-                                          `maxSize`, then the body sent to the authorization server must be
-                                          truncated to `maxSize` bytes.
+                                          `maxSize`, then the request must be rejected with a 413 status code,
+                                          and fail processing of the filter.
 
-                                          Experimental note: This behavior needs to be checked against
-                                          various dataplanes; it may need to be changed.
-                                          See https://github.com/kubernetes-sigs/gateway-api/pull/4001#discussion_r2291405746
-                                          for more.
-
-                                          If 0, the body will not be sent to the authorization server.
+                                          If unset, or set to 0, the body will not be sent to the authorization server.
                                         format: int32
                                         minimum: 0
                                         type: integer
@@ -17753,11 +17837,32 @@ spec:
                                         x-kubernetes-list-type: set
                                       allowedResponseHeaders:
                                         description: |-
-                                          AllowedResponseHeaders specifies what headers from the authorization response
-                                          will be copied into the request to the backend.
+                                          AllowedResponseHeaders specifies which headers from the authorization
+                                          response will be copied into the request to the backend.
 
-                                          If this list is empty, then all headers from the authorization server
-                                          except Authority or Host must be copied.
+                                          If this list is empty, then no headers are to be copied from the
+                                          authorization response.
+
+                                          In order to prevent request smuggling, configuration MUST be rejected if
+                                          any of the following control headers are listed:
+                                          * `Content-Length`
+                                          * `Transfer-Encoding`
+                                          * `TE`
+                                          * `Connection`
+                                          * `Keep-Alive`
+                                          * `Upgrade`
+                                          * `Proxy-Connection`
+                                          * `Trailer`
+                                          * `HTTP2-Settings`
+                                          * `Expect`
+                                          * `Host`
+                                          * `Authority`
+                                          * `:authority`
+                                          * `Proxy-Authenticate`
+                                          * `Proxy-Authorization`
+
+                                          Headers named by the authorization response's `Connection` header
+                                          MUST also be rejected.
                                         items:
                                           type: string
                                         maxItems: 64
@@ -18375,7 +18480,7 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     api-approved.kubernetes.io: https://github.com/kubernetes-sigs/gateway-api/pull/5371
-    gateway.networking.k8s.io/bundle-version: v1.7.0
+    gateway.networking.k8s.io/bundle-version: v1.7.1
     gateway.networking.k8s.io/channel: experimental
   name: referencegrants.gateway.networking.k8s.io
 spec:
@@ -18731,7 +18836,7 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     api-approved.kubernetes.io: https://github.com/kubernetes-sigs/gateway-api/pull/5371
-    gateway.networking.k8s.io/bundle-version: v1.7.0
+    gateway.networking.k8s.io/bundle-version: v1.7.1
     gateway.networking.k8s.io/channel: experimental
   name: tcproutes.gateway.networking.k8s.io
 spec:
@@ -20206,7 +20311,7 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     api-approved.kubernetes.io: https://github.com/kubernetes-sigs/gateway-api/pull/5371
-    gateway.networking.k8s.io/bundle-version: v1.7.0
+    gateway.networking.k8s.io/bundle-version: v1.7.1
     gateway.networking.k8s.io/channel: experimental
   name: tlsroutes.gateway.networking.k8s.io
 spec:
@@ -22637,7 +22742,7 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     api-approved.kubernetes.io: https://github.com/kubernetes-sigs/gateway-api/pull/5371
-    gateway.networking.k8s.io/bundle-version: v1.7.0
+    gateway.networking.k8s.io/bundle-version: v1.7.1
     gateway.networking.k8s.io/channel: experimental
   name: udproutes.gateway.networking.k8s.io
 spec:
@@ -24112,7 +24217,7 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     api-approved.kubernetes.io: https://github.com/kubernetes-sigs/gateway-api/pull/5371
-    gateway.networking.k8s.io/bundle-version: v1.7.0
+    gateway.networking.k8s.io/bundle-version: v1.7.1
     gateway.networking.k8s.io/channel: experimental
   name: xbackends.gateway.networking.x-k8s.io
 spec:
@@ -24981,7 +25086,7 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     api-approved.kubernetes.io: https://github.com/kubernetes-sigs/gateway-api/pull/5371
-    gateway.networking.k8s.io/bundle-version: v1.7.0
+    gateway.networking.k8s.io/bundle-version: v1.7.1
     gateway.networking.k8s.io/channel: experimental
   labels:
     gateway.networking.k8s.io/policy: Direct
@@ -25621,7 +25726,7 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     api-approved.kubernetes.io: https://github.com/kubernetes-sigs/gateway-api/pull/5371
-    gateway.networking.k8s.io/bundle-version: v1.7.0
+    gateway.networking.k8s.io/bundle-version: v1.7.1
     gateway.networking.k8s.io/channel: experimental
   name: xmeshes.gateway.networking.x-k8s.io
 spec:
@@ -25868,7 +25973,7 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     api-approved.kubernetes.io: https://github.com/kubernetes-sigs/gateway-api/pull/5371
-    gateway.networking.k8s.io/bundle-version: v1.7.0
+    gateway.networking.k8s.io/bundle-version: v1.7.1
     gateway.networking.k8s.io/channel: experimental
   labels:
     gateway.networking.k8s.io/policy: Direct
@@ -30303,6 +30408,9 @@ spec:
                     - LimitOnly
                     type: string
                 type: object
+                x-kubernetes-validations:
+                - message: limit must be set
+                  rule: has(self.limit)
               responseOverride:
                 description: |-
                   ResponseOverride defines the configuration to override specific responses with a custom one.
@@ -38485,7 +38593,7 @@ spec:
                                 SHA256 checksum that will be used to verify the Wasm code.
 
                                 If not specified, Envoy Gateway will not verify the downloaded Wasm code.
-                                kubebuilder:validation:Pattern=`^[a-f0-9]{64}$`
+                              pattern: ^[a-f0-9]{64}$
                               type: string
                             tls:
                               description: |-
@@ -38609,7 +38717,7 @@ spec:
                                 It must match the digest of the OCI image.
 
                                 If not specified, Envoy Gateway will not verify the downloaded OCI image.
-                                kubebuilder:validation:Pattern=`^[a-f0-9]{64}$`
+                              pattern: ^[a-f0-9]{64}$
                               type: string
                             tls:
                               description: |-
@@ -40607,7 +40715,9 @@ spec:
                 description: |-
                   MergeType controls how this EnvoyProxy merges with less specific configurations
                   in the hierarchy (EnvoyGateway defaults < GatewayClass < Gateway).
-                  If unset, this EnvoyProxy completely replaces less specific settings.
+                  If unset on a Gateway's EnvoyProxy, it completely replaces the GatewayClass's settings.
+                  If unset on a GatewayClass's EnvoyProxy, the Gateway EnvoyProxy's MergeType is used to
+                  merge over EnvoyGateway defaults, and Replace if that is unset too.
                   When merging, if this EnvoyProxy sets envoyDeployment or envoyDaemonSet and a less
                   specific configuration sets the other, the less specific workload is converted to
                   the selected kind: its container, pod and name settings are kept, and settings that
@@ -60753,6 +60863,86 @@ spec:
                   type: object
                 maxItems: 8
                 type: array
+              redirect:
+                description: |-
+                  Redirect returns a redirect response with a regex path transformation.
+                  Without a Gateway API RequestRedirect filter, the status code defaults to 302
+                  and the request scheme, hostname and port are preserved. An optional
+                  RequestRedirect filter on the same HTTPRoute rule can override the scheme,
+                  hostname, port and status code, but must not specify path. Filter order does
+                  not affect the resulting redirect.
+                  Only one redirect extension is allowed per rule.
+                  Redirect cannot be combined with URL rewriting or direct responses, and is
+                  not supported on GRPCRoutes or backendRefs.
+                properties:
+                  path:
+                    description: |-
+                      Path transforms the path in the redirect Location header using RE2 matching
+                      and substitution. The query string is preserved. Capture groups use backslash
+                      references such as \1, not $1. All matching portions are replaced.
+                      If the pattern does not match, the path is unchanged but the redirect still
+                      occurs. Constrain the HTTPRoute matches to avoid redirecting to the same URL.
+                      An optional native RequestRedirect can override the scheme, hostname, port
+                      and status code.
+                      Substitution must be non-empty and must not contain NUL, CR, LF, '?' or '#'.
+                    properties:
+                      replaceRegexMatch:
+                        description: |-
+                          ReplaceRegexMatch defines a path regex rewrite. The path portions matched by the regex pattern are replaced by the defined substitution.
+                          https://www.envoyproxy.io/docs/envoy/latest/api-v3/config/route/v3/route_components.proto#envoy-v3-api-field-config-route-v3-routeaction-regex-rewrite
+                          Some examples:
+                          (1) replaceRegexMatch:
+                                pattern: ^/service/([^/]+)(/.*)$
+                                substitution: \2/instance/\1
+                              Would transform /service/foo/v1/api into /v1/api/instance/foo.
+                          (2) replaceRegexMatch:
+                                pattern: one
+                                substitution: two
+                              Would transform /xxx/one/yyy/one/zzz into /xxx/two/yyy/two/zzz.
+                          (3) replaceRegexMatch:
+                                pattern: ^(.*?)one(.*)$
+                                substitution: \1two\2
+                              Would transform /xxx/one/yyy/one/zzz into /xxx/two/yyy/one/zzz.
+                          (3) replaceRegexMatch:
+                                pattern: (?i)/xxx/
+                                substitution: /yyy/
+                              Would transform path /aaa/XxX/bbb into /aaa/yyy/bbb (case-insensitive).
+                        properties:
+                          pattern:
+                            description: |-
+                              Pattern matches a regular expression against the value of the HTTP Path.The regex string must
+                              adhere to the syntax documented in https://github.com/google/re2/wiki/Syntax.
+                            minLength: 1
+                            type: string
+                          substitution:
+                            description: |-
+                              Substitution is an expression that replaces the matched portion.The expression may include numbered
+                              capture groups that adhere to syntax documented in https://github.com/google/re2/wiki/Syntax.
+                            type: string
+                        required:
+                        - pattern
+                        - substitution
+                        type: object
+                      type:
+                        description: HTTPPathModifierType defines the type of path
+                          redirect or rewrite.
+                        enum:
+                        - ReplaceRegexMatch
+                        type: string
+                    required:
+                    - type
+                    type: object
+                    x-kubernetes-validations:
+                    - message: redirect substitution must not be empty
+                      rule: '!has(self.replaceRegexMatch) || size(self.replaceRegexMatch.substitution)
+                        > 0'
+                    - message: If HTTPPathModifier type is ReplaceRegexMatch, replaceRegexMatch
+                        field needs to be set.
+                      rule: 'self.type == ''ReplaceRegexMatch'' ? has(self.replaceRegexMatch)
+                        : !has(self.replaceRegexMatch)'
+                required:
+                - path
+                type: object
               requestMirror:
                 description: |-
                   RequestMirror defines configuration for request mirroring modifiers.
@@ -60918,6 +61108,9 @@ spec:
                         : !has(self.replaceRegexMatch)'
                 type: object
             type: object
+            x-kubernetes-validations:
+            - message: redirect cannot be combined with urlRewrite or directResponse
+              rule: '!has(self.redirect) || (!has(self.urlRewrite) && !has(self.directResponse))'
         required:
         - spec
         type: object
@@ -61098,7 +61291,14 @@ spec:
                 - extractFrom
                 type: object
               authorization:
-                description: Authorization defines the authorization configuration.
+                description: |-
+                  Authorization defines the authorization configuration for HTTP traffic:
+                  HTTP, HTTPS and GRPC listeners, HTTPRoute and GRPCRoute.
+
+                  Using Authorization for TCP and UDP traffic is deprecated and will be removed
+                  in a future release: use Connection.Authorization and UDP.Authorization instead. Until
+                  they are set, Authorization still applies to TCP, TLS and UDP listeners and to
+                  TCPRoute, TLSRoute and UDPRoute targets, as it did before.
                 properties:
                   defaultAction:
                     description: |-
@@ -61556,6 +61756,86 @@ spec:
                     type: object
                 required:
                 - users
+                type: object
+              connection:
+                description: |-
+                  Connection defines security settings checked at the connection level:
+                  TCP, TLS, HTTP and HTTPS listeners, TCPRoute and TLSRoute. It cannot be used
+                  with HTTPRoute or GRPCRoute targets, and is ignored for UDP listeners and
+                  UDPRoute. On HTTP and HTTPS listeners, it checks each connection, and
+                  Authorization then checks each request on an allowed connection.
+                properties:
+                  authorization:
+                    description: |-
+                      Authorization defines the authorization configuration for connections.
+                      On TCP and TLS listeners and routes, it replaces the policy's top-level
+                      Authorization when set. On HTTP and HTTPS listeners, it runs in addition to it.
+                    properties:
+                      defaultAction:
+                        description: |-
+                          DefaultAction defines the default action to be taken if no rules match.
+                          If not specified, the default action is Deny.
+                        enum:
+                        - Allow
+                        - Deny
+                        type: string
+                      rules:
+                        description: |-
+                          Rules defines a list of authorization rules.
+                          These rules are evaluated in order, the first matching rule will be applied,
+                          and the rest will be skipped.
+                        items:
+                          description: ConnectionAuthorizationRule defines a single
+                            authorization rule for connections.
+                          properties:
+                            action:
+                              description: Action defines the action to be taken if
+                                the rule matches.
+                              enum:
+                              - Allow
+                              - Deny
+                              type: string
+                            name:
+                              description: |-
+                                Name is a user-friendly name for the rule.
+                                If not specified, Envoy Gateway will generate a unique name for the rule.
+                              maxLength: 253
+                              minLength: 1
+                              type: string
+                            principal:
+                              description: Principal specifies the client identity
+                                of a connection.
+                              properties:
+                                clientCIDRs:
+                                  description: |-
+                                    ClientCIDRs are the IP CIDR ranges of the client.
+                                    Valid examples are "192.168.1.0/24" or "2001:db8::/64"
+
+                                    If multiple CIDR ranges are specified, one of the CIDR ranges must match
+                                    the client IP for the rule to match.
+
+                                    The client IP is the peer address of the TCP connection, or the address
+                                    carried by the PROXY protocol when it is enabled on the listener with
+                                    `ClientTrafficPolicy`.
+                                  items:
+                                    description: |-
+                                      CIDR defines a CIDR Address range.
+                                      A CIDR can be an IPv4 address range such as "192.168.1.0/24" or an IPv6 address range such as "2001:0db8:11a3:09d7::/64".
+                                    maxLength: 64
+                                    pattern: ((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\/([0-9]+))|((([0-9a-fA-F]{1,4}:){7,7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,7}:|([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){1,2}|([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){1,3}|([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){1,4}|([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:((:[0-9a-fA-F]{1,4}){1,6})|:((:[0-9a-fA-F]{1,4}){1,7}|:)|fe80:(:[0-9a-fA-F]{0,4}){0,4}%[0-9a-zA-Z]{1,}|::(ffff(:0{1,4}){0,1}:){0,1}((25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])\.){3,3}(25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])|([0-9a-fA-F]{1,4}:){1,4}:((25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])\.){3,3}(25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9]))\/([0-9]+))
+                                    type: string
+                                  minItems: 1
+                                  type: array
+                              type: object
+                              x-kubernetes-validations:
+                              - message: clientCIDRs must be specified
+                                rule: has(self.clientCIDRs)
+                          required:
+                          - action
+                          - principal
+                          type: object
+                        type: array
+                    type: object
                 type: object
               cors:
                 description: CORS defines the configuration for Cross-Origin Resource
@@ -67502,6 +67782,15 @@ spec:
                               !has(self.backendSettings.retry.retryOn.httpStatusCodes):true):true):true
                           - message: http3 is only supported for route backends
                             rule: '!has(self.backendSettings) || !has(self.backendSettings.http3)'
+                        sanitize:
+                          description: |-
+                            Sanitize removes the JWT from the request after it is verified. The whole
+                            header or query parameter that carried the token is removed, so filters
+                            that run after JWT authentication (such as rate limiting or ext_proc) and
+                            the backend no longer see it; headers set by ClaimToHeaders are still sent.
+                            It cannot be used with cookie extraction, because Envoy does not remove
+                            tokens from cookies. Defaults to false.
+                          type: boolean
                       required:
                       - name
                       type: object
@@ -67514,6 +67803,11 @@ spec:
                         rule: has(self.remoteJWKS) || has(self.localJWKS)
                       - message: remoteJWKS and localJWKS cannot both be specified.
                         rule: '!(has(self.remoteJWKS) && has(self.localJWKS))'
+                      - message: sanitize cannot be enabled when the JWT is extracted
+                          from cookies.
+                        rule: '!(has(self.sanitize) && self.sanitize && has(self.extractFrom)
+                          && has(self.extractFrom.cookies) && size(self.extractFrom.cookies)
+                          > 0)'
                     maxItems: 16
                     minItems: 1
                     type: array
@@ -67662,9 +67956,42 @@ spec:
                     type: string
                   cookieConfig:
                     description: |-
-                      CookieConfigs allows setting the SameSite attribute for OIDC cookies.
+                      CookieConfig allows setting the SameSite and Path attributes for OIDC cookies.
                       By default, its unset.
                     properties:
+                      path:
+                        description: |-
+                          Path sets the Path attribute of the session cookies: the access token,
+                          ID token, refresh token, OAuth HMAC and OAuth expires cookies.
+                          The nonce and code verifier cookies are always scoped to the path of the
+                          redirectURL and are not affected by this field.
+
+                          Note: the path must cover all routes protected by this SecurityPolicy.
+                          Otherwise, the browser does not send the session cookies on those requests
+                          and the user is redirected to the OIDC Provider again.
+
+                          The logoutPath, which defaults to "/logout", must be within the path, so
+                          that the browser sends the session cookies on logout.
+
+                          The path must be "/" if any session cookie name in cookieNames starts with
+                          the "__Host-" prefix.
+
+                          Changing the path of an existing SecurityPolicy leaves the cookies issued
+                          under the previous path in the browser until they expire, and logout does
+                          not clear them. Rename the session cookies together with the new path, by
+                          setting a new cookieNames.suffix and new names for the session cookies set
+                          explicitly in cookieNames, so that the cookies issued under the previous
+                          path are no longer used.
+
+                          If not specified, defaults to "/".
+                        maxLength: 1024
+                        pattern: ^/(?:[-A-Za-z0-9/._~!$&'()*+=:@]|%[0-9a-fA-F]{2})*$
+                        type: string
+                        x-kubernetes-validations:
+                        - message: path must not contain . or .. segments
+                          rule: '!self.lowerAscii().matches(''(^|/)([.]|%2e){1,2}(/|$)'')'
+                        - message: path must not contain encoded slashes or backslashes
+                          rule: '!self.lowerAscii().contains(''%2f'') && !self.lowerAscii().contains(''%5c'')'
                       sameSite:
                         enum:
                         - Lax
@@ -67751,7 +68078,7 @@ spec:
                           Set this field to keep the cookie names stable across the lifetime of the
                           policy, or to share a session between policies that authenticate the same
                           users against the same provider. Policies sharing a suffix must also agree
-                          on the OIDC provider, the client, and the cookieDomain.
+                          on the OIDC provider, the client, the cookieDomain, and the cookieConfig.path.
 
                           If not specified, the generated suffix is used.
                         maxLength: 238
@@ -69770,6 +70097,21 @@ spec:
                   rule: '!(has(self.forwardAccessToken) && self.forwardAccessToken
                     && has(self.forwardIDToken) && self.forwardIDToken.header.lowerAscii()
                     == ''authorization'')'
+                - message: cookieConfig.path must be / when a session cookie name
+                    starts with the __Host- prefix
+                  rule: '!has(self.cookieConfig) || !has(self.cookieConfig.path) ||
+                    self.cookieConfig.path == ''/'' || !has(self.cookieNames) || !((has(self.cookieNames.accessToken)
+                    && self.cookieNames.accessToken.lowerAscii().startsWith(''__host-''))
+                    || (has(self.cookieNames.idToken) && self.cookieNames.idToken.lowerAscii().startsWith(''__host-''))
+                    || (has(self.cookieNames.refreshToken) && self.cookieNames.refreshToken.lowerAscii().startsWith(''__host-''))
+                    || (has(self.cookieNames.oauthHmac) && self.cookieNames.oauthHmac.lowerAscii().startsWith(''__host-''))
+                    || (has(self.cookieNames.oauthExpires) && self.cookieNames.oauthExpires.lowerAscii().startsWith(''__host-'')))'
+                - message: logoutPath, which defaults to /logout, must be within cookieConfig.path
+                  rule: '!has(self.cookieConfig) || !has(self.cookieConfig.path) ||
+                    self.cookieConfig.path == ''/'' || (has(self.logoutPath) ? self.logoutPath
+                    : ''/logout'') == self.cookieConfig.path || (has(self.logoutPath)
+                    ? self.logoutPath : ''/logout'').startsWith(self.cookieConfig.path.endsWith(''/'')
+                    ? self.cookieConfig.path : self.cookieConfig.path + ''/'')'
               targetRef:
                 description: |-
                   TargetRef is the name of the resource this policy is being attached to.
@@ -70016,6 +70358,82 @@ spec:
                     rule: 'has(self.group) ? self.group == ''gateway.networking.k8s.io''
                       : true '
                 type: array
+              udp:
+                description: |-
+                  UDP defines the security configuration for UDP traffic:
+                  UDP listeners and UDPRoute. It is ignored for other targets.
+                properties:
+                  authorization:
+                    description: |-
+                      Authorization defines the authorization configuration for UDP traffic.
+                      When set, it replaces the policy's top-level Authorization for UDP traffic.
+                    properties:
+                      defaultAction:
+                        description: |-
+                          DefaultAction defines the default action to be taken if no rules match.
+                          If not specified, the default action is Deny.
+                        enum:
+                        - Allow
+                        - Deny
+                        type: string
+                      rules:
+                        description: |-
+                          Rules defines a list of authorization rules.
+                          These rules are evaluated in order, the first matching rule will be applied,
+                          and the rest will be skipped.
+                        items:
+                          description: UDPAuthorizationRule defines a single authorization
+                            rule for UDP traffic.
+                          properties:
+                            action:
+                              description: Action defines the action to be taken if
+                                the rule matches.
+                              enum:
+                              - Allow
+                              - Deny
+                              type: string
+                            name:
+                              description: |-
+                                Name is a user-friendly name for the rule.
+                                If not specified, Envoy Gateway will generate a unique name for the rule.
+                              maxLength: 253
+                              minLength: 1
+                              type: string
+                            principal:
+                              description: Principal specifies the client identity
+                                of a datagram.
+                              properties:
+                                clientCIDRs:
+                                  description: |-
+                                    ClientCIDRs are the IP CIDR ranges of the client.
+                                    Valid examples are "192.168.1.0/24" or "2001:db8::/64"
+
+                                    If multiple CIDR ranges are specified, one of the CIDR ranges must match
+                                    the client IP for the rule to match.
+
+                                    The client IP is the source address of the datagram. The PROXY protocol
+                                    is not available for UDP, so any load balancer or NAT in front of Envoy
+                                    must preserve the source address for this to match the original client.
+                                  items:
+                                    description: |-
+                                      CIDR defines a CIDR Address range.
+                                      A CIDR can be an IPv4 address range such as "192.168.1.0/24" or an IPv6 address range such as "2001:0db8:11a3:09d7::/64".
+                                    maxLength: 64
+                                    pattern: ((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\/([0-9]+))|((([0-9a-fA-F]{1,4}:){7,7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,7}:|([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){1,2}|([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){1,3}|([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){1,4}|([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:((:[0-9a-fA-F]{1,4}){1,6})|:((:[0-9a-fA-F]{1,4}){1,7}|:)|fe80:(:[0-9a-fA-F]{0,4}){0,4}%[0-9a-zA-Z]{1,}|::(ffff(:0{1,4}){0,1}:){0,1}((25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])\.){3,3}(25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])|([0-9a-fA-F]{1,4}:){1,4}:((25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])\.){3,3}(25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9]))\/([0-9]+))
+                                    type: string
+                                  minItems: 1
+                                  type: array
+                              type: object
+                              x-kubernetes-validations:
+                              - message: clientCIDRs must be specified
+                                rule: has(self.clientCIDRs)
+                          required:
+                          - action
+                          - principal
+                          type: object
+                        type: array
+                    type: object
+                type: object
             type: object
             x-kubernetes-validations:
             - message: either targetRef or targetRefs must be used
@@ -70049,6 +70467,11 @@ spec:
             - message: sectionName is not supported for TCPRoute/TLSRoute targets
               rule: 'has(self.targetRefs) ? self.targetRefs.all(ref, !(ref.kind in
                 [''TCPRoute'', ''TLSRoute''] && has(ref.sectionName))) : true'
+            - message: connection cannot be used with HTTPRoute or GRPCRoute targets
+              rule: '!has(self.connection) || ((!has(self.targetRef) || !(self.targetRef.kind
+                in [''HTTPRoute'', ''GRPCRoute''])) && (!has(self.targetRefs) || self.targetRefs.all(ref,
+                !(ref.kind in [''HTTPRoute'', ''GRPCRoute'']))) && (!has(self.targetSelectors)
+                || self.targetSelectors.all(sel, !(sel.kind in [''HTTPRoute'', ''GRPCRoute'']))))'
             - message: if authorization.rules.principal.jwt is used, jwt must be defined,
                 unless mergeType is set and the jwt providers are inherited from the
                 parent policy
@@ -70412,13 +70835,150 @@ spec:
 ---
 # Source: gateway-crds-helm/templates/experimental-gatewayapi-crds.yaml
 #
+# config/crd/experimental/gateway.networking.k8s.io_vap_externalauthheaders.yaml
+#
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: external-auth-headers.gateway.networking.k8s.io
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups: ["gateway.networking.k8s.io"]
+      apiVersions: ["*"]
+      operations: ["CREATE", "UPDATE"]
+      resources: ["httproutes", "gateways", "listenersets"]
+      scope: Namespaced
+  matchConditions:
+  # Prevent wedging finalizer removal on already-stored non-compliant objects
+  # while still blocking spec edits during termination.
+  # Drop `has(object.metadata.deletionTimestamp) &&` if you also want to allow
+  # metadata-only updates on non-terminating objects.
+  - name: allow-terminating-spec-unchanged-updates
+    expression: >-
+      !(request.operation == 'UPDATE' &&
+        has(object.metadata.deletionTimestamp) &&
+        has(object.spec) &&
+        has(oldObject.spec) &&
+        object.spec == oldObject.spec)
+  variables:
+  - name: controlHeaders
+    expression: >-
+      ['content-length', 'transfer-encoding', 'te', 'connection',
+       'keep-alive', 'upgrade', 'proxy-connection', 'trailer',
+       'http2-settings', 'expect', 'host', 'authority', ':authority',
+       'proxy-authenticate', 'proxy-authorization']
+  # The regex below matches Gateway API's HeaderName (RFC 9110 tchar token),
+  # rejecting empty strings, whitespace, CRLF/control chars, non-ASCII
+  # case-folding lookalikes, and all ':'-prefixed HTTP/2 & HTTP/3 pseudo-headers.
+  # Kept as a literal in each filter so CEL compiles it once at policy load time.
+  - name: invalidRuleFilterHeaders
+    expression: >-
+      request.resource.resource == 'httproutes' &&
+      has(object.spec) &&
+      has(object.spec.rules)
+        ? object.spec.rules.map(rule,
+            has(rule.filters)
+              ? rule.filters.map(f,
+                  has(f.externalAuth) &&
+                  has(f.externalAuth.http) &&
+                  has(f.externalAuth.http.allowedResponseHeaders)
+                    ? f.externalAuth.http.allowedResponseHeaders
+                        .filter(h,
+                          size(h) < 1 ||
+                          size(h) > 256 ||
+                          !h.matches(r"^[A-Za-z0-9!#$%&'*+\-.^_`|~]+$") ||
+                          h.lowerAscii() in variables.controlHeaders)
+                        .map(h, strings.quote(h))
+                        .join(', ')
+                    : ''
+                ).filter(s, s != '').join(', ')
+              : ''
+          ).filter(s, s != '').join(', ')
+        : ''
+  - name: invalidBackendFilterHeaders
+    expression: >-
+      request.resource.resource == 'httproutes' &&
+      has(object.spec) &&
+      has(object.spec.rules)
+        ? object.spec.rules.map(rule,
+            has(rule.backendRefs)
+              ? rule.backendRefs.map(backend,
+                  has(backend.filters)
+                    ? backend.filters.map(f,
+                        has(f.externalAuth) &&
+                        has(f.externalAuth.http) &&
+                        has(f.externalAuth.http.allowedResponseHeaders)
+                          ? f.externalAuth.http.allowedResponseHeaders
+                              .filter(h,
+                                size(h) < 1 ||
+                                size(h) > 256 ||
+                                !h.matches(r"^[A-Za-z0-9!#$%&'*+\-.^_`|~]+$") ||
+                                h.lowerAscii() in variables.controlHeaders)
+                              .map(h, strings.quote(h))
+                              .join(', ')
+                          : ''
+                      ).filter(s, s != '').join(', ')
+                    : ''
+                ).filter(s, s != '').join(', ')
+              : ''
+          ).filter(s, s != '').join(', ')
+        : ''
+  - name: invalidListenerFilterHeaders
+    expression: >-
+      request.resource.resource in ['gateways', 'listenersets'] &&
+      has(object.spec) &&
+      has(object.spec.listeners)
+        ? object.spec.listeners.map(listener,
+            has(listener.filters) &&
+            has(listener.filters.requests)
+              ? listener.filters.requests.map(f,
+                  has(f.externalAuth) &&
+                  has(f.externalAuth.http) &&
+                  has(f.externalAuth.http.allowedResponseHeaders)
+                    ? f.externalAuth.http.allowedResponseHeaders
+                        .filter(h,
+                          size(h) < 1 ||
+                          size(h) > 256 ||
+                          !h.matches(r"^[A-Za-z0-9!#$%&'*+\-.^_`|~]+$") ||
+                          h.lowerAscii() in variables.controlHeaders)
+                        .map(h, strings.quote(h))
+                        .join(', ')
+                    : ''
+                ).filter(s, s != '').join(', ')
+              : ''
+          ).filter(s, s != '').join(', ')
+        : ''
+  validations:
+  - expression: "variables.invalidRuleFilterHeaders == ''"
+    message: "HTTPRoute rule filters must contain only valid HTTP header names and must not list control headers in externalAuth.http.allowedResponseHeaders."
+    messageExpression: >-
+      'HTTPRoute rule filters contain invalid or disallowed header(s) in externalAuth.http.allowedResponseHeaders: ' +
+      variables.invalidRuleFilterHeaders
+    reason: Invalid
+  - expression: "variables.invalidBackendFilterHeaders == ''"
+    message: "HTTPRoute backend filters must contain only valid HTTP header names and must not list control headers in externalAuth.http.allowedResponseHeaders."
+    messageExpression: >-
+      'HTTPRoute backend filters contain invalid or disallowed header(s) in externalAuth.http.allowedResponseHeaders: ' +
+      variables.invalidBackendFilterHeaders
+    reason: Invalid
+  - expression: "variables.invalidListenerFilterHeaders == ''"
+    message: "Gateway and ListenerSet listener filters must contain only valid HTTP header names and must not list control headers in externalAuth.http.allowedResponseHeaders."
+    messageExpression: >-
+      'Gateway and ListenerSet listener filters contain invalid or disallowed header(s) in externalAuth.http.allowedResponseHeaders: ' +
+      variables.invalidListenerFilterHeaders
+    reason: Invalid
+---
+# Source: gateway-crds-helm/templates/experimental-gatewayapi-crds.yaml
+#
 # config/crd/experimental/gateway.networking.k8s.io_vap_safeupgrades.yaml
 #
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
   annotations:
-    gateway.networking.k8s.io/bundle-version: v1.7.0
+    gateway.networking.k8s.io/bundle-version: v1.7.1
     gateway.networking.k8s.io/channel: standard
   name: "safe-upgrades.gateway.networking.k8s.io"
 spec:
@@ -70450,8 +71010,17 @@ spec:
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
+  name: external-auth-headers.gateway.networking.k8s.io
+spec:
+  policyName: external-auth-headers.gateway.networking.k8s.io
+  validationActions: [Deny]
+---
+# Source: gateway-crds-helm/templates/experimental-gatewayapi-crds.yaml
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
   annotations:
-    gateway.networking.k8s.io/bundle-version: v1.7.0
+    gateway.networking.k8s.io/bundle-version: v1.7.1
     gateway.networking.k8s.io/channel: standard
   name: safe-upgrades.gateway.networking.k8s.io
 spec:

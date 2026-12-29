@@ -1963,6 +1963,7 @@ func (t *Translator) buildJWT(
 			ClaimToHeaders: p.ClaimToHeaders,
 			RecomputeRoute: p.RecomputeRoute,
 			ExtractFrom:    p.ExtractFrom,
+			Sanitize:       p.Sanitize,
 		}
 		if p.RemoteJWKS != nil {
 			remoteJWKS, err := t.buildRemoteJWKS(jwtOwnerPolicy, p.RemoteJWKS, i, resources, gtwCtx)
@@ -2108,6 +2109,11 @@ func validateJWTProvider(providers []egv1a1.JWTProvider) error {
 			} else if _, err := url.ParseRequestURI(provider.RemoteJWKS.URI); err != nil {
 				errs = append(errs, fmt.Errorf("invalid remote JWKS URI: %w", err))
 			}
+		}
+
+		if ptr.Deref(provider.Sanitize, false) && provider.ExtractFrom != nil && len(provider.ExtractFrom.Cookies) > 0 {
+			errs = append(errs, fmt.Errorf(
+				"sanitize cannot be enabled when the JWT is extracted from cookies for jwt provider: %s", provider.Name))
 		}
 
 		if provider.LocalJWKS != nil {

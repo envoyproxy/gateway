@@ -148,8 +148,10 @@ type EnvoyGatewaySpec struct {
 	// 3. This EnvoyProxy default spec
 	//
 	// The merge strategy for a more specific EnvoyProxy is controlled by its
-	// spec.mergeType field. If mergeType is unset, the more specific EnvoyProxy
-	// completely replaces less specific settings.
+	// spec.mergeType field. If unset on the Gateway-level EnvoyProxy, it completely
+	// replaces the GatewayClass-level settings. If unset on the GatewayClass-level
+	// EnvoyProxy, the Gateway-level mergeType is used to merge over this default spec,
+	// and Replace if that is unset too.
 	// Note: mergeType has no effect in this default EnvoyProxySpec.
 	//
 	// +optional

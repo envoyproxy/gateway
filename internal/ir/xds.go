@@ -1721,6 +1721,9 @@ type JWTProvider struct {
 	// If empty, it defaults to extract JWT token from the Authorization HTTP request header using Bearer schema
 	// or access_token from query parameters.
 	ExtractFrom *egv1a1.JWTExtractor `json:"extractFrom,omitempty"`
+
+	// Sanitize removes the JWT from the request after it is verified.
+	Sanitize *bool `json:"sanitize,omitempty"`
 }
 
 // RemoteJWKSBackend holds the configuration for a remote JWKS backend.
@@ -1830,7 +1833,7 @@ type OIDC struct {
 	// CookieDomain sets the domain of the cookies set by the oauth filter.
 	CookieDomain *string `json:"cookieDomain,omitempty"`
 
-	// CookieConfigs allows overriding the SameSite attribute for OIDC cookies.
+	// CookieConfig allows overriding the SameSite attribute for OIDC cookies.
 	// If a specific cookie is not configured, it will use the default xds value of disabled.
 	// +optional
 	CookieConfig *egv1a1.OIDCCookieConfig `json:"cookieConfig,omitempty"`
@@ -2964,7 +2967,7 @@ type Redirect struct {
 	// Hostname configures the replacement of the request's hostname.
 	Hostname *string `json:"hostname,omitempty" yaml:"hostname,omitempty"`
 	// Path contains config for rewriting the path of the request.
-	Path *HTTPPathModifier `json:"path,omitempty" yaml:"path,omitempty"`
+	Path *ExtendedHTTPPathModifier `json:"path,omitempty" yaml:"path,omitempty"`
 	// Port configures the replacement of the request's port.
 	Port *uint32 `json:"port,omitempty" yaml:"port,omitempty"`
 	// Status code configures the redirection response's status code.
