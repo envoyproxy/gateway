@@ -1477,6 +1477,81 @@ func TestValidateProxyAccessLog(t *testing.T) {
 			},
 			expected: []error{fmt.Errorf("unable to configure access log when using File sink type but \"file\" field being empty")},
 		},
+		{
+			name: "unknown format type",
+			accessLog: &egv1a1.ProxyAccessLog{
+				Settings: []egv1a1.ProxyAccessLogSetting{
+					{
+						Format: &egv1a1.ProxyAccessLogFormat{
+							Type: new(egv1a1.ProxyAccessLogFormatType("text")),
+							Text: new("[%START_TIME%]"),
+						},
+						Sinks: []egv1a1.ProxyAccessLogSink{
+							{
+								Type: egv1a1.ProxyAccessLogSinkTypeFile,
+								File: &egv1a1.FileEnvoyProxyAccessLog{Path: "/dev/stdout"},
+							},
+						},
+					},
+				},
+			},
+			expected: []error{fmt.Errorf("unsupported access log format type %q", egv1a1.ProxyAccessLogFormatType("text"))},
+		},
+		{
+			name: "unknown sink type",
+			accessLog: &egv1a1.ProxyAccessLog{
+				Settings: []egv1a1.ProxyAccessLogSetting{
+					{
+						Format: &egv1a1.ProxyAccessLogFormat{
+							Type: new(egv1a1.ProxyAccessLogFormatTypeText),
+							Text: new("[%START_TIME%]"),
+						},
+						Sinks: []egv1a1.ProxyAccessLogSink{
+							{
+								Type: egv1a1.ProxyAccessLogSinkType("file"),
+								File: &egv1a1.FileEnvoyProxyAccessLog{Path: "/dev/stdout"},
+							},
+						},
+					},
+				},
+			},
+			expected: []error{fmt.Errorf("unsupported access log sink type %q", egv1a1.ProxyAccessLogSinkType("file"))},
+		},
+		{
+			name: "unknown ALS type",
+			accessLog: &egv1a1.ProxyAccessLog{
+				Settings: []egv1a1.ProxyAccessLogSetting{
+					{
+						Sinks: []egv1a1.ProxyAccessLogSink{
+							{
+								Type: egv1a1.ProxyAccessLogSinkTypeALS,
+								ALS: &egv1a1.ALSEnvoyProxyAccessLog{
+									Type: egv1a1.ALSEnvoyProxyAccessLogType("http"),
+								},
+							},
+						},
+					},
+				},
+			},
+			expected: []error{fmt.Errorf("unsupported ALS access log type %q", egv1a1.ALSEnvoyProxyAccessLogType("http"))},
+		},
+		{
+			name: "unknown setting type",
+			accessLog: &egv1a1.ProxyAccessLog{
+				Settings: []egv1a1.ProxyAccessLogSetting{
+					{
+						Type: new(egv1a1.ProxyAccessLogType("upstream")),
+						Sinks: []egv1a1.ProxyAccessLogSink{
+							{
+								Type: egv1a1.ProxyAccessLogSinkTypeFile,
+								File: &egv1a1.FileEnvoyProxyAccessLog{Path: "/dev/stdout"},
+							},
+						},
+					},
+				},
+			},
+			expected: []error{fmt.Errorf("unsupported access log setting type %q", egv1a1.ProxyAccessLogType("upstream"))},
+		},
 	}
 
 	for _, tc := range tests {
@@ -1569,6 +1644,29 @@ func TestValidateEnvoyProxyFields(t *testing.T) {
 				},
 			}},
 			wantPaths: []string{"telemetry.accessLog.settings[0].format"},
+			wantSanitized: &egv1a1.EnvoyProxySpec{
+				Telemetry: &egv1a1.ProxyTelemetry{
+					AccessLog: &egv1a1.ProxyAccessLog{
+						Settings: []egv1a1.ProxyAccessLogSetting{
+							{Format: textFormat, Sinks: []egv1a1.ProxyAccessLogSink{fileSink}},
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "access log setting with unknown type is dropped",
+			proxy: &egv1a1.EnvoyProxy{Spec: egv1a1.EnvoyProxySpec{
+				Telemetry: &egv1a1.ProxyTelemetry{
+					AccessLog: &egv1a1.ProxyAccessLog{
+						Settings: []egv1a1.ProxyAccessLogSetting{
+							{Type: new(egv1a1.ProxyAccessLogType("upstream")), Format: textFormat, Sinks: []egv1a1.ProxyAccessLogSink{fileSink}},
+							{Format: textFormat, Sinks: []egv1a1.ProxyAccessLogSink{fileSink}},
+						},
+					},
+				},
+			}},
+			wantPaths: []string{"telemetry.accessLog.settings[0].type"},
 			wantSanitized: &egv1a1.EnvoyProxySpec{
 				Telemetry: &egv1a1.ProxyTelemetry{
 					AccessLog: &egv1a1.ProxyAccessLog{
