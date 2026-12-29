@@ -24,6 +24,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -212,7 +213,8 @@ func (c *localFileCache) getOrFetch(key *cacheKey, opts *GetOptions) (*cacheEntr
 	)
 
 	if u, err = url.Parse(key.downloadURL); err != nil {
-		return nil, fmt.Errorf("fail to parse Wasm module fetch url: %s, error: %w", key.downloadURL, err)
+		// The parse error quotes parts of the URL, which can hold credentials.
+		return nil, errors.New("failed to parse the Wasm module URL")
 	}
 	insecure = c.allowInsecure(u.Host)
 
@@ -288,7 +290,7 @@ func (c *localFileCache) getOrFetch(key *cacheKey, opts *GetOptions) (*cacheEntr
 	if key.checksum != "" {
 		if dChecksum != key.checksum {
 			wasmRemoteFetchTotal.WithFailure(reasonChecksumMismatch).Increment()
-			return nil, fmt.Errorf("module downloaded from %v has checksum %v, which does not match: %v", key.downloadURL, dChecksum, key.checksum)
+			return nil, fmt.Errorf("module downloaded from %v has checksum %v, which does not match: %v", redactURL(key.downloadURL), dChecksum, key.checksum)
 		}
 	} else {
 		// Update the checksum with the one from the downloaded binary.
@@ -305,7 +307,7 @@ func (c *localFileCache) getOrFetch(key *cacheKey, opts *GetOptions) (*cacheEntr
 
 	if !isValidWasmBinary(b) {
 		wasmRemoteFetchTotal.WithFailure(reasonFetchError).Increment()
-		return nil, fmt.Errorf("fetched Wasm binary from %s is invalid", key.downloadURL)
+		return nil, fmt.Errorf("fetched Wasm binary from %s is invalid", redactURL(key.downloadURL))
 	}
 
 	wasmRemoteFetchTotal.WithSuccess().Increment()

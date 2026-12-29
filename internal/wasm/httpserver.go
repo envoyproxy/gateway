@@ -188,7 +188,7 @@ func (s *HTTPServer) Get(originalURL string, opts *GetOptions) (servingURL, chec
 	attempt, attempted := s.failedAttempts[originalURL]
 
 	if attempted && attempt.fails > s.MaxFailedAttempts {
-		err = fmt.Errorf("failed to get Wasm module %s after %d attempts", originalURL, s.MaxFailedAttempts)
+		err = fmt.Errorf("failed to get Wasm module %s after %d attempts", redactURL(originalURL), s.MaxFailedAttempts)
 		s.logger.Error(err, "")
 		return "", "", err
 	}
@@ -197,7 +197,7 @@ func (s *HTTPServer) Get(originalURL string, opts *GetOptions) (servingURL, chec
 	// Even it's already cached, the file cache may still download the Wasm module
 	// again if it is expired or it needs to be updated.
 	if localFile, checksum, err = s.cache.Get(originalURL, opts); err != nil {
-		s.logger.Error(err, "Failed to get Wasm module", "URL", originalURL)
+		s.logger.Error(err, "Failed to get Wasm module", "URL", redactURL(originalURL))
 		attempt, attempted = s.failedAttempts[originalURL]
 		if !attempted {
 			attempt = attemptEntry{fails: 0, last: time.Now(), delay: s.FailedAttemptResetDelay}
@@ -265,7 +265,7 @@ func (s *HTTPServer) resetFailedAttempts(ctx context.Context) {
 			s.failedAttemptsMux.Lock()
 			for k, m := range s.failedAttempts {
 				if m.expired() {
-					s.logger.Info("Reset failed attempts", "URL", k)
+					s.logger.Info("Reset failed attempts", "URL", redactURL(k))
 					delete(s.failedAttempts, k)
 				}
 			}
