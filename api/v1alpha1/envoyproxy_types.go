@@ -248,8 +248,8 @@ type EnvoyProxySpec struct {
 	// EnvoyExtensionPolicy resources. Each entry registers a module by a logical
 	// name and a source: a Local path, an HTTP URL, or an OCI Image.
 	//
-	// When EnvoyExtensionPolicy.wasm[].code is omitted, wasm[].name is looked up
-	// in this list.
+	// EnvoyExtensionPolicy resources reference a module by setting wasm[].name to
+	// its name in this list.
 	//
 	// The EnvoyProxy owner is responsible for ensuring Local modules are available
 	// on the proxy container's filesystem (e.g., via init containers, custom images,

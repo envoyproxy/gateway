@@ -29,9 +29,9 @@ type Wasm struct {
 	// It's also used for logging/debugging.
 	// If not specified, EG will generate a unique name for the Wasm extension.
 	//
-	// To use a module registered in EnvoyProxy.spec.wasmModules, omit Code and
-	// set Name to the registered module name. This is the recommended way to
-	// configure a Wasm extension.
+	// To use a module registered in EnvoyProxy.spec.wasmModules, set Name to the
+	// registered module name. This is the recommended way to configure a Wasm
+	// extension.
 	//
 	// +optional
 	// +kubebuilder:validation:MaxLength=253
@@ -213,9 +213,14 @@ type WasmModuleSource struct {
 	// +optional
 	Image *ImageWasmCodeSource `json:"image,omitempty"`
 
-	// PullPolicy is the policy to use when pulling the Wasm module by either
-	// the HTTP or Image source. It has the same semantics as the pullPolicy
-	// field of EnvoyExtensionPolicy.wasm[].code and is not allowed for Local.
+	// PullPolicy is the policy to use when pulling the Wasm module from an HTTP or
+	// Image source. It is not allowed for Local, and has no effect when sha256 is set.
+	//
+	// Defaults to IfNotPresent, or to Always for OCI images whose tag is latest.
+	//
+	// Note: Always does not pull the module every time an Envoy proxy requests it.
+	// Envoy Gateway pulls it again only when the EnvoyProxy resource, or the
+	// EnvoyGateway configuration, that registers it changes.
 	//
 	// +optional
 	PullPolicy *ImagePullPolicy `json:"pullPolicy,omitempty"`
@@ -235,7 +240,7 @@ type LocalWasmModuleSource struct {
 // by EnvoyExtensionPolicy resources.
 type WasmModuleEntry struct {
 	// Name is the logical name for this module. EnvoyExtensionPolicy resources
-	// reference modules by this name in wasm[].name, with wasm[].code omitted.
+	// reference modules by this name in wasm[].name.
 	//
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253

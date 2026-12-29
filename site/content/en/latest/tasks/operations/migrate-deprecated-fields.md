@@ -190,7 +190,7 @@ telemetry:
 The `code` of a `wasm` entry in EnvoyExtensionPolicy is replaced by a module registered in
 `spec.wasmModules` of the EnvoyProxy. The EnvoyProxy is a separate resource, so the command can't
 move the module for you. Register it there first, then set `wasm[].name` to the registered name and
-remove `code`. See [Registered Wasm module][] for an example.
+remove `code`. See [Wasm Extensions][] for an example.
 
 The pull secret and CA certificate of a registered module must be in the namespace of the EnvoyProxy,
 so copy them there if they are in the namespace of the policy.
@@ -253,4 +253,4 @@ ignored because its replacement is also set, is removed.
 
 [ReferenceGrant]: https://gateway-api.sigs.k8s.io/reference/api-types/referencegrant/
 [Backend]: ../../tasks/traffic/backend.md
-[Registered Wasm module]: ../../tasks/extensibility/wasm.md#registered-wasm-module
+[Wasm Extensions]: ../../tasks/extensibility/wasm.md

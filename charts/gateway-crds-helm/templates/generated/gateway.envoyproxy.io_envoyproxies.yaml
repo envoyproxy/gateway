@@ -20219,8 +20219,8 @@ spec:
                   EnvoyExtensionPolicy resources. Each entry registers a module by a logical
                   name and a source: a Local path, an HTTP URL, or an OCI Image.
 
-                  When EnvoyExtensionPolicy.wasm[].code is omitted, wasm[].name is looked up
-                  in this list.
+                  EnvoyExtensionPolicy resources reference a module by setting wasm[].name to
+                  its name in this list.
 
                   The EnvoyProxy owner is responsible for ensuring Local modules are available
                   on the proxy container's filesystem (e.g., via init containers, custom images,
@@ -20235,7 +20235,7 @@ spec:
                     name:
                       description: |-
                         Name is the logical name for this module. EnvoyExtensionPolicy resources
-                        reference modules by this name in wasm[].name, with wasm[].code omitted.
+                        reference modules by this name in wasm[].name.
                       maxLength: 253
                       minLength: 1
                       pattern: ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$
@@ -20462,9 +20462,14 @@ spec:
                           type: object
                         pullPolicy:
                           description: |-
-                            PullPolicy is the policy to use when pulling the Wasm module by either
-                            the HTTP or Image source. It has the same semantics as the pullPolicy
-                            field of EnvoyExtensionPolicy.wasm[].code and is not allowed for Local.
+                            PullPolicy is the policy to use when pulling the Wasm module from an HTTP or
+                            Image source. It is not allowed for Local, and has no effect when sha256 is set.
+
+                            Defaults to IfNotPresent, or to Always for OCI images whose tag is latest.
+
+                            Note: Always does not pull the module every time an Envoy proxy requests it.
+                            Envoy Gateway pulls it again only when the EnvoyProxy resource, or the
+                            EnvoyGateway configuration, that registers it changes.
                           enum:
                           - IfNotPresent
                           - Always
