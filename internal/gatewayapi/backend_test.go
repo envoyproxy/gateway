@@ -47,6 +47,23 @@ func TestValidateHostnameRunningOnHost(t *testing.T) {
 			runningOnHost: true,
 			expectedErr:   "hostname 127.0.0.1 is an IP address",
 		},
+		{
+			name:          "trailing dot does not manufacture a second segment",
+			hostname:      "localhost.",
+			runningOnHost: false,
+			expectedErr:   "hostname localhost. should be a domain with at least two segments separated by dots",
+		},
+		{
+			name:          "localhost subdomain not ok when in k8s",
+			hostname:      "foo.localhost",
+			runningOnHost: false,
+			expectedErr:   "hostname foo.localhost is a localhost name and is only supported when using the Host infrastructure",
+		},
+		{
+			name:          "localhost subdomain ok when running on host",
+			hostname:      "foo.localhost",
+			runningOnHost: true,
+		},
 	}
 
 	for _, tc := range cases {
@@ -89,6 +106,46 @@ func TestValidateIPRunningOnHost(t *testing.T) {
 			address:       "300.0.0.1",
 			runningOnHost: true,
 			expectedErr:   "IP address 300.0.0.1 is invalid",
+		},
+		{
+			name:          "metadata address not ok when in k8s",
+			address:       "169.254.169.254",
+			runningOnHost: false,
+			expectedErr:   "IP address 169.254.169.254 in the link-local or cloud metadata range is only supported when using the Host infrastructure",
+		},
+		{
+			name:          "metadata address ok when running on host",
+			address:       "169.254.169.254",
+			runningOnHost: true,
+		},
+		{
+			name:          "ECS metadata address not ok when in k8s",
+			address:       "169.254.170.2",
+			runningOnHost: false,
+			expectedErr:   "IP address 169.254.170.2 in the link-local or cloud metadata range is only supported when using the Host infrastructure",
+		},
+		{
+			name:          "IPv6 link-local not ok when in k8s",
+			address:       "fe80::1",
+			runningOnHost: false,
+			expectedErr:   "IP address fe80::1 in the link-local or cloud metadata range is only supported when using the Host infrastructure",
+		},
+		{
+			name:          "Alibaba metadata address not ok when in k8s",
+			address:       "100.100.100.200",
+			runningOnHost: false,
+			expectedErr:   "IP address 100.100.100.200 in the link-local or cloud metadata range is only supported when using the Host infrastructure",
+		},
+		{
+			name:          "AWS IPv6 metadata address not ok when in k8s",
+			address:       "fd00:ec2::254",
+			runningOnHost: false,
+			expectedErr:   "IP address fd00:ec2::254 in the link-local or cloud metadata range is only supported when using the Host infrastructure",
+		},
+		{
+			name:          "public address ok in any case",
+			address:       "1.1.1.1",
+			runningOnHost: false,
 		},
 	}
 
