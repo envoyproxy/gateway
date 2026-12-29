@@ -74,7 +74,7 @@ var ExtensionServerInferencePoolTest = suite.ConformanceTest{
 	Test: func(t *testing.T, suite *suite.ConformanceTestSuite) {
 		const (
 			host     = "inference-pool.example.com"
-			requests = 100
+			requests = 500
 		)
 		ns := ConformanceInfraNamespace
 		gwNN := types.NamespacedName{Name: "all-namespaces", Namespace: ns}
@@ -99,8 +99,8 @@ var ExtensionServerInferencePoolTest = suite.ConformanceTest{
 			path     string
 			expected map[string]int // backend app label -> expected requests out of `requests`
 		}{
-			{name: "two pools weighted 3:1", path: "/pools", expected: map[string]int{"pool-a": 75, "pool-b": 25}},
-			{name: "service and pool weighted 1:1", path: "/mixed", expected: map[string]int{"pool-svc": 50, "pool-a": 50}},
+			{name: "two pools weighted 3:1", path: "/pools", expected: map[string]int{"pool-a": 375, "pool-b": 125}},
+			{name: "service and pool weighted 1:1", path: "/mixed", expected: map[string]int{"pool-svc": 250, "pool-a": 250}},
 			{name: "pool with weight 0 gets no traffic", path: "/zero", expected: map[string]int{"pool-a": requests}},
 		}
 		for _, tc := range cases {
@@ -149,7 +149,9 @@ var ExtensionServerInferencePoolTest = suite.ConformanceTest{
 				}
 
 				// Allow some slack around the expected split, as the weighted pick is random.
-				const tolerance = 15
+				// With 500 requests, a correct 1:1 split is off by more than 50 less than once in
+				// 100,000 runs.
+				const tolerance = 50
 				for app, want := range tc.expected {
 					require.InDelta(t, want, got[app], tolerance, "requests to %s, got %v", app, got)
 				}

@@ -13,4 +13,6 @@ SECRETS_SCAN_OMIT_PATHS = "internal/xds/translator/testdata"
 command = "make docs"
 publish = "site/public"
 # https://docs.netlify.com/build/configure-builds/ignore-builds/
-ignore = "git diff --quiet $CACHED_COMMIT_REF $COMMIT_REF site/ tools/make/docs.mk netlify.toml package.json go.mod"
+# Skip the build (exit code 0) only when no docs-related file changed since the last build.
+# Without a build cache both refs are the same, so always build in that case.
+ignore = "[ \"$CACHED_COMMIT_REF\" != \"$COMMIT_REF\" ] && git diff --quiet $CACHED_COMMIT_REF $COMMIT_REF -- site/ tools/make/docs.mk netlify.toml go.mod"

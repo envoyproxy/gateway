@@ -139,13 +139,12 @@ const gitCommitIDKey = attribute.Key("envoy_gateway.git_commit_id")
 // Envoy Gateway version and git commit, so traces can be compared across versions.
 func newResource(ctx context.Context) (*resource.Resource, error) {
 	v := version.Get()
-	return resource.New(ctx,
-		resource.WithAttributes(
-			semconv.ServiceNameKey.String("envoy-gateway"),
-			semconv.ServiceVersionKey.String(v.EnvoyGatewayVersion),
-			gitCommitIDKey.String(v.GitCommitID),
-		),
+	defaults := resource.NewSchemaless(
+		semconv.ServiceNameKey.String("envoy-gateway"),
+		semconv.ServiceVersionKey.String(v.EnvoyGatewayVersion),
+		gitCommitIDKey.String(v.GitCommitID),
 	)
+	return resource.Merge(defaults, resource.EnvironmentWithContext(ctx))
 }
 
 // getSampler returns the configured sampler or a default sampler

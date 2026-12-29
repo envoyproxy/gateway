@@ -134,3 +134,9 @@ lint: lint.workflows-runs-on
 lint.workflows-runs-on: ## Check all workflow jobs use ubuntu-latest
 	@$(LOG_TARGET)
 	@tools/hack/check-workflows-runs-on.sh
+
+.PHONY: lint.oncall
+lint: lint.oncall
+lint.oncall: ## Check the maintainer on-call rotation matches the maintainers in OWNERS
+	@$(LOG_TARGET)
+	cd tools && go run ./src/oncall check

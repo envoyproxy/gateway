@@ -2256,6 +2256,104 @@ func TestSecurityPolicyTarget(t *testing.T) {
 			},
 		},
 		{
+			desc: "jwt sanitize with header and param extraction",
+			mutate: func(sp *egv1a1.SecurityPolicy) {
+				sp.Spec = egv1a1.SecurityPolicySpec{
+					JWT: &egv1a1.JWT{
+						Providers: []egv1a1.JWTProvider{
+							{
+								Name: "example",
+								RemoteJWKS: &egv1a1.RemoteJWKS{
+									URI: "https://example.com/jwt/jwks.json",
+								},
+								ExtractFrom: &egv1a1.JWTExtractor{
+									Headers: []egv1a1.JWTHeaderExtractor{
+										{Name: "Authorization", ValuePrefix: new("Bearer ")},
+									},
+									Params: []string{"access_token"},
+								},
+								Sanitize: new(true),
+							},
+						},
+					},
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRef: &gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+								Group: "gateway.networking.k8s.io",
+								Kind:  "Gateway",
+								Name:  "eg",
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{},
+		},
+		{
+			desc: "jwt sanitize with cookie extraction",
+			mutate: func(sp *egv1a1.SecurityPolicy) {
+				sp.Spec = egv1a1.SecurityPolicySpec{
+					JWT: &egv1a1.JWT{
+						Providers: []egv1a1.JWTProvider{
+							{
+								Name: "example",
+								RemoteJWKS: &egv1a1.RemoteJWKS{
+									URI: "https://example.com/jwt/jwks.json",
+								},
+								ExtractFrom: &egv1a1.JWTExtractor{
+									Cookies: []string{"session_access_token"},
+								},
+								Sanitize: new(true),
+							},
+						},
+					},
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRef: &gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+								Group: "gateway.networking.k8s.io",
+								Kind:  "Gateway",
+								Name:  "eg",
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{
+				"sanitize cannot be enabled when the JWT is extracted from cookies.",
+			},
+		},
+		{
+			desc: "jwt sanitize disabled with cookie extraction",
+			mutate: func(sp *egv1a1.SecurityPolicy) {
+				sp.Spec = egv1a1.SecurityPolicySpec{
+					JWT: &egv1a1.JWT{
+						Providers: []egv1a1.JWTProvider{
+							{
+								Name: "example",
+								RemoteJWKS: &egv1a1.RemoteJWKS{
+									URI: "https://example.com/jwt/jwks.json",
+								},
+								ExtractFrom: &egv1a1.JWTExtractor{
+									Cookies: []string{"session_access_token"},
+								},
+								Sanitize: new(false),
+							},
+						},
+					},
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRef: &gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+								Group: "gateway.networking.k8s.io",
+								Kind:  "Gateway",
+								Name:  "eg",
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{},
+		},
+		{
 			desc: "jwt without remote or local JWKS",
 			mutate: func(sp *egv1a1.SecurityPolicy) {
 				sp.Spec = egv1a1.SecurityPolicySpec{
@@ -3845,6 +3943,507 @@ func TestSecurityPolicyOIDCCookieNames(t *testing.T) {
 			sp := baseSP.DeepCopy()
 			sp.Name = fmt.Sprintf("sp-oidc-cookie-names-%v", time.Now().UnixNano())
 			sp.Spec.OIDC.CookieNames = tc.cookieNames
+
+			err := c.Create(ctx, sp)
+			if (len(tc.wantErrors) != 0) != (err != nil) {
+				t.Fatalf("Unexpected response while creating SecurityPolicy; got err=\n%v\n;want error=%v", err, tc.wantErrors)
+			}
+
+			var missingErrorStrings []string
+			for _, wantError := range tc.wantErrors {
+				if !strings.Contains(strings.ToLower(err.Error()), strings.ToLower(wantError)) {
+					missingErrorStrings = append(missingErrorStrings, wantError)
+				}
+			}
+			if len(missingErrorStrings) != 0 {
+				t.Errorf("Unexpected response while creating SecurityPolicy; got err=\n%v\n;missing strings within error=%q", err, missingErrorStrings)
+			}
+		})
+	}
+}
+
+func TestSecurityPolicyOIDCCookiePath(t *testing.T) {
+	ctx := context.Background()
+	baseSP := egv1a1.SecurityPolicy{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "sp",
+			Namespace: metav1.NamespaceDefault,
+		},
+		Spec: egv1a1.SecurityPolicySpec{
+			PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+				TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+					{
+						LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+							Group: gwapiv1.Group("gateway.networking.k8s.io"),
+							Kind:  gwapiv1.Kind("Gateway"),
+							Name:  gwapiv1.ObjectName("eg"),
+						},
+					},
+				},
+			},
+			OIDC: &egv1a1.OIDC{
+				Provider: egv1a1.OIDCProvider{
+					Issuer:                "https://accounts.google.com",
+					AuthorizationEndpoint: new("https://accounts.google.com/o/oauth2/v2/auth"),
+					TokenEndpoint:         new("https://oauth2.googleapis.com/token"),
+				},
+				ClientID:     new("client-id"),
+				ClientSecret: gwapiv1b1.SecretObjectReference{Name: "secret"},
+			},
+		},
+	}
+
+	cases := []struct {
+		desc        string
+		cookieNames *egv1a1.OIDCCookieNames
+		path        *string
+		logoutPath  *string
+		wantErrors  []string
+	}{
+		{
+			desc: "root path",
+			path: new("/"),
+		},
+		{
+			desc:       "path prefix",
+			path:       new("/myapp"),
+			logoutPath: new("/myapp/logout"),
+		},
+		{
+			desc:       "path prefix with a trailing slash",
+			path:       new("/myapp/"),
+			logoutPath: new("/myapp/logout"),
+		},
+		{
+			desc: "empty path",
+			path: new(""),
+			wantErrors: []string{
+				"spec.oidc.cookieConfig.path",
+				"should match",
+			},
+		},
+		{
+			desc: "relative path",
+			path: new("myapp"),
+			wantErrors: []string{
+				"spec.oidc.cookieConfig.path",
+				"should match",
+			},
+		},
+		{
+			desc: "path with a semicolon",
+			path: new("/myapp;Domain=example.com"),
+			wantErrors: []string{
+				"spec.oidc.cookieConfig.path",
+				"should match",
+			},
+		},
+		{
+			desc: "path with a space",
+			path: new("/my app"),
+			wantErrors: []string{
+				"spec.oidc.cookieConfig.path",
+				"should match",
+			},
+		},
+		{
+			desc: "path with a query",
+			path: new("/myapp?tenant=1"),
+			wantErrors: []string{
+				"spec.oidc.cookieConfig.path",
+				"should match",
+			},
+		},
+		{
+			desc: "path with a fragment",
+			path: new("/myapp#section"),
+			wantErrors: []string{
+				"spec.oidc.cookieConfig.path",
+				"should match",
+			},
+		},
+		{
+			desc:       "path of 1024 characters",
+			path:       new("/" + strings.Repeat("a", 1023)),
+			logoutPath: new("/" + strings.Repeat("a", 1023)),
+		},
+		{
+			desc:       "path longer than 1024 characters",
+			path:       new("/" + strings.Repeat("a", 1024)),
+			logoutPath: new("/" + strings.Repeat("a", 1024)),
+			// The exact wording after "Too long" varies across apiserver versions,
+			// so only assert on the stable prefix.
+			wantErrors: []string{
+				"spec.oidc.cookieConfig.path",
+				"Too long",
+			},
+		},
+		{
+			desc: "path with a non-ASCII character",
+			path: new("/café"),
+			wantErrors: []string{
+				"spec.oidc.cookieConfig.path",
+				"should match",
+			},
+		},
+		{
+			desc: "path with a brace",
+			path: new("/{id}"),
+			wantErrors: []string{
+				"spec.oidc.cookieConfig.path",
+				"should match",
+			},
+		},
+		{
+			desc:       "path with a percent-encoded character",
+			path:       new("/my%20app"),
+			logoutPath: new("/my%20app/logout"),
+		},
+		{
+			desc:       "path with unreserved and sub-delim characters",
+			path:       new("/my-app_1.0/~x!$&'()*+=:@"),
+			logoutPath: new("/my-app_1.0/~x!$&'()*+=:@/logout"),
+		},
+		{
+			desc:       "path with dots inside a segment",
+			path:       new("/myapp/.well-known/..x"),
+			logoutPath: new("/myapp/.well-known/..x/logout"),
+		},
+		{
+			desc:       "path with a dot-dot segment",
+			path:       new("/myapp/../admin"),
+			logoutPath: new("/myapp/../admin/logout"),
+			wantErrors: []string{
+				"spec.oidc.cookieConfig.path",
+				"path must not contain . or .. segments",
+			},
+		},
+		{
+			desc:       "path ending with a dot segment",
+			path:       new("/myapp/."),
+			logoutPath: new("/myapp/./logout"),
+			wantErrors: []string{
+				"spec.oidc.cookieConfig.path",
+				"path must not contain . or .. segments",
+			},
+		},
+		{
+			desc:       "path with an encoded dot-dot segment",
+			path:       new("/myapp/%2e%2E/admin"),
+			logoutPath: new("/myapp/%2e%2E/admin/logout"),
+			wantErrors: []string{
+				"spec.oidc.cookieConfig.path",
+				"path must not contain . or .. segments",
+			},
+		},
+		{
+			desc:       "path with a mixed encoded dot segment",
+			path:       new("/myapp/.%2e"),
+			logoutPath: new("/myapp/.%2e/logout"),
+			wantErrors: []string{
+				"spec.oidc.cookieConfig.path",
+				"path must not contain . or .. segments",
+			},
+		},
+		{
+			desc:       "path with an encoded slash",
+			path:       new("/myapp%2Fprivate"),
+			logoutPath: new("/myapp%2Fprivate/logout"),
+			wantErrors: []string{
+				"spec.oidc.cookieConfig.path",
+				"path must not contain encoded slashes or backslashes",
+			},
+		},
+		{
+			desc:       "path with a lowercase encoded slash",
+			path:       new("/myapp%2fprivate"),
+			logoutPath: new("/myapp%2fprivate/logout"),
+			wantErrors: []string{
+				"spec.oidc.cookieConfig.path",
+				"path must not contain encoded slashes or backslashes",
+			},
+		},
+		{
+			desc:       "path with an encoded backslash",
+			path:       new("/myapp%5Cprivate"),
+			logoutPath: new("/myapp%5Cprivate/logout"),
+			wantErrors: []string{
+				"spec.oidc.cookieConfig.path",
+				"path must not contain encoded slashes or backslashes",
+			},
+		},
+		{
+			desc:       "path with a lowercase encoded backslash",
+			path:       new("/myapp%5cprivate"),
+			logoutPath: new("/myapp%5cprivate/logout"),
+			wantErrors: []string{
+				"spec.oidc.cookieConfig.path",
+				"path must not contain encoded slashes or backslashes",
+			},
+		},
+		{
+			desc:        "__Host- session cookie with the root path",
+			cookieNames: &egv1a1.OIDCCookieNames{AccessToken: new("__Host-access-token")},
+			path:        new("/"),
+		},
+		{
+			desc:        "__Host- session cookie without a path",
+			cookieNames: &egv1a1.OIDCCookieNames{IDToken: new("__Host-id-token")},
+		},
+		{
+			desc:        "__Host- nonce cookie with a path prefix",
+			cookieNames: &egv1a1.OIDCCookieNames{OAuthNonce: new("__Host-oauth-nonce")},
+			path:        new("/myapp"),
+			logoutPath:  new("/myapp/logout"),
+		},
+		{
+			desc:        "__Secure- session cookie with a path prefix",
+			cookieNames: &egv1a1.OIDCCookieNames{AccessToken: new("__Secure-access-token")},
+			path:        new("/myapp"),
+			logoutPath:  new("/myapp/logout"),
+		},
+		{
+			desc:        "__Host- access token cookie with a path prefix",
+			cookieNames: &egv1a1.OIDCCookieNames{AccessToken: new("__Host-access-token")},
+			path:        new("/myapp"),
+			logoutPath:  new("/myapp/logout"),
+			wantErrors:  []string{"cookieConfig.path must be / when a session cookie name starts with the __Host- prefix"},
+		},
+		{
+			desc:        "__Host- ID token cookie with a path prefix",
+			cookieNames: &egv1a1.OIDCCookieNames{IDToken: new("__Host-id-token")},
+			path:        new("/myapp"),
+			logoutPath:  new("/myapp/logout"),
+			wantErrors:  []string{"cookieConfig.path must be / when a session cookie name starts with the __Host- prefix"},
+		},
+		{
+			desc:        "__Host- refresh token cookie with a path prefix",
+			cookieNames: &egv1a1.OIDCCookieNames{RefreshToken: new("__Host-refresh-token")},
+			path:        new("/myapp"),
+			logoutPath:  new("/myapp/logout"),
+			wantErrors:  []string{"cookieConfig.path must be / when a session cookie name starts with the __Host- prefix"},
+		},
+		{
+			desc:        "__Host- HMAC cookie with a path prefix",
+			cookieNames: &egv1a1.OIDCCookieNames{OAuthHMAC: new("__Host-oauth-hmac")},
+			path:        new("/myapp"),
+			logoutPath:  new("/myapp/logout"),
+			wantErrors:  []string{"cookieConfig.path must be / when a session cookie name starts with the __Host- prefix"},
+		},
+		{
+			desc:        "__Host- expires cookie with a path prefix",
+			cookieNames: &egv1a1.OIDCCookieNames{OAuthExpires: new("__Host-oauth-expires")},
+			path:        new("/myapp"),
+			logoutPath:  new("/myapp/logout"),
+			wantErrors:  []string{"cookieConfig.path must be / when a session cookie name starts with the __Host- prefix"},
+		},
+		{
+			desc:        "lowercase __host- session cookie with a path prefix",
+			cookieNames: &egv1a1.OIDCCookieNames{AccessToken: new("__host-access-token")},
+			path:        new("/myapp"),
+			logoutPath:  new("/myapp/logout"),
+			wantErrors:  []string{"cookieConfig.path must be / when a session cookie name starts with the __Host- prefix"},
+		},
+		{
+			desc:       "logoutPath with the root path",
+			path:       new("/"),
+			logoutPath: new("/other/logout"),
+		},
+		{
+			desc:       "logoutPath equal to the path",
+			path:       new("/myapp"),
+			logoutPath: new("/myapp"),
+		},
+		{
+			desc: "default logoutPath within the path",
+			path: new("/logout"),
+		},
+		{
+			desc:       "default logoutPath outside of the path",
+			path:       new("/myapp"),
+			wantErrors: []string{"logoutPath, which defaults to /logout, must be within cookieConfig.path"},
+		},
+		{
+			desc:       "logoutPath outside of the path",
+			path:       new("/myapp"),
+			logoutPath: new("/other/logout"),
+			wantErrors: []string{"logoutPath, which defaults to /logout, must be within cookieConfig.path"},
+		},
+		{
+			desc:       "logoutPath sharing a prefix but not a segment with the path",
+			path:       new("/myapp"),
+			logoutPath: new("/myappx/logout"),
+			wantErrors: []string{"logoutPath, which defaults to /logout, must be within cookieConfig.path"},
+		},
+		{
+			desc:       "logoutPath equal to the path without its trailing slash",
+			path:       new("/myapp/"),
+			logoutPath: new("/myapp"),
+			wantErrors: []string{"logoutPath, which defaults to /logout, must be within cookieConfig.path"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.desc, func(t *testing.T) {
+			sp := baseSP.DeepCopy()
+			sp.Name = fmt.Sprintf("sp-oidc-cookie-path-%v", time.Now().UnixNano())
+			sp.Spec.OIDC.CookieNames = tc.cookieNames
+			sp.Spec.OIDC.LogoutPath = tc.logoutPath
+			if tc.path != nil {
+				sp.Spec.OIDC.CookieConfig = &egv1a1.OIDCCookieConfig{Path: tc.path}
+			}
+
+			err := c.Create(ctx, sp)
+			if (len(tc.wantErrors) != 0) != (err != nil) {
+				t.Fatalf("Unexpected response while creating SecurityPolicy; got err=\n%v\n;want error=%v", err, tc.wantErrors)
+			}
+
+			var missingErrorStrings []string
+			for _, wantError := range tc.wantErrors {
+				if !strings.Contains(strings.ToLower(err.Error()), strings.ToLower(wantError)) {
+					missingErrorStrings = append(missingErrorStrings, wantError)
+				}
+			}
+			if len(missingErrorStrings) != 0 {
+				t.Errorf("Unexpected response while creating SecurityPolicy; got err=\n%v\n;missing strings within error=%q", err, missingErrorStrings)
+			}
+		})
+	}
+}
+
+func TestSecurityPolicyL4Authorization(t *testing.T) {
+	ctx := context.Background()
+
+	targetRef := func(kind string) egv1a1.PolicyTargetReferences {
+		return egv1a1.PolicyTargetReferences{
+			TargetRef: &gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+				LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+					Group: gwapiv1.Group("gateway.networking.k8s.io"),
+					Kind:  gwapiv1.Kind(kind),
+					Name:  gwapiv1.ObjectName("eg"),
+				},
+			},
+		}
+	}
+	targetRefs := func(kinds ...string) egv1a1.PolicyTargetReferences {
+		refs := egv1a1.PolicyTargetReferences{}
+		for _, kind := range kinds {
+			refs.TargetRefs = append(refs.TargetRefs, gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+				LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+					Group: gwapiv1.Group("gateway.networking.k8s.io"),
+					Kind:  gwapiv1.Kind(kind),
+					Name:  gwapiv1.ObjectName("eg"),
+				},
+			})
+		}
+		return refs
+	}
+	targetSelector := func(kind string) egv1a1.PolicyTargetReferences {
+		return egv1a1.PolicyTargetReferences{
+			TargetSelectors: []egv1a1.TargetSelector{{
+				Kind:        gwapiv1.Kind(kind),
+				MatchLabels: map[string]string{"app": "foo"},
+			}},
+		}
+	}
+	connAuthz := &egv1a1.ConnectionAuthorization{
+		DefaultAction: new(egv1a1.AuthorizationActionDeny),
+		Rules: []egv1a1.ConnectionAuthorizationRule{{
+			Action:    egv1a1.AuthorizationActionAllow,
+			Principal: egv1a1.ConnectionPrincipal{ClientCIDRs: []egv1a1.CIDR{"10.0.0.0/8"}},
+		}},
+	}
+	udpAuthz := &egv1a1.UDPAuthorization{
+		DefaultAction: new(egv1a1.AuthorizationActionDeny),
+		Rules: []egv1a1.UDPAuthorizationRule{{
+			Action:    egv1a1.AuthorizationActionAllow,
+			Principal: egv1a1.UDPPrincipal{ClientCIDRs: []egv1a1.CIDR{"10.0.0.0/8"}},
+		}},
+	}
+
+	cases := []struct {
+		desc       string
+		spec       egv1a1.SecurityPolicySpec
+		wantErrors []string
+	}{
+		{
+			desc: "connection and udp authorization on Gateway",
+			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRef("Gateway"), Connection: &egv1a1.ConnectionSecuritySettings{Authorization: connAuthz}, UDP: &egv1a1.UDPSecuritySettings{Authorization: udpAuthz}},
+		},
+		{
+			desc: "connection and udp authorization on ListenerSet",
+			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRef("ListenerSet"), Connection: &egv1a1.ConnectionSecuritySettings{Authorization: connAuthz}, UDP: &egv1a1.UDPSecuritySettings{Authorization: udpAuthz}},
+		},
+		{
+			desc: "connection authorization on TCPRoute",
+			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRef("TCPRoute"), Connection: &egv1a1.ConnectionSecuritySettings{Authorization: connAuthz}},
+		},
+		{
+			desc: "udp authorization on UDPRoute",
+			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRef("UDPRoute"), UDP: &egv1a1.UDPSecuritySettings{Authorization: udpAuthz}},
+		},
+		{
+			desc: "empty connection authorization",
+			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRef("TCPRoute"), Connection: &egv1a1.ConnectionSecuritySettings{Authorization: &egv1a1.ConnectionAuthorization{}}},
+		},
+		{
+			desc: "connection and udp authorization on mixed TCPRoute and UDPRoute targetRefs",
+			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRefs("TCPRoute", "UDPRoute"), Connection: &egv1a1.ConnectionSecuritySettings{Authorization: connAuthz}, UDP: &egv1a1.UDPSecuritySettings{Authorization: udpAuthz}},
+		},
+		{
+			desc:       "connection authorization on mixed HTTPRoute and TCPRoute targetRefs",
+			spec:       egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRefs("HTTPRoute", "TCPRoute"), Connection: &egv1a1.ConnectionSecuritySettings{Authorization: connAuthz}},
+			wantErrors: []string{"connection cannot be used with HTTPRoute or GRPCRoute targets"},
+		},
+		{
+			desc:       "connection authorization on HTTPRoute",
+			spec:       egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRef("HTTPRoute"), Connection: &egv1a1.ConnectionSecuritySettings{Authorization: connAuthz}},
+			wantErrors: []string{"connection cannot be used with HTTPRoute or GRPCRoute targets"},
+		},
+		{
+			desc:       "connection authorization on GRPCRoute targetSelector",
+			spec:       egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetSelector("GRPCRoute"), Connection: &egv1a1.ConnectionSecuritySettings{Authorization: connAuthz}},
+			wantErrors: []string{"connection cannot be used with HTTPRoute or GRPCRoute targets"},
+		},
+		{
+			desc: "connection authorization on UDPRoute is ignored",
+			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetRef("UDPRoute"), Connection: &egv1a1.ConnectionSecuritySettings{Authorization: connAuthz}},
+		},
+		{
+			desc: "udp authorization on GRPCRoute targetSelector is ignored",
+			spec: egv1a1.SecurityPolicySpec{PolicyTargetReferences: targetSelector("GRPCRoute"), UDP: &egv1a1.UDPSecuritySettings{Authorization: udpAuthz}},
+		},
+		{
+			desc: "connection rule without client CIDRs",
+			spec: egv1a1.SecurityPolicySpec{
+				PolicyTargetReferences: targetRef("TCPRoute"),
+				Connection: &egv1a1.ConnectionSecuritySettings{Authorization: &egv1a1.ConnectionAuthorization{Rules: []egv1a1.ConnectionAuthorizationRule{{
+					Action: egv1a1.AuthorizationActionAllow,
+				}}}},
+			},
+			wantErrors: []string{"clientCIDRs must be specified"},
+		},
+		{
+			desc: "udp rule without client CIDRs",
+			spec: egv1a1.SecurityPolicySpec{
+				PolicyTargetReferences: targetRef("UDPRoute"),
+				UDP: &egv1a1.UDPSecuritySettings{Authorization: &egv1a1.UDPAuthorization{Rules: []egv1a1.UDPAuthorizationRule{{
+					Action: egv1a1.AuthorizationActionAllow,
+				}}}},
+			},
+			wantErrors: []string{"clientCIDRs must be specified"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.desc, func(t *testing.T) {
+			sp := &egv1a1.SecurityPolicy{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      fmt.Sprintf("sp-l4-authz-%v", time.Now().UnixNano()),
+					Namespace: metav1.NamespaceDefault,
+				},
+				Spec: tc.spec,
+			}
 
 			err := c.Create(ctx, sp)
 			if (len(tc.wantErrors) != 0) != (err != nil) {
