@@ -1,0 +1,75 @@
+http:
+- address: 0.0.0.0
+  externalPort: 80
+  hostnames:
+  - opt-out.example.com
+  name: gateway/opt-out
+  path:
+    escapedSlashesAction: UnescapeAndRedirect
+    mergeSlashes: true
+  port: 10080
+  grpc:
+    enableGRPCWeb: false
+  routes:
+  - directResponse:
+      statusCode: 200
+    hostname: opt-out.example.com
+    metadata:
+      kind: GRPCRoute
+      name: disabled
+      namespace: default
+    name: disabled
+    pathMatch:
+      prefix: /disabled
+- address: 0.0.0.0
+  externalPort: 80
+  hostnames:
+  - opt-in.example.com
+  name: gateway/opt-in
+  path:
+    escapedSlashesAction: UnescapeAndRedirect
+    mergeSlashes: true
+  port: 10080
+  grpc:
+    enableGRPCWeb: true
+  routes:
+  - directResponse:
+      statusCode: 200
+    hostname: opt-in.example.com
+    metadata:
+      kind: HTTPRoute
+      name: enabled
+      namespace: default
+    name: enabled
+    pathMatch:
+      prefix: /enabled
+- address: 0.0.0.0
+  externalPort: 80
+  hostnames:
+  - mixed.example.com
+  name: gateway/http
+  path:
+    escapedSlashesAction: UnescapeAndRedirect
+    mergeSlashes: true
+  port: 10080
+  routes:
+  - directResponse:
+      statusCode: 200
+    hostname: mixed.example.com
+    metadata:
+      kind: GRPCRoute
+      name: grpc
+      namespace: default
+    name: grpc
+    pathMatch:
+      prefix: /grpc
+  - directResponse:
+      statusCode: 200
+    hostname: mixed.example.com
+    metadata:
+      kind: HTTPRoute
+      name: http
+      namespace: default
+    name: http
+    pathMatch:
+      prefix: /http

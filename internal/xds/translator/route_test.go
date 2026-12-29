@@ -545,3 +545,5 @@ func TestBuildXdsRequestMirrorPolicies(t *testing.T) {
 		})
 	}
 }
+
+// A GRPCRoute must not implicitly enable gRPC-Web translation on its HTTPRoute neighbor.
