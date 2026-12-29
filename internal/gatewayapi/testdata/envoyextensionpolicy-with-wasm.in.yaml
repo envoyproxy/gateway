@@ -8,14 +8,6 @@ secrets:
     name: my-pull-secret
   data:
     .dockerconfigjson: VGhpc0lzTm90QVJlYWxEb2NrZXJDb25maWdKc29u
-configMaps:
-- apiVersion: v1
-  kind: ConfigMap
-  metadata:
-    namespace: default
-    name: wasm-ca
-  data:
-    ca.crt: fake-ca-bundle
 gateways:
 - apiVersion: gateway.networking.k8s.io/v1
   kind: Gateway
@@ -131,10 +123,6 @@ envoyextensionpolicies:
         http:
           url: https://www.test.com/wasm-filter-4.wasm
           sha256: b6922722ab58109abfaa8d9eb16f339b38b2bb1c17076b083b34438b934e7463
-          tls:
-            caCertificateRef:
-              kind: ConfigMap
-              name: wasm-ca
       config:
         parameter1:
           key1: value1
