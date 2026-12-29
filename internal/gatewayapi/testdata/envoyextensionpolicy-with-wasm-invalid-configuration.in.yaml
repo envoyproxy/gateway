@@ -14,14 +14,24 @@ envoyProxyForGatewayClass:
           pullSecretRef:
             name: my-pull-secret-1
           sha256: 314100af781b98a8ca175d5bf90a8bf76576e20a2f397a88223404edc6ebfd46
+    # The pull secret must be in the EnvoyProxy namespace, so this one is rejected.
     - name: wasm-filter-2
       source:
         type: Image
         image:
           url: oci://www.example.com/wasm-filter-2:v1.0.0
           pullSecretRef:
+            namespace: default
             name: my-pull-secret-2
           sha256: 314100af781b98a8ca175d5bf90a8bf76576e20a2f397a88223404edc6ebfd46
+secrets:
+- apiVersion: v1
+  kind: Secret
+  metadata:
+    namespace: default
+    name: my-pull-secret-2
+  data:
+    .dockerconfigjson: VGhpc0lzTm90QVJlYWxEb2NrZXJDb25maWdKc29u
 gateways:
 - apiVersion: gateway.networking.k8s.io/v1
   kind: Gateway

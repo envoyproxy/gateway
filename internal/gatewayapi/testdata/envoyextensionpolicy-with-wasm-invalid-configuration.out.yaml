@@ -87,7 +87,7 @@ envoyExtensionPolicies:
       - lastTransitionTime: null
         message: |-
           Wasm: wasm module "wasm-filter-1": secret envoy-gateway-system/my-pull-secret-1 does not exist
-          wasm module "wasm-filter-2": secret envoy-gateway-system/my-pull-secret-2 does not exist.
+          wasm module "wasm-filter-2": secret ref namespace must be unspecified/empty or envoy-gateway-system.
         reason: Invalid
         status: "False"
         type: Accepted
@@ -590,6 +590,7 @@ infraIR:
               image:
                 pullSecretRef:
                   name: my-pull-secret-2
+                  namespace: default
                 sha256: 314100af781b98a8ca175d5bf90a8bf76576e20a2f397a88223404edc6ebfd46
                 url: oci://www.example.com/wasm-filter-2:v1.0.0
               type: Image
@@ -634,6 +635,7 @@ infraIR:
               image:
                 pullSecretRef:
                   name: my-pull-secret-2
+                  namespace: default
                 sha256: 314100af781b98a8ca175d5bf90a8bf76576e20a2f397a88223404edc6ebfd46
                 url: oci://www.example.com/wasm-filter-2:v1.0.0
               type: Image
@@ -678,6 +680,7 @@ infraIR:
               image:
                 pullSecretRef:
                   name: my-pull-secret-2
+                  namespace: default
                 sha256: 314100af781b98a8ca175d5bf90a8bf76576e20a2f397a88223404edc6ebfd46
                 url: oci://www.example.com/wasm-filter-2:v1.0.0
               type: Image

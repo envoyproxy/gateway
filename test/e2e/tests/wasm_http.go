@@ -32,7 +32,7 @@ func init() {
 }
 
 // HTTPWasmTest tests the deprecated inline Wasm code with an HTTP source.
-// WasmRegisteredHTTPTest covers the same source registered on an EnvoyProxy.
+// WasmVMShareTest covers the same source registered on an EnvoyProxy.
 var HTTPWasmTest = suite.ConformanceTest{
 	ShortName:   "WasmHTTPCodeSource",
 	Description: "Test Wasm extension that adds response headers",

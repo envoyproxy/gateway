@@ -3077,49 +3077,6 @@ func TestEnvoyProxyProvider(t *testing.T) {
 			wantErrors: []string{"spec.wasmModules[0].source.local.path in body should be at least 1 chars long"},
 		},
 		{
-			desc: "valid: wasmModules with HTTP source",
-			mutate: func(envoy *egv1a1.EnvoyProxy) {
-				envoy.Spec = egv1a1.EnvoyProxySpec{
-					WasmModules: []egv1a1.WasmModuleEntry{
-						{
-							Name: "http-filter",
-							Source: egv1a1.WasmModuleSource{
-								Type: new(egv1a1.HTTPWasmModuleSourceType),
-								HTTP: &egv1a1.HTTPWasmCodeSource{
-									URL:    "https://example.com/filter.wasm",
-									SHA256: new("a1f0b78b8c1bf5aaa6c8da9a4a5b2c6b3a0f3c1d0c1e2f3a4b5c6d7e8f9a0b1c"),
-								},
-							},
-						},
-					},
-				}
-			},
-			wantErrors: []string{},
-		},
-		{
-			desc: "valid: wasmModules with Image source and pullPolicy",
-			mutate: func(envoy *egv1a1.EnvoyProxy) {
-				envoy.Spec = egv1a1.EnvoyProxySpec{
-					WasmModules: []egv1a1.WasmModuleEntry{
-						{
-							Name: "image-filter",
-							Source: egv1a1.WasmModuleSource{
-								Type: new(egv1a1.ImageWasmModuleSourceType),
-								Image: &egv1a1.ImageWasmCodeSource{
-									URL: "oci://ghcr.io/example/filter:v1.0.0",
-									PullSecretRef: &gwapiv1.SecretObjectReference{
-										Name: "pull-secret",
-									},
-								},
-								PullPolicy: new(egv1a1.ImagePullPolicyAlways),
-							},
-						},
-					},
-				}
-			},
-			wantErrors: []string{},
-		},
-		{
 			desc: "valid: wasmModules with Local, HTTP and Image sources",
 			mutate: func(envoy *egv1a1.EnvoyProxy) {
 				envoy.Spec = egv1a1.EnvoyProxySpec{
@@ -3153,6 +3110,7 @@ func TestEnvoyProxyProvider(t *testing.T) {
 										Name: "pull-secret",
 									},
 								},
+								PullPolicy: new(egv1a1.ImagePullPolicyAlways),
 							},
 						},
 					},
