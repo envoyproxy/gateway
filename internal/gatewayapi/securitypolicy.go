@@ -509,7 +509,7 @@ func (t *Translator) processSecurityPolicyForRoute(
 			resolveErr,
 		)
 		// The policy is still admitted, so report its deprecated fields too.
-		if deprecatedFields := deprecation.SecurityPolicy(policy); len(deprecatedFields) > 0 {
+		if deprecatedFields := securityPolicyDeprecatedFields(policy, l4TargetKinds(currTarget.Kind)); len(deprecatedFields) > 0 {
 			status.SetDeprecatedFieldsWarningForPolicyAncestors(&policy.Status, ancestorRefs, t.GatewayControllerName, policy.Generation, deprecatedFields)
 		}
 		return
@@ -537,7 +537,7 @@ func (t *Translator) processSecurityPolicyForRoute(
 			policy.Generation,
 			status.Error2ConditionMsg(fmt.Errorf("%s: %w", errMsg, err)),
 		)
-		if deprecatedFields := deprecation.SecurityPolicy(policy); len(deprecatedFields) > 0 {
+		if deprecatedFields := securityPolicyDeprecatedFields(policy, l4TargetKinds(currTarget.Kind)); len(deprecatedFields) > 0 {
 			status.SetDeprecatedFieldsWarningForPolicyAncestors(&policy.Status, ancestorRefs, t.GatewayControllerName, policy.Generation, deprecatedFields)
 		}
 		return
@@ -639,7 +639,7 @@ func (t *Translator) processSecurityPolicyForRoute(
 	status.SetAcceptedForPolicyAncestors(&policy.Status, ancestorRefs, t.GatewayControllerName, policy.Generation)
 
 	// Check for deprecated fields and set warning if any are found
-	if deprecatedFields := deprecation.SecurityPolicy(policy); len(deprecatedFields) > 0 {
+	if deprecatedFields := securityPolicyDeprecatedFields(policy, l4TargetKinds(currTarget.Kind)); len(deprecatedFields) > 0 {
 		status.SetDeprecatedFieldsWarningForPolicyAncestors(&policy.Status, ancestorRefs, t.GatewayControllerName, policy.Generation, deprecatedFields)
 	}
 
@@ -784,7 +784,7 @@ func (t *Translator) processSecurityPolicyForListenerSet(
 	}
 
 	// Check for deprecated fields and set warning if any are found
-	if deprecatedFields := deprecation.SecurityPolicy(policy); len(deprecatedFields) > 0 {
+	if deprecatedFields := securityPolicyDeprecatedFields(policy, l4ListenerProtocols(listenerSetPolicyTargetListeners(gateway.GatewayContext, targeted, currTarget))); len(deprecatedFields) > 0 {
 		status.SetDeprecatedFieldsWarningForPolicyAncestor(&policy.Status, &ancestorRef, t.GatewayControllerName, policy.Generation, deprecatedFields)
 	}
 }
@@ -889,9 +889,56 @@ func (t *Translator) processSecurityPolicyForGateway(
 	}
 
 	// Check for deprecated fields and set warning if any are found
-	if deprecatedFields := deprecation.SecurityPolicy(policy); len(deprecatedFields) > 0 {
+	if deprecatedFields := securityPolicyDeprecatedFields(policy, l4ListenerProtocols(gatewayPolicyTargetListeners(targetedGateway, currTarget))); len(deprecatedFields) > 0 {
 		status.SetDeprecatedFieldsWarningForPolicyAncestor(&policy.Status, &ancestorRef, t.GatewayControllerName, policy.Generation, deprecatedFields)
 	}
+}
+
+// securityPolicyDeprecatedFields returns the policy's deprecated fields. Using the
+// top-level Authorization for TCP, TLS or UDP traffic is deprecated in favor of
+// Connection.Authorization and UDP.Authorization, so it is reported when the
+// policy covers that traffic without the field that replaces it.
+func securityPolicyDeprecatedFields(policy *egv1a1.SecurityPolicy, traffic l4Traffic) map[string]deprecation.DeprecatedField {
+	fields := deprecation.SecurityPolicy(policy)
+	if policy.Spec.Authorization == nil {
+		return fields
+	}
+	tcp := traffic.tcp && (policy.Spec.Connection == nil || policy.Spec.Connection.Authorization == nil)
+	udp := traffic.udp && (policy.Spec.UDP == nil || policy.Spec.UDP.Authorization == nil)
+	switch {
+	case tcp && udp:
+		fields["spec.authorization"] = deprecation.DeprecatedField{Replacement: "spec.connection.authorization and spec.udp.authorization for TCP and UDP traffic"}
+	case tcp:
+		fields["spec.authorization"] = deprecation.DeprecatedField{Replacement: "spec.connection.authorization for TCP and TLS traffic"}
+	case udp:
+		fields["spec.authorization"] = deprecation.DeprecatedField{Replacement: "spec.udp.authorization for UDP traffic"}
+	}
+	return fields
+}
+
+// l4Traffic says whether a policy target carries TCP/TLS traffic, UDP traffic, or both.
+type l4Traffic struct{ tcp, udp bool }
+
+// l4TargetKinds returns the traffic a route of the given kind carries.
+func l4TargetKinds(kind gwapiv1.Kind) l4Traffic {
+	return l4Traffic{
+		tcp: kind == resource.KindTCPRoute || kind == resource.KindTLSRoute,
+		udp: kind == resource.KindUDPRoute,
+	}
+}
+
+// l4ListenerProtocols returns the traffic the listeners serve.
+func l4ListenerProtocols(listeners []*ListenerContext) l4Traffic {
+	var traffic l4Traffic
+	for _, l := range listeners {
+		switch l.Protocol {
+		case gwapiv1.TCPProtocolType, gwapiv1.TLSProtocolType:
+			traffic.tcp = true
+		case gwapiv1.UDPProtocolType:
+			traffic.udp = true
+		}
+	}
+	return traffic
 }
 
 // validateSecurityPolicy validates the SecurityPolicy.
