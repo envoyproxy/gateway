@@ -29875,20 +29875,21 @@ spec:
                               type: object
                             name:
                               description: |-
-                                Name is a user-facing name for this rule that can be used for debugging
-                                and observability. When set, the rate limit key will include this name,
-                                making it easier to identify in metrics and dashboards.
-                                The name must be unique within a policy and should be a stable identifier
-                                that won't change when the rule order changes.
+                                Name identifies this rule in rate limit descriptors and metrics.
+                                It must be unique within the global or local rules list. It may contain
+                                ASCII letters, digits, underscores and hyphens and cannot be purely numeric.
+                                Local rules can only set name when they have clientSelectors because
+                                the default bucket has no descriptor.
 
-                                When name is set, the rate limit key format becomes:
-                                <policy-namespace>/<policy-name>/rule/<rule-name>
-                                When name is not set, the format remains:
-                                <policy-namespace>/<policy-name>/rule/<rule-index>
-                                For local rate limiting, name can only be set on rules with clientSelectors;
-                                the selectorless rule configures the default bucket and has no descriptor key.
+                                Named rules use the descriptor key `<policy-namespace>/<policy-name>/rule/<name>`.
+                                For non-shared global rules, this key is nested under the route descriptor.
+                                Unnamed rules keep their existing index-based keys.
+
+                                Reordering rules preserves a named rule's key. Adding, changing or removing
+                                a name changes the key and starts new counters. Adding or reordering matches
+                                within a rule can also restart counters because match keys still use indices.
                               maxLength: 64
-                              pattern: ^[a-zA-Z0-9._-]+$
+                              pattern: ^[a-zA-Z0-9_-]+$
                               type: string
                               x-kubernetes-validations:
                               - message: rate limit rule name must not be purely numeric
@@ -30326,20 +30327,21 @@ spec:
                               type: object
                             name:
                               description: |-
-                                Name is a user-facing name for this rule that can be used for debugging
-                                and observability. When set, the rate limit key will include this name,
-                                making it easier to identify in metrics and dashboards.
-                                The name must be unique within a policy and should be a stable identifier
-                                that won't change when the rule order changes.
+                                Name identifies this rule in rate limit descriptors and metrics.
+                                It must be unique within the global or local rules list. It may contain
+                                ASCII letters, digits, underscores and hyphens and cannot be purely numeric.
+                                Local rules can only set name when they have clientSelectors because
+                                the default bucket has no descriptor.
 
-                                When name is set, the rate limit key format becomes:
-                                <policy-namespace>/<policy-name>/rule/<rule-name>
-                                When name is not set, the format remains:
-                                <policy-namespace>/<policy-name>/rule/<rule-index>
-                                For local rate limiting, name can only be set on rules with clientSelectors;
-                                the selectorless rule configures the default bucket and has no descriptor key.
+                                Named rules use the descriptor key `<policy-namespace>/<policy-name>/rule/<name>`.
+                                For non-shared global rules, this key is nested under the route descriptor.
+                                Unnamed rules keep their existing index-based keys.
+
+                                Reordering rules preserves a named rule's key. Adding, changing or removing
+                                a name changes the key and starts new counters. Adding or reordering matches
+                                within a rule can also restart counters because match keys still use indices.
                               maxLength: 64
-                              pattern: ^[a-zA-Z0-9._-]+$
+                              pattern: ^[a-zA-Z0-9_-]+$
                               type: string
                               x-kubernetes-validations:
                               - message: rate limit rule name must not be purely numeric

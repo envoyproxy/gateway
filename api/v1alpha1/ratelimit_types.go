@@ -95,22 +95,23 @@ const (
 // RateLimitRule defines the semantics for matching attributes
 // from the incoming requests, and setting limits for them.
 type RateLimitRule struct {
-	// Name is a user-facing name for this rule that can be used for debugging
-	// and observability. When set, the rate limit key will include this name,
-	// making it easier to identify in metrics and dashboards.
-	// The name must be unique within a policy and should be a stable identifier
-	// that won't change when the rule order changes.
+	// Name identifies this rule in rate limit descriptors and metrics.
+	// It must be unique within the global or local rules list. It may contain
+	// ASCII letters, digits, underscores and hyphens and cannot be purely numeric.
+	// Local rules can only set name when they have clientSelectors because
+	// the default bucket has no descriptor.
 	//
-	// When name is set, the rate limit key format becomes:
-	// <policy-namespace>/<policy-name>/rule/<rule-name>
-	// When name is not set, the format remains:
-	// <policy-namespace>/<policy-name>/rule/<rule-index>
-	// For local rate limiting, name can only be set on rules with clientSelectors;
-	// the selectorless rule configures the default bucket and has no descriptor key.
+	// Named rules use the descriptor key `<policy-namespace>/<policy-name>/rule/<name>`.
+	// For non-shared global rules, this key is nested under the route descriptor.
+	// Unnamed rules keep their existing index-based keys.
+	//
+	// Reordering rules preserves a named rule's key. Adding, changing or removing
+	// a name changes the key and starts new counters. Adding or reordering matches
+	// within a rule can also restart counters because match keys still use indices.
 	//
 	// +optional
 	// +kubebuilder:validation:MaxLength=64
-	// +kubebuilder:validation:Pattern=`^[a-zA-Z0-9._-]+$`
+	// +kubebuilder:validation:Pattern=`^[a-zA-Z0-9_-]+$`
 	// +kubebuilder:validation:XValidation:rule="!self.matches('^[0-9]+$')", message="rate limit rule name must not be purely numeric to avoid collision with auto-generated index-based rule names"
 	Name *string `json:"name,omitempty"`
 	// ClientSelectors holds the list of select conditions to select

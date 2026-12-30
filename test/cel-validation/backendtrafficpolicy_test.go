@@ -6544,7 +6544,7 @@ func backendTrafficPolicyCases() []backendTrafficPolicyCase {
 						Global: &egv1a1.GlobalRateLimit{
 							Rules: []egv1a1.RateLimitRule{
 								{
-									Name: new("by-ip"),
+									Name: new("by-IP_1"),
 									Limit: egv1a1.RateLimitValue{
 										Requests: 10,
 										Unit:     "Minute",
@@ -6706,7 +6706,7 @@ func backendTrafficPolicyCases() []backendTrafficPolicyCase {
 			},
 		},
 		{
-			desc: "global rate limit rule name containing slash is rejected",
+			desc: "global rate limit rule names containing a slash or dot are rejected",
 			mutate: func(btp *egv1a1.BackendTrafficPolicy) {
 				btp.Spec = egv1a1.BackendTrafficPolicySpec{
 					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
@@ -6728,6 +6728,10 @@ func backendTrafficPolicyCases() []backendTrafficPolicyCase {
 										Unit:     "Minute",
 									},
 								},
+								{
+									Name:  new("api.read"),
+									Limit: egv1a1.RateLimitValue{Requests: 20, Unit: "Minute"},
+								},
 							},
 						},
 					},
@@ -6735,6 +6739,7 @@ func backendTrafficPolicyCases() []backendTrafficPolicyCase {
 			},
 			wantErrors: []string{
 				`spec.rateLimit.global.rules[0].name: Invalid value:`,
+				`spec.rateLimit.global.rules[1].name: Invalid value:`,
 			},
 		},
 	}
