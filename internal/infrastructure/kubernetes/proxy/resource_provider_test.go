@@ -2715,6 +2715,55 @@ func TestCheckPodSpecVolumes(t *testing.T) {
 		require.NoError(t, err, "mounting a non-controller secret must be allowed")
 	})
 
+	t.Run("deployment/oidc-hmac-secret-volume-blocked", func(t *testing.T) {
+		cfg := newCfgWithName(false)
+		patch := []byte(`{"spec":{"template":{"spec":{"volumes":[{"name":"stolen","secret":{"secretName":"envoy-oidc-hmac"}}]}}}}`)
+		r, err := NewResourceRender(context.Background(), newFakeKubernetesInfraProvider(cfg), newInfraWithVolumePatch(patch))
+		require.NoError(t, err)
+		_, err = r.Deployment()
+		require.Error(t, err, "mounting the oidc hmac secret must be rejected")
+		assert.Contains(t, err.Error(), config.EnvoyOIDCHMACSecretName)
+	})
+
+	t.Run("deployment/oidc-hmac-secret-projected-volume-blocked", func(t *testing.T) {
+		cfg := newCfgWithName(false)
+		patch := []byte(`{"spec":{"template":{"spec":{"volumes":[{"name":"stolen","projected":{"sources":[{"secret":{"name":"envoy-oidc-hmac"}}]}}]}}}}`)
+		r, err := NewResourceRender(context.Background(), newFakeKubernetesInfraProvider(cfg), newInfraWithVolumePatch(patch))
+		require.NoError(t, err)
+		_, err = r.Deployment()
+		require.Error(t, err, "mounting the oidc hmac secret via projected volume must be rejected")
+		assert.Contains(t, err.Error(), config.EnvoyOIDCHMACSecretName)
+	})
+
+	t.Run("deployment/oidc-hmac-secret-env-from-blocked", func(t *testing.T) {
+		cfg := newCfgWithName(false)
+		patch := []byte(`{"spec":{"template":{"spec":{"containers":[{"name":"envoy","envFrom":[{"secretRef":{"name":"envoy-oidc-hmac"}}]}]}}}}`)
+		r, err := NewResourceRender(context.Background(), newFakeKubernetesInfraProvider(cfg), newInfraWithVolumePatch(patch))
+		require.NoError(t, err)
+		_, err = r.Deployment()
+		require.Error(t, err, "referencing the oidc hmac secret via envFrom must be rejected")
+		assert.Contains(t, err.Error(), config.EnvoyOIDCHMACSecretName)
+	})
+
+	t.Run("deployment/rate-limit-secret-volume-blocked", func(t *testing.T) {
+		cfg := newCfgWithName(false)
+		patch := []byte(`{"spec":{"template":{"spec":{"volumes":[{"name":"stolen","secret":{"secretName":"envoy-rate-limit"}}]}}}}`)
+		r, err := NewResourceRender(context.Background(), newFakeKubernetesInfraProvider(cfg), newInfraWithVolumePatch(patch))
+		require.NoError(t, err)
+		_, err = r.Deployment()
+		require.Error(t, err, "mounting the rate limit client certificate must be rejected")
+		assert.Contains(t, err.Error(), config.EnvoyRateLimitTLSSecretName)
+	})
+
+	t.Run("deployment/proxy-certs-secret-allowed", func(t *testing.T) {
+		cfg := newCfgWithName(false)
+		patch := []byte(`{"spec":{"template":{"spec":{"volumes":[{"name":"extra-certs","secret":{"secretName":"envoy"}}]}}}}`)
+		r, err := NewResourceRender(context.Background(), newFakeKubernetesInfraProvider(cfg), newInfraWithVolumePatch(patch))
+		require.NoError(t, err)
+		_, err = r.Deployment()
+		require.NoError(t, err, "the proxy's own certificate secret must stay mountable")
+	})
+
 	t.Run("deployment/gateway-namespace-mode-not-restricted", func(t *testing.T) {
 		cfg := newCfgWithName(true)
 		patch := []byte(`{"spec":{"template":{"spec":{"volumes":[{"name":"stolen","secret":{"secretName":"envoy-gateway"}}]}}}}`)

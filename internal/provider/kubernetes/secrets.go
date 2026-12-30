@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/envoyproxy/gateway/internal/crypto"
+	"github.com/envoyproxy/gateway/internal/envoygateway/config"
 	"github.com/envoyproxy/gateway/internal/utils"
 )
 
@@ -70,7 +71,7 @@ func CertsToSecret(namespace string, certs *crypto.Certificates) []corev1.Secret
 			}),
 		newSecret(
 			corev1.SecretTypeTLS,
-			"envoy-rate-limit",
+			config.EnvoyRateLimitTLSSecretName,
 			namespace,
 			map[string][]byte{
 				caCertificateKey:        certs.CACertificate,
@@ -79,7 +80,7 @@ func CertsToSecret(namespace string, certs *crypto.Certificates) []corev1.Secret
 			}),
 		newSecret(
 			corev1.SecretTypeOpaque,
-			"envoy-oidc-hmac",
+			config.EnvoyOIDCHMACSecretName,
 			namespace,
 			map[string][]byte{
 				hmacSecretKey: certs.OIDCHMACSecret,
