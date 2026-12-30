@@ -561,6 +561,33 @@ func TestOutageAfterConfigChange(t *testing.T) {
 	})
 }
 
+func TestCertificateErrorIsReported(t *testing.T) {
+	module := newModuleServer(t, httptest.NewTLSServer)
+	reg := httptest.NewTLSServer(registry.New())
+	defer reg.Close()
+
+	t.Run("http", func(t *testing.T) {
+		c := newTestCache(t)
+		o := options("policy", "1", Always)
+		o.CACert = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: module.Certificate().Raw})
+		_, _, err := c.Get(module.URL, o)
+		require.NoError(t, err)
+
+		// The CA is removed, so the policy must not silently stay on the old version.
+		for range 2 {
+			_, _, err = c.Get(module.URL, options("policy", "2", Always))
+			require.ErrorContains(t, err, "certificate")
+		}
+	})
+
+	t.Run("oci", func(t *testing.T) {
+		c := newTestCache(t)
+		_, _, err := c.Get("oci://"+strings.TrimPrefix(reg.URL, "https://")+"/test:v1", options("policy", "1", Always))
+		require.ErrorContains(t, err, "certificate")
+		require.False(t, isTransient(err), err)
+	})
+}
+
 func TestFullCacheIsReported(t *testing.T) {
 	ts := newModuleServer(t, httptest.NewServer)
 	c := newTestCache(t)

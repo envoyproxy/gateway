@@ -8,6 +8,7 @@ package wasm
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -137,6 +138,11 @@ func isTransient(err error) bool {
 	}
 	if e, ok := errors.AsType[*transport.Error](err); ok {
 		return isOutageStatus(e.StatusCode)
+	}
+	// A certificate that can't be verified usually means that the CA is wrong or missing. It's
+	// checked before url.Error, which wraps it, so that the policy reports it.
+	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
+		return false
 	}
 	if _, ok := errors.AsType[*url.Error](err); ok {
 		return true
