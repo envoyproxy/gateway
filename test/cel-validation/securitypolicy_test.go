@@ -4488,11 +4488,12 @@ func TestSecurityPolicyBasicAuthRealm(t *testing.T) {
 		},
 	}
 
-	cases := []struct {
+	type testCase struct {
 		desc       string
 		realm      *string
 		wantErrors []string
-	}{
+	}
+	cases := []testCase{
 		{
 			desc:       "realm not set (optional field absent)",
 			realm:      nil,
@@ -4509,10 +4510,52 @@ func TestSecurityPolicyBasicAuthRealm(t *testing.T) {
 			wantErrors: []string{},
 		},
 		{
-			desc:       "valid realm with quotes and backslash (allowed at admission; Envoy escapes them)",
+			desc:       "empty realm",
+			realm:      new(""),
+			wantErrors: []string{"basicAuth.realm must not be empty or whitespace only"},
+		},
+		{
+			desc:       "whitespace-only realm",
+			realm:      new("   "),
+			wantErrors: []string{"basicAuth.realm must not be empty or whitespace only"},
+		},
+		{
+			desc:       "Unicode whitespace-only realm",
+			realm:      new("\u00a0\u2003\u202f\u3000"),
+			wantErrors: []string{"basicAuth.realm must not be empty or whitespace only"},
+		},
+		{
+			desc:       "realm with CRLF",
+			realm:      new("myapp\r\nInjected: value"),
+			wantErrors: []string{"basicAuth.realm must not contain control characters"},
+		},
+		{
+			desc:  "valid realm with surrounding whitespace",
+			realm: new(" \u00a0My Application\u2003 "),
+		},
+		{
+			desc:  "valid Unicode realm",
+			realm: new("应用~\u00a0¡"),
+		},
+		{
+			desc:  "valid realm with backslash (Envoy escapes it)",
+			realm: new("Corp\\SSO"),
+		},
+		{
+			desc:       "valid realm with quotes (Envoy escapes them)",
 			realm:      func() *string { s := `Corp"SSO`; return &s }(),
 			wantErrors: []string{},
 		},
+	}
+
+	for r := rune(0); r <= 0x9f; r++ {
+		if r <= 0x1f || r >= 0x7f {
+			cases = append(cases, testCase{
+				desc:       fmt.Sprintf("realm with control character U+%04X", r),
+				realm:      new("my" + string(r) + "app"),
+				wantErrors: []string{"basicAuth.realm must not contain control characters"},
+			})
+		}
 	}
 
 	for _, tc := range cases {

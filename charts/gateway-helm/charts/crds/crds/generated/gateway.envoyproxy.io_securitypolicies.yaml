@@ -589,7 +589,14 @@ spec:
                       Browsers cache Basic Auth credentials per (origin, realm) per RFC 7617, so setting
                       a fixed realm allows credential reuse across different paths of the same protected route.
                       If unset, Envoy defaults the realm to the full request URI.
+                      If set, the realm must not be empty or whitespace only, and must not contain
+                      C0, DEL, or C1 control characters.
                     type: string
+                    x-kubernetes-validations:
+                    - message: basicAuth.realm must not be empty or whitespace only
+                      rule: self.trim() != ''
+                    - message: basicAuth.realm must not contain control characters
+                      rule: '!self.matches(r''[\x00-\x1f\x7f-\x9f]'')'
                   users:
                     description: |-
                       The Kubernetes secret which contains the username-password pairs in
