@@ -516,6 +516,16 @@ func (t *Translator) addHCMToXDSListener(
 
 	var filters []*listenerv3.Filter
 
+	// QUIC never runs network filters on incoming data, so the connection
+	// authorization is enforced by the filter chain match below instead.
+	if !http3Listener {
+		if authzFilter, err := buildTCPRBACFilter(statPrefix, irListener.ConnectionAuthorization); err != nil {
+			return err
+		} else if authzFilter != nil {
+			filters = append(filters, authzFilter)
+		}
+	}
+
 	if connection != nil && connection.ConnectionLimit != nil {
 		connLimit := connection.ConnectionLimit
 		if connLimit.MaxConnectionDuration != nil {
@@ -581,6 +591,14 @@ func (t *Translator) addHCMToXDSListener(
 
 		if err := addServerNamesMatch(xdsListener, filterChain, irListener.Hostnames, irListener.TLS.Fingerprints); err != nil {
 			return err
+		}
+		if http3Listener {
+			if ranges := buildQUICSourcePrefixRanges(irListener.ConnectionAuthorization); len(ranges) > 0 {
+				if filterChain.FilterChainMatch == nil {
+					filterChain.FilterChainMatch = &listenerv3.FilterChainMatch{}
+				}
+				filterChain.FilterChainMatch.SourcePrefixRanges = ranges
+			}
 		}
 		xdsListener.FilterChains = append(xdsListener.FilterChains, filterChain)
 	} else {

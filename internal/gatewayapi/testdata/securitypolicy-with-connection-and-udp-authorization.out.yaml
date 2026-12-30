@@ -518,6 +518,18 @@ xdsIR:
           protocol: TCP
     http:
     - address: 0.0.0.0
+      connectionAuthorization:
+        defaultAction: Deny
+        rules:
+        - action: Allow
+          name: securitypolicy/envoy-gateway/policy-for-gateway-1/connection/authorization/rule/0
+          principal:
+            clientCIDRs:
+            - cidr: 10.0.0.0/8
+              distinct: false
+              invert: false
+              isIPv6: false
+              maskLen: 8
       externalPort: 80
       hostnames:
       - '*'

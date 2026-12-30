@@ -1802,6 +1802,12 @@ func (t *Translator) translateSecurityPolicyForListeners(
 		)
 	}
 
+	if policy.Spec.Connection != nil && policy.Spec.Connection.Authorization != nil && connectionAuthorization != nil {
+		if err := applyConnectionAuthorizationToHTTPListeners(x.HTTP, listenerNames, connectionAuthorization); err != nil {
+			errs = errors.Join(errs, perr.WithMessage(err, "Connection.Authorization"))
+		}
+	}
+
 	// Apply to TCP/TLS listeners (Authorization only).
 	// Both TCPRoute and TLSRoute translate to TCP listeners in the IR.
 	if connectionAuthorization != nil {
@@ -1844,6 +1850,53 @@ func (t *Translator) translateSecurityPolicyForListeners(
 	}
 
 	return errs
+}
+
+// applyConnectionAuthorizationToHTTPListeners sets the connection authorization on
+// the targeted HTTP listeners that don't have one yet. Plain HTTP listeners on the
+// same port share one filter chain, so the rule is only applied when every listener
+// sharing that chain ends up with the same rule.
+func applyConnectionAuthorizationToHTTPListeners(
+	listeners []*ir.HTTPListener,
+	targets sets.Set[string],
+	authorization *ir.Authorization,
+) error {
+	var errs error
+	for _, h := range listeners {
+		if !targets.Has(h.Name) || h.ConnectionAuthorization != nil {
+			continue
+		}
+		if h.TLS == nil {
+			if other := conflictingPlainHTTPListener(listeners, h, targets, authorization); other != nil {
+				errs = errors.Join(errs, fmt.Errorf(
+					"cannot apply to listener %s: it shares port %d with listener %s, which would not get the same rule",
+					h.Name, h.ExternalPort, other.Name))
+				continue
+			}
+		}
+		h.ConnectionAuthorization = authorization
+	}
+	return errs
+}
+
+// conflictingPlainHTTPListener returns a plain HTTP listener that shares h's filter
+// chain but would end up with a different connection authorization.
+func conflictingPlainHTTPListener(
+	listeners []*ir.HTTPListener,
+	h *ir.HTTPListener,
+	targets sets.Set[string],
+	authorization *ir.Authorization,
+) *ir.HTTPListener {
+	for _, other := range listeners {
+		if other == h || other.TLS != nil || other.Address != h.Address || other.Port != h.Port {
+			continue
+		}
+		if !targets.Has(other.Name) ||
+			(other.ConnectionAuthorization != nil && other.ConnectionAuthorization != authorization) {
+			return other
+		}
+	}
+	return nil
 }
 
 func (t *Translator) buildCORS(cors *egv1a1.CORS) (*ir.CORS, error) {
