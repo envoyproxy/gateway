@@ -38,6 +38,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/apihelpers"
 	extensionTypes "github.com/envoyproxy/gateway/internal/extension/types"
 	"github.com/envoyproxy/gateway/internal/ir"
 	"github.com/envoyproxy/gateway/internal/utils/proto"
@@ -232,6 +233,7 @@ func (t *Translator) buildXdsTCPListener(
 		SocketOptions:                        socketOptions,
 		PerConnectionBufferLimitBytes:        bufferLimitBytes,
 		MaxConnectionsToAcceptPerSocketEvent: maxAcceptPerSocketEvent,
+		DrainType:                            t.listenerDrainType,
 		Address: &corev3.Address{
 			Address: &corev3.Address_SocketAddress{
 				SocketAddress: &corev3.SocketAddress{
@@ -255,6 +257,20 @@ func (t *Translator) buildXdsTCPListener(
 	}
 
 	return listener, nil
+}
+
+// buildListenerDrainType returns the drain type of the TCP listeners. UDP listeners are left
+// alone because the UDP proxy does not drain sessions, so the drain type has no effect on them.
+//
+// MODIFY_ONLY keeps /healthcheck/fail from drain-closing every connection at once, which would
+// bypass the gradual drain strategy. It is only used with the gradual strategy because changing
+// the drain type replaces the listeners and drains their connections, which must not happen on
+// existing proxies when upgrading with the default strategy.
+func buildListenerDrainType(strategy egv1a1.DrainStrategy) listenerv3.Listener_DrainType {
+	if strategy == egv1a1.DrainStrategyGradual {
+		return listenerv3.Listener_MODIFY_ONLY
+	}
+	return listenerv3.Listener_DEFAULT
 }
 
 // xdsListenerName returns the name of the xDS listener in two formats:
@@ -661,8 +677,9 @@ func addServerNamesMatch(xdsListener *listenerv3.Listener, filterChain *listener
 		xdsListener.GetAddress().GetSocketAddress().GetProtocol() == corev3.SocketAddress_UDP
 
 	// Envoy’s QUIC stack parses SNI itself, so filter_chain_match.server_names works without TLS Inspector.
-	// TLS Inspector is only needed for TCP/TLS listeners.
-	if len(fingerprints) > 0 || (hasSNIs && !isQUICListener) {
+	// TLS Inspector is a TCP listener filter: Envoy rejects a UDP listener that has one, and it cannot
+	// fingerprint QUIC handshakes, so it is only added to TCP/TLS listeners, with or without fingerprinting.
+	if !isQUICListener && (len(fingerprints) > 0 || hasSNIs) {
 		if err := addXdsTLSInspectorFilter(xdsListener, fingerprints); err != nil {
 			return err
 		}
@@ -753,6 +770,8 @@ func (t *Translator) addXdsTCPFilterChain(
 		accesslog,
 		tcpListener.Timeout,
 		tcpListener.Connection,
+		apihelpers.IsRuntimeFlagEnabled(t.RuntimeFlags, egv1a1.DynamicResolverProtection),
+		apihelpers.IsRuntimeFlagEnabled(t.RuntimeFlags, egv1a1.DynamicResolverInternalProtection),
 	)
 	if err != nil {
 		return err
@@ -796,6 +815,8 @@ func buildTCPFilterChain(
 	accesslog *ir.AccessLog,
 	timeout *ir.ClientTimeout,
 	connection *ir.ClientConnection,
+	filterTargets bool,
+	filterInternal bool,
 ) (*listenerv3.FilterChain, error) {
 	var filters []*listenerv3.Filter
 
@@ -829,7 +850,7 @@ func buildTCPFilterChain(
 		}
 		filters = append(filters, loopbackRBAC)
 
-		sniDFP, err := buildSNIDynamicForwardProxyFilter(irRoute)
+		sniDFP, err := buildSNIDynamicForwardProxyFilter(irRoute, filterTargets, filterInternal)
 		if err != nil {
 			return nil, err
 		}
@@ -1294,6 +1315,11 @@ func buildXdsUDPListener(
 			Matcher: routeMatcher,
 		},
 	}
+
+	if udpListener.Timeout != nil && udpListener.Timeout.UDP != nil && udpListener.Timeout.UDP.IdleTimeout != nil {
+		udpProxy.IdleTimeout = durationpb.New(udpListener.Timeout.UDP.IdleTimeout.Duration)
+	}
+
 	udpProxyAny, err := proto.ToAnyWithValidation(udpProxy)
 	if err != nil {
 		return nil, err

@@ -96,19 +96,19 @@ if [ "$CUSTOM_CNI" = "true" ]; then
 OS=$(uname -s)
 case $OS in
     Darwin)
-        CILIUM_CLI_VERSION=$(curl -s https://raw.githubusercontent.com/cilium/cilium-cli/main/stable.txt)
+        CILIUM_CLI_VERSION=$(curl -sf --retry 5 --retry-all-errors https://raw.githubusercontent.com/cilium/cilium-cli/main/stable.txt)
         CLI_ARCH=amd64
         if [ "$(uname -m)" = "arm64" ]; then CLI_ARCH=arm64; fi
-        curl -L --fail --remote-name-all "https://github.com/cilium/cilium-cli/releases/download/${CILIUM_CLI_VERSION}/cilium-darwin-${CLI_ARCH}.tar.gz"{,.sha256sum}
+        curl -L --fail --retry 5 --retry-all-errors --remote-name-all "https://github.com/cilium/cilium-cli/releases/download/${CILIUM_CLI_VERSION}/cilium-darwin-${CLI_ARCH}.tar.gz"{,.sha256sum}
         shasum -a 256 -c cilium-darwin-${CLI_ARCH}.tar.gz.sha256sum
         tar xf cilium-darwin-${CLI_ARCH}.tar.gz
         rm cilium-darwin-${CLI_ARCH}.tar.gz{,.sha256sum}
         ;;
     Linux)
-        CILIUM_CLI_VERSION=$(curl -s https://raw.githubusercontent.com/cilium/cilium-cli/main/stable.txt)
+        CILIUM_CLI_VERSION=$(curl -sf --retry 5 --retry-all-errors https://raw.githubusercontent.com/cilium/cilium-cli/main/stable.txt)
         CLI_ARCH=amd64
         if [ "$(uname -m)" = "aarch64" ]; then CLI_ARCH=arm64; fi
-        curl -L --fail --remote-name-all "https://github.com/cilium/cilium-cli/releases/download/${CILIUM_CLI_VERSION}/cilium-linux-${CLI_ARCH}.tar.gz"{,.sha256sum}
+        curl -L --fail --retry 5 --retry-all-errors --remote-name-all "https://github.com/cilium/cilium-cli/releases/download/${CILIUM_CLI_VERSION}/cilium-linux-${CLI_ARCH}.tar.gz"{,.sha256sum}
         sha256sum --check cilium-linux-${CLI_ARCH}.tar.gz.sha256sum
         tar xf cilium-linux-${CLI_ARCH}.tar.gz
         rm cilium-linux-${CLI_ARCH}.tar.gz{,.sha256sum}
@@ -124,7 +124,12 @@ mv cilium bin
 fi
 
 ## Install MetalLB.
-kubectl apply -f https://raw.githubusercontent.com/metallb/metallb/"${METALLB_VERSION}"/config/manifests/metallb-native.yaml
+# Download the manifest with retries first: kubectl apply -f <url> fails the whole job on a single 5xx from GitHub.
+METALLB_MANIFEST=$(mktemp)
+trap 'rm -f "${METALLB_MANIFEST}"' EXIT
+curl -sSfL --retry 5 --retry-all-errors -o "${METALLB_MANIFEST}" \
+  "https://raw.githubusercontent.com/metallb/metallb/${METALLB_VERSION}/config/manifests/metallb-native.yaml"
+kubectl apply -f "${METALLB_MANIFEST}"
 needCreate="$(kubectl get secret -n metallb-system memberlist --no-headers --ignore-not-found -o custom-columns=NAME:.metadata.name)"
 if [ -z "$needCreate" ]; then
     kubectl create secret generic -n metallb-system memberlist --from-literal=secretkey="$(openssl rand -base64 128)"

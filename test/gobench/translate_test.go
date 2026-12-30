@@ -601,7 +601,7 @@ func BenchmarkGatewayAPItoXDS(b *testing.B) {
 
 	for _, tc := range cases {
 		b.Run(tc.name, func(b *testing.B) {
-			rs, err := resource.LoadResourcesFromYAMLBytes([]byte(tc.yaml), true, nil)
+			rs, err := loadBenchResources(tc.name, tc.yaml)
 			if err != nil {
 				b.Fatalf("load: %v", err)
 			}
@@ -624,12 +624,37 @@ func BenchmarkGatewayAPItoXDS(b *testing.B) {
 	}
 }
 
+// benchResources caches the resources loaded for each BenchmarkGatewayAPItoXDS case.
+// Loading validates and defaults every object against its CRD schema, which takes far longer
+// than the translation being measured, and -count runs each sub-benchmark's setup again.
+// Reusing the resources is safe: every iteration already translates the same rs.
+var benchResources = map[string]*resource.Resources{}
+
+func loadBenchResources(name, yaml string) (*resource.Resources, error) {
+	if rs, ok := benchResources[name]; ok {
+		return rs, nil
+	}
+	rs, err := resource.LoadResourcesFromYAMLBytes([]byte(yaml), true, nil)
+	if err != nil {
+		return nil, err
+	}
+	benchResources[name] = rs
+	return rs, nil
+}
+
 // BenchmarkXdsIRDeepCopy measures the copy the watchable map performs on every store and
-// once per subscriber. Many destinations validating against one CA is the shape that
-// dominates the control-plane heap, so it compares the bundle carried per destination
-// against a single shared entry in Xds.CACertificates that destinations name.
+// once per subscriber. Many mTLS destinations validating against one CA and presenting the
+// EnvoyProxy client certificate is the shape that dominates the control-plane heap, so it
+// compares the bytes carried per destination against single shared entries in
+// Xds.CACertificates and Xds.ClientCertificates that destinations name.
 func BenchmarkXdsIRDeepCopy(b *testing.B) {
 	caBundle := []byte(caBundlePEM())
+	// A real client certificate is a few KB; the exact bytes don't matter to a deep copy.
+	clientCert := ir.TLSCertificate{
+		Name:        "envoy-gateway-system/client-auth",
+		Certificate: []byte(strings.Repeat("c", 2048)),
+		PrivateKey:  []byte(strings.Repeat("k", 1704)),
+	}
 
 	build := func(destinations int, central bool) *ir.Xds {
 		listener := &ir.HTTPListener{
@@ -639,8 +664,10 @@ func BenchmarkXdsIRDeepCopy(b *testing.B) {
 			// One policy per destination, all trusting the same CA: the shape a cluster of
 			// backends behind one corporate CA produces.
 			ca := &ir.TLSCACertificate{Name: fmt.Sprintf("policy-%d/default-ca", i)}
+			cert := clientCert
 			if central {
 				ca.Digest = "sha256-shared"
+				cert = ir.TLSCertificate{Name: clientCert.Name}
 			} else {
 				ca.Certificate = caBundle
 			}
@@ -650,7 +677,10 @@ func BenchmarkXdsIRDeepCopy(b *testing.B) {
 					Name: fmt.Sprintf("dest-%d", i),
 					Settings: []*ir.DestinationSetting{{
 						Name: fmt.Sprintf("setting-%d", i),
-						TLS:  &ir.TLSUpstreamConfig{CACertificate: ca},
+						TLS: &ir.TLSUpstreamConfig{
+							CACertificate: ca,
+							TLSConfig:     ir.TLSConfig{ClientCertificates: []ir.TLSCertificate{cert}},
+						},
 					}},
 				},
 			})
@@ -658,6 +688,7 @@ func BenchmarkXdsIRDeepCopy(b *testing.B) {
 		xdsIR := &ir.Xds{HTTP: []*ir.HTTPListener{listener}}
 		if central {
 			xdsIR.CACertificates = []*ir.CACertificateEntry{{Digest: "sha256-shared", Certificate: caBundle}}
+			xdsIR.ClientCertificates = []*ir.TLSCertificate{&clientCert}
 		}
 		return xdsIR
 	}

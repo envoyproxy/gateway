@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/envoyproxy/gateway/internal/envoygateway/config"
 	"github.com/envoyproxy/gateway/internal/logging"
 )
 
@@ -34,7 +35,9 @@ type ServerOptions struct {
 	// Salt is used as a hash salt to generate an unguessable path for the Wasm module.
 	Salt []byte
 	// TLSConfig is the TLS configuration for the HTTP server.
-	TLSConfig                   *tls.Config
+	TLSConfig *tls.Config
+	// ListenAddr is the address the HTTP server listens on. Defaults to ":18002".
+	ListenAddr                  string
 	MaxFailedAttempts           int
 	FailedAttemptsResetInterval time.Duration
 	FailedAttemptResetDelay     time.Duration
@@ -42,6 +45,9 @@ type ServerOptions struct {
 
 // setDefault sets the default values for the server options if they are not set.
 func (o *ServerOptions) setDefault() {
+	if o.ListenAddr == "" {
+		o.ListenAddr = fmt.Sprintf(":%d", serverPort)
+	}
 	if o.MaxFailedAttempts == 0 {
 		o.MaxFailedAttempts = defaultMaxFailedAttempts
 	}
@@ -75,6 +81,7 @@ type HTTPServer struct {
 	server *http.Server
 	// The namespace where the Envoy Gateway is running.
 	controllerNamespace string
+	dnsDomain           string
 	// logger
 	logger logging.Logger
 }
@@ -98,7 +105,10 @@ type wasmModuleEntry struct {
 // NewHTTPServerWithFileCache creates a HTTP server with a local file cache for Wasm modules.
 // The local file cache is used to store the Wasm modules downloaded from the original URL.
 // The HTTP server serves the cached Wasm modules over HTTP to the Envoy Proxies.
-func NewHTTPServerWithFileCache(serverOptions ServerOptions, cacheOptions CacheOptions, controllerNamespace string, logger logging.Logger) *HTTPServer {
+func NewHTTPServerWithFileCache(serverOptions ServerOptions, cacheOptions CacheOptions, controllerNamespace, dnsDomain string, logger logging.Logger) *HTTPServer {
+	if dnsDomain == "" {
+		dnsDomain = config.DefaultDNSDomain
+	}
 	logger = logger.WithName("wasm-cache")
 	serverOptions.setDefault()
 	return &HTTPServer{
@@ -107,18 +117,19 @@ func NewHTTPServerWithFileCache(serverOptions ServerOptions, cacheOptions CacheO
 		failedAttempts:      make(map[string]attemptEntry),
 		cache:               newLocalFileCache(cacheOptions, logger),
 		controllerNamespace: controllerNamespace,
+		dnsDomain:           dnsDomain,
 		logger:              logger,
 	}
 }
 
 func (s *HTTPServer) Start(ctx context.Context) {
-	s.logger.Info(fmt.Sprintf("Listening on :%d", serverPort))
+	s.logger.Info(fmt.Sprintf("Listening on %s", s.ListenAddr))
 
 	handler := http.NewServeMux()
 	handler.Handle("/", s)
 
 	s.server = &http.Server{
-		Addr:              fmt.Sprintf(":%d", serverPort),
+		Addr:              s.ListenAddr,
 		Handler:           handler,
 		TLSConfig:         s.TLSConfig,
 		ReadHeaderTimeout: 15 * time.Second,
@@ -219,7 +230,7 @@ func (s *HTTPServer) Get(originalURL string, opts *GetOptions) (servingURL, chec
 	if s.enableTLS() {
 		scheme = "https"
 	}
-	serverHostFQDN := fmt.Sprintf("%s.%s.svc.cluster.local", serverHost, s.controllerNamespace)
+	serverHostFQDN := fmt.Sprintf("%s.%s.svc.%s", serverHost, s.controllerNamespace, s.dnsDomain)
 	servingURL = fmt.Sprintf("%s://%s:%d/%s", scheme, serverHostFQDN, serverPort, mappingPath)
 	return servingURL, checksum, nil
 }

@@ -376,7 +376,9 @@ func buildXdsWeightedRouteAction(destination *ir.RouteDestination, backendIndex 
 
 	// Each Setting gets its own weighted entry, using its own Weight.
 	for _, destinationSetting := range destination.Settings {
-		if len(destinationSetting.Endpoints) > 0 || destinationSetting.IsDynamicResolver { // Dynamic resolver has no endpoints
+		if len(destinationSetting.Endpoints) > 0 ||
+			destinationSetting.IsDynamicResolver || // Dynamic resolver has no endpoints
+			destinationSetting.IsCustomBackend {
 			validCluster := &routev3.WeightedCluster_ClusterWeight{
 				Name:   destinationSetting.Name,
 				Weight: &wrapperspb.UInt32Value{Value: *destinationSetting.Weight},
@@ -519,7 +521,14 @@ func buildXdsRedirectAction(httpRoute *ir.HTTPRoute) *routev3.RedirectAction {
 		}
 	}
 	if redirection.Path != nil {
-		if redirection.Path.FullReplace != nil {
+		if regex := redirection.Path.RegexMatchReplace; regex != nil {
+			routeAction.PathRewriteSpecifier = &routev3.RedirectAction_RegexRewrite{
+				RegexRewrite: &matcherv3.RegexMatchAndSubstitute{
+					Pattern:      &matcherv3.RegexMatcher{Regex: regex.Pattern},
+					Substitution: regex.Substitution,
+				},
+			}
+		} else if redirection.Path.FullReplace != nil {
 			routeAction.PathRewriteSpecifier = &routev3.RedirectAction_PathRedirect{
 				PathRedirect: *redirection.Path.FullReplace,
 			}

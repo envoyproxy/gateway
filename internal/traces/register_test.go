@@ -6,6 +6,7 @@
 package traces
 
 import (
+	"maps"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -67,16 +68,64 @@ func TestTracesRunner_Close(t *testing.T) {
 }
 
 func TestNewResource(t *testing.T) {
-	res, err := newResource(t.Context())
-	require.NoError(t, err)
-
-	attrs := map[attribute.Key]string{}
-	for _, kv := range res.Attributes() {
-		attrs[kv.Key] = kv.Value.Emit()
-	}
 	v := version.Get()
-	require.Equal(t, "envoy-gateway", attrs[semconv.ServiceNameKey])
-	require.Equal(t, v.EnvoyGatewayVersion, attrs[semconv.ServiceVersionKey])
-	require.Contains(t, attrs, gitCommitIDKey)
-	require.Equal(t, v.GitCommitID, attrs[gitCommitIDKey])
+	defaults := map[attribute.Key]string{
+		semconv.ServiceNameKey:    "envoy-gateway",
+		semconv.ServiceVersionKey: v.EnvoyGatewayVersion,
+		gitCommitIDKey:            v.GitCommitID,
+	}
+
+	tests := []struct {
+		name          string
+		serviceName   string
+		resourceAttrs string
+		want          map[attribute.Key]string
+	}{
+		{
+			name: "defaults",
+		},
+		{
+			name:        "OTEL_SERVICE_NAME overrides the default service name",
+			serviceName: "my-gateway",
+			want:        map[attribute.Key]string{semconv.ServiceNameKey: "my-gateway"},
+		},
+		{
+			name:          "OTEL_RESOURCE_ATTRIBUTES overrides defaults and adds attributes",
+			resourceAttrs: "service.name=my-gateway,service.version=1.2.3,service.namespace=edge",
+			want: map[attribute.Key]string{
+				semconv.ServiceNameKey:      "my-gateway",
+				semconv.ServiceVersionKey:   "1.2.3",
+				semconv.ServiceNamespaceKey: "edge",
+			},
+		},
+		{
+			name:          "OTEL_SERVICE_NAME wins over OTEL_RESOURCE_ATTRIBUTES",
+			serviceName:   "my-gateway",
+			resourceAttrs: "service.name=other",
+			want:          map[attribute.Key]string{semconv.ServiceNameKey: "my-gateway"},
+		},
+		{
+			name:          "malformed attribute is skipped",
+			resourceAttrs: "malformed,service.namespace=edge",
+			want:          map[attribute.Key]string{semconv.ServiceNamespaceKey: "edge"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("OTEL_SERVICE_NAME", tt.serviceName)
+			t.Setenv("OTEL_RESOURCE_ATTRIBUTES", tt.resourceAttrs)
+
+			res, err := newResource(t.Context())
+			require.NoError(t, err)
+
+			got := map[attribute.Key]string{}
+			for _, kv := range res.Attributes() {
+				got[kv.Key] = kv.Value.Emit()
+			}
+			want := maps.Clone(defaults)
+			maps.Copy(want, tt.want)
+			require.Equal(t, want, got)
+		})
+	}
 }

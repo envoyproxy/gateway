@@ -33,7 +33,7 @@ openssl x509 -req -days 365 -CA example.com.crt -CAkey example.com.key -set_seri
 Store the cert/key in a Secret:
 
 ```shell
-kubectl create secret tls example-cert --key=www.example.com.key --cert=www.example.com.crt --certificate-authority=example.com.crt
+kubectl create secret tls example-cert --key=www.example.com.key --cert=www.example.com.crt
 ```
 
 Store the CA Cert in another Secret:

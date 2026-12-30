@@ -1,0 +1,37 @@
+metrics:
+  enablePerEndpointStats: true
+  enableRequestResponseSizesStats: true
+  enableCircuitBreakerRemainingStats: true
+accesslog:
+  als:
+  - name: envoy-gateway-system/test
+    destination:
+      name: accesslog/monitoring/envoy-als/port/9000
+      settings:
+      - addressType: IP
+        endpoints:
+        - host: 1.1.1.1
+          port: 9000
+        protocol: GRPC
+        weight: 1
+        name: accesslog/monitoring/envoy-als/port/9000/backend/0
+    type: HTTP
+http:
+- name: "first-listener"
+  address: "::"
+  port: 10080
+  hostnames:
+  - "*"
+  path:
+    mergeSlashes: true
+    escapedSlashesAction: UnescapeAndRedirect
+  routes:
+  - name: "direct-route"
+    hostname: "*"
+    destination:
+      name: "direct-route-dest"
+      settings:
+      - endpoints:
+        - host: "1.2.3.4"
+          port: 50000
+        name: "direct-route-dest/backend/0"

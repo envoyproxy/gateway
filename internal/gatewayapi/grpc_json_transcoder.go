@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"unicode"
@@ -22,6 +23,7 @@ import (
 	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/known/anypb"
 	corev1 "k8s.io/api/core/v1"
+	apiresource "k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/utils/ptr"
@@ -95,6 +97,17 @@ func useGRPCUpstream(ds *ir.DestinationSetting) status.Error {
 func (t *Translator) buildGRPCJSONTranscoder(
 	cfg *egv1a1.GRPCJSONTranscoder, name, namespace string,
 ) (*ir.GRPCJSONTranscoder, error) {
+	var maxRequestBodyBytes, maxResponseBodyBytes *uint32
+	if cfg.BodySize != nil {
+		var err error
+		if maxRequestBodyBytes, err = bodySizeBytes("bodySize.maxRequest", cfg.BodySize.MaxRequest); err != nil {
+			return nil, err
+		}
+		if maxResponseBodyBytes, err = bodySizeBytes("bodySize.maxResponse", cfg.BodySize.MaxResponse); err != nil {
+			return nil, err
+		}
+	}
+
 	descriptor, err := t.loadProtoDescriptor(cfg.ProtoDescriptor, namespace)
 	if err != nil {
 		return nil, err
@@ -122,7 +135,41 @@ func (t *Translator) buildGRPCJSONTranscoder(
 		PrintOptions:                 cfg.PrintOptions,
 		IgnoreUnknownQueryParameters: cfg.IgnoreUnknownQueryParameters,
 		ConvertGRPCStatus:            cfg.ConvertGRPCStatus,
+		MaxRequestBodyBytes:          maxRequestBodyBytes,
+		MaxResponseBodyBytes:         maxResponseBodyBytes,
 	}, nil
+}
+
+// bodySizeBytes checks the range here because the CRD pattern can't reject a value over
+// the uint32 that Envoy takes.
+func bodySizeBytes(field string, size *apiresource.Quantity) (*uint32, error) {
+	if size == nil {
+		return nil, nil
+	}
+	bytes, ok := size.AsInt64()
+	if !ok {
+		return nil, fmt.Errorf("invalid %s value %s", field, size.String())
+	}
+	if bytes <= 0 || bytes > math.MaxUint32 {
+		return nil, fmt.Errorf("%s value %s is out of range, must be between 1 and %d",
+			field, size.String(), uint32(math.MaxUint32))
+	}
+	return new(uint32(bytes)), nil
+}
+
+func (t *Translator) getProtoDescriptorConfigMap(
+	protoDesc egv1a1.ProtoDescriptor, namespace string,
+) (*corev1.ConfigMap, error) {
+	ref := protoDesc.ValueRef
+	if string(ref.Group) != "" || string(ref.Kind) != resource.KindConfigMap {
+		return nil, fmt.Errorf("unsupported valueRef %s/%s, only ConfigMap is supported", ref.Group, ref.Kind)
+	}
+
+	cm := t.GetConfigMap(namespace, string(ref.Name))
+	if cm == nil {
+		return nil, fmt.Errorf("can't find the referenced configmap %s/%s", namespace, ref.Name)
+	}
+	return cm, nil
 }
 
 // loadProtoDescriptor returns the descriptor set referenced by protoDesc.
@@ -130,18 +177,19 @@ func (t *Translator) buildGRPCJSONTranscoder(
 func (t *Translator) loadProtoDescriptor(
 	protoDesc egv1a1.ProtoDescriptor, namespace string,
 ) (*parsedProtoDescriptor, error) {
-	ref := protoDesc.ValueRef
-	if string(ref.Group) != "" || string(ref.Kind) != resource.KindConfigMap {
-		return nil, fmt.Errorf("unsupported valueRef %s/%s, only ConfigMap is supported", ref.Group, ref.Kind)
+	cm, err := t.getProtoDescriptorConfigMap(protoDesc, namespace)
+	if err != nil {
+		return nil, err
 	}
 
+	ref := protoDesc.ValueRef
 	key := types.NamespacedName{Namespace: namespace, Name: string(ref.Name)}
 	if t.protoDescriptors == nil {
 		t.protoDescriptors = make(map[types.NamespacedName]*parsedProtoDescriptor)
 	}
 	d, ok := t.protoDescriptors[key]
 	if !ok {
-		d = parseProtoDescriptor(t.GetConfigMap(key.Namespace, key.Name), key)
+		d = parseProtoDescriptor(cm, key)
 		t.protoDescriptors[key] = d
 	}
 	if d.err != nil {

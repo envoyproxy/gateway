@@ -9,6 +9,14 @@ package kubernetes
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"maps"
+	"math/big"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,10 +25,15 @@ import (
 
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
+	certificatesv1 "k8s.io/api/certificates/v1"
+	certificatesv1b1 "k8s.io/api/certificates/v1beta1"
 	corev1 "k8s.io/api/core/v1"
+	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -28,8 +41,10 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 	gwapiv1a2 "sigs.k8s.io/gateway-api/apis/v1alpha2"
+	mcsapiv1a1 "sigs.k8s.io/mcs-api/pkg/apis/v1alpha1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/apihelpers"
 	"github.com/envoyproxy/gateway/internal/envoygateway/config"
 	"github.com/envoyproxy/gateway/internal/gatewayapi"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
@@ -71,6 +86,8 @@ func TestProvider(t *testing.T) {
 
 	// Disable webhook server for provider test to avoid non-existent cert errors
 	svr.EnvoyGateway.Provider.Kubernetes.TopologyInjector = &egv1a1.EnvoyGatewayTopologyInjector{Disable: new(true)}
+	// The Backend watch is only set up when the Backend API is enabled.
+	svr.EnvoyGateway.ExtensionAPIs = &egv1a1.ExtensionAPISettings{EnableBackend: true}
 	require.NoError(t, err)
 	resources, provider, err := newProviderWithMetricsServerDisabled(t, cliCfg, svr)
 	require.NoError(t, err)
@@ -95,9 +112,13 @@ func TestProvider(t *testing.T) {
 		"gatewayclass accepted status":         testGatewayClassAcceptedStatus,
 		"gatewayclass with parameters ref":     testGatewayClassWithParamRef,
 		"gateway scheduled status":             testGatewayScheduledStatus,
+		"gateway class switch":                 testGatewayClassSwitch,
 		"httproute":                            testHTTPRoute,
 		"tlsroute":                             testTLSRoute,
 		"stale service cleanup route deletion": testServiceCleanupForMultipleRoutes,
+		"clustertrustbundle v1":                testClusterTrustBundleV1,
+		"backend metadata change":              testBackendMetadataChange,
+		"listenerset metadata change":          testListenerSetMetadataChange,
 	}
 	for name, tc := range testcases {
 		t.Run(name, func(t *testing.T) {
@@ -374,6 +395,53 @@ func testGatewayScheduledStatus(ctx context.Context, t *testing.T, provider *Pro
 	// to eliminate this endless loop:
 	// reconcile->store->translate->update-status->reconcile
 	require.Equal(t, gw.Spec, res.Gateways[0].Spec)
+}
+
+// testGatewayClassSwitch verifies that moving a Gateway to a GatewayClass of another controller
+// triggers a reconcile, so the Gateway is dropped from its former GatewayClass, which can then
+// release its finalizer.
+func testGatewayClassSwitch(ctx context.Context, t *testing.T, provider *Provider, resources *message.ProviderResources) {
+	cli := provider.manager.GetClient()
+
+	gc := test.GetGatewayClass("gateway-class-switch-test", egv1a1.GatewayControllerName, nil)
+	require.NoError(t, cli.Create(ctx, gc))
+	defer func() {
+		require.NoError(t, cli.Delete(ctx, gc))
+	}()
+
+	foreignGC := test.GetGatewayClass("gateway-class-switch-foreign", "example.com/other-controller", nil)
+	require.NoError(t, cli.Create(ctx, foreignGC))
+	defer func() {
+		require.NoError(t, cli.Delete(ctx, foreignGC))
+	}()
+
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "gateway-class-switch-test"}}
+	require.NoError(t, cli.Create(ctx, ns))
+
+	gw := test.GetGateway(types.NamespacedName{Namespace: ns.Name, Name: "gateway-class-switch-test"}, gc.Name, 8080)
+	require.NoError(t, cli.Create(ctx, gw))
+	defer func() {
+		require.NoError(t, cli.Delete(ctx, gw))
+	}()
+
+	requireResourceReady(t, resources, gc.Name, func(res *resource.Resources) bool {
+		return len(res.Gateways) == 1
+	})
+	hasFinalizer := func() bool {
+		return cli.Get(ctx, types.NamespacedName{Name: gc.Name}, gc) == nil &&
+			slices.Contains(gc.Finalizers, gatewayClassFinalizer)
+	}
+	require.Eventually(t, hasFinalizer, defaultWait, defaultTick, "GatewayClass was not finalized")
+
+	patch := client.MergeFrom(gw.DeepCopy())
+	gw.Spec.GatewayClassName = gwapiv1.ObjectName(foreignGC.Name)
+	require.NoError(t, cli.Patch(ctx, gw, patch))
+
+	requireResourceReady(t, resources, gc.Name, func(res *resource.Resources) bool {
+		return len(res.Gateways) == 0
+	})
+	require.Eventually(t, func() bool { return !hasFinalizer() },
+		defaultWait, defaultTick, "GatewayClass kept its finalizer after its last Gateway moved away")
 }
 
 func testHTTPRoute(ctx context.Context, t *testing.T, provider *Provider, resources *message.ProviderResources) {
@@ -1258,8 +1326,8 @@ func TestNamespacedProvider(t *testing.T) {
 				Type:       egv1a1.KubernetesWatchModeTypeNamespaces,
 				Namespaces: []string{"ns1", "ns2"},
 			},
-			LeaderElection: egv1a1.DefaultLeaderElection(),
-			Client:         egv1a1.DefaultKubernetesClient(),
+			LeaderElection: apihelpers.DefaultLeaderElection(),
+			Client:         apihelpers.DefaultKubernetesClient(),
 		},
 		EnvoyGatewayKubernetesInfrastructureConfiguration: egv1a1.EnvoyGatewayKubernetesInfrastructureConfiguration{
 			// Disable webhook server for provider test to avoid non-existent cert errors
@@ -1325,8 +1393,8 @@ func TestNamespaceSelectorProvider(t *testing.T) {
 				Type:              egv1a1.KubernetesWatchModeTypeNamespaceSelector,
 				NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"label-1": "true", "label-2": "true"}},
 			},
-			LeaderElection: egv1a1.DefaultLeaderElection(),
-			Client:         egv1a1.DefaultKubernetesClient(),
+			LeaderElection: apihelpers.DefaultLeaderElection(),
+			Client:         apihelpers.DefaultKubernetesClient(),
 		},
 		EnvoyGatewayKubernetesInfrastructureConfiguration: egv1a1.EnvoyGatewayKubernetesInfrastructureConfiguration{
 			// Disable webhook server for provider test to avoid non-existent cert errors
@@ -1571,4 +1639,327 @@ func requireResourceReady(t *testing.T, resources *message.ProviderResources, ga
 		}
 		return cmpFunc(res)
 	}, defaultWait, defaultTick)
+}
+
+// testBackendMetadataChange verifies that label and annotation changes on the objects a route can
+// reference as a backend trigger a reconcile, even though they don't bump metadata.generation.
+func testBackendMetadataChange(ctx context.Context, t *testing.T, provider *Provider, resources *message.ProviderResources) {
+	cli := provider.manager.GetClient()
+
+	gc := test.GetGatewayClass("backend-metadata-test", egv1a1.GatewayControllerName, nil)
+	require.NoError(t, cli.Create(ctx, gc))
+	defer func() {
+		require.NoError(t, cli.Delete(ctx, gc))
+	}()
+
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "backend-metadata-test"}}
+	require.NoError(t, cli.Create(ctx, ns))
+
+	gw := test.GetGateway(types.NamespacedName{Namespace: ns.Name, Name: "backend-metadata-test"}, gc.Name, 8080)
+	require.NoError(t, cli.Create(ctx, gw))
+	defer func() {
+		require.NoError(t, cli.Delete(ctx, gw))
+	}()
+
+	svcName := types.NamespacedName{Namespace: ns.Name, Name: "service"}
+	svcImportName := types.NamespacedName{Namespace: ns.Name, Name: "service-import"}
+	backendName := types.NamespacedName{Namespace: ns.Name, Name: "backend"}
+
+	testcases := []struct {
+		name       string
+		obj        client.Object
+		backendRef gwapiv1.BackendObjectReference
+		// published returns the object from the resources the provider published, or nil.
+		published func(*resource.Resources) client.Object
+	}{
+		{
+			name:       "Service",
+			obj:        test.GetService(svcName, nil, map[string]int32{"http": 8080}),
+			backendRef: test.GetServiceBackendRef(svcName, 8080),
+			published: func(res *resource.Resources) client.Object {
+				return findObject(res.Services, svcName)
+			},
+		},
+		{
+			name: "ServiceImport",
+			obj: &mcsapiv1a1.ServiceImport{
+				ObjectMeta: metav1.ObjectMeta{Namespace: svcImportName.Namespace, Name: svcImportName.Name},
+				Spec: mcsapiv1a1.ServiceImportSpec{
+					Type:  mcsapiv1a1.ClusterSetIP,
+					IPs:   []string{"1.1.1.1"},
+					Ports: []mcsapiv1a1.ServicePort{{Port: 8080, Protocol: corev1.ProtocolTCP}},
+				},
+			},
+			backendRef: test.GetServiceImportBackendRef(svcImportName, 8080),
+			published: func(res *resource.Resources) client.Object {
+				return findObject(res.ServiceImports, svcImportName)
+			},
+		},
+		{
+			name: "Backend",
+			obj: &egv1a1.Backend{
+				ObjectMeta: metav1.ObjectMeta{Namespace: backendName.Namespace, Name: backendName.Name},
+				Spec: egv1a1.BackendSpec{
+					Endpoints: []egv1a1.BackendEndpoint{{
+						IP: &egv1a1.IPEndpoint{Address: "1.1.1.1", Port: 8080},
+					}},
+				},
+			},
+			backendRef: gwapiv1.BackendObjectReference{
+				Group: new(gwapiv1.Group(egv1a1.GroupName)),
+				Kind:  new(gwapiv1.Kind(egv1a1.KindBackend)),
+				Name:  gwapiv1.ObjectName(backendName.Name),
+				Port:  new(gwapiv1.PortNumber(8080)),
+			},
+			published: func(res *resource.Resources) client.Object {
+				return findObject(res.Backends, backendName)
+			},
+		},
+	}
+	for _, tc := range testcases {
+		t.Run(tc.name, func(t *testing.T) {
+			route := test.GetHTTPRoute(utils.NamespacedName(tc.obj), gw.Name, tc.backendRef, "")
+			require.NoError(t, cli.Create(ctx, route))
+			defer func() {
+				require.NoError(t, cli.Delete(ctx, route))
+			}()
+			require.Eventually(t, func() bool {
+				return cli.Get(ctx, utils.NamespacedName(route), &gwapiv1.HTTPRoute{}) == nil
+			}, defaultWait, defaultTick)
+
+			// Create the backend last, so that no other pending event can pick up the changes below.
+			require.NoError(t, cli.Create(ctx, tc.obj))
+			defer func() {
+				require.NoError(t, cli.Delete(ctx, tc.obj))
+			}()
+			requireResourceReady(t, resources, gc.Name, func(res *resource.Resources) bool {
+				return tc.published(res) != nil
+			})
+			generation := tc.obj.GetGeneration()
+
+			steps := []struct {
+				name        string
+				labels      map[string]string
+				annotations map[string]string
+			}{
+				{name: "add label", labels: map[string]string{"merge": "true"}},
+				{name: "remove label"},
+				{name: "add annotation", annotations: map[string]string{"gateway.envoyproxy.io/test": "true"}},
+				{name: "remove annotation"},
+			}
+			for _, step := range steps {
+				patch := client.MergeFrom(tc.obj.DeepCopyObject().(client.Object))
+				tc.obj.SetLabels(step.labels)
+				tc.obj.SetAnnotations(step.annotations)
+				require.NoError(t, cli.Patch(ctx, tc.obj, patch), step.name)
+				require.Equal(t, generation, tc.obj.GetGeneration(), step.name)
+
+				require.Eventually(t, func() bool {
+					res, ok := getGatewayClassFromResources(resources, gc.Name)
+					if !ok {
+						return false
+					}
+					got := tc.published(res)
+					return got != nil &&
+						maps.Equal(got.GetLabels(), step.labels) &&
+						maps.Equal(got.GetAnnotations(), step.annotations)
+				}, defaultWait, defaultTick, "%s was not reconciled", step.name)
+			}
+		})
+	}
+}
+
+func testListenerSetMetadataChange(ctx context.Context, t *testing.T, provider *Provider, resources *message.ProviderResources) {
+	cli := provider.manager.GetClient()
+
+	gc := test.GetGatewayClass("listenerset-metadata-test", egv1a1.GatewayControllerName, nil)
+	require.NoError(t, cli.Create(ctx, gc))
+	defer func() {
+		require.NoError(t, cli.Delete(ctx, gc))
+	}()
+
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "listenerset-metadata-test"}}
+	require.NoError(t, cli.Create(ctx, ns))
+
+	gw := test.GetGateway(types.NamespacedName{Namespace: ns.Name, Name: "listenerset-metadata-test"}, gc.Name, 8080)
+	gw.Spec.AllowedListeners = &gwapiv1.AllowedListeners{
+		Namespaces: &gwapiv1.ListenerNamespaces{From: new(gwapiv1.NamespacesFromSame)},
+	}
+	require.NoError(t, cli.Create(ctx, gw))
+	defer func() {
+		require.NoError(t, cli.Delete(ctx, gw))
+	}()
+
+	lsName := types.NamespacedName{Namespace: ns.Name, Name: "listenerset"}
+	ls := test.GetListenerSet(lsName, utils.NamespacedName(gw), 8081)
+	require.NoError(t, cli.Create(ctx, ls))
+	defer func() {
+		require.NoError(t, cli.Delete(ctx, ls))
+	}()
+	requireResourceReady(t, resources, gc.Name, func(res *resource.Resources) bool {
+		return findObject(res.ListenerSets, lsName) != nil
+	})
+	generation := ls.GetGeneration()
+
+	steps := []struct {
+		name        string
+		labels      map[string]string
+		annotations map[string]string
+	}{
+		{name: "add label", labels: map[string]string{"authz": "restricted"}},
+		{name: "remove label"},
+		{name: "add annotation", annotations: map[string]string{"gateway.envoyproxy.io/test": "true"}},
+		{name: "remove annotation"},
+	}
+	for _, step := range steps {
+		patch := client.MergeFrom(ls.DeepCopy())
+		ls.SetLabels(step.labels)
+		ls.SetAnnotations(step.annotations)
+		require.NoError(t, cli.Patch(ctx, ls, patch), step.name)
+		require.Equal(t, generation, ls.GetGeneration(), step.name)
+
+		require.Eventually(t, func() bool {
+			res, ok := getGatewayClassFromResources(resources, gc.Name)
+			if !ok {
+				return false
+			}
+			got := findObject(res.ListenerSets, lsName)
+			return got != nil &&
+				maps.Equal(got.GetLabels(), step.labels) &&
+				maps.Equal(got.GetAnnotations(), step.annotations)
+		}, defaultWait, defaultTick, "%s was not reconciled", step.name)
+	}
+}
+
+// findObject returns the object with the given name, or nil if there is none.
+func findObject[T client.Object](objs []T, name types.NamespacedName) client.Object {
+	for _, obj := range objs {
+		if utils.NamespacedName(obj) == name {
+			return obj
+		}
+	}
+	return nil
+}
+
+// testClusterTrustBundleV1 verifies that ClusterTrustBundles are discovered, fetched and watched
+// on a cluster that only serves certificates.k8s.io/v1, which is the default since Kubernetes 1.37.
+func testClusterTrustBundleV1(ctx context.Context, t *testing.T, provider *Provider, resources *message.ProviderResources) {
+	cli := provider.manager.GetClient()
+
+	// This test covers clusters that only serve certificates.k8s.io/v1, the default since
+	// Kubernetes 1.37. Skip on older API servers (e.g. ENVTEST_K8S_VERSION < 1.37) that don't serve it.
+	dc, err := discovery.NewDiscoveryClientForConfig(provider.manager.GetConfig())
+	require.NoError(t, err)
+	servesCTB := func(gv string) bool {
+		list, err := dc.ServerResourcesForGroupVersion(gv)
+		if kerrors.IsNotFound(err) {
+			return false
+		}
+		require.NoError(t, err)
+		return slices.ContainsFunc(list.APIResources, func(r metav1.APIResource) bool {
+			return r.Kind == resource.KindClusterTrustBundle
+		})
+	}
+	if !servesCTB(certificatesv1.SchemeGroupVersion.String()) {
+		t.Skipf("%s %s is not served by the API server under test", certificatesv1.SchemeGroupVersion, resource.KindClusterTrustBundle)
+	}
+	require.False(t, servesCTB(certificatesv1b1.SchemeGroupVersion.String()),
+		"expected %s %s not to be served", certificatesv1b1.SchemeGroupVersion, resource.KindClusterTrustBundle)
+
+	gc := test.GetGatewayClass("ctb-v1-test", egv1a1.GatewayControllerName, nil)
+	require.NoError(t, cli.Create(ctx, gc))
+	defer func() {
+		require.NoError(t, cli.Delete(ctx, gc))
+	}()
+
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ctb-v1-test"}}
+	require.NoError(t, cli.Create(ctx, ns))
+
+	gw := test.GetGateway(types.NamespacedName{Namespace: ns.Name, Name: "ctb-v1-test"}, gc.Name, 8080)
+	require.NoError(t, cli.Create(ctx, gw))
+	defer func() {
+		require.NoError(t, cli.Delete(ctx, gw))
+	}()
+
+	svc := test.GetService(types.NamespacedName{Namespace: ns.Name, Name: "ctb-v1-test"}, nil, map[string]int32{"https": 443})
+	require.NoError(t, cli.Create(ctx, svc))
+	defer func() {
+		require.NoError(t, cli.Delete(ctx, svc))
+	}()
+
+	ctb := test.GetClusterTrustBundle("ctb-v1-test")
+	ctb.Spec.TrustBundle = selfSignedCAPEM(t, "ctb-v1-test-ca")
+	require.NoError(t, cli.Create(ctx, ctb))
+	defer func() {
+		require.NoError(t, cli.Delete(ctx, ctb))
+	}()
+
+	btp := &gwapiv1.BackendTLSPolicy{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "ctb-v1-test"},
+		Spec: gwapiv1.BackendTLSPolicySpec{
+			TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{{
+				LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+					Kind: resource.KindService,
+					Name: gwapiv1.ObjectName(svc.Name),
+				},
+			}},
+			Validation: gwapiv1.BackendTLSPolicyValidation{
+				CACertificateRefs: []gwapiv1.LocalObjectReference{{
+					Group: "certificates.k8s.io",
+					Kind:  resource.KindClusterTrustBundle,
+					Name:  gwapiv1.ObjectName(ctb.Name),
+				}},
+				Hostname: "example.com",
+			},
+		},
+	}
+	require.NoError(t, cli.Create(ctx, btp))
+	defer func() {
+		require.NoError(t, cli.Delete(ctx, btp))
+	}()
+
+	hasTrustBundle := func(want string) func(r *resource.Resources) bool {
+		return func(r *resource.Resources) bool {
+			for _, b := range r.ClusterTrustBundles {
+				if b.Name == ctb.Name && b.Spec.TrustBundle == want {
+					return true
+				}
+			}
+			return false
+		}
+	}
+
+	// The referenced ClusterTrustBundle is fetched through certificates.k8s.io/v1.
+	requireResourceReady(t, resources, gc.Name, hasTrustBundle(ctb.Spec.TrustBundle))
+
+	// Updates to the ClusterTrustBundle are picked up by the v1 watch.
+	updated := selfSignedCAPEM(t, "ctb-v1-test-ca-rotated")
+	require.NoError(t, retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		latest := &certificatesv1.ClusterTrustBundle{}
+		if err := cli.Get(ctx, types.NamespacedName{Name: ctb.Name}, latest); err != nil {
+			return err
+		}
+		latest.Spec.TrustBundle = updated
+		return cli.Update(ctx, latest)
+	}))
+	requireResourceReady(t, resources, gc.Name, hasTrustBundle(updated))
+}
+
+// selfSignedCAPEM returns a PEM-encoded self-signed CA certificate with the given common name.
+func selfSignedCAPEM(t *testing.T, commonName string) string {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(time.Now().UnixNano()),
+		Subject:               pkix.Name{CommonName: commonName},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		KeyUsage:              x509.KeyUsageCertSign,
+		BasicConstraintsValid: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	require.NoError(t, err)
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
 }

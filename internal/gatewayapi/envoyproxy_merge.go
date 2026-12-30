@@ -8,6 +8,8 @@ package gatewayapi
 import (
 	"fmt"
 
+	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
+
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/utils"
 )
@@ -90,9 +92,107 @@ func mergeEnvoyProxies(
 		return override, nil
 	}
 
-	merged, err := utils.Merge(*base, *override, mergeType)
+	base = alignWorkloadKind(base, override)
+	merged, err := utils.Merge(*withLocalTelemetryNamespaces(base), *withLocalTelemetryNamespaces(override), mergeType)
 	if err != nil {
 		return nil, err
 	}
 	return &merged, nil
+}
+
+// alignWorkloadKind returns base with its Envoy workload converted to the kind
+// that override selects, so a merge never yields both an envoyDeployment and an
+// envoyDaemonSet. The container, pod and name settings carry over to the new
+// kind; settings that only apply to the previous kind are dropped, including
+// its patch and, when switching to a DaemonSet, envoyHpa.
+func alignWorkloadKind(base, override *egv1a1.EnvoyProxy) *egv1a1.EnvoyProxy {
+	baseKube, overrideKube := kubernetesProvider(base), kubernetesProvider(override)
+	if baseKube == nil || overrideKube == nil {
+		return base
+	}
+
+	switch {
+	case overrideKube.EnvoyDaemonSet != nil && overrideKube.EnvoyDeployment == nil && baseKube.EnvoyDeployment != nil:
+		aligned := base.DeepCopy()
+		kube := aligned.Spec.Provider.Kubernetes
+		if kube.EnvoyDaemonSet == nil {
+			deployment := kube.EnvoyDeployment
+			kube.EnvoyDaemonSet = &egv1a1.KubernetesDaemonSetSpec{
+				Pod:       deployment.Pod,
+				Container: deployment.Container,
+				Name:      deployment.Name,
+			}
+		}
+		kube.EnvoyDeployment = nil
+		kube.EnvoyHpa = nil
+		return aligned
+	case overrideKube.EnvoyDeployment != nil && overrideKube.EnvoyDaemonSet == nil && baseKube.EnvoyDaemonSet != nil:
+		aligned := base.DeepCopy()
+		kube := aligned.Spec.Provider.Kubernetes
+		if kube.EnvoyDeployment == nil {
+			daemonSet := kube.EnvoyDaemonSet
+			kube.EnvoyDeployment = &egv1a1.KubernetesDeploymentSpec{
+				Pod:       daemonSet.Pod,
+				Container: daemonSet.Container,
+				Name:      daemonSet.Name,
+			}
+		}
+		kube.EnvoyDaemonSet = nil
+		return aligned
+	}
+	return base
+}
+
+func kubernetesProvider(ep *egv1a1.EnvoyProxy) *egv1a1.EnvoyProxyKubernetesProvider {
+	if ep.Spec.Provider == nil {
+		return nil
+	}
+	return ep.Spec.Provider.Kubernetes
+}
+
+// withLocalTelemetryNamespaces returns a copy of ep in which telemetry backendRefs without a
+// namespace point to ep's own namespace. The merged EnvoyProxy takes its metadata from the
+// override, so an inherited reference would otherwise resolve against the override's namespace
+// instead of the namespace of the EnvoyProxy that declared it.
+func withLocalTelemetryNamespaces(ep *egv1a1.EnvoyProxy) *egv1a1.EnvoyProxy {
+	if ep.Namespace == "" || ep.Spec.Telemetry == nil {
+		return ep
+	}
+
+	out := *ep
+	out.Spec.Telemetry = ep.Spec.Telemetry.DeepCopy()
+	ns := gwapiv1.Namespace(out.Namespace)
+	setNamespace := func(refs []egv1a1.BackendRef) {
+		for i := range refs {
+			if refs[i].Namespace == nil {
+				refs[i].Namespace = new(ns)
+			}
+		}
+	}
+
+	telemetry := out.Spec.Telemetry
+	if telemetry.AccessLog != nil {
+		for i := range telemetry.AccessLog.Settings {
+			for j := range telemetry.AccessLog.Settings[i].Sinks {
+				sink := &telemetry.AccessLog.Settings[i].Sinks[j]
+				if sink.ALS != nil {
+					setNamespace(sink.ALS.BackendRefs)
+				}
+				if sink.OpenTelemetry != nil {
+					setNamespace(sink.OpenTelemetry.BackendRefs)
+				}
+			}
+		}
+	}
+	if telemetry.Metrics != nil {
+		for i := range telemetry.Metrics.Sinks {
+			if sink := telemetry.Metrics.Sinks[i].OpenTelemetry; sink != nil {
+				setNamespace(sink.BackendRefs)
+			}
+		}
+	}
+	if telemetry.Tracing != nil {
+		setNamespace(telemetry.Tracing.Provider.BackendRefs)
+	}
+	return &out
 }

@@ -14,21 +14,21 @@ import (
 // Interface provides access to all the informers in this group version.
 type Interface interface {
 	// Backends returns a BackendInformer.
-	Backends() BackendInformer
+	Backends() TypedBackendInformer
 	// BackendTrafficPolicies returns a BackendTrafficPolicyInformer.
-	BackendTrafficPolicies() BackendTrafficPolicyInformer
+	BackendTrafficPolicies() TypedBackendTrafficPolicyInformer
 	// ClientTrafficPolicies returns a ClientTrafficPolicyInformer.
-	ClientTrafficPolicies() ClientTrafficPolicyInformer
+	ClientTrafficPolicies() TypedClientTrafficPolicyInformer
 	// EnvoyExtensionPolicies returns a EnvoyExtensionPolicyInformer.
-	EnvoyExtensionPolicies() EnvoyExtensionPolicyInformer
+	EnvoyExtensionPolicies() TypedEnvoyExtensionPolicyInformer
 	// EnvoyPatchPolicies returns a EnvoyPatchPolicyInformer.
-	EnvoyPatchPolicies() EnvoyPatchPolicyInformer
+	EnvoyPatchPolicies() TypedEnvoyPatchPolicyInformer
 	// EnvoyProxies returns a EnvoyProxyInformer.
-	EnvoyProxies() EnvoyProxyInformer
+	EnvoyProxies() TypedEnvoyProxyInformer
 	// HTTPRouteFilters returns a HTTPRouteFilterInformer.
-	HTTPRouteFilters() HTTPRouteFilterInformer
+	HTTPRouteFilters() TypedHTTPRouteFilterInformer
 	// SecurityPolicies returns a SecurityPolicyInformer.
-	SecurityPolicies() SecurityPolicyInformer
+	SecurityPolicies() TypedSecurityPolicyInformer
 }
 
 type version struct {
@@ -42,42 +42,42 @@ func New(f internalinterfaces.SharedInformerFactory, namespace string, tweakList
 	return &version{factory: f, namespace: namespace, tweakListOptions: tweakListOptions}
 }
 
-// Backends returns a BackendInformer.
-func (v *version) Backends() BackendInformer {
+// Backends returns a TypedBackendInformer.
+func (v *version) Backends() TypedBackendInformer {
 	return &backendInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
 }
 
-// BackendTrafficPolicies returns a BackendTrafficPolicyInformer.
-func (v *version) BackendTrafficPolicies() BackendTrafficPolicyInformer {
+// BackendTrafficPolicies returns a TypedBackendTrafficPolicyInformer.
+func (v *version) BackendTrafficPolicies() TypedBackendTrafficPolicyInformer {
 	return &backendTrafficPolicyInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
 }
 
-// ClientTrafficPolicies returns a ClientTrafficPolicyInformer.
-func (v *version) ClientTrafficPolicies() ClientTrafficPolicyInformer {
+// ClientTrafficPolicies returns a TypedClientTrafficPolicyInformer.
+func (v *version) ClientTrafficPolicies() TypedClientTrafficPolicyInformer {
 	return &clientTrafficPolicyInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
 }
 
-// EnvoyExtensionPolicies returns a EnvoyExtensionPolicyInformer.
-func (v *version) EnvoyExtensionPolicies() EnvoyExtensionPolicyInformer {
+// EnvoyExtensionPolicies returns a TypedEnvoyExtensionPolicyInformer.
+func (v *version) EnvoyExtensionPolicies() TypedEnvoyExtensionPolicyInformer {
 	return &envoyExtensionPolicyInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
 }
 
-// EnvoyPatchPolicies returns a EnvoyPatchPolicyInformer.
-func (v *version) EnvoyPatchPolicies() EnvoyPatchPolicyInformer {
+// EnvoyPatchPolicies returns a TypedEnvoyPatchPolicyInformer.
+func (v *version) EnvoyPatchPolicies() TypedEnvoyPatchPolicyInformer {
 	return &envoyPatchPolicyInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
 }
 
-// EnvoyProxies returns a EnvoyProxyInformer.
-func (v *version) EnvoyProxies() EnvoyProxyInformer {
+// EnvoyProxies returns a TypedEnvoyProxyInformer.
+func (v *version) EnvoyProxies() TypedEnvoyProxyInformer {
 	return &envoyProxyInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
 }
 
-// HTTPRouteFilters returns a HTTPRouteFilterInformer.
-func (v *version) HTTPRouteFilters() HTTPRouteFilterInformer {
+// HTTPRouteFilters returns a TypedHTTPRouteFilterInformer.
+func (v *version) HTTPRouteFilters() TypedHTTPRouteFilterInformer {
 	return &hTTPRouteFilterInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
 }
 
-// SecurityPolicies returns a SecurityPolicyInformer.
-func (v *version) SecurityPolicies() SecurityPolicyInformer {
+// SecurityPolicies returns a TypedSecurityPolicyInformer.
+func (v *version) SecurityPolicies() TypedSecurityPolicyInformer {
 	return &securityPolicyInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
 }

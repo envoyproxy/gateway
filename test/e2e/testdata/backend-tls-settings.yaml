@@ -69,6 +69,23 @@ spec:
       name: use-client-protocol
   useClientProtocol: true
 ---
+# Envoy keeps using the old client certificate on connections opened before the certificate is rotated.
+# Use a new connection for each request, so the test sees the new certificate as soon as Envoy gets it, even if Envoy
+# connects to the restarted backend first. That's likely with the endpoint fast path, which publishes the new endpoint
+# before the full reconciliation publishes the new certificate.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: backend-tls-setting-policy
+  namespace: gateway-conformance-infra
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: backend-tls-setting
+  circuitBreaker:
+    maxRequestsPerConnection: 1
+---
 # openssl req -x509 -sha256 -nodes -days 36500 -newkey rsa:2048 -subj '/O=example Inc./CN=example.com' -keyout ca.key -out ca.crt
 # ca key
 # -----BEGIN PRIVATE KEY-----

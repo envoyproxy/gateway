@@ -1,13 +1,15 @@
-{{ $adopters := .Site.Data.adopters.adopters }}
+{{ $adopters := hugo.Data.adopters.adopters }}
 <section class="adopters-section">
   <h2 class="text-center mb-5">Our Adopters</h2>
   <div class="adopters-list">
     {{ range $adopters }}
     <a class="adopter" href="{{ .url }}" target="_blank" rel="noopener noreferrer">
       <img src="{{ .logo | relURL }}" alt="{{ .name }} logo" loading="lazy">
+      {{ with .description }}
       <div class="adopter-info">
-        <p>{{ .description }}</p>
+        <p>{{ . }}</p>
       </div>
+      {{ end }}
     </a>
     {{ end }}
     <a class="adopter" href="https://github.com/envoyproxy/gateway/blob/main/site/content/en/community/ADOPTERS.md" target="_blank" rel="noopener noreferrer">

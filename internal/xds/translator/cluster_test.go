@@ -28,6 +28,7 @@ import (
 
 	"github.com/envoyproxy/gateway/internal/ir"
 	"github.com/envoyproxy/gateway/internal/xds/bootstrap"
+	"github.com/envoyproxy/gateway/internal/xds/types"
 )
 
 const (
@@ -157,9 +158,71 @@ func TestBuildXdsClusterLoadAssignment(t *testing.T) {
 		Endpoints: []*ir.DestinationEndpoint{{Host: envoyGatewayXdsServerHost, Port: bootstrap.DefaultXdsServerPort}},
 	}
 	settings := []*ir.DestinationSetting{ds}
-	dynamicXdsClusterLoadAssignment := buildXdsClusterLoadAssignment(bootstrapXdsCluster.Name, settings, nil, nil, nil)
+	dynamicXdsClusterLoadAssignment := buildXdsClusterLoadAssignment(bootstrapXdsCluster.Name, &types.LoadAssignmentArgs{Settings: settings})
 
 	requireCmpNoDiff(t, bootstrapXdsCluster.LoadAssignment.Endpoints[0].LbEndpoints[0], dynamicXdsClusterLoadAssignment.Endpoints[0].LbEndpoints[0])
+}
+
+func TestBuildXdsClusterLoadAssignmentEndpointHostname(t *testing.T) {
+	localities := []struct {
+		name          string
+		preferLocal   *ir.PreferLocalZone
+		weightedZones []ir.WeightedZoneConfig
+	}{
+		{name: "weighted"},
+		{name: "zonal", preferLocal: &ir.PreferLocalZone{}},
+		{name: "weighted zonal", weightedZones: []ir.WeightedZoneConfig{{Zone: "test-zone", Weight: 1}}},
+	}
+	tests := []struct {
+		name                string
+		host                string
+		hostname            *string
+		expected            string
+		expectedHealthCheck *endpointv3.Endpoint_HealthCheckConfig
+	}{
+		{
+			name:     "absolute FQDN",
+			host:     "backend.example.com.",
+			expected: "backend.example.com",
+		},
+		{
+			name:                "absolute FQDN with explicit endpoint hostname",
+			host:                "backend.example.com.",
+			hostname:            new("override.example.com"),
+			expected:            "override.example.com",
+			expectedHealthCheck: &endpointv3.Endpoint_HealthCheckConfig{Hostname: "override.example.com"},
+		},
+		{
+			name: "FQDN without root dot",
+			host: "backend.example.com",
+		},
+	}
+	for _, locality := range localities {
+		t.Run(locality.name, func(t *testing.T) {
+			for _, tc := range tests {
+				t.Run(tc.name, func(t *testing.T) {
+					irEndpoint := &ir.DestinationEndpoint{
+						Host: tc.host, Hostname: tc.hostname, Port: 8080, Zone: new("test-zone"),
+					}
+					settings := []*ir.DestinationSetting{{Endpoints: []*ir.DestinationEndpoint{irEndpoint}}}
+					healthCheck := &ir.HealthCheck{Active: &ir.ActiveHealthCheck{HTTP: &ir.HTTPHealthChecker{}}}
+					actual := buildXdsClusterLoadAssignment("test-cluster", &types.LoadAssignmentArgs{
+						Settings:      settings,
+						HealthCheck:   healthCheck,
+						PreferLocal:   locality.preferLocal,
+						WeightedZones: locality.weightedZones,
+					})
+					require.Len(t, actual.Endpoints, 1)
+					require.Len(t, actual.Endpoints[0].LbEndpoints, 1)
+					endpoint := actual.Endpoints[0].LbEndpoints[0].GetEndpoint()
+					require.Equal(t, tc.expected, endpoint.Hostname)
+					require.Equal(t, tc.host, endpoint.GetAddress().GetSocketAddress().GetAddress())
+					requireCmpNoDiff(t, tc.expectedHealthCheck, endpoint.HealthCheckConfig)
+					require.Equal(t, tc.hostname, irEndpoint.Hostname)
+				})
+			}
+		})
+	}
 }
 
 func TestBuildXdsClusterLoadAssignmentWithHealthCheckConfig(t *testing.T) {
@@ -209,7 +272,7 @@ func TestBuildXdsClusterLoadAssignmentWithHealthCheckConfig(t *testing.T) {
 				Endpoints: []*ir.DestinationEndpoint{{Host: envoyGatewayXdsServerHost, Port: 8080}},
 			}}
 
-			clusterLoadAssignment := buildXdsClusterLoadAssignment("test-cluster", settings, tc.healthCheck, nil, nil)
+			clusterLoadAssignment := buildXdsClusterLoadAssignment("test-cluster", &types.LoadAssignmentArgs{Settings: settings, HealthCheck: tc.healthCheck})
 
 			require.Len(t, clusterLoadAssignment.GetEndpoints(), 1)
 			require.Len(t, clusterLoadAssignment.GetEndpoints()[0].GetLbEndpoints(), 1)

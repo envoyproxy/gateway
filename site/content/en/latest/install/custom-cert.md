@@ -138,6 +138,8 @@ The examples below use the default Kubernetes cluster domain, `cluster.local`. I
    EOF
    ```
 
+   Envoy also presents this certificate to the rate-limit service, which only accepts client certificates that have the DNS name `*.<namespace>`, where `<namespace>` is the Envoy Gateway namespace. Keep the `*.envoy-gateway-system` DNS name, or global rate limiting stops working.
+
 6. Create the certificate for the rate-limit service. cert-manager stores it in the `envoy-rate-limit` Secret.
 
    ```shell

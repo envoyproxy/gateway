@@ -20,6 +20,7 @@ import (
 	semconv "go.opentelemetry.io/otel/semconv/v1.4.0"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/apihelpers"
 	"github.com/envoyproxy/gateway/internal/cmd/version"
 	"github.com/envoyproxy/gateway/internal/envoygateway/config"
 	"github.com/envoyproxy/gateway/internal/logging"
@@ -45,7 +46,7 @@ func (r *Runner) Start(ctx context.Context) error {
 		return nil
 	}
 
-	tracesConfig := r.cfg.EnvoyGateway.GetEnvoyGatewayTelemetry().Traces
+	tracesConfig := apihelpers.GetEnvoyGatewayTelemetry(r.cfg.EnvoyGateway).Traces
 	sinkConfig := tracesConfig.Sink
 	configObj := sinkConfig.OpenTelemetry
 
@@ -138,13 +139,12 @@ const gitCommitIDKey = attribute.Key("envoy_gateway.git_commit_id")
 // Envoy Gateway version and git commit, so traces can be compared across versions.
 func newResource(ctx context.Context) (*resource.Resource, error) {
 	v := version.Get()
-	return resource.New(ctx,
-		resource.WithAttributes(
-			semconv.ServiceNameKey.String("envoy-gateway"),
-			semconv.ServiceVersionKey.String(v.EnvoyGatewayVersion),
-			gitCommitIDKey.String(v.GitCommitID),
-		),
+	defaults := resource.NewSchemaless(
+		semconv.ServiceNameKey.String("envoy-gateway"),
+		semconv.ServiceVersionKey.String(v.EnvoyGatewayVersion),
+		gitCommitIDKey.String(v.GitCommitID),
 	)
+	return resource.Merge(defaults, resource.EnvironmentWithContext(ctx))
 }
 
 // getSampler returns the configured sampler or a default sampler

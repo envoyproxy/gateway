@@ -22,7 +22,7 @@ fi
 # - vX.Y.Z-rc.M.yaml (e.g., v1.0.0-rc.1.yaml)
 #
 # In-development release notes now live as per-change fragment files under
-# release-notes/current/<section>/<pr-number>-<slug>.md (see release-notes/current/README.md).
+# release-notes/current/<section>/[<pr-number>-]<slug>.md (see release-notes/current/README.md).
 
 VALID_PATTERN='^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?\.yaml$'
 
@@ -37,8 +37,9 @@ VALID_SECTIONS=(
     "other_changes"
 )
 
-# Fragment filename convention: <pr-number>-<slug>.md
-FRAGMENT_PATTERN='^[0-9]+-[a-z0-9-]+\.md$'
+# Fragment filename convention: [<pr-number>-]<slug>.md. The PR number is optional, so a
+# fragment can be added before the PR is opened.
+FRAGMENT_PATTERN='^[a-z0-9][a-z0-9-]*\.md$'
 
 # Legacy files to ignore (grandfathered in)
 LEGACY_FILES=(
@@ -108,7 +109,7 @@ if [[ -d "${CURRENT_DIR}" ]]; then
         fi
 
         if [[ ! "${base}" =~ ${FRAGMENT_PATTERN} ]]; then
-            INVALID_FILES+=("current/${rel} (must match <pr-number>-<slug>.md)")
+            INVALID_FILES+=("current/${rel} (must match [<pr-number>-]<slug>.md)")
         fi
     done < <(find "${CURRENT_DIR}" -mindepth 1 -type f -print0)
 fi
@@ -122,7 +123,7 @@ if [[ ${#INVALID_FILES[@]} -gt 0 ]]; then
     echo ""
     echo "Valid formats:"
     echo "  - Released versions: vX.Y.Z.yaml / vX.Y.Z-rc.M.yaml (e.g., v1.2.3.yaml, v1.0.0-rc.1.yaml)"
-    echo "  - Unreleased fragments: current/<section>/<pr-number>-<slug>.md"
+    echo "  - Unreleased fragments: current/<section>/[<pr-number>-]<slug>.md"
     echo "    sections: breaking_changes, security_updates, new_features, bug_fixes,"
     echo "              performance_improvements, deprecations, other_changes"
     exit 1

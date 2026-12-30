@@ -68,7 +68,7 @@ type LocalRateLimit struct {
 	//
 	// +optional
 	// +kubebuilder:validation:MaxItems=16
-	// +kubebuilder:validation:XValidation:rule="self.all(r, !has(r.cost) || !has(r.cost.response))", message="response cost is not supported for Local Rate Limits"
+	// +kubebuilder:validation:XValidation:rule="self.all(r, !has(r.cost) || (!has(r.cost.response) && (!has(r.cost.refundOnResponse) || !r.cost.refundOnResponse)))", message="response cost and refundOnResponse are not supported for Local Rate Limits"
 	// +kubebuilder:validation:XValidation:rule="self.all(r, !has(r.limit.fromMetadata))", message="limit fromMetadata is not supported for Local Rate Limits"
 	// +kubebuilder:validation:XValidation:rule="[self.map(r, has(r.name), r.name)].all(names, names.all(name, names.exists_one(n, n == name)))", message="rate limit rule names must be unique within the local rules slice"
 	// +kubebuilder:validation:XValidation:rule="self.all(r, !has(r.name) || (has(r.clientSelectors) && r.clientSelectors.size() > 0))", message="local rate limit rule names require clientSelectors"
@@ -166,6 +166,7 @@ type RateLimitRule struct {
 	XRateLimitHeaders *XRateLimitHeadersOption `json:"xRateLimitHeaders,omitempty"`
 }
 
+// +kubebuilder:validation:XValidation:rule="!has(self.refundOnResponse) || !self.refundOnResponse || (has(self.request) && self.request.from == 'Number' && has(self.request.number) && !has(self.response))",message="refundOnResponse requires a Number request cost and cannot be used with a response cost"
 type RateLimitCost struct {
 	// Request specifies the number to reduce the rate limit counters
 	// on the request path. If this is not specified, the default behavior
@@ -187,10 +188,16 @@ type RateLimitCost struct {
 	// This is optional and if not specified, the rate limit counters are not reduced
 	// on the response path.
 	//
-	// Currently, this is only supported for HTTP Global Rate Limits.
-	//
 	// +optional
 	Response *RateLimitCostSpecifier `json:"response,omitempty"`
+	// RefundOnResponse gives the request cost back to the counters when the stream is closed
+	// instead of consuming another cost. This tracks the number of requests in flight for
+	// each descriptor, which can be used to limit concurrency.
+	//
+	// This is only supported for a Number request cost and HTTP Global Rate Limits.
+	//
+	// +optional
+	RefundOnResponse *bool `json:"refundOnResponse,omitempty"`
 }
 
 // RateLimitCostSpecifier specifies where the Envoy retrieves the number to reduce the rate limit counters.

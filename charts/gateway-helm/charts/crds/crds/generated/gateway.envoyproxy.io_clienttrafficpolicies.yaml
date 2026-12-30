@@ -1430,6 +1430,7 @@ spec:
                       resources, SectionName is interpreted as the following:
 
                       * Gateway: Listener name
+                      * ListenerSet: Listener name
                       * HTTPRoute: HTTPRouteRule name
                       * Service: Port name
 
@@ -1484,6 +1485,7 @@ spec:
                         resources, SectionName is interpreted as the following:
 
                         * Gateway: Listener name
+                        * ListenerSet: Listener name
                         * HTTPRoute: HTTPRouteRule name
                         * Service: Port name
 
@@ -1729,6 +1731,24 @@ spec:
                           If this expires before the transport reports connection establishment, the connection is summarily closed.
                         pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                         type: string
+                    type: object
+                  udp:
+                    description: |-
+                      Timeout settings for UDP listeners. These do not apply to HTTP/3 (QUIC)
+                      traffic on HTTPS listeners.
+                    properties:
+                      idleTimeout:
+                        description: |-
+                          IdleTimeout for a UDP session. Idle time is defined as a period in which
+                          there are no datagrams sent or received on either the upstream or
+                          downstream side of the session. When the timeout fires, the session is
+                          removed and its upstream socket is released.
+                          Default: 1 minute.
+                        pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                        type: string
+                        x-kubernetes-validations:
+                        - message: idleTimeout must be greater than 0
+                          rule: duration(self) > duration('0s')
                     type: object
                 type: object
               tls:

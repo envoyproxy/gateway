@@ -60,13 +60,11 @@ func TestE2E(t *testing.T) {
 		)
 	}
 
-	if tests.XDSNameSchemeV2() {
+	// Merged clusters are named after the backend, so the route operators in
+	// clusterStatName can't apply to them.
+	if tests.MergeBackendsEnabled() {
 		skipTests = append(skipTests,
-			tests.EnvoyPatchPolicyTest.ShortName,
-		)
-	} else {
-		skipTests = append(skipTests,
-			tests.EnvoyPatchPolicyXDSNameSchemeV2Test.ShortName,
+			tests.ClusterStatNameTest.ShortName,
 		)
 	}
 

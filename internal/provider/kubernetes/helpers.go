@@ -212,6 +212,43 @@ func transformConfigMapData(obj interface{}) (interface{}, error) {
 	return cm, nil
 }
 
+// transformNode replaces a Node with a slim copy that keeps only the fields
+// the provider reads, to reduce memory usage on large clusters:
+//   - metadata.name, used as the cache key and store key
+//   - status.addresses, used to compute NodePort Gateway addresses
+//   - the topology.kubernetes.io/zone label, used by the topology injector
+//
+// UID, resourceVersion, generation and the creation/deletion timestamps are
+// kept as well because informers and predicates rely on them.
+// Everything else, such as other labels, annotations, spec and
+// status.images, is dropped.
+func transformNode(obj interface{}) (interface{}, error) {
+	node, ok := obj.(*corev1.Node)
+	if !ok {
+		return obj, nil
+	}
+
+	slim := &corev1.Node{
+		TypeMeta: node.TypeMeta,
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              node.Name,
+			UID:               node.UID,
+			ResourceVersion:   node.ResourceVersion,
+			Generation:        node.Generation,
+			CreationTimestamp: node.CreationTimestamp,
+			DeletionTimestamp: node.DeletionTimestamp,
+		},
+		Status: corev1.NodeStatus{
+			Addresses: node.Status.Addresses,
+		},
+	}
+	if zone, ok := node.Labels[corev1.LabelTopologyZone]; ok {
+		slim.Labels = map[string]string{corev1.LabelTopologyZone: zone}
+	}
+
+	return slim, nil
+}
+
 // composeTransforms chains multiple transform functions together.
 func composeTransforms(transforms ...toolscache.TransformFunc) toolscache.TransformFunc {
 	return func(obj interface{}) (interface{}, error) {
