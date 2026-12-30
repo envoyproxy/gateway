@@ -46,7 +46,7 @@ subjects:
   name: 'envoy-gateway'
   namespace: {{ include "eg.namespace" $ }}
 {{ end }}
-{{ range $_, $ns := $credentialNamespaces }}
+{{ range $_, $ns := uniq $credentialNamespaces }}
 {{ if not (has $ns $watchedNamespaces) }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1

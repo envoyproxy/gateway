@@ -37,6 +37,7 @@ import (
 	mcsapiv1a1 "sigs.k8s.io/mcs-api/pkg/apis/v1alpha1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/apihelpers"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
 	"github.com/envoyproxy/gateway/internal/logging"
 )
@@ -63,6 +64,10 @@ type remoteClusterManager struct {
 	// reconcile coalesces Secret changes and remote cache readiness updates.
 	reconcile chan struct{}
 
+	// Closed once at startup. Later additions and outages never reset readiness.
+	initialSync        chan struct{}
+	initialSyncTimeout time.Duration
+
 	mu       sync.RWMutex
 	clusters map[string]*remoteCluster
 	// Only the sync loop manages replacements. Readers keep using clusters
@@ -78,6 +83,7 @@ type remoteClusterManager struct {
 // revoked, stop using that namespace's Secrets until a watch succeeds again.
 type credentialInformer struct {
 	toolscache.SharedIndexInformer
+	namespace  string
 	authorized atomic.Bool
 }
 
@@ -115,7 +121,13 @@ func newRemoteClusterManager(log logging.Logger, local kubernetes.Interface, cfg
 	if cfg.SecretSelector == nil || selector.Empty() {
 		return nil, errors.New("remoteClusterDiscovery requires a non-empty secretSelector")
 	}
+	timeout, err := apihelpers.RemoteClusterInitialSyncTimeout(cfg)
+	if err != nil {
+		return nil, err
+	}
 	m := &remoteClusterManager{
+		initialSync:         make(chan struct{}),
+		initialSyncTimeout:  timeout,
 		log:                 log,
 		indexEndpointSlices: indexEndpointSlices,
 		events:              make(chan struct{}, 1),
@@ -139,7 +151,7 @@ func newRemoteClusterManager(log logging.Logger, local kubernetes.Interface, cfg
 
 func (m *remoteClusterManager) newCredentialInformer(local kubernetes.Interface, namespace, selector string) (*credentialInformer, error) {
 	secrets := local.CoreV1().Secrets(namespace)
-	informer := &credentialInformer{}
+	informer := &credentialInformer{namespace: namespace}
 	setAuthorized := func(allowed bool) {
 		if informer.authorized.Swap(allowed) != allowed {
 			m.requestReconcile()
@@ -196,24 +208,84 @@ func (m *remoteClusterManager) requestReconcile() {
 // Every replica serves xDS and needs its own remote caches.
 func (m *remoteClusterManager) NeedLeaderElection() bool { return false }
 
+func (m *remoteClusterManager) waitForInitialSync(ctx context.Context) bool {
+	if m == nil {
+		return true
+	}
+	select {
+	case <-m.initialSync:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
 // Start implements manager.Runnable. It keeps the connected clusters in step
 // with the desired set until ctx is cancelled.
 func (m *remoteClusterManager) Start(ctx context.Context) error {
 	var wg sync.WaitGroup
+	checkers := make([]toolscache.DoneChecker, 0, len(m.credentials))
 	for _, informer := range m.credentials {
+		checkers = append(checkers, informer.HasSyncedChecker())
 		wg.Go(func() { informer.RunWithContext(ctx) })
 	}
+	// An empty initial list produces no Secret events.
+	wg.Go(func() {
+		if toolscache.WaitFor(ctx, "remote cluster Secrets", checkers...) {
+			m.requestReconcile()
+		}
+	})
 	defer wg.Wait()
 	defer m.stopAll()
+
+	var timeout <-chan time.Time
+	if m.initialSyncTimeout > 0 {
+		timer := time.NewTimer(m.initialSyncTimeout)
+		defer timer.Stop()
+		timeout = timer.C
+	}
+	initialSync := m.initialSync
 	for {
+		expired := false
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-timeout:
+			expired = true
 		case <-m.reconcile:
-			if m.apply(ctx, m.resolve()) {
-				m.notify()
+		}
+
+		// Check the Secret stores before reading them so an initial list
+		// completing during resolve cannot be mistaken for an empty list.
+		var namespaces []string
+		if initialSync != nil {
+			for _, informer := range m.credentials {
+				if !informer.HasSynced() || !informer.authorized.Load() {
+					namespaces = append(namespaces, informer.namespace)
+				}
 			}
 		}
+		if m.apply(ctx, m.resolve()) {
+			m.notify()
+		}
+		if initialSync == nil {
+			continue
+		}
+		var clusters []string
+		for name, rc := range m.clusters {
+			if !rc.synced.Load() {
+				clusters = append(clusters, name)
+			}
+		}
+		if len(namespaces)+len(clusters) > 0 {
+			if !expired {
+				continue
+			}
+			m.log.Info("remote discovery initial sync timed out, continuing with synchronized caches",
+				"credentialNamespaces", namespaces, "clusters", clusters)
+		}
+		close(initialSync)
+		initialSync, timeout = nil, nil
 	}
 }
 
@@ -381,7 +453,7 @@ func (m *remoteClusterManager) connect(parent context.Context, name string, hash
 	go func() {
 		if c.WaitForCacheSync(ctx) {
 			rc.synced.Store(true)
-			m.log.Info("remote cluster EndpointSlices synced", "cluster", name)
+			m.log.Info("remote cluster Services and EndpointSlices synced", "cluster", name)
 			// Publish new endpoints and promote any synchronized replacement.
 			m.notify()
 			m.requestReconcile()
@@ -532,8 +604,8 @@ func portKey(number int32, protocol corev1.Protocol) remotePortKey {
 	return remotePortKey{number, protocol}
 }
 
-// A remote-only backend uses the union of Service ports in cluster-name
-// order. Preserve the original names for policies targeting named ports.
+// A remote-only backend has no authoritative local port names. Omit a
+// conflicting port so cluster ordering cannot silently bypass a named TLS policy.
 func (services remoteServices) stub() *corev1.Service {
 	if len(services) == 0 {
 		return nil
@@ -543,16 +615,25 @@ func (services remoteServices) stub() *corev1.Service {
 		ObjectMeta: metav1.ObjectMeta{Namespace: first.Namespace, Name: first.Name},
 		Spec:       corev1.ServiceSpec{Type: corev1.ServiceTypeClusterIP},
 	}
-	seen := make(map[remotePortKey]bool)
+	ports := make(map[remotePortKey]*corev1.ServicePort)
+	var order []remotePortKey
 	for _, remote := range services {
 		for _, p := range remote.service.Spec.Ports {
 			key := portKey(p.Port, p.Protocol)
-			if seen[key] {
+			if first, seen := ports[key]; seen {
+				if first != nil && first.Name != p.Name {
+					ports[key] = nil
+				}
 				continue
 			}
-			seen[key] = true
 			p.Protocol = key.protocol
-			stub.Spec.Ports = append(stub.Spec.Ports, p)
+			ports[key] = &p
+			order = append(order, key)
+		}
+	}
+	for _, key := range order {
+		if p := ports[key]; p != nil {
+			stub.Spec.Ports = append(stub.Spec.Ports, *p)
 		}
 	}
 	return stub

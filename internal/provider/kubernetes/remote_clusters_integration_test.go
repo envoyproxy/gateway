@@ -37,6 +37,30 @@ import (
 	"github.com/envoyproxy/gateway/internal/provider/kubernetes/test"
 )
 
+// remoteTestProxy lets a test delay or reject individual API requests without
+// interrupting the other informers using the same kubeconfig.
+func remoteTestProxy(t *testing.T, cfg *rest.Config, allow func(*http.Request) bool) (*httptest.Server, string) {
+	t.Helper()
+	target, err := url.Parse(cfg.Host)
+	require.NoError(t, err)
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	proxy.Transport, err = rest.TransportFor(cfg)
+	require.NoError(t, err)
+	proxy.FlushInterval = -1
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !allow(r) {
+			http.Error(w, "offline", http.StatusServiceUnavailable)
+			return
+		}
+		r.Header.Del("Authorization")
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+	kubeconfig := strings.NewReplacer("https://203.0.113.10:6443", server.URL, "Zm9v", base64.StdEncoding.EncodeToString(ca)).Replace(validTestKubeconfig)
+	return server, kubeconfig
+}
+
 // Only the local cluster hosts Gateway API objects. Changes on the other API
 // server must reach the provider snapshot through the remote event source.
 func TestRemoteClusterProvider(t *testing.T) {
@@ -49,10 +73,20 @@ func TestRemoteClusterProvider(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, remote.Stop()) })
 	api, err := client.New(remoteCfg, client.Options{})
 	require.NoError(t, err)
-	user, err := remote.AddUser(envtest.User{Name: "discovery", Groups: []string{"system:masters"}}, nil)
-	require.NoError(t, err)
-	kubeconfig, err := user.KubeConfig()
-	require.NoError(t, err)
+	// Hold back the remote EndpointSlice list while the local cache syncs.
+	var waiting atomic.Bool
+	release := make(chan struct{})
+	_, kubeconfig := remoteTestProxy(t, remoteCfg, func(r *http.Request) bool {
+		if strings.HasSuffix(r.URL.Path, "/endpointslices") {
+			waiting.Store(true)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return false
+			}
+		}
+		return true
+	})
 
 	svr, err := config.New(os.Stdout, os.Stderr)
 	require.NoError(t, err)
@@ -67,17 +101,10 @@ func TestRemoteClusterProvider(t *testing.T) {
 	resources, provider, err := newProviderWithMetricsServerDisabled(t, cfg, svr)
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() { done <- provider.Start(ctx) }()
-	t.Cleanup(func() {
-		cancel()
-		require.NoError(t, <-done)
-	})
-
+	t.Cleanup(cancel)
 	cli := provider.manager.GetClient()
 	gc := test.GetGatewayClass("remote-test", egv1a1.GatewayControllerName, nil)
 	require.NoError(t, cli.Create(ctx, gc))
-	requireGatewayClassAccepted(t, cli, gc)
 	key := types.NamespacedName{Namespace: "default", Name: "llama"}
 	gw := test.GetGateway(key, gc.Name, 8080)
 	require.NoError(t, cli.Create(ctx, gw))
@@ -90,8 +117,35 @@ func TestRemoteClusterProvider(t *testing.T) {
 	slice.AddressType = discoveryv1.AddressTypeIPv4
 	slice.Endpoints = []discoveryv1.Endpoint{{Addresses: []string{"192.0.2.1"}}}
 	require.NoError(t, api.Create(ctx, slice))
-	secret := kubeconfigSecret("default", "creds", labels, map[string]string{"east": string(kubeconfig)})
+	secret := kubeconfigSecret("default", "creds", labels, map[string]string{"east": kubeconfig})
 	require.NoError(t, cli.Create(ctx, secret))
+	done := make(chan error, 1)
+	go func() { done <- provider.Start(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		require.NoError(t, <-done)
+	})
+
+	require.Eventually(t, waiting.Load, defaultWait, defaultTick)
+	localCtx, stop := context.WithTimeout(ctx, defaultWait)
+	defer stop()
+	require.True(t, provider.manager.GetCache().WaitForCacheSync(localCtx))
+	probe := httptest.NewRequestWithContext(ctx, http.MethodGet, "/readyz", nil)
+	require.Error(t, provider.cacheReadyCheck()(probe))
+	select {
+	case <-svr.ProviderReady:
+		t.Fatal("provider ready before remote EndpointSlices synced")
+	default:
+	}
+	require.Zero(t, resources.GatewayAPIResources.Len(), "published before remote EndpointSlices synced")
+	close(release)
+	select {
+	case <-svr.ProviderReady:
+	case <-time.After(defaultWait):
+		t.Fatal("provider did not become ready after remote sync")
+	}
+	require.NoError(t, provider.cacheReadyCheck()(probe))
+	requireGatewayClassAccepted(t, cli, gc)
 	waitForAddress := func(want string) {
 		t.Helper()
 		requireResourceReady(t, resources, gc.Name, func(r *resource.Resources) bool {
@@ -149,28 +203,14 @@ func TestRemoteClusterInformerLifecycle(t *testing.T) {
 	slice.Endpoints = []discoveryv1.Endpoint{{Addresses: []string{"192.0.2.1"}}}
 	require.NoError(t, api.Create(ctx, slice))
 
-	target, err := url.Parse(cfg.Host)
-	require.NoError(t, err)
-	proxy := httputil.NewSingleHostReverseProxy(target)
-	proxy.Transport, err = rest.TransportFor(cfg)
-	require.NoError(t, err)
-	proxy.FlushInterval = -1
 	var offline, rotating, replacementAttempted atomic.Bool
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server, kubeconfig := remoteTestProxy(t, cfg, func(r *http.Request) bool {
 		blocked := rotating.Load() && r.Header.Get("Authorization") == "Bearer next"
 		if blocked {
 			replacementAttempted.Store(true)
 		}
-		if offline.Load() || blocked {
-			http.Error(w, "offline", http.StatusServiceUnavailable)
-			return
-		}
-		r.Header.Del("Authorization")
-		proxy.ServeHTTP(w, r)
-	}))
-	t.Cleanup(server.Close)
-	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
-	kubeconfig := strings.NewReplacer("https://203.0.113.10:6443", server.URL, "Zm9v", base64.StdEncoding.EncodeToString(ca)).Replace(validTestKubeconfig)
+		return !offline.Load() && !blocked
+	})
 	selector := &metav1.LabelSelector{MatchLabels: map[string]string{"remote": "true"}}
 	secret := kubeconfigSecret("default", "creds", selector.MatchLabels, map[string]string{"east": kubeconfig})
 	require.NoError(t, api.Create(ctx, secret))

@@ -47,9 +47,10 @@ import (
 // and defines the topology of the provider and its managed components, wiring
 // them together.
 type Provider struct {
-	client        client.Client
-	manager       manager.Manager
-	providerReady chan struct{}
+	client         client.Client
+	manager        manager.Manager
+	providerReady  chan struct{}
+	remoteClusters *remoteClusterManager
 }
 
 const (
@@ -74,11 +75,13 @@ var (
 	webhookTLSPort = 9443
 )
 
-// cacheReadyCheck returns a healthz.Checker that verifies the manager's cache has synced.
-// This ensures the control plane has populated its cache with all resources from the API server
-// before reporting ready. This prevents serving inconsistent xDS configuration to Envoy proxies
-// when running multiple control plane replicas during periods of resource churn.
-func cacheReadyCheck(mgr manager.Manager) healthz.Checker {
+// waitForCacheSync gates both the readiness probe and the provider-ready signal.
+// The remote startup timeout never bypasses local cache synchronization.
+func (p *Provider) waitForCacheSync(ctx context.Context) bool {
+	return p.manager.GetCache().WaitForCacheSync(ctx) && p.remoteClusters.waitForInitialSync(ctx)
+}
+
+func (p *Provider) cacheReadyCheck() healthz.Checker {
 	return func(req *http.Request) error {
 		// Use a short timeout to avoid blocking the health check indefinitely.
 		// The readiness probe will retry periodically until the cache syncs.
@@ -86,7 +89,7 @@ func cacheReadyCheck(mgr manager.Manager) healthz.Checker {
 		defer cancel()
 
 		// WaitForCacheSync returns true if the cache has synced, false if the context is cancelled.
-		if !mgr.GetCache().WaitForCacheSync(ctx) {
+		if !p.waitForCacheSync(ctx) {
 			return fmt.Errorf("cache not synced yet")
 		}
 
@@ -387,7 +390,12 @@ func newProvider(ctx context.Context, restCfg *rest.Config, svrCfg *ec.Server,
 	}
 
 	// Create and register the controllers with the manager.
-	if err := newGatewayAPIController(ctx, mgr, svrCfg, updateHandler.Writer(), resources); err != nil {
+	provider := &Provider{
+		manager:       mgr,
+		client:        mgr.GetClient(),
+		providerReady: svrCfg.ProviderReady,
+	}
+	if err := provider.newGatewayAPIController(ctx, svrCfg, updateHandler.Writer(), resources); err != nil {
 		return nil, fmt.Errorf("failed to create gatewayapi controller: %w", err)
 	}
 
@@ -397,7 +405,7 @@ func newProvider(ctx context.Context, restCfg *rest.Config, svrCfg *ec.Server,
 	}
 
 	// Add ready check to wait for a successful sync of the cache.
-	if err := mgr.AddReadyzCheck("cache-sync", cacheReadyCheck(mgr)); err != nil {
+	if err := mgr.AddReadyzCheck("cache-sync", provider.cacheReadyCheck()); err != nil {
 		return nil, fmt.Errorf("unable to set up ready check: %w", err)
 	}
 	if err := mgr.AddReadyzCheck("runners", func(_ *http.Request) error { return svrCfg.RunnersStarted() }); err != nil {
@@ -412,11 +420,7 @@ func newProvider(ctx context.Context, restCfg *rest.Config, svrCfg *ec.Server,
 		close(svrCfg.Elected)
 	}()
 
-	return &Provider{
-		manager:       mgr,
-		client:        mgr.GetClient(),
-		providerReady: svrCfg.ProviderReady,
-	}, nil
+	return provider, nil
 }
 
 func (p *Provider) Type() egv1a1.ProviderType {
@@ -445,7 +449,7 @@ func (p *Provider) Start(ctx context.Context) error {
 
 	var wg sync.WaitGroup
 	wg.Go(func() {
-		signalProviderReady(cacheCtx, p.manager.GetCache().WaitForCacheSync, p.providerReady)
+		signalProviderReady(cacheCtx, p.waitForCacheSync, p.providerReady)
 	})
 	defer func() {
 		// Cancel first so WaitForCacheSync unblocks even if manager.Start returned

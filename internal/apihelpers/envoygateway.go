@@ -21,6 +21,18 @@ import (
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 )
 
+// RemoteClusterInitialSyncTimeout returns the shared startup budget for remote discovery.
+func RemoteClusterInitialSyncTimeout(cfg *egv1a1.RemoteClusterDiscovery) (time.Duration, error) {
+	if cfg.InitialSyncTimeout == nil {
+		return 30 * time.Second, nil
+	}
+	timeout, err := time.ParseDuration(string(*cfg.InitialSyncTimeout))
+	if err != nil || timeout < 0 {
+		return 0, fmt.Errorf("remoteClusterDiscovery.initialSyncTimeout must be a non-negative duration, got %q", *cfg.InitialSyncTimeout)
+	}
+	return timeout, nil
+}
+
 // DefaultEnvoyGateway returns a new EnvoyGateway with default configuration parameters.
 func DefaultEnvoyGateway() *egv1a1.EnvoyGateway {
 	return &egv1a1.EnvoyGateway{

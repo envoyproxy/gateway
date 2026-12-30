@@ -27,14 +27,14 @@ func FromSlices(slices []*discoveryv1.EndpointSlice, name string, protocol corev
 	if len(endpoints) == 0 {
 		endpoints = nil
 	}
-	return endpoints, addressType(slices)
+	return endpoints, addressType(slices, name, protocol)
 }
 
 func FromSlice(slice *discoveryv1.EndpointSlice, name string, protocol corev1.Protocol) []*ir.DestinationEndpoint {
 	var endpoints []*ir.DestinationEndpoint
 	for _, endpoint := range slice.Endpoints {
 		for _, port := range slice.Ports {
-			if portName(port) != name || portProtocol(port) != protocol || port.Port == nil {
+			if !matchesPort(port, name, protocol) {
 				continue
 			}
 			// Drain the endpoint if it is not ready or is terminating; unknown Ready (nil) means ready, see https://pkg.go.dev/k8s.io/api/discovery/v1#EndpointConditions
@@ -63,12 +63,32 @@ func portProtocol(port discoveryv1.EndpointPort) corev1.Protocol {
 	return *port.Protocol
 }
 
-// addressType returns IP or FQDN when every slice has that type, MIXED when they
-// differ, and nil when there are no slices. It decides the cluster type (EDS for
-// IP, DNS for FQDN), and MIXED makes the backend invalid.
-func addressType(slices []*discoveryv1.EndpointSlice) *ir.DestinationAddressType {
+func matchesPort(port discoveryv1.EndpointPort, name string, protocol corev1.Protocol) bool {
+	return port.Port != nil && portName(port) == name && portProtocol(port) == protocol
+}
+
+func contributesEndpoints(slice *discoveryv1.EndpointSlice, name string, protocol corev1.Protocol) bool {
+	for _, port := range slice.Ports {
+		if matchesPort(port, name, protocol) {
+			for i := range slice.Endpoints {
+				if len(slice.Endpoints[i].Addresses) > 0 {
+					return true
+				}
+			}
+			return false
+		}
+	}
+	return false
+}
+
+// Only slices contributing endpoints to this port determine the cluster type
+// (EDS for IP, DNS for FQDN). Mixing both on the same port is invalid.
+func addressType(slices []*discoveryv1.EndpointSlice, name string, protocol corev1.Protocol) *ir.DestinationAddressType {
 	var addressType *ir.DestinationAddressType
 	for _, slice := range slices {
+		if !contributesEndpoints(slice, name, protocol) {
+			continue
+		}
 		kind := ir.IP
 		if slice.AddressType == discoveryv1.AddressTypeFQDN {
 			kind = ir.FQDN

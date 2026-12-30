@@ -1279,6 +1279,41 @@ func TestValidateRemoteClusterDiscovery(t *testing.T) {
 			},
 		},
 		{
+			name: "duplicate credential namespace",
+			discovery: &egv1a1.RemoteClusterDiscovery{
+				Enabled: true, CredentialNamespaces: []string{"trusted", "trusted"},
+				SecretSelector:     &metav1.LabelSelector{MatchLabels: map[string]string{"remote": "true"}},
+				InitialSyncTimeout: new(gwapiv1.Duration("30s")),
+			},
+			wantErr: "duplicate remoteClusterDiscovery.credentialNamespaces",
+		},
+		{
+			name: "invalid timeout",
+			discovery: &egv1a1.RemoteClusterDiscovery{
+				Enabled: true, CredentialNamespaces: []string{"trusted"},
+				SecretSelector:     &metav1.LabelSelector{MatchLabels: map[string]string{"remote": "true"}},
+				InitialSyncTimeout: new(gwapiv1.Duration("invalid")),
+			},
+			wantErr: "initialSyncTimeout",
+		},
+		{
+			name: "negative timeout",
+			discovery: &egv1a1.RemoteClusterDiscovery{
+				Enabled: true, CredentialNamespaces: []string{"trusted"},
+				SecretSelector:     &metav1.LabelSelector{MatchLabels: map[string]string{"remote": "true"}},
+				InitialSyncTimeout: new(gwapiv1.Duration("-1s")),
+			},
+			wantErr: "initialSyncTimeout",
+		},
+		{
+			name: "wait indefinitely",
+			discovery: &egv1a1.RemoteClusterDiscovery{
+				Enabled: true, CredentialNamespaces: []string{"trusted"},
+				SecretSelector:     &metav1.LabelSelector{MatchLabels: map[string]string{"remote": "true"}},
+				InitialSyncTimeout: new(gwapiv1.Duration("0s")),
+			},
+		},
+		{
 			name:      "missing selector",
 			discovery: &egv1a1.RemoteClusterDiscovery{Enabled: true, CredentialNamespaces: []string{"trusted"}},
 			wantErr:   "secretSelector must be specified",

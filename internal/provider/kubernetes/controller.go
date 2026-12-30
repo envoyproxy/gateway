@@ -178,9 +178,10 @@ func (r *statusSubscriptionRunnable) Start(ctx context.Context) error {
 }
 
 // newGatewayAPIController
-func newGatewayAPIController(ctx context.Context, mgr manager.Manager, cfg *config.Server, su Updater,
+func (p *Provider) newGatewayAPIController(ctx context.Context, cfg *config.Server, su Updater,
 	resources *message.ProviderResources,
 ) error {
+	mgr := p.manager
 	// Gather additional resources to watch from registered extensions
 	var extServerPoliciesGVKs []schema.GroupVersionKind
 	var extGVKs []schema.GroupVersionKind
@@ -240,6 +241,7 @@ func newGatewayAPIController(ctx context.Context, mgr manager.Manager, cfg *conf
 		if err := mgr.Add(remoteClusters); err != nil {
 			return fmt.Errorf("error adding remote cluster manager: %w", err)
 		}
+		p.remoteClusters = remoteClusters
 		r.remoteClusters = remoteClusters
 	}
 
@@ -400,6 +402,11 @@ func isTransientError(err error) bool {
 // Reconcile handles reconciling all resources in a single call. Any resource event should enqueue the
 // same reconcile.Request containing the gateway controller name. This allows multiple resource updates to
 func (r *gatewayAPIReconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconcile.Result, error) {
+	// The manager starts controllers independently of readiness probes. Avoid
+	// publishing a partial first snapshot while remote caches are warming up.
+	if !r.remoteClusters.waitForInitialSync(ctx) {
+		return reconcile.Result{}, ctx.Err()
+	}
 	ctx, span := tracer.Start(ctx, "GatewayAPIReconciler.Reconcile")
 	defer span.End()
 	logger := r.log.WithTrace(ctx)
@@ -836,8 +843,8 @@ func (r *gatewayAPIReconciler) managedGatewayClasses(ctx context.Context) ([]*gw
 	return cc.matchedClasses, nil
 }
 
-// addService records one snapshot per Service. A direct Service reference may
-// discover remote clusters after another backend has already added the Service.
+// addService records one snapshot per Service. A backend reference may discover
+// remote clusters after processRateLimitService has added the local Service.
 func (rm *resourceMappings) addService(resources *resource.Resources, svc *corev1.Service, hasRemote bool) *corev1.Service {
 	key := utils.NamespacedName(svc)
 	if existing := rm.allAssociatedServices[key]; existing != nil {
@@ -880,6 +887,7 @@ func (r *gatewayAPIReconciler) processBackendRefs(ctx context.Context, gwcResour
 			"name", backendName)
 		logger.Info("processing Backend")
 		nn := types.NamespacedName{Namespace: backendNs, Name: backendName}
+		var serviceKey *types.NamespacedName
 		var remotes remoteServices
 		var backendService *corev1.Service
 		var remoteOnly bool
@@ -913,35 +921,7 @@ func (r *gatewayAPIReconciler) processBackendRefs(ctx context.Context, gwcResour
 			}
 
 		case backendRefKind == resource.KindService:
-			if r.remoteClusters != nil {
-				remotes = r.remoteClusters.services(ctx, nn)
-			}
-			service := new(corev1.Service)
-			err := r.client.Get(ctx, nn, service)
-			if err != nil {
-				if isTransientError(err) {
-					return err
-				}
-				// A Service that only exists in remote clusters is still routable
-				// when remote cluster discovery is enabled: the stub supplies the
-				// ports the translator validates the backendRef against.
-				if kerrors.IsNotFound(err) {
-					service = remotes.stub()
-					remoteOnly = service != nil
-				} else {
-					service = nil
-				}
-				if service == nil {
-					logger.Error(err, "failed to get Service")
-				}
-			} else {
-				resourceMappings.allAssociatedNamespaces.Insert(service.Namespace)
-			}
-			if service != nil {
-				backendService = resourceMappings.addService(gwcResource, service, len(remotes) > 0)
-			}
-			endpointSliceLabelKey = discoveryv1.LabelServiceName
-			endpointSliceIndex = serviceEndpointSliceIndex
+			serviceKey = &nn
 
 		case backendRefKind == resource.KindServiceImport:
 			serviceImport := new(mcsapiv1a1.ServiceImport)
@@ -989,20 +969,7 @@ func (r *gatewayAPIReconciler) processBackendRefs(ctx context.Context, gwcResour
 			// A KubernetesService Backend gets its endpoints from the Service it points at, so the
 			// Service and its EndpointSlices are added the same way a Service backendRef adds them.
 			if backend.Spec.Type != nil && *backend.Spec.Type == egv1a1.BackendTypeKubernetesService && backend.Spec.KubernetesService != nil {
-				svcNN := types.NamespacedName{Namespace: backend.Namespace, Name: string(backend.Spec.KubernetesService.Name)}
-				service := new(corev1.Service)
-				if err := r.client.Get(ctx, svcNN, service); err != nil {
-					if isTransientError(err) {
-						return err
-					}
-					logger.Error(err, "failed to get Service of KubernetesService Backend")
-				} else {
-					resourceMappings.allAssociatedNamespaces.Insert(service.Namespace)
-					resourceMappings.addService(gwcResource, service, false)
-				}
-				endpointSliceLabelKey = discoveryv1.LabelServiceName
-				endpointSliceIndex = serviceEndpointSliceIndex
-				endpointSliceName = svcNN.Name
+				serviceKey = &types.NamespacedName{Namespace: backend.Namespace, Name: string(backend.Spec.KubernetesService.Name)}
 			}
 
 			if backend.Spec.TLS != nil && backend.Spec.TLS.CACertificateRefs != nil {
@@ -1047,6 +1014,40 @@ func (r *gatewayAPIReconciler) processBackendRefs(ctx context.Context, gwcResour
 					}
 				}
 			}
+		}
+
+		// Resolve direct references and KubernetesService Backends identically,
+		// even when only one of them references this Service.
+		if serviceKey != nil {
+			if r.remoteClusters != nil {
+				remotes = r.remoteClusters.services(ctx, *serviceKey)
+			}
+			service := new(corev1.Service)
+			err := r.client.Get(ctx, *serviceKey, service)
+			if err != nil {
+				if isTransientError(err) {
+					return err
+				}
+				// A Service that only exists in remote clusters is still routable
+				// when remote cluster discovery is enabled: the stub supplies the
+				// ports the translator validates the backendRef against.
+				if kerrors.IsNotFound(err) {
+					service = remotes.stub()
+					remoteOnly = service != nil
+				} else {
+					service = nil
+				}
+				if service == nil {
+					logger.Error(err, "failed to get Service", "service", *serviceKey)
+					continue
+				}
+			} else {
+				resourceMappings.allAssociatedNamespaces.Insert(service.Namespace)
+			}
+			backendService = resourceMappings.addService(gwcResource, service, len(remotes) > 0)
+			endpointSliceName = serviceKey.Name
+			endpointSliceLabelKey = discoveryv1.LabelServiceName
+			endpointSliceIndex = serviceEndpointSliceIndex
 		}
 
 		// Retrieve the EndpointSlices associated with the Service and ServiceImport.

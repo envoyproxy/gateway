@@ -229,22 +229,53 @@ func TestProcessBackendRefsRemoteServiceMarker(t *testing.T) {
 	require.NotContains(t, snapshot().Labels, resource.RemoteClusterLabel)
 }
 
-func TestServiceSnapshotSharedByBackendReferences(t *testing.T) {
-	for _, remoteFirst := range []bool{false, true} {
-		rm := newResourceMapping()
-		res := resource.NewResources()
-		svc := testRemoteService("ai", "llama", 8000)
-		labels := map[string]string{"app": "llama"}
-		svc.Labels = labels
-		other := svc.DeepCopy()
-		// A KubernetesService Backend and a direct Service reference can
-		// resolve in either order. Only the direct reference discovers remotes.
-		first := rm.addService(res, svc, remoteFirst)
-		second := rm.addService(res, other, !remoteFirst)
-		require.Same(t, first, second)
-		require.Len(t, res.Services, 1)
-		require.Equal(t, "true", res.Services[0].Labels[resource.RemoteClusterLabel])
-		require.NotContains(t, labels, resource.RemoteClusterLabel)
+func TestKubernetesServiceBackendRemoteDiscovery(t *testing.T) {
+	backend := &egv1a1.Backend{
+		ObjectMeta: metav1.ObjectMeta{Name: "inference", Namespace: "ai"},
+		Spec: egv1a1.BackendSpec{
+			Type:              new(egv1a1.BackendTypeKubernetesService),
+			KubernetesService: &egv1a1.KubernetesServiceReference{Name: "llama", Port: 8000},
+		},
+	}
+	for _, tc := range []struct {
+		name          string
+		local, direct bool
+		wantSlices    int
+	}{
+		{"remote only", false, false, 1},
+		{"local and remote", true, false, 2},
+		{"also referenced directly", true, true, 2},
+		{"remote only also referenced directly", false, true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newTestRemoteClusterManager(t)
+			svc := testRemoteService("ai", "llama", 8000)
+			addTestRemoteCluster(m, "east", fakeclient.NewClientBuilder().WithObjects(svc, testSlice("remote", "llama")).Build())
+			local := fakeclient.NewClientBuilder().WithScheme(envoygateway.GetScheme()).
+				WithObjects(backend, testSlice("local", "llama")).
+				WithIndex(&discoveryv1.EndpointSlice{}, serviceEndpointSliceIndex, serviceEndpointSliceIndexFunc)
+			if tc.local {
+				local.WithObjects(svc)
+			}
+			r := newGatewayAPIReconciler(m.log)
+			r.client, r.remoteClusters = local.Build(), m
+			rm := newResourceMapping()
+			rm.insertBackendRef(gwapiv1.BackendObjectReference{
+				Group: new(gwapiv1.Group(egv1a1.GroupName)), Kind: new(gwapiv1.Kind(egv1a1.KindBackend)),
+				Name: "inference", Namespace: gatewayapi.NamespacePtr("ai"),
+			})
+			if tc.direct {
+				rm.insertBackendRef(gwapiv1.BackendObjectReference{Name: "llama", Namespace: gatewayapi.NamespacePtr("ai")})
+			}
+			res := resource.NewResources()
+			require.NoError(t, r.processBackendRefs(t.Context(), res, rm))
+			require.Len(t, res.Backends, 1)
+			require.Len(t, res.Services, 1)
+			require.Equal(t, "true", res.Services[0].Labels[resource.RemoteClusterLabel])
+			require.Len(t, res.EndpointSlices, tc.wantSlices)
+			require.Equal(t, "east/remote", res.EndpointSlices[tc.wantSlices-1].Name)
+			require.Contains(t, m.referencedServices, client.ObjectKeyFromObject(svc))
+		})
 	}
 }
 

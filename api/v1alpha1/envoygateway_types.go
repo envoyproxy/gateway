@@ -598,6 +598,13 @@ type RemoteClusterDiscovery struct {
 	//
 	// +optional
 	SecretSelector *metav1.LabelSelector `json:"secretSelector,omitempty"`
+
+	// InitialSyncTimeout limits the startup wait for credential Secrets and
+	// remote Service and EndpointSlice caches. Discovery continues after the timeout.
+	// Defaults to 30s. Set to 0s to wait indefinitely.
+	//
+	// +optional
+	InitialSyncTimeout *gwapiv1.Duration `json:"initialSyncTimeout,omitempty"`
 }
 
 // EnvoyGatewayKubernetesProvider defines configuration for the Kubernetes provider.

@@ -30,6 +30,7 @@ import (
 	toolscache "k8s.io/client-go/tools/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/endpoint"
@@ -198,7 +199,18 @@ func TestRemoteClusterPortMapping(t *testing.T) {
 	require.Len(t, eps, 2)
 	require.Equal(t, uint32(8080), eps[0].Port)
 	require.Equal(t, uint32(8081), eps[1].Port)
+	// Without a local authority, http and other conflict for 8000/TCP.
 	stub := services.stub()
+	require.Len(t, stub.Spec.Ports, 1)
+	require.Equal(t, int32(9000), stub.Spec.Ports[0].Port)
+	slices, err = services.endpointSlices(t.Context(), stub)
+	require.NoError(t, err)
+	require.Len(t, slices, 1)
+	require.Equal(t, "west", slices[0].Labels[resource.RemoteClusterLabel])
+
+	delete(m.clusters, "south")
+	services = m.services(t.Context(), key)
+	stub = services.stub()
 	require.Len(t, stub.Spec.Ports, 2)
 	require.Equal(t, "http", stub.Spec.Ports[0].Name)
 	require.Equal(t, "http", stub.Spec.Ports[1].Name, "keep the original name for TLS policy matching")
@@ -207,6 +219,28 @@ func TestRemoteClusterPortMapping(t *testing.T) {
 	eps, _ = endpoint.FromSlices(slices, resource.EndpointPortName(stub, &stub.Spec.Ports[1]), corev1.ProtocolTCP)
 	require.Len(t, eps, 1)
 	require.Equal(t, uint32(9090), eps[0].Port)
+}
+
+func TestRemoteClusterConflictingPolicyPortNames(t *testing.T) {
+	west := testRemoteService("ai", "llama", 443)
+	west.Spec.Ports[0].Name = "https"
+	east := west.DeepCopy()
+	services := remoteServices{{service: west}}
+	require.Equal(t, "https", services.stub().Spec.Ports[0].Name)
+	// An earlier cluster cannot silently change the port a BackendTLSPolicy
+	// targets. More matching clusters must not reinstate a disputed name.
+	for _, name := range []string{"web", ""} {
+		east.Spec.Ports[0].Name = name
+		for _, group := range []remoteServices{
+			{{service: east}, {service: west}, {service: west}},
+			{{service: west}, {service: east}},
+		} {
+			require.Empty(t, group.stub().Spec.Ports)
+		}
+	}
+	east.Spec.Ports[0].Protocol = corev1.ProtocolUDP
+	services = remoteServices{{service: west}, {service: east}}
+	require.Len(t, services.stub().Spec.Ports, 2)
 }
 
 func TestRemoteClusterUnnamedPorts(t *testing.T) {
@@ -457,7 +491,7 @@ func TestRemoteClusterServiceStub(t *testing.T) {
 	for _, p := range stub.Spec.Ports {
 		ports = append(ports, p.Port)
 	}
-	require.Equal(t, []int32{8000, 8080, 9000}, ports, "union of ports, first cluster by name wins")
+	require.Equal(t, []int32{8000, 8080, 9000}, ports, "union of ports in cluster-name order")
 
 	require.Nil(t, m.services(t.Context(), types.NamespacedName{Namespace: "ai", Name: "absent"}).stub())
 }
@@ -629,4 +663,118 @@ func keys[V any](m map[string]V) []string {
 		out = append(out, k)
 	}
 	return out
+}
+
+func TestRemoteClusterInitialSync(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		timeout *gwapiv1.Duration
+		wait    time.Duration
+		expired bool
+	}{
+		{"default timeout", nil, 30 * time.Second, true},
+		{"custom timeout", new(gwapiv1.Duration("2s")), 2 * time.Second, true},
+		{"no timeout", new(gwapiv1.Duration("0s")), time.Hour, false},
+		{"early sync", nil, time.Second, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				labels := map[string]string{"remote": "true"}
+				secret := kubeconfigSecret("trusted", "creds", labels, map[string]string{"east": validTestKubeconfig})
+				m := newTestRemoteClusterManagerWith(t, kubefake.NewClientset(secret), &egv1a1.RemoteClusterDiscovery{
+					Enabled: true, CredentialNamespaces: []string{"trusted"},
+					SecretSelector: &metav1.LabelSelector{MatchLabels: labels}, InitialSyncTimeout: tc.timeout,
+				})
+				// Seed both stores so the first watch cannot remove the fake
+				// connection while the Secret list is still being delivered.
+				require.NoError(t, m.credentials[0].GetStore().Add(secret))
+				m.credentials[0].authorized.Store(true)
+				svc := testRemoteService("ai", "llama", 8000)
+				rc := addTestRemoteCluster(m, "east", fake.NewClientBuilder().WithObjects(svc).Build())
+				rc.source = client.ObjectKeyFromObject(secret)
+				rc.credentialsHash = sha256.Sum256(secret.Data["east"])
+				rc.synced.Store(false)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				go func() { _ = m.Start(ctx) }()
+				ready := make(chan struct{})
+				go signalProviderReady(ctx, m.waitForInitialSync, ready)
+				check := func(want bool) {
+					t.Helper()
+					synctest.Wait()
+					select {
+					case <-ready:
+						require.True(t, want)
+					default:
+						require.False(t, want)
+					}
+				}
+				time.Sleep(tc.wait - time.Millisecond)
+				check(false)
+				time.Sleep(time.Millisecond)
+				check(tc.expired)
+				key := client.ObjectKeyFromObject(svc)
+				require.Empty(t, m.services(ctx, key))
+				rc.synced.Store(true)
+				m.requestReconcile()
+				check(true)
+				require.Len(t, m.services(ctx, key), 1)
+			})
+		})
+	}
+}
+
+func TestRemoteClusterInitialSyncEmptySecrets(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := newTestRemoteClusterManager(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		canceled, stop := context.WithCancel(ctx)
+		stop()
+		require.False(t, m.waitForInitialSync(canceled))
+		go func() { _ = m.Start(ctx) }()
+		synctest.Wait()
+		select {
+		case <-m.initialSync:
+			require.True(t, m.credentials[0].HasSynced())
+		default:
+			t.Fatal("empty Secret list should complete startup immediately")
+		}
+	})
+}
+
+func TestRemoteClusterInitialSyncPendingSecretList(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		kube := kubefake.NewClientset()
+		release := make(chan struct{})
+		kube.PrependReactor("list", "secrets", func(kubetesting.Action) (bool, runtime.Object, error) {
+			<-release
+			return false, nil, nil
+		})
+		m := newTestRemoteClusterManagerWith(t, kube, &egv1a1.RemoteClusterDiscovery{
+			Enabled: true, CredentialNamespaces: []string{"trusted"},
+			SecretSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"remote": "true"}},
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go func() { _ = m.Start(ctx) }()
+		synctest.Wait()
+		m.requestReconcile()
+		synctest.Wait()
+		select {
+		case <-m.initialSync:
+			t.Fatal("pending Secret list treated as empty")
+		default:
+		}
+		time.Sleep(30 * time.Second)
+		synctest.Wait()
+		select {
+		case <-m.initialSync:
+		default:
+			t.Fatal("pending Secret list blocked startup past the timeout")
+		}
+		close(release)
+		synctest.Wait()
+		require.True(t, m.credentials[0].HasSynced())
+	})
 }

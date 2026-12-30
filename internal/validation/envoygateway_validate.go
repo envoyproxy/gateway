@@ -103,7 +103,13 @@ func validateKubernetesConfiguration(provider egv1a1.EnvoyGatewayKubernetesConfi
 		if len(rcd.CredentialNamespaces) == 0 {
 			return fmt.Errorf("remoteClusterDiscovery.credentialNamespaces must be specified when remote cluster discovery is enabled")
 		}
-		for _, ns := range rcd.CredentialNamespaces {
+		if _, err := apihelpers.RemoteClusterInitialSyncTimeout(rcd); err != nil {
+			return err
+		}
+		for i, ns := range rcd.CredentialNamespaces {
+			if slices.Contains(rcd.CredentialNamespaces[:i], ns) {
+				return fmt.Errorf("duplicate remoteClusterDiscovery.credentialNamespaces entry %q", ns)
+			}
 			if len(utilvalidation.IsDNS1123Label(ns)) != 0 {
 				return fmt.Errorf("invalid remoteClusterDiscovery.credentialNamespaces entry %q: expected a Kubernetes namespace name", ns)
 			}

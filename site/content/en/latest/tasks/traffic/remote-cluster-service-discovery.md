@@ -16,8 +16,8 @@ clusters that share this naming convention and trust boundary.
 ## Select kubeconfig Secrets
 
 Configure `provider.kubernetes.remoteClusterDiscovery` in `EnvoyGateway`.
-When enabled, discovery requires at least one credential namespace and a
-non-empty Secret label selector. You can use existing Secrets with any name.
+Specify each credential namespace once. Discovery requires at least one
+credential namespace and a non-empty Secret label selector. You can use existing Secrets with any name.
 No additional CRD or ServiceImport is required.
 
 This example selects Secrets produced by an Istio multi-cluster pipeline.
@@ -33,6 +33,7 @@ provider:
   kubernetes:
     remoteClusterDiscovery:
       enabled: true
+      initialSyncTimeout: 30s
       credentialNamespaces:
         - istio-system
       secretSelector:
@@ -51,10 +52,17 @@ kubectl -n istio-system create secret generic discovery-east --from-file=east=./
 kubectl -n istio-system label secret discovery-east istio/multiCluster=true
 ```
 
+Do not select a kubeconfig for the cluster hosting Envoy Gateway, even under a
+different cluster ID. Envoy Gateway would discover local endpoints twice and
+could switch local Services from ClusterIP to endpoint routing. Exclude that
+Secret using the selector, or omit the local key if the Secret contains
+credentials for multiple clusters.
+
 ## Route to a Service
 
 Routes continue to reference a normal Kubernetes Service. No custom Backend
-resource is required.
+resource is required. If you use a Backend of type `KubernetesService`,
+the same discovery rules apply to its referenced Service.
 
 ```yaml
 apiVersion: gateway.networking.k8s.io/v1
@@ -87,12 +95,38 @@ that name, Envoy Gateway builds the backend from the remote Service's ports,
 using the union of the ports across clusters.
 
 The Service port number, transport protocol and `appProtocol` must agree.
-Port names and pod target ports can differ. For example, a route to Service
+Pod target ports can differ. For example, a route to Service
 port 8000 can reach pod port 8080 in one cluster and 9090 in another. A Service
 exposing only port 9000 contributes nothing to that route, even if both ports
-are named `http`. For remote-only Services, the first cluster in name order
-defines the application protocol for each port and transport. Envoy Gateway
-ignores orphan EndpointSlices and remote `ExternalName` Services.
+are named `http`. Envoy Gateway ignores orphan EndpointSlices and remote
+`ExternalName` Services.
+
+If a local Service exists, its port names are authoritative and remote port
+names may differ. For remote-only Services, all clusters exposing the same
+port number and transport must agree on its name. For example, if one cluster
+names TCP port 443 `https` and another names it `web`, Envoy Gateway excludes
+that port to prevent a named TLS policy from silently losing its target.
+Other ports remain available. The first cluster in name order defines the
+application protocol for each port and transport. To keep names stable as
+clusters come and go, define the Service locally.
+
+## Startup and readiness
+
+Each replica waits for its local Kubernetes cache to sync. With remote discovery
+enabled, it also waits for the selected Secret lists and the initial Service
+and EndpointSlice lists from discovered clusters before reporting ready or
+publishing its first Gateway API snapshot.
+
+`initialSyncTimeout` gives remote discovery a single startup deadline of 30
+seconds by default. On timeout, Envoy Gateway logs which credential namespaces
+and clusters are still pending and proceeds with synchronized caches. Endpoints
+from unavailable clusters can disappear from the configuration until their
+caches sync. Watches keep retrying and late clusters join automatically.
+The timeout never bypasses local cache sync. Set it to `0s` to wait indefinitely,
+which can block startup if a remote cluster is unreachable.
+
+Clusters added after startup and subsequent watch failures do not reset
+readiness. The startup timeout does not expire cached endpoints or credentials.
 
 ## How endpoints stay current
 

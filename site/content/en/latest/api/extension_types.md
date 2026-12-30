@@ -6347,6 +6347,7 @@ _Appears in:_
 | `enabled` | _boolean_ |  false  |  | Enabled resolves Service backendRefs across the local cluster and all<br />clusters discovered from matching Secrets. |
 | `credentialNamespaces` | _string array_ |  false  |  | CredentialNamespaces lists the namespaces where Envoy Gateway looks for<br />kubeconfig Secrets. At least one namespace is required when enabled. |
 | `secretSelector` | _[LabelSelector](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#labelselector-v1-meta)_ |  false  |  | SecretSelector selects kubeconfig Secrets in CredentialNamespaces.<br />Each data key names a remote cluster and its value contains the kubeconfig.<br />A non-empty selector is required when discovery is enabled. |
+| `initialSyncTimeout` | _[Duration](https://gateway-api.sigs.k8s.io/reference/api-spec/1.5/spec/#duration)_ |  false  |  | InitialSyncTimeout limits the startup wait for credential Secrets and<br />remote Service and EndpointSlice caches. Discovery continues after the timeout.<br />Defaults to 30s. Set to 0s to wait indefinitely. |
 
 
 #### RemoteDynamicModuleSource
