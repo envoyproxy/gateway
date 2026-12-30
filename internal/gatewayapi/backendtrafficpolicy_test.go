@@ -4235,9 +4235,12 @@ func TestBuildFaultInjectionAbortResponseHeaders(t *testing.T) {
 					ResponseHeaders: &egv1a1.FaultInjectionAbortResponseHeaders{
 						Set: []gwapiv1.HTTPHeader{
 							{Name: "Retry-After", Value: "30"},
+							{Name: "retry-after", Value: "60"},
 						},
 						Add: []gwapiv1.HTTPHeader{
 							{Name: "X-Fault-Reason", Value: "injected-unavailability"},
+							{Name: "x-fault-reason", Value: "ignored"},
+							{Name: "retry-after", Value: "45"},
 						},
 					},
 				},
@@ -4253,6 +4256,7 @@ func TestBuildFaultInjectionAbortResponseHeaders(t *testing.T) {
 			ResponseHeaders: []ir.AddHeader{
 				{Name: "Retry-After", Value: []string{"30"}},
 				{Name: "X-Fault-Reason", Value: []string{"injected-unavailability"}, Append: true},
+				{Name: "retry-after", Value: []string{"45"}, Append: true},
 			},
 		},
 	}, got)
