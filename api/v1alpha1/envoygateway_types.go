@@ -624,11 +624,14 @@ type KubernetesWatchMode struct {
 	//
 	// The namespace where Envoy Gateway runs is always included. A reference to a
 	// Secret outside these namespaces does not resolve, and the referencing resource
-	// reports it in its status conditions. An empty list is the same as leaving it unset.
+	// reports it in its status conditions.
+	//
+	// An empty list means Envoy Gateway reads Secrets only from its own namespace.
+	// Leaving the field unset keeps reading Secrets as set by Type.
 	//
 	// +optional
 	// +notImplementedHide
-	SecretNamespaces []string `json:"secretNamespaces,omitempty"`
+	SecretNamespaces []string `json:"secretNamespaces"`
 }
 
 const (
