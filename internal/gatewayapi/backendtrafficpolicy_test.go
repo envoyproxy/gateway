@@ -4258,6 +4258,33 @@ func TestBuildFaultInjectionAbortResponseHeaders(t *testing.T) {
 	}, got)
 }
 
+func TestBuildTrafficFeaturesRejectsInvalidFaultAbortResponseHeaders(t *testing.T) {
+	invalid := []gwapiv1.HTTPHeader{{Name: "X-Fault-Reason", Value: "unavailable\n"}}
+	tests := []struct {
+		name    string
+		headers egv1a1.FaultInjectionAbortResponseHeaders
+	}{
+		{name: "set", headers: egv1a1.FaultInjectionAbortResponseHeaders{Set: invalid}},
+		{name: "add", headers: egv1a1.FaultInjectionAbortResponseHeaders{Add: invalid}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			policy := &egv1a1.BackendTrafficPolicy{}
+			policy.Spec.FaultInjection = &egv1a1.FaultInjection{
+				Abort: &egv1a1.FaultInjectionAbort{
+					HTTPStatus:      new(int32(503)),
+					ResponseHeaders: &tt.headers,
+				},
+			}
+
+			got, err := (&Translator{}).buildTrafficFeatures(policy, nil)
+
+			require.ErrorContains(t, err, `FaultInjection: abort response header "X-Fault-Reason" has an invalid value`)
+			require.Nil(t, got.FaultInjection)
+		})
+	}
+}
+
 func TestValidateBackendTrafficPolicyForRoute(t *testing.T) {
 	tests := []struct {
 		name        string

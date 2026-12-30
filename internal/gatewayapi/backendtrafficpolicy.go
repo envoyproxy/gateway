@@ -2094,7 +2094,11 @@ func (t *Translator) buildTrafficFeatures(policy *egv1a1.BackendTrafficPolicy, o
 		}
 	}
 	if policy.Spec.FaultInjection != nil {
-		fi = t.buildFaultInjection(policy)
+		if err = validateFaultInjectionAbortResponseHeaders(policy.Spec.FaultInjection.Abort); err != nil {
+			errs = errors.Join(errs, perr.WithMessage(err, "FaultInjection"))
+		} else {
+			fi = t.buildFaultInjection(policy)
+		}
 	}
 
 	if rt, err = buildRetry(policy.Spec.Retry); err != nil {
@@ -2972,6 +2976,20 @@ func bandwidthToKibps(limit uint64, unit egv1a1.BandwidthLimitUnit) (uint64, err
 		return 0, fmt.Errorf("bandwidth limit of %d bytes per %s is below the minimum of 1 KiB/s", limit, unit)
 	}
 	return kibps, nil
+}
+
+func validateFaultInjectionAbortResponseHeaders(abort *egv1a1.FaultInjectionAbort) error {
+	if abort == nil || abort.ResponseHeaders == nil {
+		return nil
+	}
+	for _, headers := range [][]gwapiv1.HTTPHeader{abort.ResponseHeaders.Set, abort.ResponseHeaders.Add} {
+		for _, header := range headers {
+			if !HeaderValueRegexp.MatchString(header.Value) {
+				return fmt.Errorf("abort response header %q has an invalid value", header.Name)
+			}
+		}
+	}
+	return nil
 }
 
 func (t *Translator) buildFaultInjection(policy *egv1a1.BackendTrafficPolicy) *ir.FaultInjection {
