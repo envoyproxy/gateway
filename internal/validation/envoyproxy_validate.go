@@ -89,10 +89,11 @@ func DropInvalidFields(proxy *egv1a1.EnvoyProxy) *egv1a1.EnvoyProxy {
 		return out
 	}
 	if al := spec.Telemetry.AccessLog; al != nil && !ptr.Deref(al.Disable, false) {
-		// An invalid format makes the whole setting unusable, while an invalid sink only
-		// affects itself.
+		// An invalid format or setting type makes the whole setting unusable, while an
+		// invalid sink only affects itself.
 		al.Settings = slices.DeleteFunc(al.Settings, func(setting egv1a1.ProxyAccessLogSetting) bool {
-			return validateProxyAccessLogFormat(setting.Format) != nil
+			return validateProxyAccessLogFormat(setting.Format) != nil ||
+				validateProxyAccessLogSettingType(setting.Type) != nil
 		})
 		for i := range al.Settings {
 			al.Settings[i].Sinks = slices.DeleteFunc(al.Settings[i].Sinks, func(sink egv1a1.ProxyAccessLogSink) bool {
@@ -313,6 +314,9 @@ func invalidTelemetryFields(spec *egv1a1.EnvoyProxySpec) []InvalidField {
 
 	if al := spec.Telemetry.AccessLog; al != nil && !ptr.Deref(al.Disable, false) {
 		for i, setting := range al.Settings {
+			if err := validateProxyAccessLogSettingType(setting.Type); err != nil {
+				invalid = append(invalid, InvalidField{Path: fmt.Sprintf("telemetry.accessLog.settings[%d].type", i), Err: err})
+			}
 			if err := validateProxyAccessLogFormat(setting.Format); err != nil {
 				invalid = append(invalid, InvalidField{Path: fmt.Sprintf("telemetry.accessLog.settings[%d].format", i), Err: err})
 			}
@@ -415,6 +419,9 @@ func validateProxyAccessLog(accessLog *egv1a1.ProxyAccessLog) []error {
 
 func validateProxyAccessLogSetting(setting *egv1a1.ProxyAccessLogSetting) []error {
 	var errs []error
+	if err := validateProxyAccessLogSettingType(setting.Type); err != nil {
+		errs = append(errs, err)
+	}
 	if err := validateProxyAccessLogFormat(setting.Format); err != nil {
 		errs = append(errs, err)
 	}
@@ -424,6 +431,18 @@ func validateProxyAccessLogSetting(setting *egv1a1.ProxyAccessLogSetting) []erro
 		}
 	}
 	return errs
+}
+
+func validateProxyAccessLogSettingType(settingType *egv1a1.ProxyAccessLogType) error {
+	if settingType == nil {
+		return nil
+	}
+	switch *settingType {
+	case egv1a1.ProxyAccessLogTypeListener, egv1a1.ProxyAccessLogTypeRoute, egv1a1.ProxyAccessLogTypeUpstream:
+		return nil
+	default:
+		return fmt.Errorf("unsupported access log setting type %q", *settingType)
+	}
 }
 
 func validateProxyAccessLogFormat(format *egv1a1.ProxyAccessLogFormat) error {
@@ -437,6 +456,8 @@ func validateProxyAccessLogFormat(format *egv1a1.ProxyAccessLogFormat) error {
 		}
 	case egv1a1.ProxyAccessLogFormatTypeJSON:
 		// TODO: add JSON format validation if needed
+	default:
+		return fmt.Errorf("unsupported access log format type %q", *format.Type)
 	}
 	return nil
 }
@@ -448,17 +469,23 @@ func validateProxyAccessLogSink(sink *egv1a1.ProxyAccessLogSink) error {
 			return fmt.Errorf("unable to configure access log when using File sink type but \"file\" field being empty")
 		}
 	case egv1a1.ProxyAccessLogSinkTypeOpenTelemetry:
-		if sink.OpenTelemetry == nil {
+		switch {
+		case sink.OpenTelemetry == nil:
 			return fmt.Errorf("unable to configure access log when using OpenTelemetry sink type but \"openTelemetry\" field being empty")
-		} else if sink.OpenTelemetry.BackendSettings != nil && sink.OpenTelemetry.BackendSettings.HTTP1 != nil {
+		case sink.OpenTelemetry.BackendSettings != nil && sink.OpenTelemetry.BackendSettings.HTTP1 != nil:
 			return fmt.Errorf("http1 is not supported for OpenTelemetry access log backends, which use gRPC")
 		}
 	case egv1a1.ProxyAccessLogSinkTypeALS:
-		if sink.ALS == nil {
+		switch {
+		case sink.ALS == nil:
 			return fmt.Errorf("unable to configure access log when using ALS sink type but \"als\" field being empty")
-		} else if sink.ALS.BackendSettings != nil && sink.ALS.BackendSettings.HTTP1 != nil {
+		case sink.ALS.Type != egv1a1.ALSEnvoyProxyAccessLogTypeHTTP && sink.ALS.Type != egv1a1.ALSEnvoyProxyAccessLogTypeTCP:
+			return fmt.Errorf("unsupported ALS access log type %q", sink.ALS.Type)
+		case sink.ALS.BackendSettings != nil && sink.ALS.BackendSettings.HTTP1 != nil:
 			return fmt.Errorf("http1 is not supported for ALS backends, which use gRPC")
 		}
+	default:
+		return fmt.Errorf("unsupported access log sink type %q", sink.Type)
 	}
 	return nil
 }

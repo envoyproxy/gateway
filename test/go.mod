@@ -36,7 +36,7 @@ require (
 	k8s.io/client-go v0.37.4
 	k8s.io/kubectl v0.37.4
 	sigs.k8s.io/controller-runtime v0.25.3
-	sigs.k8s.io/gateway-api v1.7.0
+	sigs.k8s.io/gateway-api v1.7.1
 	sigs.k8s.io/gateway-api-conformance-images v0.2.0
 	sigs.k8s.io/gateway-api/conformance v1.7.0
 	sigs.k8s.io/mcs-api v0.5.2

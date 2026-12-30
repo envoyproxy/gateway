@@ -8,7 +8,7 @@ ENVTEST_K8S_VERSIONS ?= 1.34.1 1.35.0 1.36.2 1.37.0
 # GATEWAY_API_VERSION refers to the version of Gateway API CRDs.
 # For more details, see https://gateway-api.sigs.k8s.io/guides/getting-started/#installing-gateway-api
 GATEWAY_API_MINOR_VERSION ?= 1.7
-GATEWAY_API_VERSION ?= v$(GATEWAY_API_MINOR_VERSION).0
+GATEWAY_API_VERSION ?= v$(GATEWAY_API_MINOR_VERSION).1
 
 GATEWAY_API_RELEASE_URL ?= https://github.com/kubernetes-sigs/gateway-api/releases/download/${GATEWAY_API_VERSION}
 EXPERIMENTAL_GATEWAY_API_RELEASE_URL ?= ${GATEWAY_API_RELEASE_URL}/experimental-install.yaml
@@ -161,6 +161,20 @@ kube-generate: kube-generate-clients ## Generate code containing DeepCopy, DeepC
 # Note that the paths can't just be "./..." with the header file, or the tool will panic on run. Sorry.
 	@$(LOG_TARGET)
 	$(GO_TOOL) controller-gen $(CONTROLLERGEN_OBJECT_FLAGS) paths="{$(ROOT_DIR)/api/...,$(ROOT_DIR)/internal/ir/...,$(ROOT_DIR)/internal/gatewayapi/...}"
+
+# Install the envtest binaries before the tests ask for their path. Otherwise a failed
+# download leaves KUBEBUILDER_ASSETS empty, and the tests fail for want of etcd.
+.PHONY: envtest.%
+envtest.%:
+	@$(LOG_TARGET)
+	@for i in 1 2 3 4 5; do \
+		$(GO_TOOL) setup-envtest use $* -p path && break; \
+		if [ $$i -eq 5 ]; then exit 1; fi; \
+		echo "envtest $* download failed, retrying in 10s"; sleep 10; \
+	done
+
+run-kube-test go.test.coverage: envtest.$(ENVTEST_K8S_VERSION)
+go.test.cel: $(addprefix envtest.,$(ENVTEST_K8S_VERSIONS))
 
 .PHONY: kube-test
 kube-test: manifests generate run-kube-test

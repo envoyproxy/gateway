@@ -124,7 +124,12 @@ mv cilium bin
 fi
 
 ## Install MetalLB.
-kubectl apply -f https://raw.githubusercontent.com/metallb/metallb/"${METALLB_VERSION}"/config/manifests/metallb-native.yaml
+# Download the manifest with retries first: kubectl apply -f <url> fails the whole job on a single 5xx from GitHub.
+METALLB_MANIFEST=$(mktemp)
+trap 'rm -f "${METALLB_MANIFEST}"' EXIT
+curl -sSfL --retry 5 --retry-all-errors -o "${METALLB_MANIFEST}" \
+  "https://raw.githubusercontent.com/metallb/metallb/${METALLB_VERSION}/config/manifests/metallb-native.yaml"
+kubectl apply -f "${METALLB_MANIFEST}"
 needCreate="$(kubectl get secret -n metallb-system memberlist --no-headers --ignore-not-found -o custom-columns=NAME:.metadata.name)"
 if [ -z "$needCreate" ]; then
     kubectl create secret generic -n metallb-system memberlist --from-literal=secretkey="$(openssl rand -base64 128)"
