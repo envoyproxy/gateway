@@ -4267,9 +4267,32 @@ func TestBuildTrafficFeaturesRejectsInvalidFaultAbortResponseHeaders(t *testing.
 	tests := []struct {
 		name    string
 		headers egv1a1.FaultInjectionAbortResponseHeaders
+		wantErr string
 	}{
-		{name: "set", headers: egv1a1.FaultInjectionAbortResponseHeaders{Set: invalid}},
-		{name: "add", headers: egv1a1.FaultInjectionAbortResponseHeaders{Add: invalid}},
+		{
+			name:    "invalid value in set",
+			headers: egv1a1.FaultInjectionAbortResponseHeaders{Set: invalid},
+			wantErr: `FaultInjection: abort response header "X-Fault-Reason" has an invalid value`,
+		},
+		{
+			name:    "invalid value in add",
+			headers: egv1a1.FaultInjectionAbortResponseHeaders{Add: invalid},
+			wantErr: `FaultInjection: abort response header "X-Fault-Reason" has an invalid value`,
+		},
+		{
+			name: "host in set",
+			headers: egv1a1.FaultInjectionAbortResponseHeaders{
+				Set: []gwapiv1.HTTPHeader{{Name: "Host", Value: "example.invalid"}},
+			},
+			wantErr: `FaultInjection: abort response header "Host" cannot be modified`,
+		},
+		{
+			name: "mixed-case host in add",
+			headers: egv1a1.FaultInjectionAbortResponseHeaders{
+				Add: []gwapiv1.HTTPHeader{{Name: "hOsT", Value: "example.invalid"}},
+			},
+			wantErr: `FaultInjection: abort response header "hOsT" cannot be modified`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -4283,7 +4306,7 @@ func TestBuildTrafficFeaturesRejectsInvalidFaultAbortResponseHeaders(t *testing.
 
 			got, err := (&Translator{}).buildTrafficFeatures(policy, nil)
 
-			require.ErrorContains(t, err, `FaultInjection: abort response header "X-Fault-Reason" has an invalid value`)
+			require.ErrorContains(t, err, tt.wantErr)
 			require.Nil(t, got.FaultInjection)
 		})
 	}

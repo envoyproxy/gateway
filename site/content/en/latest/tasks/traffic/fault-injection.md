@@ -14,6 +14,7 @@ This instantiated resource can be linked to a [Gateway][], [HTTPRoute][] or [GRP
 Abort response headers can be configured with `responseHeaders.set`, which replaces existing values, and `responseHeaders.add`, which appends values. Up to 10 entries may be configured across both operations. For gRPC aborts, Envoy sets `Content-Type` to `application/grpc`; a `grpc-status` response header cannot be configured together with `grpcStatus`. This feature requires an Envoy build containing [envoyproxy/envoy#48699](https://github.com/envoyproxy/envoy/pull/48699).
 
 Header values must consist of printable US-ASCII characters, optionally separated by single spaces or tabs.
+The `Host` header cannot be set or added.
 Within each list, only the first entry for a header name is used, regardless of capitalization.
 If a name appears in both lists, the `set` operation is applied before `add`.
 

@@ -2984,6 +2984,9 @@ func validateFaultInjectionAbortResponseHeaders(abort *egv1a1.FaultInjectionAbor
 	}
 	for _, headers := range [][]gwapiv1.HTTPHeader{abort.ResponseHeaders.Set, abort.ResponseHeaders.Add} {
 		for _, header := range headers {
+			if !isModifiableHeader(string(header.Name)) {
+				return fmt.Errorf("abort response header %q cannot be modified", header.Name)
+			}
 			if !HeaderValueRegexp.MatchString(header.Value) {
 				return fmt.Errorf("abort response header %q has an invalid value", header.Name)
 			}
