@@ -10,11 +10,13 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -31,10 +33,11 @@ import (
 // moduleServer serves a Wasm module that changes with version, or fails with status.
 type moduleServer struct {
 	*httptest.Server
-	version  atomic.Int32
-	status   atomic.Int32
-	invalid  atomic.Bool
-	requests atomic.Int32
+	version     atomic.Int32
+	status      atomic.Int32
+	invalid     atomic.Bool
+	interrupted atomic.Bool
+	requests    atomic.Int32
 }
 
 func newModuleServer(t *testing.T, start func(http.Handler) *httptest.Server) *moduleServer {
@@ -46,7 +49,12 @@ func newModuleServer(t *testing.T, start func(http.Handler) *httptest.Server) *m
 		case s.status.Load() != 0:
 			w.WriteHeader(int(s.status.Load()))
 		case s.invalid.Load():
-			_, _ = w.Write([]byte("not a wasm module"))
+			// A gzip file that ends too early is a broken module, not a broken connection.
+			_, _ = w.Write([]byte{0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0})
+		case s.interrupted.Load():
+			// The connection is closed before the whole body is sent.
+			w.Header().Set("Content-Length", "100")
+			_, _ = w.Write(wasmHeader)
 		default:
 			_, _ = w.Write(append(slices.Clone(wasmHeader), byte(s.version.Load())))
 		}
@@ -153,6 +161,7 @@ func TestLastVersionIsUsedDuringOutage(t *testing.T) {
 		{name: "server error", fail: func(s *moduleServer) { s.status.Store(503) }, wantFallback: true},
 		{name: "too many requests", fail: func(s *moduleServer) { s.status.Store(429) }, wantFallback: true},
 		{name: "connection refused", fail: func(s *moduleServer) { s.Close() }, wantFallback: true},
+		{name: "connection broken during download", fail: func(s *moduleServer) { s.interrupted.Store(true) }, wantFallback: true},
 		{name: "unauthorized", fail: func(s *moduleServer) { s.status.Store(401) }},
 		{name: "forbidden", fail: func(s *moduleServer) { s.status.Store(403) }},
 		{name: "not found", fail: func(s *moduleServer) { s.status.Store(404) }},
@@ -382,22 +391,148 @@ func TestPermissionSurvivesOutage(t *testing.T) {
 	require.Len(t, p.pruneExpiredAndGetEntriesToRecheck(), 1)
 }
 
-func TestServingURLDependsOnConfig(t *testing.T) {
+func TestInterruptedImageDownloadIsTransient(t *testing.T) {
+	var interruptedPath atomic.Value
+	interruptedPath.Store("none")
+	reg := registry.New()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.Contains(r.URL.Path, interruptedPath.Load().(string)) {
+			// Close the connection before the whole body is sent.
+			full := httptest.NewRecorder()
+			reg.ServeHTTP(full, r)
+			maps.Copy(w.Header(), full.Header())
+			w.Header().Set("Content-Length", strconv.Itoa(full.Body.Len()))
+			_, _ = w.Write(full.Body.Bytes()[:full.Body.Len()/2])
+			return
+		}
+		reg.ServeHTTP(w, r)
+	}))
+	defer ts.Close()
+	host := strings.TrimPrefix(ts.URL, "http://")
+	setupOCIRegistry(t, host)
+
+	for _, path := range []string{"/manifests/", "/blobs/"} {
+		t.Run(path, func(t *testing.T) {
+			interruptedPath.Store(path)
+			c := newTestCache(t)
+			c.InsecureRegistries.Insert("*")
+			_, _, err := c.Get("oci://"+host+"/test/valid/docker:v0.1.0", options("policy", "1", Always))
+			require.Error(t, err)
+			require.True(t, isTransient(err), err)
+		})
+	}
+}
+
+func TestEditedPolicyIsRetriedNow(t *testing.T) {
+	ts := newModuleServer(t, httptest.NewServer)
+	ts.status.Store(http.StatusNotFound)
+	c := newTestCache(t)
+	get := func(resource, version string, generation int64) error {
+		o := options(resource, version, Unspecified)
+		o.ResourceGeneration = generation
+		_, _, err := c.Get(ts.URL, o)
+		return err
+	}
+
+	require.Error(t, get("policy-1", "1", 1))
+	require.Error(t, get("policy-2", "1", 1))
+	// Writing the error to the status changes the resource version, but it isn't an edit.
+	require.Error(t, get("policy-1", "2", 1))
+	require.EqualValues(t, 1, ts.requests.Load())
+
+	// An edit is retried once.
+	require.Error(t, get("policy-1", "3", 2))
+	require.Error(t, get("policy-1", "4", 2))
+	require.EqualValues(t, 2, ts.requests.Load())
+
+	ts.status.Store(0)
+	require.Error(t, get("policy-1", "4", 2))
+	require.NoError(t, get("policy-2", "2", 2))
+	require.NoError(t, get("policy-1", "4", 2))
+	require.EqualValues(t, 3, ts.requests.Load())
+}
+
+func TestCurrentVersionIsKeptWhenConfigChanges(t *testing.T) {
+	ts := newModuleServer(t, httptest.NewServer)
+	c := newTestCache(t)
+	get := func(resource, version, secret string, policy PullPolicy) (string, error) {
+		o := options(resource, version, policy)
+		o.PullSecret = []byte(secret)
+		_, checksum, err := c.Get(ts.URL, o)
+		return checksum, err
+	}
+	first, err := get("if-not-present", "1", "old", IfNotPresent)
+	require.NoError(t, err)
+	_, err = get("always", "1", "old", Always)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, ts.requests.Load())
+
+	// The version in use doesn't change, even if the source has a new one or is down.
+	ts.version.Store(1)
+	for _, status := range []int32{0, 503} {
+		ts.status.Store(status)
+		for _, secret := range []string{"new", "newer"} {
+			got, err := get("if-not-present", "2", secret, IfNotPresent)
+			require.NoError(t, err)
+			require.Equal(t, first, got)
+			got, err = get("always", "1", secret, Always)
+			require.NoError(t, err)
+			require.Equal(t, first, got)
+		}
+	}
+	require.EqualValues(t, 2, ts.requests.Load())
+
+	// Another resource has never used that version, so it has to download the module.
+	_, err = get("other", "1", "new", IfNotPresent)
+	require.ErrorContains(t, err, "503")
+	// An edited resource pulls the new version if the policy is Always.
+	ts.status.Store(0)
+	got, err := get("always", "2", "newer", Always)
+	require.NoError(t, err)
+	require.NotEqual(t, first, got)
+}
+
+func TestFullCacheIsReported(t *testing.T) {
+	ts := newModuleServer(t, httptest.NewServer)
+	c := newTestCache(t)
+	c.MaxCacheSize = len(wasmHeader) + 1
+	_, first, err := c.Get(ts.URL, options("policy", "1", Always))
+	require.NoError(t, err)
+
+	// The same version doesn't need more space.
+	_, _, err = c.Get(ts.URL, options("policy", "2", Always))
+	require.NoError(t, err)
+
+	ts.version.Store(1)
+	_, _, err = c.Get(ts.URL, options("policy", "3", Always))
+	require.ErrorIs(t, err, errCacheFull)
+
+	// The source didn't refuse the module, so an outage still falls back to the last version.
+	ts.status.Store(503)
+	skipRetryDelay(c)
+	_, got, err := c.Get(ts.URL, options("policy", "3", Always))
+	require.NoError(t, err)
+	require.Equal(t, first, got)
+}
+
+func TestServingURLDependsOnVersion(t *testing.T) {
 	ts := newModuleServer(t, httptest.NewServer)
 	s := NewHTTPServerWithFileCache(
 		ServerOptions{Salt: []byte("salt")},
 		CacheOptions{CacheDir: t.TempDir()},
 		"envoy-gateway-system", "", logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo))
 
-	unpinned, checksum, err := s.Get(ts.URL, options("policy-1", "1", Unspecified))
+	first, _, err := s.Get(ts.URL, options("policy", "1", Always))
 	require.NoError(t, err)
-	same, _, err := s.Get(ts.URL, options("policy-2", "1", Unspecified))
-	require.NoError(t, err)
-	require.Equal(t, unpinned, same)
 
-	o := options("policy-3", "1", Unspecified)
-	o.Checksum = checksum
-	pinned, _, err := s.Get(ts.URL, o)
+	rotated := options("policy", "1", Always)
+	rotated.PullSecret = []byte("new")
+	same, _, err := s.Get(ts.URL, rotated)
 	require.NoError(t, err)
-	require.NotEqual(t, unpinned, pinned)
+	require.Equal(t, first, same)
+
+	ts.version.Store(1)
+	second, _, err := s.Get(ts.URL, options("policy", "2", Always))
+	require.NoError(t, err)
+	require.NotEqual(t, first, second)
 }

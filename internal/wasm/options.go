@@ -103,8 +103,10 @@ type GetOptions struct {
 	Checksum        string
 	ResourceName    string
 	ResourceVersion string
-	RequestTimeout  time.Duration
-	PullSecret      []byte
-	PullPolicy      PullPolicy
-	CACert          []byte
+	// Generation of the resource. It only changes when the spec is edited.
+	ResourceGeneration int64
+	RequestTimeout     time.Duration
+	PullSecret         []byte
+	PullPolicy         PullPolicy
+	CACert             []byte
 }

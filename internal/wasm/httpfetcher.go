@@ -73,11 +73,12 @@ func NewHTTPFetcher(requestTimeout time.Duration, requestMaxRetry int, logger lo
 	transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
 	return &HTTPFetcher{
 		client: &http.Client{
-			Timeout: requestTimeout,
+			Timeout:   requestTimeout,
+			Transport: &interruptionTransport{http.DefaultTransport},
 		},
 		insecureClient: &http.Client{
 			Timeout:   requestTimeout,
-			Transport: transport,
+			Transport: &interruptionTransport{transport},
 		},
 		initialBackoff:  time.Millisecond * 500,
 		requestMaxRetry: requestMaxRetry,
@@ -106,7 +107,7 @@ func (f *HTTPFetcher) Fetch(ctx context.Context, url string, allowInsecure bool,
 		}
 		c = &http.Client{
 			Timeout:   f.requestTimeout,
-			Transport: transport,
+			Transport: &interruptionTransport{transport},
 		}
 	}
 	attempts := 0

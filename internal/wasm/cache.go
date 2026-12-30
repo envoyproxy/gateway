@@ -24,6 +24,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -59,6 +60,8 @@ type localFileCache struct {
 	modules map[moduleKey]*cacheEntry
 	// Map from fetchKey to the checksum of the last downloaded version.
 	checksums map[string]*checksumEntry
+	// Map from resource name to the config that its current version was downloaded with.
+	resourceConfigs map[string]resourceConfig
 	// Map from fetchKey to the last failed download.
 	failures map[string]*fetchFailure
 	// downloads makes concurrent requests with the same fetchKey share one download.
@@ -98,6 +101,12 @@ type checksumEntry struct {
 	refused bool
 }
 
+// resourceConfig identifies the download config of a resource.
+type resourceConfig struct {
+	downloadURL string
+	fetchKey    string
+}
+
 // moduleKey is a unique identifier for a Wasm module consisting of the name and checksum.
 type moduleKey struct {
 	// Identifier for the wasm module.
@@ -125,6 +134,9 @@ type cacheKey struct {
 	// Resource version of EnvoyExtensionPolicy resource. Even though PullPolicy is Always,
 	// if there is no change of resource state, a cached entry is used instead of pulling newly.
 	resourceVersion string
+	// Generation of the EnvoyExtensionPolicy resource. Unlike the resource version, it
+	// doesn't change when the status is updated.
+	resourceGeneration int64
 }
 
 // cacheEntry contains information about a Wasm module cache entry.
@@ -148,10 +160,11 @@ type cacheEntry struct {
 func newLocalFileCache(options CacheOptions, logger logging.Logger) *localFileCache {
 	options = options.sanitize()
 	cache := &localFileCache{
-		httpFetcher: NewHTTPFetcher(options.HTTPRequestTimeout, options.HTTPRequestMaxRetries, logger),
-		modules:     make(map[moduleKey]*cacheEntry),
-		checksums:   make(map[string]*checksumEntry),
-		failures:    make(map[string]*fetchFailure),
+		httpFetcher:     NewHTTPFetcher(options.HTTPRequestTimeout, options.HTTPRequestMaxRetries, logger),
+		modules:         make(map[moduleKey]*cacheEntry),
+		checksums:       make(map[string]*checksumEntry),
+		resourceConfigs: make(map[string]resourceConfig),
+		failures:        make(map[string]*fetchFailure),
 		permissionCheckCache: newPermissionCache(
 			permissionCacheOptions{},
 			logger),
@@ -207,8 +220,9 @@ func (c *localFileCache) Get(downloadURL string, opts *GetOptions) (localFile, c
 			name:     moduleNameFromURL(downloadURL),
 			checksum: originalChecksum,
 		},
-		resourceName:    opts.ResourceName,
-		resourceVersion: opts.ResourceVersion,
+		resourceName:       opts.ResourceName,
+		resourceVersion:    opts.ResourceVersion,
+		resourceGeneration: opts.ResourceGeneration,
 	}
 
 	entry, err := c.getOrFetch(&key, opts)
@@ -235,6 +249,7 @@ func (c *localFileCache) getOrFetch(key *cacheKey, opts *GetOptions) (*cacheEntr
 		return c.fetchUnlessDelayed(key, u, opts)
 	})
 	if err != nil {
+		c.recordFailure(key)
 		// Keep using the last downloaded version during an outage. It was downloaded with the
 		// same secret and CA, so this doesn't give access to anyone who didn't have it.
 		if isTransient(err) {
@@ -283,8 +298,9 @@ type fetchedModule struct {
 func (c *localFileCache) fetchUnlessDelayed(key *cacheKey, u *url.URL, opts *GetOptions) (*fetchedModule, error) {
 	c.mux.Lock()
 	failure := c.failures[key.fetchKey]
+	blocked := failure != nil && failure.blocks(key)
 	c.mux.Unlock()
-	if failure != nil && time.Now().Before(failure.retryAt) {
+	if blocked {
 		return nil, failure.err
 	}
 
@@ -299,15 +315,31 @@ func (c *localFileCache) fetchUnlessDelayed(key *cacheKey, u *url.URL, opts *Get
 		return &fetchedModule{entry: entry, checksum: fetched.checksum}, nil
 	}
 
-	delay := c.minRetryDelay
+	delay, generations := c.minRetryDelay, map[string]int64{}
 	if failure != nil {
 		delay = min(2*failure.delay, c.maxRetryDelay)
+		generations = failure.generations
 	}
-	c.failures[key.fetchKey] = &fetchFailure{err: err, delay: delay, retryAt: time.Now().Add(delay)}
-	if ce := c.checksums[key.fetchKey]; ce != nil && !isTransient(err) {
+	c.failures[key.fetchKey] = &fetchFailure{
+		err:         err,
+		delay:       delay,
+		retryAt:     time.Now().Add(delay),
+		generations: generations,
+	}
+	// A full cache says nothing about the source, so the last version can still be used later.
+	if ce := c.checksums[key.fetchKey]; ce != nil && !isTransient(err) && !errors.Is(err, errCacheFull) {
 		ce.refused = true
 	}
 	return nil, err
+}
+
+// recordFailure remembers which generation of the resource received the last failure.
+func (c *localFileCache) recordFailure(key *cacheKey) {
+	c.mux.Lock()
+	defer c.mux.Unlock()
+	if f := c.failures[key.fetchKey]; f != nil {
+		f.generations[key.resourceName] = key.resourceGeneration
+	}
 }
 
 // lastVersion returns the last version downloaded with the same config, or nil if there is
@@ -333,6 +365,7 @@ func (c *localFileCache) recordResourceVersion(key *cacheKey, checksum string) {
 	defer c.mux.Unlock()
 	if ce := c.checksums[key.fetchKey]; ce != nil && ce.checksum == checksum {
 		ce.resourceVersionByResource[key.resourceName] = key.resourceVersion
+		c.resourceConfigs[key.resourceName] = resourceConfig{downloadURL: key.downloadURL, fetchKey: key.fetchKey}
 	}
 }
 
@@ -455,6 +488,21 @@ func (c *localFileCache) updateChecksum(key *cacheKey) {
 	}
 	ce.checksum = key.checksum
 	ce.resourceVersionByResource[key.resourceName] = key.resourceVersion
+	c.resourceConfigs[key.resourceName] = resourceConfig{downloadURL: key.downloadURL, fetchKey: key.fetchKey}
+}
+
+// currentVersion returns the version downloaded with the same URL and config, or nil if there
+// is none. If only the config has changed, for example because the pull secret was rotated, it
+// returns the version the resource already uses. Other resources with the new config don't get
+// that version, because it wasn't downloaded with their config.
+func (c *localFileCache) currentVersion(key *cacheKey) *checksumEntry {
+	if ce := c.checksums[key.fetchKey]; ce != nil {
+		return ce
+	}
+	if last, ok := c.resourceConfigs[key.resourceName]; ok && last.downloadURL == key.downloadURL {
+		return c.checksums[last.fetchKey]
+	}
+	return nil
 }
 
 // updateDownloadedChecksum updates the checksum after a successful download.
@@ -469,11 +517,6 @@ func (c *localFileCache) addEntry(key *cacheKey, wasmModule []byte, isPrivate bo
 	c.mux.Lock()
 	defer c.mux.Unlock()
 
-	// Check if the cache size exceeds the limit.
-	if c.size()+len(wasmModule) > c.MaxCacheSize {
-		return nil, &storageError{fmt.Errorf("wasm cache size exceeded the limit: %d", c.MaxCacheSize)}
-	}
-
 	// Check if the module has already been added. If so, avoid writing the file again.
 	if ce, ok := c.modules[key.moduleKey]; ok {
 		// Update last touched time.
@@ -481,6 +524,11 @@ func (c *localFileCache) addEntry(key *cacheKey, wasmModule []byte, isPrivate bo
 		ce.referencingKeys.Insert(key.fetchKey)
 		c.updateDownloadedChecksum(key)
 		return ce, nil
+	}
+
+	// Check if the cache size exceeds the limit.
+	if c.size()+len(wasmModule) > c.MaxCacheSize {
+		return nil, fmt.Errorf("%w: %d", errCacheFull, c.MaxCacheSize)
 	}
 
 	modulePath, err := getModulePath(c.CacheDir, key.moduleKey)
@@ -523,10 +571,10 @@ func (c *localFileCache) getEntry(key *cacheKey, pullPolicy PullPolicy, u *url.U
 		wasmCacheLookupTotal.With(hitTag.Value(strconv.FormatBool(cacheHit))).Increment()
 	}()
 
-	// If no checksum is provided, check if a wasm module with the same downloading URL and config has been pulled before.
+	// If no checksum is provided, check if a wasm module with the same downloading URL has been pulled before.
 	if len(key.checksum) == 0 {
-		// If an image with the same downloading URL and config was pulled before, there should be a checksum of the most recently pulled image.
-		if ce, found := c.checksums[key.fetchKey]; found {
+		// If an image with the same downloading URL was pulled before, there should be a checksum of the most recently pulled image.
+		if ce := c.currentVersion(key); ce != nil {
 			// If it is an OCI image and the tag is "latest", default pull policy is Always.
 			// Otherwise, default pull policy is IfNotPresent.
 			if pullPolicy == Unspecified {
@@ -561,9 +609,12 @@ func (c *localFileCache) getEntry(key *cacheKey, pullPolicy PullPolicy, u *url.U
 			// Update last touched time.
 			existingModule.last = time.Now()
 			cacheHit = true
-			// Update the checksum map as the same downloading URL can be referenced
+			// Record this resource too as the same downloading URL can be referenced
 			// by multiple EnvoyExtensionPolicy resources.
-			c.updateChecksum(key)
+			ce.resourceVersionByResource[key.resourceName] = key.resourceVersion
+			if c.checksums[key.fetchKey] == ce {
+				c.resourceConfigs[key.resourceName] = resourceConfig{downloadURL: key.downloadURL, fetchKey: key.fetchKey}
+			}
 			return existingModule
 		}
 
@@ -617,6 +668,11 @@ func (c *localFileCache) purge(ctx context.Context) {
 					}
 					delete(c.modules, k)
 					c.logger.Info("successfully removed stale Wasm module", "path", m.modulePath)
+				}
+			}
+			for name, config := range c.resourceConfigs {
+				if c.checksums[config.fetchKey] == nil {
+					delete(c.resourceConfigs, name)
 				}
 			}
 			for k, f := range c.failures {

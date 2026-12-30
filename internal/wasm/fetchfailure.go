@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -25,7 +26,7 @@ const (
 )
 
 // fetchKey identifies a module by everything that affects its download, so that
-// requests with a different config never share a cached version or a failure.
+// resources with a different config never share a cached version or a failure.
 // The secret and the CA are hex encoded so that they can't contain the separator.
 func fetchKey(downloadURL string, opts *GetOptions) string {
 	sum := sha256.Sum256(fmt.Appendf(nil, "%x|%x|%x|%x", downloadURL, opts.PullSecret, opts.CACert, opts.Checksum))
@@ -33,11 +34,61 @@ func fetchKey(downloadURL string, opts *GetOptions) string {
 }
 
 // fetchFailure is the result of the last download of a module, if it failed.
-// The module isn't downloaded again until retryAt.
+// The module isn't downloaded again until retryAt, unless a resource using it is edited.
 type fetchFailure struct {
 	err     error
 	delay   time.Duration
 	retryAt time.Time
+	// The generation of each resource that has received this failure.
+	generations map[string]int64
+}
+
+// blocks returns true if it's too early to retry the download for the given resource.
+// A resource that was edited since it received the failure doesn't have to wait.
+func (f *fetchFailure) blocks(key *cacheKey) bool {
+	generation, seen := f.generations[key.resourceName]
+	edited := seen && generation != key.resourceGeneration
+	return !edited && time.Now().Before(f.retryAt)
+}
+
+// errCacheFull is returned when there is no space left for a downloaded module.
+// It's reported instead of using the last version, because it may not go away by itself.
+var errCacheFull = errors.New("wasm cache size exceeded the limit")
+
+// interruptedError is returned when the connection breaks while a response is being read.
+type interruptedError struct {
+	error
+}
+
+func (e *interruptedError) Unwrap() error {
+	return e.error
+}
+
+// interruptionTransport marks the errors from reading a response body as interruptedError.
+// Otherwise a broken connection can't be told apart from a module that is itself truncated.
+type interruptionTransport struct {
+	http.RoundTripper
+}
+
+func (t *interruptionTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.RoundTripper.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	resp.Body = &interruptionBody{resp.Body}
+	return resp, nil
+}
+
+type interruptionBody struct {
+	io.ReadCloser
+}
+
+func (b *interruptionBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && err != io.EOF {
+		err = &interruptedError{err}
+	}
+	return n, err
 }
 
 // statusError is returned when the server of a module replies with an unexpected status code.
@@ -63,6 +114,9 @@ func (e *storageError) Unwrap() error {
 // refused the request or if the module is not valid.
 func isTransient(err error) bool {
 	if _, ok := errors.AsType[*storageError](err); ok {
+		return true
+	}
+	if _, ok := errors.AsType[*interruptedError](err); ok {
 		return true
 	}
 	if e, ok := errors.AsType[*statusError](err); ok {

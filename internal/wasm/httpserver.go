@@ -158,12 +158,12 @@ func (s *HTTPServer) Get(originalURL string, opts *GetOptions) (servingURL, chec
 		return "", "", err
 	}
 
-	// Generate a new path with the hash of the original url, its download config and a
-	// salt to make the URL unpredictable. The config is part of the path because the same
+	// Generate a new path with the hash of the original url, the checksum of the module and
+	// a salt to make the URL unpredictable. The checksum is part of the path because the same
 	// url can give different modules, for example when it is pinned to different checksums.
 	// The unguessable path is used to prevent unauthorized users from accessing
 	// an unauthorized private Wasm module.
-	mappingPath = generateUnguessablePath(fetchKey(originalURL, opts), s.Salt)
+	mappingPath = generateUnguessablePath(checksum+originalURL, s.Salt)
 	s.mappingPathMux.Lock()
 	defer s.mappingPathMux.Unlock()
 	s.mappingPath2Cache[mappingPath] = wasmModuleEntry{
