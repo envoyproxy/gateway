@@ -6,6 +6,7 @@
 package gatewayapi
 
 import (
+	"fmt"
 	"math"
 	"reflect"
 	"slices"
@@ -4308,6 +4309,54 @@ func TestBuildTrafficFeaturesRejectsInvalidFaultAbortResponseHeaders(t *testing.
 
 			require.ErrorContains(t, err, tt.wantErr)
 			require.Nil(t, got.FaultInjection)
+		})
+	}
+}
+
+func TestBuildTrafficFeaturesFaultAbortResponseHeaderLimit(t *testing.T) {
+	buildHeaders := func(prefix string, count int) []gwapiv1.HTTPHeader {
+		headers := make([]gwapiv1.HTTPHeader, 0, count)
+		for i := range count {
+			headers = append(headers, gwapiv1.HTTPHeader{
+				Name:  gwapiv1.HTTPHeaderName(fmt.Sprintf("X-%s-%d", prefix, i)),
+				Value: "test",
+			})
+		}
+		return headers
+	}
+	for _, tt := range []struct {
+		name     string
+		addCount int
+		wantErr  string
+	}{
+		{name: "at limit", addCount: 5},
+		{
+			name:     "above limit",
+			addCount: 6,
+			wantErr:  "FaultInjection: at most 10 abort response header entries are allowed across set and add, got 11",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			policy := &egv1a1.BackendTrafficPolicy{}
+			policy.Spec.FaultInjection = &egv1a1.FaultInjection{
+				Abort: &egv1a1.FaultInjectionAbort{
+					HTTPStatus: new(int32(503)),
+					ResponseHeaders: &egv1a1.FaultInjectionAbortResponseHeaders{
+						Set: buildHeaders("Set", 5),
+						Add: buildHeaders("Add", tt.addCount),
+					},
+				},
+			}
+
+			got, err := (&Translator{}).buildTrafficFeatures(policy, nil)
+
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				require.Nil(t, got.FaultInjection)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, got.FaultInjection.Abort.ResponseHeaders, 10)
 		})
 	}
 }

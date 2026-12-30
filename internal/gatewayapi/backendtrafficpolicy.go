@@ -2982,6 +2982,10 @@ func validateFaultInjectionAbortResponseHeaders(abort *egv1a1.FaultInjectionAbor
 	if abort == nil || abort.ResponseHeaders == nil {
 		return nil
 	}
+	const maxResponseHeaders = 10
+	if count := len(abort.ResponseHeaders.Set) + len(abort.ResponseHeaders.Add); count > maxResponseHeaders {
+		return fmt.Errorf("at most %d abort response header entries are allowed across set and add, got %d", maxResponseHeaders, count)
+	}
 	for _, headers := range [][]gwapiv1.HTTPHeader{abort.ResponseHeaders.Set, abort.ResponseHeaders.Add} {
 		for _, header := range headers {
 			if !isModifiableHeader(string(header.Name)) {
