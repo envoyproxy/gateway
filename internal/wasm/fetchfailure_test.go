@@ -6,6 +6,7 @@
 package wasm
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/pem"
 	"errors"
@@ -491,6 +492,26 @@ func TestCurrentVersionIsKeptWhenConfigChanges(t *testing.T) {
 	got, err := get("always", "2", "newer", Always)
 	require.NoError(t, err)
 	require.NotEqual(t, first, got)
+}
+
+func TestRemovingPinKeepsVersion(t *testing.T) {
+	ts := newModuleServer(t, httptest.NewServer)
+	c := newTestCache(t)
+	get := func(version, pin string) string {
+		o := options("policy", version, IfNotPresent)
+		o.Checksum = pin
+		_, checksum, err := c.Get(ts.URL, o)
+		require.NoError(t, err)
+		return checksum
+	}
+	first := get("1", "")
+
+	ts.version.Store(1)
+	second := fmt.Sprintf("%x", sha256.Sum256(append(slices.Clone(wasmHeader), 1)))
+	require.NotEqual(t, first, second)
+	require.Equal(t, second, get("2", second))
+	// The first version is still cached, but the policy must not go back to it.
+	require.Equal(t, second, get("3", ""))
 }
 
 func TestRecreatedPolicyIsRetriedNow(t *testing.T) {

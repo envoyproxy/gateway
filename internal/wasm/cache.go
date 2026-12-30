@@ -497,18 +497,17 @@ func (c *localFileCache) updateChecksum(key *cacheKey) {
 	c.resourceConfigs[key.resourceName] = resourceConfig{downloadURL: key.downloadURL, fetchKey: key.fetchKey}
 }
 
-// currentVersion returns the version downloaded with the same URL and config, or nil if there
-// is none. If only the config has changed, for example because the pull secret was rotated, it
-// returns the version the resource already uses. Other resources with the new config don't get
-// that version, because it wasn't downloaded with their config.
+// currentVersion returns the version the resource already uses for the same URL, even if its
+// config has changed since, for example because the pull secret was rotated. This comes first
+// because the version downloaded with the new config may be older. A resource that has no
+// version yet gets the one downloaded with the same config, or nil if there is none.
 func (c *localFileCache) currentVersion(key *cacheKey) *checksumEntry {
-	if ce := c.checksums[key.fetchKey]; ce != nil {
-		return ce
-	}
 	if last, ok := c.resourceConfigs[key.resourceName]; ok && last.downloadURL == key.downloadURL {
-		return c.checksums[last.fetchKey]
+		if ce := c.checksums[last.fetchKey]; ce != nil {
+			return ce
+		}
 	}
-	return nil
+	return c.checksums[key.fetchKey]
 }
 
 // updateDownloadedChecksum updates the checksum after a successful download.
