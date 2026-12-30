@@ -1,0 +1,1 @@
+Fixed an EnvoyProxy access log setting with an unknown format or sink type (for example a lowercase `text` or `file`) being silently accepted: the format fell back to JSON rendering and the sink was dropped, so the access log disappeared without any error. Validation now rejects unknown access log format and sink types.
