@@ -277,6 +277,10 @@ AuthorizationAction defines the action to be taken if a rule matches.
 _Appears in:_
 - [Authorization](#authorization)
 - [AuthorizationRule](#authorizationrule)
+- [ConnectionAuthorization](#connectionauthorization)
+- [ConnectionAuthorizationRule](#connectionauthorizationrule)
+- [UDPAuthorization](#udpauthorization)
+- [UDPAuthorizationRule](#udpauthorizationrule)
 
 | Value | Description |
 | ----- | ----------- |
@@ -941,7 +945,9 @@ CIDR defines a CIDR Address range.
 A CIDR can be an IPv4 address range such as "192.168.1.0/24" or an IPv6 address range such as "2001:0db8:11a3:09d7::/64".
 
 _Appears in:_
+- [ConnectionPrincipal](#connectionprincipal)
 - [Principal](#principal)
+- [UDPPrincipal](#udpprincipal)
 - [XForwardedForSettings](#xforwardedforsettings)
 
 
@@ -1310,6 +1316,39 @@ _Appears in:_
 | `terminate` | _boolean_ |  false  |  | Terminate the CONNECT request, and forwards the payload as raw TCP data. |
 
 
+#### ConnectionAuthorization
+
+
+
+ConnectionAuthorization defines the authorization configuration for connections.
+
+Note: if neither `Rules` nor `DefaultAction` is specified, the default action is to deny all connections.
+
+_Appears in:_
+- [ConnectionSecuritySettings](#connectionsecuritysettings)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `rules` | _[ConnectionAuthorizationRule](#connectionauthorizationrule) array_ |  false  |  | Rules defines a list of authorization rules.<br />These rules are evaluated in order, the first matching rule will be applied,<br />and the rest will be skipped. |
+| `defaultAction` | _[AuthorizationAction](#authorizationaction)_ |  false  |  | DefaultAction defines the default action to be taken if no rules match.<br />If not specified, the default action is Deny. |
+
+
+#### ConnectionAuthorizationRule
+
+
+
+ConnectionAuthorizationRule defines a single authorization rule for connections.
+
+_Appears in:_
+- [ConnectionAuthorization](#connectionauthorization)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `name` | _string_ |  false  |  | Name is a user-friendly name for the rule.<br />If not specified, Envoy Gateway will generate a unique name for the rule. |
+| `action` | _[AuthorizationAction](#authorizationaction)_ |  true  |  | Action defines the action to be taken if the rule matches. |
+| `principal` | _[ConnectionPrincipal](#connectionprincipal)_ |  true  |  | Principal specifies the client identity of a connection. |
+
+
 #### ConnectionLimit
 
 
@@ -1327,6 +1366,35 @@ _Appears in:_
 | `maxConnectionDurationJitter` | _integer_ |  false  |  | MaxConnectionDurationJitter adds a random extra amount of time to each connection's<br />MaxConnectionDuration, up to this percentage of that duration. This keeps connections<br />opened together from expiring at the same moment. Requires MaxConnectionDuration.<br />If not specified, no jitter is added. |
 | `maxRequestsPerConnection` | _integer_ |  false  |  | MaxRequestsPerConnection defines the maximum number of requests allowed over a single connection.<br />If not specified, there is no limit. Setting this parameter to 1 will effectively disable keep alive. |
 | `maxStreamDuration` | _[Duration](https://gateway-api.sigs.k8s.io/reference/api-spec/1.5/spec/#duration)_ |  false  |  | MaxStreamDuration is the maximum amount of time to keep alive an http stream. When the limit is reached<br />the stream will be reset independent of any other timeouts. If not specified, no value is set. |
+
+
+#### ConnectionPrincipal
+
+
+
+ConnectionPrincipal specifies the client identity of a connection.
+If there are multiple principal types, all principals must match for the rule to match.
+
+_Appears in:_
+- [ConnectionAuthorizationRule](#connectionauthorizationrule)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `clientCIDRs` | _[CIDR](#cidr) array_ |  false  |  | ClientCIDRs are the IP CIDR ranges of the client.<br />Valid examples are "192.168.1.0/24" or "2001:db8::/64"<br />If multiple CIDR ranges are specified, one of the CIDR ranges must match<br />the client IP for the rule to match.<br />The client IP is the peer address of the TCP connection, or the address<br />carried by the PROXY protocol when it is enabled on the listener with<br />`ClientTrafficPolicy`. |
+
+
+#### ConnectionSecuritySettings
+
+
+
+ConnectionSecuritySettings defines security settings checked at the connection level.
+
+_Appears in:_
+- [SecurityPolicySpec](#securitypolicyspec)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `authorization` | _[ConnectionAuthorization](#connectionauthorization)_ |  false  |  | Authorization defines the authorization configuration for connections.<br />On TCP and TLS listeners and routes, it replaces the policy's top-level<br />Authorization when set. On HTTP and HTTPS listeners, it runs in addition to it. |
 
 
 #### ConsistentHash
@@ -3607,6 +3675,7 @@ _Appears in:_
 
 
 _Appears in:_
+- [HTTPRedirectFilter](#httpredirectfilter)
 - [HTTPURLRewriteFilter](#httpurlrewritefilter)
 
 | Field | Type | Required | Default | Description |
@@ -3627,6 +3696,20 @@ _Appears in:_
 | Value | Description |
 | ----- | ----------- |
 | `ReplaceRegexMatch` | RegexHTTPPathModifier This type of modifier indicates that the portions of the path that match the specified<br /> regex would be substituted with the specified substitution value<br />https://www.envoyproxy.io/docs/envoy/latest/api-v3/type/matcher/v3/regex.proto#type-matcher-v3-regexmatchandsubstitute<br /> | 
+
+
+#### HTTPRedirectFilter
+
+
+
+HTTPRedirectFilter defines a redirect with a regex path transformation.
+
+_Appears in:_
+- [HTTPRouteFilterSpec](#httproutefilterspec)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `path` | _[HTTPPathModifier](#httppathmodifier)_ |  true  |  | Path transforms the path in the redirect Location header using RE2 matching<br />and substitution. The query string is preserved. Capture groups use backslash<br />references such as \1, not $1. All matching portions are replaced.<br />If the pattern does not match, the path is unchanged but the redirect still<br />occurs. Constrain the HTTPRoute matches to avoid redirecting to the same URL.<br />An optional native RequestRedirect can override the scheme, hostname, port<br />and status code.<br />Substitution must be non-empty and must not contain NUL, CR, LF, '?' or '#'. |
 
 
 #### HTTPRequestMirrorFilter
@@ -3672,6 +3755,7 @@ _Appears in:_
 | Field | Type | Required | Default | Description |
 | ---   | ---  | ---      | ---     | ---         |
 | `urlRewrite` | _[HTTPURLRewriteFilter](#httpurlrewritefilter)_ |  false  |  |  |
+| `redirect` | _[HTTPRedirectFilter](#httpredirectfilter)_ |  false  |  | Redirect returns a redirect response with a regex path transformation.<br />Without a Gateway API RequestRedirect filter, the status code defaults to 302<br />and the request scheme, hostname and port are preserved. An optional<br />RequestRedirect filter on the same HTTPRoute rule can override the scheme,<br />hostname, port and status code, but must not specify path. Filter order does<br />not affect the resulting redirect.<br />Only one redirect extension is allowed per rule.<br />Redirect cannot be combined with URL rewriting or direct responses, and is<br />not supported on GRPCRoutes or backendRefs. |
 | `directResponse` | _[HTTPDirectResponseFilter](#httpdirectresponsefilter)_ |  false  |  | DirectResponse returns a fixed response for matching requests.<br />When this filter is referenced from a GRPCRoute, only a non-2xx status code<br />is supported. gRPC signals success with a grpc-status trailer and a response<br />message, which a direct response cannot produce, so a 2xx status code (which<br />maps to the gRPC OK status) yields an invalid response for gRPC clients. Use a<br />non-2xx status code to deny or block gRPC requests (e.g. 403 maps to<br />PERMISSION_DENIED, 404 to UNIMPLEMENTED, 429/503 to UNAVAILABLE). |
 | `credentialInjection` | _[HTTPCredentialInjectionFilter](#httpcredentialinjectionfilter)_ |  false  |  |  |
 | `requestMirror` | _[HTTPRequestMirrorFilter](#httprequestmirrorfilter)_ |  false  |  | RequestMirror defines configuration for request mirroring modifiers.<br />This configuration works together with the Gateway API RequestMirror filter<br />on the attached HTTPRoute rule. |
@@ -3768,7 +3852,7 @@ _Appears in:_
 | Field | Type | Required | Default | Description |
 | ---   | ---  | ---      | ---     | ---         |
 | `url` | _string_ |  true  |  | URL is the URL containing the Wasm code. |
-| `sha256` | _string_ |  false  |  | SHA256 checksum that will be used to verify the Wasm code.<br />If not specified, Envoy Gateway will not verify the downloaded Wasm code.<br />kubebuilder:validation:Pattern=`^[a-f0-9]\{64\}$` |
+| `sha256` | _string_ |  false  |  | SHA256 checksum that will be used to verify the Wasm code.<br />If not specified, Envoy Gateway will not verify the downloaded Wasm code. |
 | `tls` | _[WasmCodeSourceTLSConfig](#wasmcodesourcetlsconfig)_ |  false  |  | TLS configuration when connecting to the Wasm code source.<br />If unset, system trust store is used for HTTPS url. |
 
 
@@ -4002,7 +4086,7 @@ _Appears in:_
 | Field | Type | Required | Default | Description |
 | ---   | ---  | ---      | ---     | ---         |
 | `url` | _string_ |  true  |  | URL is the URL of the OCI image.<br />URL can be in the format of `registry/image:tag` or `registry/image@sha256:digest`. |
-| `sha256` | _string_ |  false  |  | SHA256 checksum that will be used to verify the OCI image.<br />It must match the digest of the OCI image.<br />If not specified, Envoy Gateway will not verify the downloaded OCI image.<br />kubebuilder:validation:Pattern=`^[a-f0-9]\{64\}$` |
+| `sha256` | _string_ |  false  |  | SHA256 checksum that will be used to verify the OCI image.<br />It must match the digest of the OCI image.<br />If not specified, Envoy Gateway will not verify the downloaded OCI image. |
 | `pullSecretRef` | _[SecretObjectReference](https://gateway-api.sigs.k8s.io/reference/api-spec/1.5/spec/#secretobjectreference)_ |  false  |  | PullSecretRef is a reference to the secret containing the credentials to pull the image. |
 | `tls` | _[WasmCodeSourceTLSConfig](#wasmcodesourcetlsconfig)_ |  false  |  | TLS configuration when connecting to the Wasm code source.<br />If unset, system trust store is used. |
 
@@ -6777,11 +6861,12 @@ SecurityPolicySpec defines the desired state of SecurityPolicy.
 
 NOTE: SecurityPolicy can target Gateway, ListenerSet, HTTPRoute, GRPCRoute, TCPRoute,
 TLSRoute, and UDPRoute.
-When a SecurityPolicy targets a TCPRoute, TLSRoute, or UDPRoute, only client-IP CIDR based
-authorization (Authorization rules that use Principal.ClientCIDRs) is applied. Other
-authentication/authorization features such as JWT, API Key, Basic Auth,
-OIDC, External Authorization, or GeoIP based authorization are not applicable
-to TCPRoute, TLSRoute, or UDPRoute targets.
+When a SecurityPolicy targets a TCPRoute, TLSRoute, or UDPRoute, only Connection.Authorization or
+UDP.Authorization applies. Using Authorization for TCPRoute, TLSRoute, or UDPRoute targets is
+deprecated and will be removed in a future release; until then it still applies when
+the matching Connection.Authorization or UDP.Authorization is not set. Other authentication/
+authorization features such as JWT, API Key, Basic Auth, OIDC, External Authorization,
+or GeoIP based authorization are not applicable to TCPRoute, TLSRoute, or UDPRoute targets.
 
 _Appears in:_
 - [SecurityPolicy](#securitypolicy)
@@ -6799,7 +6884,7 @@ _Appears in:_
 | `jwt` | _[JWT](#jwt)_ |  false  |  | JWT defines the configuration for JSON Web Token (JWT) authentication. |
 | `oidc` | _[OIDC](#oidc)_ |  false  |  | OIDC defines the configuration for the OpenID Connect (OIDC) authentication. |
 | `extAuth` | _[ExtAuth](#extauth)_ |  false  |  | ExtAuth defines the configuration for External Authorization. |
-| `authorization` | _[Authorization](#authorization)_ |  false  |  | Authorization defines the authorization configuration. |
+| `authorization` | _[Authorization](#authorization)_ |  false  |  | Authorization defines the authorization configuration for HTTP traffic:<br />HTTP, HTTPS and GRPC listeners, HTTPRoute and GRPCRoute.<br />Using Authorization for TCP and UDP traffic is deprecated and will be removed<br />in a future release: use Connection.Authorization and UDP.Authorization instead. Until<br />they are set, Authorization still applies to TCP, TLS and UDP listeners and to<br />TCPRoute, TLSRoute and UDPRoute targets, as it did before. |
 
 
 #### ServiceExternalTrafficPolicy
@@ -7437,6 +7522,39 @@ _Appears in:_
 | `receive` | _[ActiveHealthCheckPayload](#activehealthcheckpayload)_ |  true  |  | Receive defines the reply that marks the probe as successful.<br />The reply must match this payload exactly. |
 
 
+#### UDPAuthorization
+
+
+
+UDPAuthorization defines the authorization configuration for UDP traffic.
+
+Note: if neither `Rules` nor `DefaultAction` is specified, the default action is to deny all datagrams.
+
+_Appears in:_
+- [UDPSecuritySettings](#udpsecuritysettings)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `rules` | _[UDPAuthorizationRule](#udpauthorizationrule) array_ |  false  |  | Rules defines a list of authorization rules.<br />These rules are evaluated in order, the first matching rule will be applied,<br />and the rest will be skipped. |
+| `defaultAction` | _[AuthorizationAction](#authorizationaction)_ |  false  |  | DefaultAction defines the default action to be taken if no rules match.<br />If not specified, the default action is Deny. |
+
+
+#### UDPAuthorizationRule
+
+
+
+UDPAuthorizationRule defines a single authorization rule for UDP traffic.
+
+_Appears in:_
+- [UDPAuthorization](#udpauthorization)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `name` | _string_ |  false  |  | Name is a user-friendly name for the rule.<br />If not specified, Envoy Gateway will generate a unique name for the rule. |
+| `action` | _[AuthorizationAction](#authorizationaction)_ |  true  |  | Action defines the action to be taken if the rule matches. |
+| `principal` | _[UDPPrincipal](#udpprincipal)_ |  true  |  | Principal specifies the client identity of a datagram. |
+
+
 #### UDPClientTimeout
 
 
@@ -7450,6 +7568,35 @@ _Appears in:_
 | Field | Type | Required | Default | Description |
 | ---   | ---  | ---      | ---     | ---         |
 | `idleTimeout` | _[Duration](https://gateway-api.sigs.k8s.io/reference/api-spec/1.5/spec/#duration)_ |  false  |  | IdleTimeout for a UDP session. Idle time is defined as a period in which<br />there are no datagrams sent or received on either the upstream or<br />downstream side of the session. When the timeout fires, the session is<br />removed and its upstream socket is released.<br />Default: 1 minute. |
+
+
+#### UDPPrincipal
+
+
+
+UDPPrincipal specifies the client identity of a UDP datagram.
+If there are multiple principal types, all principals must match for the rule to match.
+
+_Appears in:_
+- [UDPAuthorizationRule](#udpauthorizationrule)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `clientCIDRs` | _[CIDR](#cidr) array_ |  false  |  | ClientCIDRs are the IP CIDR ranges of the client.<br />Valid examples are "192.168.1.0/24" or "2001:db8::/64"<br />If multiple CIDR ranges are specified, one of the CIDR ranges must match<br />the client IP for the rule to match.<br />The client IP is the source address of the datagram. The PROXY protocol<br />is not available for UDP, so any load balancer or NAT in front of Envoy<br />must preserve the source address for this to match the original client. |
+
+
+#### UDPSecuritySettings
+
+
+
+UDPSecuritySettings defines the security configuration for UDP traffic.
+
+_Appears in:_
+- [SecurityPolicySpec](#securitypolicyspec)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `authorization` | _[UDPAuthorization](#udpauthorization)_ |  false  |  | Authorization defines the authorization configuration for UDP traffic.<br />When set, it replaces the policy's top-level Authorization for UDP traffic. |
 
 
 #### UnixSocket
