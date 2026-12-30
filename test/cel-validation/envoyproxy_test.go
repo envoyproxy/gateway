@@ -1214,6 +1214,421 @@ func TestEnvoyProxyProvider(t *testing.T) {
 			},
 		},
 		{
+			desc: "ProxyMetrics-grpcStats-empty",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Telemetry: &egv1a1.ProxyTelemetry{
+						Metrics: &egv1a1.ProxyMetrics{
+							GRPCStats: &egv1a1.ProxyGRPCStats{},
+						},
+					},
+				}
+			},
+			wantErrors: []string{},
+		},
+		{
+			desc: "ProxyMetrics-grpcStats-none",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Telemetry: &egv1a1.ProxyTelemetry{
+						Metrics: &egv1a1.ProxyMetrics{
+							GRPCStats: &egv1a1.ProxyGRPCStats{
+								PerMethodStats: new(egv1a1.GRPCPerMethodStatsNone),
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{},
+		},
+		{
+			desc: "ProxyMetrics-grpcStats-all-replace-dots",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Telemetry: &egv1a1.ProxyTelemetry{
+						Metrics: &egv1a1.ProxyMetrics{
+							GRPCStats: &egv1a1.ProxyGRPCStats{
+								PerMethodStats:           new(egv1a1.GRPCPerMethodStatsAll),
+								ReplaceDotsInServiceName: new(true),
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{},
+		},
+		{
+			desc: "ProxyMetrics-grpcStats-unset-replace-dots",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Telemetry: &egv1a1.ProxyTelemetry{
+						Metrics: &egv1a1.ProxyMetrics{
+							GRPCStats: &egv1a1.ProxyGRPCStats{
+								ReplaceDotsInServiceName: new(true),
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{},
+		},
+		{
+			desc: "ProxyMetrics-grpcStats-none-replace-dots-false",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Telemetry: &egv1a1.ProxyTelemetry{
+						Metrics: &egv1a1.ProxyMetrics{
+							GRPCStats: &egv1a1.ProxyGRPCStats{
+								PerMethodStats:           new(egv1a1.GRPCPerMethodStatsNone),
+								ReplaceDotsInServiceName: new(false),
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{},
+		},
+		{
+			desc: "ProxyMetrics-grpcStats-allowlist",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Telemetry: &egv1a1.ProxyTelemetry{
+						Metrics: &egv1a1.ProxyMetrics{
+							GRPCStats: &egv1a1.ProxyGRPCStats{
+								PerMethodStats: new(egv1a1.GRPCPerMethodStatsAllowlist),
+								MethodAllowlist: []egv1a1.GRPCServiceMethods{
+									{Service: "foo.v1.BarService", Methods: []string{"GetThing"}},
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{},
+		},
+		{
+			desc: "ProxyMetrics-grpcStats-none-upstream-stats",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Telemetry: &egv1a1.ProxyTelemetry{
+						Metrics: &egv1a1.ProxyMetrics{
+							GRPCStats: &egv1a1.ProxyGRPCStats{
+								PerMethodStats:      new(egv1a1.GRPCPerMethodStatsNone),
+								EnableUpstreamStats: new(true),
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{},
+		},
+		{
+			desc: "ProxyMetrics-grpcStats-allowlist-upstream-stats",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Telemetry: &egv1a1.ProxyTelemetry{
+						Metrics: &egv1a1.ProxyMetrics{
+							GRPCStats: &egv1a1.ProxyGRPCStats{
+								PerMethodStats:      new(egv1a1.GRPCPerMethodStatsAllowlist),
+								EnableUpstreamStats: new(true),
+								MethodAllowlist: []egv1a1.GRPCServiceMethods{
+									{Service: "foo.v1.BarService", Methods: []string{"GetThing"}},
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{},
+		},
+		{
+			desc: "ProxyMetrics-grpcStats-allowlist-without-methods",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Telemetry: &egv1a1.ProxyTelemetry{
+						Metrics: &egv1a1.ProxyMetrics{
+							GRPCStats: &egv1a1.ProxyGRPCStats{
+								PerMethodStats: new(egv1a1.GRPCPerMethodStatsAllowlist),
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"methodAllowlist must be set if and only if perMethodStats is Allowlist"},
+		},
+		{
+			desc: "ProxyMetrics-grpcStats-none-with-allowlist",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Telemetry: &egv1a1.ProxyTelemetry{
+						Metrics: &egv1a1.ProxyMetrics{
+							GRPCStats: &egv1a1.ProxyGRPCStats{
+								PerMethodStats: new(egv1a1.GRPCPerMethodStatsNone),
+								MethodAllowlist: []egv1a1.GRPCServiceMethods{
+									{Service: "foo.v1.BarService", Methods: []string{"GetThing"}},
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"methodAllowlist must be set if and only if perMethodStats is Allowlist"},
+		},
+		{
+			desc: "ProxyMetrics-grpcStats-all-with-allowlist",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Telemetry: &egv1a1.ProxyTelemetry{
+						Metrics: &egv1a1.ProxyMetrics{
+							GRPCStats: &egv1a1.ProxyGRPCStats{
+								PerMethodStats: new(egv1a1.GRPCPerMethodStatsAll),
+								MethodAllowlist: []egv1a1.GRPCServiceMethods{
+									{Service: "foo.v1.BarService", Methods: []string{"GetThing"}},
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"methodAllowlist must be set if and only if perMethodStats is Allowlist"},
+		},
+		{
+			desc: "ProxyMetrics-grpcStats-unset-with-allowlist",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Telemetry: &egv1a1.ProxyTelemetry{
+						Metrics: &egv1a1.ProxyMetrics{
+							GRPCStats: &egv1a1.ProxyGRPCStats{
+								MethodAllowlist: []egv1a1.GRPCServiceMethods{
+									{Service: "foo.v1.BarService", Methods: []string{"GetThing"}},
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"methodAllowlist must be set if and only if perMethodStats is Allowlist"},
+		},
+		{
+			desc: "ProxyMetrics-grpcStats-none-replace-dots",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Telemetry: &egv1a1.ProxyTelemetry{
+						Metrics: &egv1a1.ProxyMetrics{
+							GRPCStats: &egv1a1.ProxyGRPCStats{
+								PerMethodStats:           new(egv1a1.GRPCPerMethodStatsNone),
+								ReplaceDotsInServiceName: new(true),
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"replaceDotsInServiceName does not apply when perMethodStats is None"},
+		},
+		{
+			desc: "ProxyMetrics-grpcStats-allowlist-replace-dots",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Telemetry: &egv1a1.ProxyTelemetry{
+						Metrics: &egv1a1.ProxyMetrics{
+							GRPCStats: &egv1a1.ProxyGRPCStats{
+								PerMethodStats:           new(egv1a1.GRPCPerMethodStatsAllowlist),
+								ReplaceDotsInServiceName: new(true),
+								MethodAllowlist: []egv1a1.GRPCServiceMethods{
+									{Service: "foo.v1.BarService", Methods: []string{"GetThing"}},
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{},
+		},
+		{
+			desc: "ProxyMetrics-grpcStats-duplicate-service",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Telemetry: &egv1a1.ProxyTelemetry{
+						Metrics: &egv1a1.ProxyMetrics{
+							GRPCStats: &egv1a1.ProxyGRPCStats{
+								PerMethodStats: new(egv1a1.GRPCPerMethodStatsAllowlist),
+								MethodAllowlist: []egv1a1.GRPCServiceMethods{
+									{Service: "foo.v1.BarService", Methods: []string{"GetThing"}},
+									{Service: "foo.v1.BarService", Methods: []string{"ListThings"}},
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"Duplicate value"},
+		},
+		{
+			desc: "ProxyMetrics-grpcStats-duplicate-method",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Telemetry: &egv1a1.ProxyTelemetry{
+						Metrics: &egv1a1.ProxyMetrics{
+							GRPCStats: &egv1a1.ProxyGRPCStats{
+								PerMethodStats: new(egv1a1.GRPCPerMethodStatsAllowlist),
+								MethodAllowlist: []egv1a1.GRPCServiceMethods{
+									{Service: "foo.v1.BarService", Methods: []string{"GetThing", "GetThing"}},
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"Duplicate value"},
+		},
+		{
+			desc: "ProxyMetrics-grpcStats-no-methods",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Telemetry: &egv1a1.ProxyTelemetry{
+						Metrics: &egv1a1.ProxyMetrics{
+							GRPCStats: &egv1a1.ProxyGRPCStats{
+								PerMethodStats: new(egv1a1.GRPCPerMethodStatsAllowlist),
+								MethodAllowlist: []egv1a1.GRPCServiceMethods{
+									{Service: "foo.v1.BarService", Methods: []string{}},
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"should have at least 1 items"},
+		},
+		{
+			desc: "ProxyMetrics-grpcStats-empty-method",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Telemetry: &egv1a1.ProxyTelemetry{
+						Metrics: &egv1a1.ProxyMetrics{
+							GRPCStats: &egv1a1.ProxyGRPCStats{
+								PerMethodStats: new(egv1a1.GRPCPerMethodStatsAllowlist),
+								MethodAllowlist: []egv1a1.GRPCServiceMethods{
+									{Service: "foo.v1.BarService", Methods: []string{""}},
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"should be at least 1 chars long"},
+		},
+		{
+			desc: "ProxyMetrics-grpcStats-empty-service",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Telemetry: &egv1a1.ProxyTelemetry{
+						Metrics: &egv1a1.ProxyMetrics{
+							GRPCStats: &egv1a1.ProxyGRPCStats{
+								PerMethodStats: new(egv1a1.GRPCPerMethodStatsAllowlist),
+								MethodAllowlist: []egv1a1.GRPCServiceMethods{
+									{Service: "", Methods: []string{"GetThing"}},
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"should be at least 1 chars long"},
+		},
+		{
+			desc: "ProxyMetrics-grpcStats-service-too-long",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Telemetry: &egv1a1.ProxyTelemetry{
+						Metrics: &egv1a1.ProxyMetrics{
+							GRPCStats: &egv1a1.ProxyGRPCStats{
+								PerMethodStats: new(egv1a1.GRPCPerMethodStatsAllowlist),
+								MethodAllowlist: []egv1a1.GRPCServiceMethods{
+									{Service: strings.Repeat("a", 1025), Methods: []string{"GetThing"}},
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"Too long"},
+		},
+		{
+			desc: "ProxyMetrics-grpcStats-method-too-long",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Telemetry: &egv1a1.ProxyTelemetry{
+						Metrics: &egv1a1.ProxyMetrics{
+							GRPCStats: &egv1a1.ProxyGRPCStats{
+								PerMethodStats: new(egv1a1.GRPCPerMethodStatsAllowlist),
+								MethodAllowlist: []egv1a1.GRPCServiceMethods{
+									{Service: "foo.v1.BarService", Methods: []string{strings.Repeat("a", 257)}},
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"Too long"},
+		},
+		{
+			desc: "ProxyMetrics-grpcStats-too-many-services",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				services := make([]egv1a1.GRPCServiceMethods, 65)
+				for i := range services {
+					services[i] = egv1a1.GRPCServiceMethods{Service: fmt.Sprintf("foo.v1.Service%d", i), Methods: []string{"GetThing"}}
+				}
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Telemetry: &egv1a1.ProxyTelemetry{
+						Metrics: &egv1a1.ProxyMetrics{
+							GRPCStats: &egv1a1.ProxyGRPCStats{
+								PerMethodStats:  new(egv1a1.GRPCPerMethodStatsAllowlist),
+								MethodAllowlist: services,
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"Too many: 65: must have at most 64 items"},
+		},
+		{
+			desc: "ProxyMetrics-grpcStats-too-many-methods",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				methods := make([]string, 65)
+				for i := range methods {
+					methods[i] = fmt.Sprintf("Method%d", i)
+				}
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Telemetry: &egv1a1.ProxyTelemetry{
+						Metrics: &egv1a1.ProxyMetrics{
+							GRPCStats: &egv1a1.ProxyGRPCStats{
+								PerMethodStats: new(egv1a1.GRPCPerMethodStatsAllowlist),
+								MethodAllowlist: []egv1a1.GRPCServiceMethods{
+									{Service: "foo.v1.BarService", Methods: methods},
+								},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"Too many: 65: must have at most 64 items"},
+		},
+		{
+			desc: "ProxyMetrics-grpcStats-unknown-mode",
+			mutate: func(envoy *egv1a1.EnvoyProxy) {
+				envoy.Spec = egv1a1.EnvoyProxySpec{
+					Telemetry: &egv1a1.ProxyTelemetry{
+						Metrics: &egv1a1.ProxyMetrics{
+							GRPCStats: &egv1a1.ProxyGRPCStats{
+								PerMethodStats: new(egv1a1.GRPCPerMethodStatsType("Some")),
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{"Unsupported value: \"Some\""},
+		},
+		{
 			desc: "ProxyMetrics-sinks-backend-empty",
 			mutate: func(envoy *egv1a1.EnvoyProxy) {
 				envoy.Spec = egv1a1.EnvoyProxySpec{

@@ -61,6 +61,12 @@ type ProxyMetrics struct {
 	// +optional
 	EnableGRPCStats *bool `json:"enableGRPCStats,omitempty"`
 
+	// GRPCStats configures the gRPC stats filter on the listeners where it is enabled,
+	// see EnableGRPCStats. Setting GRPCStats does not enable the filter.
+	//
+	// +optional
+	GRPCStats *ProxyGRPCStats `json:"grpcStats,omitempty"`
+
 	// ClusterStatName defines the value of cluster alt_stat_name, determining how cluster stats are named.
 	// For more details, see envoy docs: https://www.envoyproxy.io/docs/envoy/latest/api-v3/config/cluster/v3/cluster.proto.html
 	// The supported operators for this pattern are:
@@ -81,6 +87,81 @@ type ProxyMetrics struct {
 	// +kubebuilder:validation:XValidation:rule="self.matches('^([^%]|%(ROUTE_NAME|ROUTE_NAMESPACE|ROUTE_KIND|ROUTE_RULE_NAME|ROUTE_RULE_NUMBER|BACKEND_REFS)%)*$')",message="clusterStatName contains an unsupported or unterminated operator; supported operators are %ROUTE_NAME%, %ROUTE_NAMESPACE%, %ROUTE_KIND%, %ROUTE_RULE_NAME%, %ROUTE_RULE_NUMBER% and %BACKEND_REFS%"
 	// +optional
 	ClusterStatName *string `json:"clusterStatName,omitempty"`
+}
+
+// GRPCPerMethodStatsType defines which gRPC methods get their own stats.
+// +kubebuilder:validation:Enum=All;None;Allowlist
+type GRPCPerMethodStatsType string
+
+const (
+	// GRPCPerMethodStatsAll emits stats for every service and method name in the request path.
+	// The client chooses these names. On a route without an exact path match, for example a
+	// GRPCRoute rule that does not set both service and method, every new path creates new stats,
+	// and Envoy keeps them until the cluster is removed or the proxy restarts.
+	// Only use All when every client is trusted.
+	GRPCPerMethodStatsAll GRPCPerMethodStatsType = "All"
+	// GRPCPerMethodStatsNone emits stats per cluster only, without the service and method.
+	GRPCPerMethodStatsNone GRPCPerMethodStatsType = "None"
+	// GRPCPerMethodStatsAllowlist emits stats per method only for the methods in MethodAllowlist.
+	// Other calls are counted in the stats per cluster.
+	GRPCPerMethodStatsAllowlist GRPCPerMethodStatsType = "Allowlist"
+)
+
+// ProxyGRPCStats configures the Envoy gRPC stats filter.
+//
+// +kubebuilder:validation:XValidation:rule="(has(self.perMethodStats) && self.perMethodStats == 'Allowlist') == has(self.methodAllowlist)",message="methodAllowlist must be set if and only if perMethodStats is Allowlist"
+// +kubebuilder:validation:XValidation:rule="!has(self.replaceDotsInServiceName) || !self.replaceDotsInServiceName || !has(self.perMethodStats) || self.perMethodStats != 'None'",message="replaceDotsInServiceName does not apply when perMethodStats is None"
+type ProxyGRPCStats struct {
+	// PerMethodStats defines which gRPC methods get their own stats.
+	// Defaults to All.
+	//
+	// +optional
+	PerMethodStats *GRPCPerMethodStatsType `json:"perMethodStats,omitempty"`
+
+	// MethodAllowlist lists the methods that get their own stats when PerMethodStats is Allowlist.
+	// Use the service name as clients send it, with dots. ReplaceDotsInServiceName only changes
+	// the stat names.
+	//
+	// +optional
+	// +listType=map
+	// +listMapKey=service
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=64
+	MethodAllowlist []GRPCServiceMethods `json:"methodAllowlist,omitempty"`
+
+	// ReplaceDotsInServiceName replaces the dots in the gRPC service name with underscores
+	// in stat names, so the default Envoy tag extraction sets the service and method tags.
+	// Two services that only differ in dots and underscores, for example `foo.bar` and `foo_bar`,
+	// then share one stat. Applies when PerMethodStats is All or Allowlist.
+	//
+	// +optional
+	ReplaceDotsInServiceName *bool `json:"replaceDotsInServiceName,omitempty"`
+
+	// EnableUpstreamStats records a histogram of the upstream request time, measured from the
+	// last byte sent to the upstream to the last byte received from it.
+	// The histogram is per method in the same cases as the other gRPC stats.
+	// With PerMethodStats None it is close to the cluster upstream_rq_time histogram.
+	//
+	// +optional
+	EnableUpstreamStats *bool `json:"enableUpstreamStats,omitempty"`
+}
+
+// GRPCServiceMethods lists methods of one gRPC service.
+type GRPCServiceMethods struct {
+	// Service is the full gRPC service name, including the package, for example `foo.v1.BarService`.
+	//
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=1024
+	Service string `json:"service"`
+
+	// Methods are the method names in this service, for example `GetThing`.
+	//
+	// +listType=set
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=256
+	Methods []string `json:"methods"`
 }
 
 // ProxyMetricSink defines the sink of metrics.

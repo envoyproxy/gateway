@@ -15905,6 +15905,81 @@ spec:
                         description: EnableVirtualHostStats enables envoy stat metrics
                           for virtual hosts.
                         type: boolean
+                      grpcStats:
+                        description: |-
+                          GRPCStats configures the gRPC stats filter on the listeners where it is enabled,
+                          see EnableGRPCStats. Setting GRPCStats does not enable the filter.
+                        properties:
+                          enableUpstreamStats:
+                            description: |-
+                              EnableUpstreamStats records a histogram of the upstream request time, measured from the
+                              last byte sent to the upstream to the last byte received from it.
+                              The histogram is per method in the same cases as the other gRPC stats.
+                              With PerMethodStats None it is close to the cluster upstream_rq_time histogram.
+                            type: boolean
+                          methodAllowlist:
+                            description: |-
+                              MethodAllowlist lists the methods that get their own stats when PerMethodStats is Allowlist.
+                              Use the service name as clients send it, with dots. ReplaceDotsInServiceName only changes
+                              the stat names.
+                            items:
+                              description: GRPCServiceMethods lists methods of one
+                                gRPC service.
+                              properties:
+                                methods:
+                                  description: Methods are the method names in this
+                                    service, for example `GetThing`.
+                                  items:
+                                    maxLength: 256
+                                    minLength: 1
+                                    type: string
+                                  maxItems: 64
+                                  minItems: 1
+                                  type: array
+                                  x-kubernetes-list-type: set
+                                service:
+                                  description: Service is the full gRPC service name,
+                                    including the package, for example `foo.v1.BarService`.
+                                  maxLength: 1024
+                                  minLength: 1
+                                  type: string
+                              required:
+                              - methods
+                              - service
+                              type: object
+                            maxItems: 64
+                            minItems: 1
+                            type: array
+                            x-kubernetes-list-map-keys:
+                            - service
+                            x-kubernetes-list-type: map
+                          perMethodStats:
+                            description: |-
+                              PerMethodStats defines which gRPC methods get their own stats.
+                              Defaults to All.
+                            enum:
+                            - All
+                            - None
+                            - Allowlist
+                            type: string
+                          replaceDotsInServiceName:
+                            description: |-
+                              ReplaceDotsInServiceName replaces the dots in the gRPC service name with underscores
+                              in stat names, so the default Envoy tag extraction sets the service and method tags.
+                              Two services that only differ in dots and underscores, for example `foo.bar` and `foo_bar`,
+                              then share one stat. Applies when PerMethodStats is All or Allowlist.
+                            type: boolean
+                        type: object
+                        x-kubernetes-validations:
+                        - message: methodAllowlist must be set if and only if perMethodStats
+                            is Allowlist
+                          rule: (has(self.perMethodStats) && self.perMethodStats ==
+                            'Allowlist') == has(self.methodAllowlist)
+                        - message: replaceDotsInServiceName does not apply when perMethodStats
+                            is None
+                          rule: '!has(self.replaceDotsInServiceName) || !self.replaceDotsInServiceName
+                            || !has(self.perMethodStats) || self.perMethodStats !=
+                            ''None'''
                       matches:
                         description: |-
                           Matches defines configuration for selecting specific metrics instead of generating all metrics stats
