@@ -217,6 +217,41 @@ data:
               key: REDIS_ENDPOINT
 ```
 
+By default, `url` points at a single Redis host. To use Redis Cluster or Redis
+Sentinel, set `type` and give the URL in the format that type expects:
+
+* `Single` (default): one Redis host, given as `host:port`.
+* `Cluster`: a comma-separated list of `host:port` seed nodes.
+* `Sentinel`: the master name followed by a comma-separated list of sentinel
+  `host:port` addresses, for example `mymaster,sentinel-0.redis.svc:26379,sentinel-1.redis.svc:26379`.
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: envoy-gateway-config
+  namespace: envoy-gateway-system
+data:
+  envoy-gateway.yaml: |
+    apiVersion: gateway.envoyproxy.io/v1alpha1
+    kind: EnvoyGateway
+    ... keep the existing configuration ...
+    rateLimit:
+      backend:
+        type: Redis
+        redis:
+          type: Sentinel
+          url: mymaster,sentinel-0.redis.svc:26379,sentinel-1.redis.svc:26379
+```
+
+With Helm, add `--set config.envoyGateway.rateLimit.backend.redis.type=Sentinel`
+to the `helm upgrade` command above.
+
+Envoy Gateway passes `type` to the rate limit service as the `REDIS_TYPE`
+environment variable. If `REDIS_TYPE` is already set through
+`provider.kubernetes.rateLimitDeployment.container.env`, that value takes
+precedence, so existing setups that inject it keep working.
+
 {{< boilerplate rollout-envoy-gateway >}}
 
 ## Rate Limit Specific User

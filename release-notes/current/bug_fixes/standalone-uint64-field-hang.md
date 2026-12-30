@@ -1,0 +1,1 @@
+Fixed Envoy Gateway in standalone mode hanging without an error when a resource sets a `uint64` field, such as `tableSize` on a `ConsistentHash` load balancer; the file provider's in-memory client no longer panics on these fields, and a panic in the provider now crashes the process instead of hanging until shutdown.

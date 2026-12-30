@@ -70,16 +70,6 @@ func (p *ProviderResources) GetResourcesByGatewayClass(name string) *resource.Re
 	return nil
 }
 
-func (p *ProviderResources) GetResourcesKey() string {
-	if p.GatewayAPIResources.Len() == 0 {
-		return ""
-	}
-	for k := range p.GatewayAPIResources.LoadAll() {
-		return k
-	}
-	return ""
-}
-
 func (p *ProviderResources) Close() {
 	p.EndpointUpdates.Close()
 	p.GatewayAPIResources.Close()

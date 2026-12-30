@@ -8,9 +8,11 @@ package kubernetes
 import (
 	"context"
 
+	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
@@ -36,6 +38,7 @@ const (
 	gatewayTCPRouteIndex             = "gatewayTCPRouteIndex"
 	gatewayUDPRouteIndex             = "gatewayUDPRouteIndex"
 	secretGatewayIndex               = "secretGatewayIndex"
+	configMapGatewayIndex            = "configMapGatewayIndex"
 	secretListenerSetIndex           = "secretListenerSetIndex"
 	refGrantFromNamespaceToKindIndex = "refGrantFromNamespaceToKindIndex"
 	backendHTTPRouteIndex            = "backendHTTPRouteIndex"
@@ -70,6 +73,7 @@ const (
 	clusterTrustBundleBackendIndex = "clusterTrustBundleBackendIndex"
 	clusterTrustBundleBtlsIndex    = "clusterTrustBundleBtlsIndex"
 	clusterTrustBundleCtpIndex     = "clusterTrustBundleCtpIndex"
+	clusterTrustBundleGatewayIndex = "clusterTrustBundleGatewayIndex"
 )
 
 func addReferenceGrantIndexers(ctx context.Context, mgr manager.Manager) error {
@@ -209,12 +213,23 @@ func listenerSetHTTPRouteIndexFunc(rawObj client.Object) []string {
 	return listenerSets
 }
 
+// isRouteBackendKind returns true if a route backendRef of the given kind is indexed,
+// so that changes to the backend and its EndpointSlices reconcile the route.
+func isRouteBackendKind(kind *gwapiv1.Kind) bool {
+	switch ptr.Deref(kind, resource.KindService) {
+	case resource.KindService, resource.KindServiceImport, egv1a1.KindBackend:
+		return true
+	default:
+		return false
+	}
+}
+
 func backendHTTPRouteIndexFunc(rawObj client.Object) []string {
 	httproute := rawObj.(*gwapiv1.HTTPRoute)
 	var backendRefs []string
 	for _, rule := range httproute.Spec.Rules {
 		for _, backend := range rule.BackendRefs {
-			if backend.Kind == nil || string(*backend.Kind) == resource.KindService || string(*backend.Kind) == resource.KindServiceImport || string(*backend.Kind) == egv1a1.KindBackend {
+			if isRouteBackendKind(backend.Kind) {
 				backendRefs = append(backendRefs,
 					types.NamespacedName{
 						Namespace: gatewayapi.NamespaceDerefOr(backend.Namespace, httproute.Namespace),
@@ -522,7 +537,7 @@ func backendGRPCRouteIndexFunc(rawObj client.Object) []string {
 	var backendRefs []string
 	for _, rule := range grpcroute.Spec.Rules {
 		for _, backend := range rule.BackendRefs {
-			if backend.Kind == nil || string(*backend.Kind) == resource.KindService || string(*backend.Kind) == egv1a1.KindBackend {
+			if isRouteBackendKind(backend.Kind) {
 				// If an explicit Backend namespace is not provided, use the GRPCRoute namespace to
 				// lookup the provided Gateway Name.
 				backendRefs = append(backendRefs,
@@ -592,7 +607,7 @@ func backendTLSRouteIndexFunc(rawObj client.Object) []string {
 	var backendRefs []string
 	for _, rule := range tlsroute.Spec.Rules {
 		for _, backend := range rule.BackendRefs {
-			if backend.Kind == nil || string(*backend.Kind) == resource.KindService || string(*backend.Kind) == egv1a1.KindBackend {
+			if isRouteBackendKind(backend.Kind) {
 				// If an explicit Backend namespace is not provided, use the TLSRoute namespace to
 				// lookup the provided Gateway Name.
 				backendRefs = append(backendRefs,
@@ -647,7 +662,7 @@ func backendTCPRouteIndexFunc(rawObj client.Object) []string {
 	var backendRefs []string
 	for _, rule := range tcpRoute.Spec.Rules {
 		for _, backend := range rule.BackendRefs {
-			if backend.Kind == nil || string(*backend.Kind) == resource.KindService || string(*backend.Kind) == egv1a1.KindBackend {
+			if isRouteBackendKind(backend.Kind) {
 				// If an explicit Backend namespace is not provided, use the TCPRoute namespace to
 				// lookup the provided Gateway Name.
 				backendRefs = append(backendRefs,
@@ -704,7 +719,7 @@ func backendUDPRouteIndexFunc(rawObj client.Object) []string {
 	var backendRefs []string
 	for _, rule := range udproute.Spec.Rules {
 		for _, backend := range rule.BackendRefs {
-			if backend.Kind == nil || string(*backend.Kind) == resource.KindService || string(*backend.Kind) == egv1a1.KindBackend {
+			if isRouteBackendKind(backend.Kind) {
 				// If an explicit Backend namespace is not provided, use the UDPRoute namespace to
 				// lookup the provided Gateway Name.
 				backendRefs = append(backendRefs,
@@ -719,11 +734,19 @@ func backendUDPRouteIndexFunc(rawObj client.Object) []string {
 	return backendRefs
 }
 
-// addGatewayIndexers adds indexing on Gateway, for Secret objects that are
-// referenced in Gateway objects. This helps in querying for Gateways that are
-// affected by a particular Secret CRUD.
+// addGatewayIndexers adds indexing on Gateway, for Secret, ConfigMap and
+// ClusterTrustBundle objects that are referenced in Gateway objects. This helps
+// in querying for Gateways that are affected by a particular CRUD on those objects.
 func addGatewayIndexers(ctx context.Context, mgr manager.Manager) error {
 	if err := mgr.GetFieldIndexer().IndexField(ctx, &gwapiv1.Gateway{}, secretGatewayIndex, secretGatewayIndexFunc); err != nil {
+		return err
+	}
+
+	if err := mgr.GetFieldIndexer().IndexField(ctx, &gwapiv1.Gateway{}, configMapGatewayIndex, configMapGatewayIndexFunc); err != nil {
+		return err
+	}
+
+	if err := mgr.GetFieldIndexer().IndexField(ctx, &gwapiv1.Gateway{}, clusterTrustBundleGatewayIndex, clusterTrustBundleGatewayIndexFunc); err != nil {
 		return err
 	}
 
@@ -753,7 +776,77 @@ func secretGatewayIndexFunc(rawObj client.Object) []string {
 			}
 		}
 	}
+
+	if gateway.Spec.TLS != nil && gateway.Spec.TLS.Backend != nil {
+		certRef := gateway.Spec.TLS.Backend.ClientCertificateRef
+		if certRef != nil && refsSecret(certRef) {
+			secretReferences = append(secretReferences,
+				types.NamespacedName{
+					Namespace: gatewayapi.NamespaceDerefOr(certRef.Namespace, gateway.Namespace),
+					Name:      string(certRef.Name),
+				}.String(),
+			)
+		}
+	}
+
+	secretReferences = append(secretReferences, gatewayFrontendCACertificateRefs(gateway, resource.KindSecret)...)
 	return secretReferences
+}
+
+// configMapGatewayIndexFunc indexes Gateway objects by the ConfigMaps they
+// reference in spec.tls.frontend CA certificate refs.
+func configMapGatewayIndexFunc(rawObj client.Object) []string {
+	gateway := rawObj.(*gwapiv1.Gateway)
+	return gatewayFrontendCACertificateRefs(gateway, resource.KindConfigMap)
+}
+
+// clusterTrustBundleGatewayIndexFunc indexes Gateway objects by the
+// ClusterTrustBundles they reference in spec.tls.frontend CA certificate refs.
+func clusterTrustBundleGatewayIndexFunc(rawObj client.Object) []string {
+	gateway := rawObj.(*gwapiv1.Gateway)
+	var refs []string
+	for _, caCertRef := range gatewayFrontendCACertificateRefList(gateway) {
+		if string(caCertRef.Kind) == resource.KindClusterTrustBundle {
+			refs = append(refs, string(caCertRef.Name))
+		}
+	}
+	return refs
+}
+
+// gatewayFrontendCACertificateRefs returns the namespaced names of the objects of
+// the given core kind (Secret or ConfigMap) referenced as CA certificates in
+// spec.tls.frontend of the Gateway, from both the default and the per-port configs.
+func gatewayFrontendCACertificateRefs(gateway *gwapiv1.Gateway, kind string) []string {
+	var refs []string
+	for _, caCertRef := range gatewayFrontendCACertificateRefList(gateway) {
+		if string(caCertRef.Group) != corev1.GroupName || string(caCertRef.Kind) != kind {
+			continue
+		}
+		refs = append(refs,
+			types.NamespacedName{
+				Namespace: gatewayapi.NamespaceDerefOr(caCertRef.Namespace, gateway.Namespace),
+				Name:      string(caCertRef.Name),
+			}.String(),
+		)
+	}
+	return refs
+}
+
+func gatewayFrontendCACertificateRefList(gateway *gwapiv1.Gateway) []gwapiv1.ObjectReference {
+	if gateway.Spec.TLS == nil || gateway.Spec.TLS.Frontend == nil {
+		return nil
+	}
+	frontend := gateway.Spec.TLS.Frontend
+	var refs []gwapiv1.ObjectReference
+	if frontend.Default.Validation != nil {
+		refs = append(refs, frontend.Default.Validation.CACertificateRefs...)
+	}
+	for _, perPort := range frontend.PerPort {
+		if perPort.TLS.Validation != nil {
+			refs = append(refs, perPort.TLS.Validation.CACertificateRefs...)
+		}
+	}
+	return refs
 }
 
 // secretListenerSetIndexFunc indexes ListenerSet objects by the Secrets they
@@ -1041,14 +1134,14 @@ func clusterTrustBundleCtpIndexFunc(rawObj client.Object) []string {
 	var refs []string
 	if ctp.Spec.TLS != nil && ctp.Spec.TLS.ClientValidation != nil {
 		for _, caCertRef := range ctp.Spec.TLS.ClientValidation.CACertificateRefs {
-			if caCertRef.Kind != nil || (string(*caCertRef.Kind) == resource.KindClusterTrustBundle) {
+			if caCertRef.Kind != nil && string(*caCertRef.Kind) == resource.KindClusterTrustBundle {
 				refs = append(refs, string(caCertRef.Name))
 			}
 		}
 		// Add CRL ClusterTrustBundle references
 		if ctp.Spec.TLS.ClientValidation.Crl != nil {
 			for _, crlRef := range ctp.Spec.TLS.ClientValidation.Crl.Refs {
-				if crlRef.Kind != nil || (string(*crlRef.Kind) == resource.KindClusterTrustBundle) {
+				if crlRef.Kind != nil && string(*crlRef.Kind) == resource.KindClusterTrustBundle {
 					refs = append(refs, string(crlRef.Name))
 				}
 			}

@@ -1,0 +1,1 @@
+Fixed Telemetry `backendRefs` in the default EnvoyProxy spec of the EnvoyGateway configuration not being resolved for Gateways without an EnvoyProxy, and creating or updating the referenced backends not triggering reconciliation.

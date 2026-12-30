@@ -516,6 +516,13 @@ func (r *gatewayAPIReconciler) reconcileGatewayClass(ctx context.Context, manage
 		}
 	}
 
+	// Resolve the Telemetry backendRefs of the EnvoyProxy default spec, which applies to every
+	// Gateway of this class that doesn't reference an EnvoyProxy itself.
+	if err := r.processEnvoyProxyDefaultSpec(ctx, gwcResourceMapping, gwcResource); err != nil {
+		gcLogger.Error(err, "transient error processing default EnvoyProxy spec")
+		return nil, err
+	}
+
 	// process envoy gateway secret refs
 	if err := r.processEnvoyProxySecretRef(ctx, gwcResource); err != nil {
 		if isTransientError(err) {
@@ -2577,9 +2584,7 @@ func (r *gatewayAPIReconciler) watchResources(ctx context.Context, mgr manager.M
 	// Watch Gateway CRUDs and reconcile affected GatewayClass.
 	gPredicates := []predicate.TypedPredicate[*gwapiv1.Gateway]{
 		metadataPredicate[*gwapiv1.Gateway](),
-		predicate.NewTypedPredicateFuncs(func(gtw *gwapiv1.Gateway) bool {
-			return r.validateGatewayForReconcile(gtw)
-		}),
+		r.controlledGatewayPredicate(),
 	}
 	if r.namespaceLabel != nil {
 		gPredicates = append(gPredicates, predicate.NewTypedPredicateFuncs(func(gtw *gwapiv1.Gateway) bool {
@@ -2617,7 +2622,7 @@ func (r *gatewayAPIReconciler) watchResources(ctx context.Context, mgr manager.M
 		r.log.Info("ListenerSet CRD not found, skipping ListenerSet watch")
 	} else {
 		xlsPredicates := []predicate.TypedPredicate[*gwapiv1.ListenerSet]{
-			predicate.TypedGenerationChangedPredicate[*gwapiv1.ListenerSet]{},
+			metadataPredicate[*gwapiv1.ListenerSet](),
 		}
 		if r.namespaceLabel != nil {
 			xlsPredicates = append(xlsPredicates, predicate.NewTypedPredicateFuncs(func(obj *gwapiv1.ListenerSet) bool {
@@ -2641,8 +2646,10 @@ func (r *gatewayAPIReconciler) watchResources(ctx context.Context, mgr manager.M
 	if err := c.Watch(
 		source.Kind(mgr.GetCache(), &corev1.Namespace{},
 			handler.TypedEnqueueRequestsFromMapFunc(func(ctx context.Context, ns *corev1.Namespace) []reconcile.Request {
-				// Gateway listener restricts route attachment with allowedRoutes.namespaces.from: Selector
-				// changing a namespace's labels after an HTTPRoute in it has been evaluated should trigger re-evaluation.
+				// Gateway listener restricts route attachment with allowedRoutes.namespaces.from: Selector,
+				// or a Gateway restricts ListenerSet attachment with allowedListeners.namespaces.from: Selector:
+				// changing a namespace's labels after a Route or ListenerSet in it has been evaluated should
+				// trigger re-evaluation.
 				// It's hard to determine which Gateway/GatewayClass(es) are affected by a namespace label change,
 				// so we enqueue all GatewayClasses for reconciliation.
 				// Any namespace holding a candidate Route is already tracked in allAssociatedNamespaces by
@@ -2652,7 +2659,7 @@ func (r *gatewayAPIReconciler) watchResources(ctx context.Context, mgr manager.M
 				// namespace that actually contains a candidate route always shows up as a genuine diff in
 				// Resources.Namespaces and triggers a retranslation; a label change on any other namespace
 				// touches nothing tracked and correctly no-ops via the normal reflect.DeepEqual dedup.
-				if !r.hasSelectorAllowedRoutesListener(ctx) {
+				if !r.hasNamespaceSelectorListener(ctx) {
 					return nil
 				}
 				return r.enqueueClass(ctx, ns)
@@ -2836,9 +2843,7 @@ func (r *gatewayAPIReconciler) watchResources(ctx context.Context, mgr manager.M
 	// Watch EndpointSlice CRUDs and process affected *Route objects.
 	esPredicates := []predicate.TypedPredicate[*discoveryv1.EndpointSlice]{
 		predicate.TypedGenerationChangedPredicate[*discoveryv1.EndpointSlice]{},
-		predicate.NewTypedPredicateFuncs(func(eps *discoveryv1.EndpointSlice) bool {
-			return r.validateEndpointSliceForReconcile(eps)
-		}),
+		r.endpointSliceBackendPredicate(),
 	}
 	if r.namespaceLabel != nil {
 		esPredicates = append(esPredicates, predicate.NewTypedPredicateFuncs(func(eps *discoveryv1.EndpointSlice) bool {
@@ -3443,6 +3448,23 @@ func (r *gatewayAPIReconciler) processEnvoyProxy(ctx context.Context, ep, gatewa
 
 	resourceMap.allAssociatedEnvoyProxies.Insert(key)
 	return nil
+}
+
+// processEnvoyProxyDefaultSpec resolves the Telemetry backendRefs of the EnvoyProxy default spec
+// from the EnvoyGateway configuration when there's no GatewayClass-level EnvoyProxy. Gateways
+// of the class that don't reference an EnvoyProxy use the default spec as is, so the backends it
+// references must be in the resourceTree even if no EnvoyProxy is processed. If there's a
+// GatewayClass-level EnvoyProxy, processEnvoyProxy already resolves the merged config.
+//
+// Like processEnvoyProxyTelemetryBackendRefs, it only returns transient errors.
+func (r *gatewayAPIReconciler) processEnvoyProxyDefaultSpec(ctx context.Context, resourceMap *resourceMappings, resourceTree *resource.Resources) error {
+	if resourceTree.EnvoyProxyForGatewayClass != nil || resourceTree.EnvoyProxyDefaultSpec == nil {
+		return nil
+	}
+
+	// The translation layer uses the default spec as an EnvoyProxy with no name or namespace.
+	defaultProxy := &egv1a1.EnvoyProxy{Spec: *resourceTree.EnvoyProxyDefaultSpec}
+	return r.processEnvoyProxyTelemetryBackendRefs(ctx, defaultProxy, resourceMap, resourceTree)
 }
 
 // processEnvoyProxyTelemetryBackendRefs registers the Telemetry backendRefs of the provided

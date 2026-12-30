@@ -267,7 +267,9 @@ type EnvoyProxySpec struct {
 
 	// MergeType controls how this EnvoyProxy merges with less specific configurations
 	// in the hierarchy (EnvoyGateway defaults < GatewayClass < Gateway).
-	// If unset, this EnvoyProxy completely replaces less specific settings.
+	// If unset on a Gateway's EnvoyProxy, it completely replaces the GatewayClass's settings.
+	// If unset on a GatewayClass's EnvoyProxy, the Gateway EnvoyProxy's MergeType is used to
+	// merge over EnvoyGateway defaults, and Replace if that is unset too.
 	// When merging, if this EnvoyProxy sets envoyDeployment or envoyDaemonSet and a less
 	// specific configuration sets the other, the less specific workload is converted to
 	// the selected kind: its container, pod and name settings are kept, and settings that

@@ -15,6 +15,7 @@ import (
 	mcsapiv1a1 "sigs.k8s.io/mcs-api/pkg/apis/v1alpha1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
 )
 
 func TestEndpointSliceIndexFuncs(t *testing.T) {
@@ -342,4 +343,137 @@ func TestHTTPRouteFilterIndexFuncs(t *testing.T) {
 		},
 	}
 	require.ElementsMatch(t, []string{"default/eg-filter"}, httpRouteFilterGRPCRouteIndexFunc(grpcRoute))
+}
+
+func TestGatewayTLSIndexFuncs(t *testing.T) {
+	testCases := []struct {
+		name                       string
+		tls                        *gwapiv1.GatewayTLSConfig
+		expectedSecrets            []string
+		expectedConfigMaps         []string
+		expectedClusterTrustBundle []string
+	}{
+		{
+			name:            "no spec.tls",
+			expectedSecrets: []string{"default/listener-cert"},
+		},
+		{
+			name: "backend client certificate",
+			tls: &gwapiv1.GatewayTLSConfig{
+				Backend: &gwapiv1.GatewayBackendTLS{
+					ClientCertificateRef: &gwapiv1.SecretObjectReference{
+						Name: "client-cert",
+					},
+				},
+			},
+			expectedSecrets: []string{"default/listener-cert", "default/client-cert"},
+		},
+		{
+			name: "backend client certificate in another namespace",
+			tls: &gwapiv1.GatewayTLSConfig{
+				Backend: &gwapiv1.GatewayBackendTLS{
+					ClientCertificateRef: &gwapiv1.SecretObjectReference{
+						Name:      "client-cert",
+						Namespace: new(gwapiv1.Namespace("certs")),
+					},
+				},
+			},
+			expectedSecrets: []string{"default/listener-cert", "certs/client-cert"},
+		},
+		{
+			name: "frontend default and per-port CA certificates",
+			tls: &gwapiv1.GatewayTLSConfig{
+				Frontend: &gwapiv1.FrontendTLSConfig{
+					Default: gwapiv1.TLSConfig{
+						Validation: &gwapiv1.FrontendTLSValidation{
+							CACertificateRefs: []gwapiv1.ObjectReference{
+								{Kind: "Secret", Name: "default-ca-secret"},
+								{Kind: "ConfigMap", Name: "default-ca-cm"},
+								{Group: "certificates.k8s.io", Kind: "ClusterTrustBundle", Name: "default-ctb"},
+								{Group: "example.com", Kind: "Secret", Name: "not-core"},
+							},
+						},
+					},
+					PerPort: []gwapiv1.TLSPortConfig{
+						{
+							Port: 8443,
+							TLS: gwapiv1.TLSConfig{
+								Validation: &gwapiv1.FrontendTLSValidation{
+									CACertificateRefs: []gwapiv1.ObjectReference{
+										{Kind: "Secret", Name: "port-ca-secret", Namespace: new(gwapiv1.Namespace("certs"))},
+										{Kind: "ConfigMap", Name: "port-ca-cm"},
+									},
+								},
+							},
+						},
+						{
+							Port: 9443,
+						},
+					},
+				},
+			},
+			expectedSecrets:            []string{"default/listener-cert", "default/default-ca-secret", "certs/port-ca-secret"},
+			expectedConfigMaps:         []string{"default/default-ca-cm", "default/port-ca-cm"},
+			expectedClusterTrustBundle: []string{"default-ctb"},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			gateway := &gwapiv1.Gateway{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "gateway",
+					Namespace: "default",
+				},
+				Spec: gwapiv1.GatewaySpec{
+					Listeners: []gwapiv1.Listener{
+						{
+							Name:     "https",
+							Port:     443,
+							Protocol: gwapiv1.HTTPSProtocolType,
+							TLS: &gwapiv1.ListenerTLSConfig{
+								Mode: new(gwapiv1.TLSModeTerminate),
+								CertificateRefs: []gwapiv1.SecretObjectReference{
+									{
+										Kind: new(gwapiv1.Kind("Secret")),
+										Name: "listener-cert",
+									},
+								},
+							},
+						},
+					},
+					TLS: tc.tls,
+				},
+			}
+
+			require.Equal(t, tc.expectedSecrets, secretGatewayIndexFunc(gateway))
+			require.Equal(t, tc.expectedConfigMaps, configMapGatewayIndexFunc(gateway))
+			require.Equal(t, tc.expectedClusterTrustBundle, clusterTrustBundleGatewayIndexFunc(gateway))
+		})
+	}
+}
+
+func TestClusterTrustBundleCtpIndexFunc(t *testing.T) {
+	refs := func(prefix string) []gwapiv1.SecretObjectReference {
+		return []gwapiv1.SecretObjectReference{
+			{Name: gwapiv1.ObjectName(prefix + "-default-kind")},
+			{Name: gwapiv1.ObjectName(prefix + "-secret"), Kind: new(gwapiv1.Kind(resource.KindSecret))},
+			{Name: gwapiv1.ObjectName(prefix + "-configmap"), Kind: new(gwapiv1.Kind(resource.KindConfigMap))},
+			{Name: gwapiv1.ObjectName(prefix + "-ctb"), Kind: new(gwapiv1.Kind(resource.KindClusterTrustBundle))},
+		}
+	}
+
+	ctp := &egv1a1.ClientTrafficPolicy{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "ctp"},
+		Spec: egv1a1.ClientTrafficPolicySpec{
+			TLS: &egv1a1.ClientTLSSettings{
+				ClientValidation: &egv1a1.ClientValidationContext{
+					CACertificateRefs: refs("ca"),
+					Crl:               &egv1a1.CrlContext{Refs: refs("crl")},
+				},
+			},
+		},
+	}
+
+	require.ElementsMatch(t, []string{"ca-ctb", "crl-ctb"}, clusterTrustBundleCtpIndexFunc(ctp))
 }
