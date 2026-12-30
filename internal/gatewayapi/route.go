@@ -258,14 +258,14 @@ func (t *Translator) routingGroups(route RouteContext, parentRef *RouteParentCon
 		return []routingGroup{{parentRef: parentRef, listeners: inherited}}
 	}
 
-	// Listeners whose hostnames don't intersect the route never carry it, so a group made only of
-	// them must not report errors for a routing type no listener uses. With no listener left, the
-	// parentRef alone still validates the route's references.
-	noHostnameIntersection := func(listener *ListenerContext) bool {
-		return len(computeHosts(GetHostnames(route), listener)) == 0
+	// Listeners that aren't ready or whose hostnames don't intersect the route never carry it, so a
+	// group made only of them must not change the route's status for a routing type no listener
+	// uses. With no listener left, the parentRef alone still validates the route's references.
+	carriesNoTraffic := func(listener *ListenerContext) bool {
+		return !listener.IsReady() || len(computeHosts(GetHostnames(route), listener)) == 0
 	}
-	inherited = slices.DeleteFunc(inherited, noHostnameIntersection)
-	diverged = slices.DeleteFunc(diverged, noHostnameIntersection)
+	inherited = slices.DeleteFunc(inherited, carriesNoTraffic)
+	diverged = slices.DeleteFunc(diverged, carriesNoTraffic)
 	groups := make([]routingGroup, 0, 2)
 	if len(inherited) > 0 || len(diverged) == 0 {
 		groups = append(groups, routingGroup{parentRef: parentRef, listeners: inherited})
