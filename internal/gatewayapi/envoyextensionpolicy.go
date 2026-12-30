@@ -1697,6 +1697,7 @@ func (t *Translator) buildWasm(
 				PullPolicy:         pullPolicy,
 				ResourceName:       irConfigNameForWasm(policy, idx),
 				ResourceVersion:    policy.ResourceVersion,
+				ResourceUID:        policy.UID,
 				ResourceGeneration: policy.Generation,
 				CACert:             caCert,
 			}); err != nil {
@@ -1779,6 +1780,7 @@ func (t *Translator) buildWasm(
 				PullPolicy:         pullPolicy,
 				ResourceName:       irConfigNameForWasm(policy, idx),
 				ResourceVersion:    policy.ResourceVersion,
+				ResourceUID:        policy.UID,
 				ResourceGeneration: policy.Generation,
 				CACert:             caCert,
 			}); err != nil {

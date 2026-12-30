@@ -22,6 +22,7 @@ package wasm
 import (
 	"time"
 
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 )
 
@@ -103,7 +104,9 @@ type GetOptions struct {
 	Checksum        string
 	ResourceName    string
 	ResourceVersion string
-	// Generation of the resource. It only changes when the spec is edited.
+	// UID and generation of the resource. Unlike the resource version, they only change
+	// when the resource is recreated or its spec is edited.
+	ResourceUID        types.UID
 	ResourceGeneration int64
 	RequestTimeout     time.Duration
 	PullSecret         []byte

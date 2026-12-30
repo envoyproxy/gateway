@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 const (
@@ -39,15 +40,21 @@ type fetchFailure struct {
 	err     error
 	delay   time.Duration
 	retryAt time.Time
-	// The generation of each resource that has received this failure.
-	generations map[string]int64
+	// The revision of each resource that has received this failure.
+	revisions map[string]resourceRevision
+}
+
+// resourceRevision changes when a resource is recreated or its spec is edited.
+type resourceRevision struct {
+	uid        types.UID
+	generation int64
 }
 
 // blocks returns true if it's too early to retry the download for the given resource.
-// A resource that was edited since it received the failure doesn't have to wait.
+// A resource that was edited or recreated since it received the failure doesn't have to wait.
 func (f *fetchFailure) blocks(key *cacheKey) bool {
-	generation, seen := f.generations[key.resourceName]
-	edited := seen && generation != key.resourceGeneration
+	revision, seen := f.revisions[key.resourceName]
+	edited := seen && revision != key.resourceRevision
 	return !edited && time.Now().Before(f.retryAt)
 }
 
@@ -107,6 +114,12 @@ type storageError struct {
 
 func (e *storageError) Unwrap() error {
 	return e.error
+}
+
+// isRefusal returns true if the source refused the request or returned a module that's not
+// valid. A full cache says nothing about the source, so it's not a refusal.
+func isRefusal(err error) bool {
+	return !isTransient(err) && !errors.Is(err, errCacheFull)
 }
 
 // isTransient returns true if a download failed because the source couldn't be reached,

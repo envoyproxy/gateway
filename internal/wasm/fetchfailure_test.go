@@ -25,6 +25,7 @@ import (
 
 	"github.com/google/go-containerregistry/pkg/registry"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/types"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/logging"
@@ -490,6 +491,74 @@ func TestCurrentVersionIsKeptWhenConfigChanges(t *testing.T) {
 	got, err := get("always", "2", "newer", Always)
 	require.NoError(t, err)
 	require.NotEqual(t, first, got)
+}
+
+func TestRecreatedPolicyIsRetriedNow(t *testing.T) {
+	ts := newModuleServer(t, httptest.NewServer)
+	ts.status.Store(http.StatusNotFound)
+	c := newTestCache(t)
+	get := func(uid types.UID) error {
+		o := options("policy", "1", Unspecified)
+		o.ResourceUID, o.ResourceGeneration = uid, 1
+		_, _, err := c.Get(ts.URL, o)
+		return err
+	}
+	require.Error(t, get("old"))
+	ts.status.Store(0)
+	require.Error(t, get("old"))
+	require.NoError(t, get("new"))
+}
+
+func TestOutageAfterConfigChange(t *testing.T) {
+	// Both policies use the same version, then the secret of the first one is rotated.
+	setup := func(t *testing.T) (ts *moduleServer, get func(resource, version, secret, pin string) (string, error), first string) {
+		ts = newModuleServer(t, httptest.NewServer)
+		c := newTestCache(t)
+		get = func(resource, version, secret, pin string) (string, error) {
+			skipRetryDelay(c)
+			o := options(resource, version, Always)
+			o.PullSecret, o.Checksum = []byte(secret), pin
+			_, checksum, err := c.Get(ts.URL, o)
+			return checksum, err
+		}
+		first, err := get("rotated", "1", "old", "")
+		require.NoError(t, err)
+		_, err = get("other", "1", "old", "")
+		require.NoError(t, err)
+		return ts, get, first
+	}
+
+	t.Run("version in use is kept", func(t *testing.T) {
+		ts, get, first := setup(t)
+		ts.status.Store(503)
+		got, err := get("rotated", "2", "new", "")
+		require.NoError(t, err)
+		require.Equal(t, first, got)
+		// A policy that never used the module doesn't get it.
+		_, err = get("stranger", "1", "new", "")
+		require.ErrorContains(t, err, "503")
+	})
+
+	t.Run("refused with the new config", func(t *testing.T) {
+		ts, get, first := setup(t)
+		ts.status.Store(403)
+		_, err := get("rotated", "2", "new", "")
+		require.ErrorContains(t, err, "403")
+		ts.status.Store(503)
+		_, err = get("rotated", "2", "new", "")
+		require.ErrorContains(t, err, "503")
+		// The policy with the old secret isn't affected.
+		got, err := get("other", "2", "old", "")
+		require.NoError(t, err)
+		require.Equal(t, first, got)
+	})
+
+	t.Run("pinned to another version", func(t *testing.T) {
+		ts, get, _ := setup(t)
+		ts.status.Store(503)
+		_, err := get("rotated", "2", "old", strings.Repeat("a", 64))
+		require.ErrorContains(t, err, "503")
+	})
 }
 
 func TestFullCacheIsReported(t *testing.T) {

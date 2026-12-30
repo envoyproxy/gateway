@@ -24,7 +24,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -134,9 +133,9 @@ type cacheKey struct {
 	// Resource version of EnvoyExtensionPolicy resource. Even though PullPolicy is Always,
 	// if there is no change of resource state, a cached entry is used instead of pulling newly.
 	resourceVersion string
-	// Generation of the EnvoyExtensionPolicy resource. Unlike the resource version, it
+	// Revision of the EnvoyExtensionPolicy resource. Unlike the resource version, it
 	// doesn't change when the status is updated.
-	resourceGeneration int64
+	resourceRevision resourceRevision
 }
 
 // cacheEntry contains information about a Wasm module cache entry.
@@ -220,9 +219,9 @@ func (c *localFileCache) Get(downloadURL string, opts *GetOptions) (localFile, c
 			name:     moduleNameFromURL(downloadURL),
 			checksum: originalChecksum,
 		},
-		resourceName:       opts.ResourceName,
-		resourceVersion:    opts.ResourceVersion,
-		resourceGeneration: opts.ResourceGeneration,
+		resourceName:     opts.ResourceName,
+		resourceVersion:  opts.ResourceVersion,
+		resourceRevision: resourceRevision{uid: opts.ResourceUID, generation: opts.ResourceGeneration},
 	}
 
 	entry, err := c.getOrFetch(&key, opts)
@@ -249,9 +248,9 @@ func (c *localFileCache) getOrFetch(key *cacheKey, opts *GetOptions) (*cacheEntr
 		return c.fetchUnlessDelayed(key, u, opts)
 	})
 	if err != nil {
-		c.recordFailure(key)
+		c.recordFailure(key, err)
 		// Keep using the last downloaded version during an outage. It was downloaded with the
-		// same secret and CA, so this doesn't give access to anyone who didn't have it.
+		// same config or already used by this resource, so nobody gets access to a new module.
 		if isTransient(err) {
 			if ce := c.lastVersion(key); ce != nil {
 				c.logger.Error(err, "failed to pull the Wasm module, using the last downloaded version", "resource", key.resourceName)
@@ -315,41 +314,48 @@ func (c *localFileCache) fetchUnlessDelayed(key *cacheKey, u *url.URL, opts *Get
 		return &fetchedModule{entry: entry, checksum: fetched.checksum}, nil
 	}
 
-	delay, generations := c.minRetryDelay, map[string]int64{}
+	delay, revisions := c.minRetryDelay, map[string]resourceRevision{}
 	if failure != nil {
 		delay = min(2*failure.delay, c.maxRetryDelay)
-		generations = failure.generations
+		revisions = failure.revisions
 	}
 	c.failures[key.fetchKey] = &fetchFailure{
-		err:         err,
-		delay:       delay,
-		retryAt:     time.Now().Add(delay),
-		generations: generations,
+		err:       err,
+		delay:     delay,
+		retryAt:   time.Now().Add(delay),
+		revisions: revisions,
 	}
-	// A full cache says nothing about the source, so the last version can still be used later.
-	if ce := c.checksums[key.fetchKey]; ce != nil && !isTransient(err) && !errors.Is(err, errCacheFull) {
+	if ce := c.checksums[key.fetchKey]; ce != nil && isRefusal(err) {
 		ce.refused = true
 	}
 	return nil, err
 }
 
-// recordFailure remembers which generation of the resource received the last failure.
-func (c *localFileCache) recordFailure(key *cacheKey) {
+// recordFailure remembers which revision of the resource received the last failure.
+// If the source refused the module, the resource also loses the version it got with an
+// earlier config, so that a later outage doesn't bring it back.
+func (c *localFileCache) recordFailure(key *cacheKey, err error) {
 	c.mux.Lock()
 	defer c.mux.Unlock()
 	if f := c.failures[key.fetchKey]; f != nil {
-		f.generations[key.resourceName] = key.resourceGeneration
+		f.revisions[key.resourceName] = key.resourceRevision
+	}
+	if isRefusal(err) {
+		delete(c.resourceConfigs, key.resourceName)
 	}
 }
 
-// lastVersion returns the last version downloaded with the same config, or nil if there is
-// none or the source has refused the module since.
+// lastVersion returns the version to use during an outage, or nil if there is none, the source
+// has refused the module since, or the resource is now pinned to another version.
 func (c *localFileCache) lastVersion(key *cacheKey) *cacheEntry {
 	c.mux.Lock()
 	defer c.mux.Unlock()
 
-	last := c.checksums[key.fetchKey]
+	last := c.currentVersion(key)
 	if last == nil || last.refused {
+		return nil
+	}
+	if key.checksum != "" && key.checksum != last.checksum {
 		return nil
 	}
 	ce := c.modules[moduleKey{name: key.name, checksum: last.checksum}]
