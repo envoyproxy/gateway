@@ -62,6 +62,8 @@ spec:
         hostname: infra-backend-v1.gateway-conformance-infra.svc.cluster.local
         port: 8080
 ---
+# connection.authorization replaces the top-level authorization, so the
+# allow-all top-level rules are ignored and the client is blocked.
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: SecurityPolicy
 metadata:
@@ -73,12 +75,15 @@ spec:
       kind: TCPRoute
       name: tcp-backend-authorization-ip
   authorization:
-    defaultAction: Deny
-    rules:
-      - action: Allow
-        principal:
-          clientCIDRs:
-            - 192.168.254.0/24
+    defaultAction: Allow
+  connection:
+    authorization:
+      defaultAction: Deny
+      rules:
+        - action: Allow
+          principal:
+            clientCIDRs:
+              - 192.168.254.0/24
 ---
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: SecurityPolicy

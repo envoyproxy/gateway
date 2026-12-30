@@ -158,7 +158,8 @@ spec:
         - ::/0
 ---
 # Allows only a private range the test client can never be in, so the datagram
-# falls through to the Deny default and is dropped.
+# falls through to the Deny default and is dropped. udp.authorization replaces
+# the top-level authorization, so its allow-all default is ignored.
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: SecurityPolicy
 metadata:
@@ -170,13 +171,16 @@ spec:
     kind: UDPRoute
     name: udp-authz-denied
   authorization:
-    defaultAction: Deny
-    rules:
-    - action: Allow
-      name: allow-unreachable-range
-      principal:
-        clientCIDRs:
-        - 192.168.254.0/24
+    defaultAction: Allow
+  udp:
+    authorization:
+      defaultAction: Deny
+      rules:
+      - action: Allow
+        name: allow-unreachable-range
+        principal:
+          clientCIDRs:
+          - 192.168.254.0/24
 ---
 # A Deny default with no rules, which compiles to an empty udp_proxy matcher.
 # Targets the Gateway listener rather than the route, so the Gateway-attached
