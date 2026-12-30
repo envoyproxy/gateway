@@ -4263,12 +4263,13 @@ func TestBuildFaultInjectionAbortResponseHeaders(t *testing.T) {
 	}, got)
 }
 
-func TestBuildTrafficFeaturesRejectsInvalidFaultAbortResponseHeaders(t *testing.T) {
+func TestBuildTrafficFeaturesValidatesFaultAbortResponseHeaders(t *testing.T) {
 	invalid := []gwapiv1.HTTPHeader{{Name: "X-Fault-Reason", Value: "unavailable\n"}}
 	tests := []struct {
-		name    string
-		headers egv1a1.FaultInjectionAbortResponseHeaders
-		wantErr string
+		name       string
+		grpcStatus *int32
+		headers    egv1a1.FaultInjectionAbortResponseHeaders
+		wantErr    string
 	}{
 		{
 			name:    "invalid value in set",
@@ -4294,6 +4295,28 @@ func TestBuildTrafficFeaturesRejectsInvalidFaultAbortResponseHeaders(t *testing.
 			},
 			wantErr: `FaultInjection: abort response header "hOsT" cannot be modified`,
 		},
+		{
+			name:       "grpc-status in set with explicit zero grpcStatus",
+			grpcStatus: new(int32(0)),
+			headers: egv1a1.FaultInjectionAbortResponseHeaders{
+				Set: []gwapiv1.HTTPHeader{{Name: "grpc-status", Value: "0"}},
+			},
+			wantErr: "FaultInjection: grpcStatus cannot be combined with a grpc-status response header",
+		},
+		{
+			name:       "mixed-case grpc-status in add with grpcStatus",
+			grpcStatus: new(int32(14)),
+			headers: egv1a1.FaultInjectionAbortResponseHeaders{
+				Add: []gwapiv1.HTTPHeader{{Name: "Grpc-Status", Value: "14"}},
+			},
+			wantErr: "FaultInjection: grpcStatus cannot be combined with a grpc-status response header",
+		},
+		{
+			name: "grpc-status without grpcStatus",
+			headers: egv1a1.FaultInjectionAbortResponseHeaders{
+				Set: []gwapiv1.HTTPHeader{{Name: "grpc-status", Value: "14"}},
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -4301,12 +4324,18 @@ func TestBuildTrafficFeaturesRejectsInvalidFaultAbortResponseHeaders(t *testing.
 			policy.Spec.FaultInjection = &egv1a1.FaultInjection{
 				Abort: &egv1a1.FaultInjectionAbort{
 					HTTPStatus:      new(int32(503)),
+					GrpcStatus:      tt.grpcStatus,
 					ResponseHeaders: &tt.headers,
 				},
 			}
 
 			got, err := (&Translator{}).buildTrafficFeatures(policy, nil)
 
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				require.Equal(t, []ir.AddHeader{{Name: "grpc-status", Value: []string{"14"}}}, got.FaultInjection.Abort.ResponseHeaders)
+				return
+			}
 			require.ErrorContains(t, err, tt.wantErr)
 			require.Nil(t, got.FaultInjection)
 		})

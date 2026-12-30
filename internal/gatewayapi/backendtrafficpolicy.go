@@ -2988,6 +2988,9 @@ func validateFaultInjectionAbortResponseHeaders(abort *egv1a1.FaultInjectionAbor
 	}
 	for _, headers := range [][]gwapiv1.HTTPHeader{abort.ResponseHeaders.Set, abort.ResponseHeaders.Add} {
 		for _, header := range headers {
+			if abort.GrpcStatus != nil && strings.EqualFold(string(header.Name), "grpc-status") {
+				return errors.New("grpcStatus cannot be combined with a grpc-status response header")
+			}
 			if !isModifiableHeader(string(header.Name)) {
 				return fmt.Errorf("abort response header %q cannot be modified", header.Name)
 			}
