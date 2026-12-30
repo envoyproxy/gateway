@@ -61763,7 +61763,9 @@ spec:
                   TCP, TLS, HTTP and HTTPS listeners, TCPRoute and TLSRoute. It cannot be used
                   with HTTPRoute or GRPCRoute targets, and is ignored for UDP listeners and
                   UDPRoute. On HTTP and HTTPS listeners, it checks each connection, and
-                  Authorization then checks each request on an allowed connection.
+                  Authorization then checks each request on an allowed connection. HTTP
+                  listeners on the same port share their connections, so a rule for one
+                  of them must also apply to the others.
                 properties:
                   authorization:
                     description: |-

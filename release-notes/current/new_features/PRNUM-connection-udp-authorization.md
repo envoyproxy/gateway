@@ -1,0 +1,1 @@
+Added `SecurityPolicy.spec.connection.authorization` and `SecurityPolicy.spec.udp.authorization` to allow or deny clients by IP once per connection or per UDP datagram. Connection authorization works on TCP, TLS, HTTP and HTTPS listeners, including HTTP/3, and on TCPRoute and TLSRoute.

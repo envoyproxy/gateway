@@ -24,13 +24,37 @@ except those from the specified IP addresses with `Deny` action.
 
 {{% alert title="Note" color="primary" %}}
 
-This example targets an `HTTPRoute`, but IP allowlists and denylists work the same way at L4: point `targetRefs` at a
-`TCPRoute` or a `UDPRoute` instead, or at a `Gateway` listener serving either protocol.
+This example targets an `HTTPRoute`, which checks the client IP of each request. To check it once per connection
+instead, use `connection.authorization`, or `udp.authorization` for UDP:
 
-On an L4 route only `clientCIDRs` authorization applies, because there is no HTTP request to inspect. JWT, header and
-geolocation principals, CEL expressions and `operation` matches are HTTP-only and a policy using them on a `TCPRoute`
-or `UDPRoute` is rejected. A denied connection is closed and a denied datagram is dropped without a reply, rather than
-receiving an error response.
+- `connection.authorization` applies to TCP, TLS, HTTP and HTTPS listeners and to `TCPRoute` and `TLSRoute`. On HTTP
+  and HTTPS listeners, including HTTP/3, it runs before `authorization` checks each request. It can't target an
+  `HTTPRoute` or a `GRPCRoute`.
+- `udp.authorization` applies to UDP listeners and `UDPRoute`.
+
+Both only match on `clientCIDRs`. A denied connection is closed and a denied datagram is dropped without a reply,
+rather than receiving an error response. Using the top-level `authorization` for TCP or UDP traffic still works when
+these are not set, but is deprecated.
+
+```yaml
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: authorization-client-ip-connection
+spec:
+  targetRefs:
+  - group: gateway.networking.k8s.io
+    kind: TCPRoute
+    name: backend-tcp
+  connection:
+    authorization:
+      defaultAction: Deny
+      rules:
+      - action: Allow
+        principal:
+          clientCIDRs:
+          - 10.0.1.0/24
+```
 
 {{% /alert %}}
 

@@ -123,17 +123,17 @@ type SecurityPolicySpec struct {
 	// TCP, TLS, HTTP and HTTPS listeners, TCPRoute and TLSRoute. It cannot be used
 	// with HTTPRoute or GRPCRoute targets, and is ignored for UDP listeners and
 	// UDPRoute. On HTTP and HTTPS listeners, it checks each connection, and
-	// Authorization then checks each request on an allowed connection.
+	// Authorization then checks each request on an allowed connection. HTTP
+	// listeners on the same port share their connections, so a rule for one
+	// of them must also apply to the others.
 	//
 	// +optional
-	// +notImplementedHide
 	Connection *ConnectionSecuritySettings `json:"connection,omitempty"`
 
 	// UDP defines the security configuration for UDP traffic:
 	// UDP listeners and UDPRoute. It is ignored for other targets.
 	//
 	// +optional
-	// +notImplementedHide
 	UDP *UDPSecuritySettings `json:"udp,omitempty"`
 }
 

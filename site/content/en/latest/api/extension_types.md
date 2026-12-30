@@ -6885,6 +6885,8 @@ _Appears in:_
 | `oidc` | _[OIDC](#oidc)_ |  false  |  | OIDC defines the configuration for the OpenID Connect (OIDC) authentication. |
 | `extAuth` | _[ExtAuth](#extauth)_ |  false  |  | ExtAuth defines the configuration for External Authorization. |
 | `authorization` | _[Authorization](#authorization)_ |  false  |  | Authorization defines the authorization configuration for HTTP traffic:<br />HTTP, HTTPS and GRPC listeners, HTTPRoute and GRPCRoute.<br />Using Authorization for TCP and UDP traffic is deprecated and will be removed<br />in a future release: use Connection.Authorization and UDP.Authorization instead. Until<br />they are set, Authorization still applies to TCP, TLS and UDP listeners and to<br />TCPRoute, TLSRoute and UDPRoute targets, as it did before. |
+| `connection` | _[ConnectionSecuritySettings](#connectionsecuritysettings)_ |  false  |  | Connection defines security settings checked at the connection level:<br />TCP, TLS, HTTP and HTTPS listeners, TCPRoute and TLSRoute. It cannot be used<br />with HTTPRoute or GRPCRoute targets, and is ignored for UDP listeners and<br />UDPRoute. On HTTP and HTTPS listeners, it checks each connection, and<br />Authorization then checks each request on an allowed connection. HTTP<br />listeners on the same port share their connections, so a rule for one<br />of them must also apply to the others. |
+| `udp` | _[UDPSecuritySettings](#udpsecuritysettings)_ |  false  |  | UDP defines the security configuration for UDP traffic:<br />UDP listeners and UDPRoute. It is ignored for other targets. |
 
 
 #### ServiceExternalTrafficPolicy
