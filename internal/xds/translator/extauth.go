@@ -164,7 +164,8 @@ func extAuthConfig(extAuth *ir.ExtAuth) (*extauthv3.ExtAuthz, error) {
 			TargetSpecifier: &corev3.GrpcService_EnvoyGrpc_{
 				EnvoyGrpc: grpcService(extAuth.GRPC),
 			},
-			Timeout: timeout,
+			Timeout:         timeout,
+			InitialMetadata: buildGrpcInitialMetadata(extAuth.GRPC.InitialMetadata),
 		}
 		service.RetryPolicy = rp
 
