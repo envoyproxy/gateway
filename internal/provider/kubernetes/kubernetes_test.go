@@ -119,6 +119,7 @@ func TestProvider(t *testing.T) {
 		"clustertrustbundle v1":                testClusterTrustBundleV1,
 		"backend metadata change":              testBackendMetadataChange,
 		"listenerset metadata change":          testListenerSetMetadataChange,
+		"unrelated policy change keeps tree":   testUnrelatedPolicyDoesNotChangeTree,
 	}
 	for name, tc := range testcases {
 		t.Run(name, func(t *testing.T) {
@@ -1829,6 +1830,170 @@ func testListenerSetMetadataChange(ctx context.Context, t *testing.T, provider *
 				maps.Equal(got.GetAnnotations(), step.annotations)
 		}, defaultWait, defaultTick, "%s was not reconciled", step.name)
 	}
+}
+
+// testUnrelatedPolicyDoesNotChangeTree verifies that changing a policy that targets a
+// resource owned by another controller does not update the published resource tree for the
+// GatewayClass managed by this provider, so the translation runner is not triggered.
+func testUnrelatedPolicyDoesNotChangeTree(ctx context.Context, t *testing.T, provider *Provider, resources *message.ProviderResources) {
+	cli := provider.manager.GetClient()
+
+	gc := test.GetGatewayClass("unrelated-policy-test", egv1a1.GatewayControllerName, nil)
+	require.NoError(t, cli.Create(ctx, gc))
+	defer func() {
+		require.NoError(t, cli.Delete(ctx, gc))
+	}()
+
+	foreignGC := test.GetGatewayClass("unrelated-policy-test-foreign", "example.com/other-controller", nil)
+	require.NoError(t, cli.Create(ctx, foreignGC))
+	defer func() {
+		require.NoError(t, cli.Delete(ctx, foreignGC))
+	}()
+
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "unrelated-policy-test"}}
+	require.NoError(t, cli.Create(ctx, ns))
+	defer func() {
+		require.NoError(t, cli.Delete(ctx, ns))
+	}()
+
+	gw := test.GetGateway(types.NamespacedName{Namespace: ns.Name, Name: "gateway"}, gc.Name, 8080)
+	require.NoError(t, cli.Create(ctx, gw))
+	defer func() {
+		require.NoError(t, cli.Delete(ctx, gw))
+	}()
+
+	foreignGW := test.GetGateway(types.NamespacedName{Namespace: ns.Name, Name: "foreign-gateway"}, foreignGC.Name, 8080)
+	require.NoError(t, cli.Create(ctx, foreignGW))
+	defer func() {
+		require.NoError(t, cli.Delete(ctx, foreignGW))
+	}()
+
+	svc := test.GetService(types.NamespacedName{Namespace: ns.Name, Name: "service"}, nil, map[string]int32{"http": 80})
+	require.NoError(t, cli.Create(ctx, svc))
+	defer func() {
+		require.NoError(t, cli.Delete(ctx, svc))
+	}()
+
+	backendRef := test.GetServiceBackendRef(utils.NamespacedName(svc), 80)
+	route := test.GetHTTPRoute(types.NamespacedName{Namespace: ns.Name, Name: "route"}, gw.Name, backendRef, "")
+	require.NoError(t, cli.Create(ctx, route))
+	defer func() {
+		require.NoError(t, cli.Delete(ctx, route))
+	}()
+
+	foreignRoute := test.GetHTTPRoute(types.NamespacedName{Namespace: ns.Name, Name: "foreign-route"}, foreignGW.Name, backendRef, "")
+	require.NoError(t, cli.Create(ctx, foreignRoute))
+	defer func() {
+		require.NoError(t, cli.Delete(ctx, foreignRoute))
+	}()
+
+	requireResourceReady(t, resources, gc.Name, func(res *resource.Resources) bool {
+		return len(res.Gateways) == 1 && len(res.HTTPRoutes) == 1 && len(res.BackendTrafficPolicies) == 0
+	})
+
+	unrelated := &egv1a1.BackendTrafficPolicy{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "for-foreign-route"},
+		Spec: egv1a1.BackendTrafficPolicySpec{
+			PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+				TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{{
+					LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+						Group: gwapiv1.GroupName,
+						Kind:  gwapiv1.Kind(resource.KindHTTPRoute),
+						Name:  gwapiv1.ObjectName(foreignRoute.Name),
+					},
+				}},
+			},
+		},
+	}
+	require.NoError(t, cli.Create(ctx, unrelated))
+	defer func() {
+		require.NoError(t, cli.Delete(ctx, unrelated))
+	}()
+
+	// Wait until the provider cache has observed the policy before subscribing, so the
+	// subscription tracks only the update below.
+	require.Eventually(t, func() bool {
+		err := cli.Get(ctx, types.NamespacedName{Namespace: ns.Name, Name: unrelated.Name}, &egv1a1.BackendTrafficPolicy{})
+		return err == nil
+	}, defaultWait, defaultTick)
+
+	subCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	snapshots := resources.GatewayAPIResources.Subscribe(subCtx)
+	select {
+	case snap, ok := <-snapshots:
+		require.True(t, ok)
+		require.NotEmpty(t, snap.State)
+	case <-time.After(defaultWait):
+		t.Fatal("timed out waiting for initial resource snapshot")
+	}
+
+	require.NoError(t, retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		latest := &egv1a1.BackendTrafficPolicy{}
+		if err := cli.Get(ctx, types.NamespacedName{Namespace: ns.Name, Name: unrelated.Name}, latest); err != nil {
+			return err
+		}
+		latest.Spec.UseClientProtocol = new(true)
+		return cli.Update(ctx, latest)
+	}))
+	require.Eventually(t, func() bool {
+		latest := &egv1a1.BackendTrafficPolicy{}
+		if err := cli.Get(ctx, types.NamespacedName{Namespace: ns.Name, Name: unrelated.Name}, latest); err != nil {
+			return false
+		}
+		return latest.Generation > 1
+	}, defaultWait, defaultTick)
+
+	// The update must not change the published resource tree.
+	select {
+	case snap, ok := <-snapshots:
+		if ok {
+			t.Fatalf("unexpected GatewayAPIResources update after unrelated policy change: %+v", snap.Updates)
+		}
+	case <-time.After(2 * time.Second):
+	}
+
+	// A policy that does target this GatewayClass must still be published, showing the
+	// subscription is live and the filter only drops unrelated policies.
+	related := &egv1a1.BackendTrafficPolicy{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "for-managed-route"},
+		Spec: egv1a1.BackendTrafficPolicySpec{
+			PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+				TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{{
+					LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+						Group: gwapiv1.GroupName,
+						Kind:  gwapiv1.Kind(resource.KindHTTPRoute),
+						Name:  gwapiv1.ObjectName(route.Name),
+					},
+				}},
+			},
+		},
+	}
+	require.NoError(t, cli.Create(ctx, related))
+	defer func() {
+		require.NoError(t, cli.Delete(ctx, related))
+	}()
+
+	var published *resource.Resources
+	select {
+	case snap, ok := <-snapshots:
+		require.True(t, ok)
+		for _, controllerResources := range snap.State {
+			if controllerResources == nil || controllerResources.Resources == nil {
+				continue
+			}
+			for _, res := range *controllerResources.Resources {
+				if res.GatewayClass != nil && res.GatewayClass.Name == gc.Name {
+					published = res
+				}
+			}
+		}
+	case <-time.After(defaultWait):
+		t.Fatal("timed out waiting for related policy update in the resource tree")
+	}
+	require.NotNil(t, published)
+	require.Len(t, published.BackendTrafficPolicies, 1)
+	require.Equal(t, related.Name, published.BackendTrafficPolicies[0].Name)
 }
 
 // findObject returns the object with the given name, or nil if there is none.
