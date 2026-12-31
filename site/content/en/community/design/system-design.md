@@ -126,72 +126,45 @@ The Infra Manager consumes the Infra IR as input to manage the data plane infras
 
 ## Runners
 
-In code, each component runs as a runner: a goroutine started when Envoy Gateway starts. Runners don't call each
-other. They share three message maps, and each runner subscribes to the maps it needs and stores its results in
-others.
+In code, the components run as a set of runners. Runners don't call each other. They communicate through shared
+message maps: each runner subscribes to the maps it needs and publishes its results to others. How the maps work is
+described in the [Watching Components Design][wcd].
 
 ```mermaid
 flowchart LR
-  P[provider runner] -- GatewayAPIResources --> G[gateway-api runner]
-  G -- XdsIR --> X[xds runner]
-  G -- InfraIR --> I[infrastructure runner]
-  G -- XdsIR --> R[global rate limit runner]
-  G -- route, gateway and policy statuses --> P
+  P[provider runner] -- Gateway API resources --> G[gateway-api runner]
+  G -- xDS IR --> X[xds runner]
+  G -- Infra IR --> I[infrastructure runner]
+  G -- xDS IR --> R[global rate limit runner]
+  G -- statuses --> P
   X -- EnvoyPatchPolicy statuses --> P
-  P -- EndpointUpdates --> X
-  A[admin runner] -. reads .-> P
 ```
 
-| Runner              | Subscribes to                                                  | Publishes                                                      |
-|---------------------|----------------------------------------------------------------|----------------------------------------------------------------|
-| provider            | Status maps in `ProviderResources`                             | `ProviderResources.GatewayAPIResources`, `EndpointUpdates`     |
-| gateway-api         | `ProviderResources.GatewayAPIResources`                        | `XdsIR`, `InfraIR`, status maps in `ProviderResources`         |
-| xds                 | `XdsIR`, `ProviderResources.EndpointUpdates`                   | xDS snapshots to Envoy, `EnvoyPatchPolicyStatuses`             |
-| infrastructure      | `InfraIR`                                                      | Envoy proxy infrastructure, such as Deployments and Services   |
-| global rate limit   | `XdsIR`                                                        | Configuration for the [Envoy Rate Limit Service][rls]          |
-| admin               | Reads `ProviderResources` on request                           | The admin console and debug endpoints                          |
+| Runner            | Consumes                        | Produces                                               |
+|-------------------|---------------------------------|--------------------------------------------------------|
+| provider          | Provider resources, statuses    | Gateway API resources, status updates                  |
+| gateway-api       | Gateway API resources           | xDS IR, Infra IR, resource statuses                    |
+| xds               | xDS IR                          | xDS configuration for Envoy, EnvoyPatchPolicy statuses |
+| infrastructure    | Infra IR                        | Data plane infrastructure                              |
+| global rate limit | xDS IR                          | Configuration for the [Envoy Rate Limit Service][rls]  |
 
-The three message maps are:
+### Status Updates
 
-* `ProviderResources`: Gateway API resources and endpoint updates from the provider, plus the statuses that the
-  provider writes back to the API server.
-* `XdsIR`: the xDS IR for each Gateway, or for each GatewayClass when Gateways are merged.
-* `InfraIR`: the Infra IR for the Envoy proxies that serve each of those keys.
-
-Every runner also reports errors to a shared `RunnerErrors` map. How the maps work is described in the
-[Watching Components Design][wcd].
-
-### Status updates
-
-Statuses flow back through the same maps, in the opposite direction:
+Statuses flow back through the message maps, in the opposite direction:
 
 ```mermaid
 flowchart LR
-  G[gateway-api runner] -- route, gateway and policy statuses --> S[(status maps in ProviderResources)]
+  G[gateway-api runner] -- statuses --> S[(status maps)]
   X[xds runner] -- EnvoyPatchPolicy statuses --> S
-  S --> W[provider status subscribers]
-  W -- Update --> U[status update handler]
-  U -- status subresource write --> K[Kubernetes API server]
+  S --> P[provider runner]
+  P --> K[Kubernetes API server]
 ```
 
-1. After each translation, the gateway-api runner stores the status of every GatewayClass, Gateway, ListenerSet, route
-   and policy in the status maps of `ProviderResources`. Statuses of objects that the translation no longer produced
-   are deleted from the maps.
-1. The xds runner stores EnvoyPatchPolicy statuses, because only it knows whether a patch applied to the generated
+1. The gateway-api runner publishes the statuses that result from translating the Gateway API resources.
+1. The xds runner publishes EnvoyPatchPolicy statuses, because only it knows whether a patch applied to the generated
    xDS.
-1. The provider runs one subscriber per status map. Delete events are ignored, since there is nothing left to write.
-   Every other event becomes an update, carrying a function that sets the new status on the object, and is queued
-   to the status update handler.
-1. The status update handler is a single goroutine that only runs on the leader. It reads the object, applies the
-   update, skips the write if the status hasn't changed, and otherwise writes the status subresource. Conflicts and
-   transient API server errors are retried with a short backoff.
-
-The Gateway status is completed by the provider, not by translation: when writing it, the provider adds the addresses
-and the `Programmed` condition from the Envoy Service and Deployment or DaemonSet. When those objects change, the
-provider stores the Gateway's last status into `GatewayStatuses` again, so the Gateway status is rewritten without a
-new translation.
-
-The file provider runs the same subscribers, but its status handler logs each status instead of writing it.
+1. The provider runner writes the statuses to the Kubernetes API server. For a Gateway, it also adds the addresses and
+   the `Programmed` condition, which depend on the state of the running data plane.
 
 ## Design Decisions
 
