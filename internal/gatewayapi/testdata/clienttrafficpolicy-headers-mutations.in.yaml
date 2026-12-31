@@ -30,6 +30,18 @@ clientTrafficPolicies:
         add:
         - name: "x-legacy"
           value: "legacy-value"
+      lateRequestHeaders:
+        mutations:
+        - write:
+            header:
+              name: "x-late"
+              value: "1"
+            action: Set
+        - removeOnMatch:
+            type: Prefix
+            value: "x-example-"
+        remove:
+        - "x-session"
       lateResponseHeaders:
         mutations:
         - write:

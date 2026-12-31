@@ -1,0 +1,32 @@
+http:
+- name: "first-listener"
+  address: "::"
+  port: 10080
+  hostnames:
+  - "*"
+  headers:
+    lateRequestHeaderMutations:
+    - write:
+        name: "some-header"
+        value: "some-value"
+        action: Set
+    - write:
+        name: "some-header-2"
+        value: "some-value"
+        action: AddIfAbsent
+    - remove: "some-header3"
+    - removeOnMatch:
+        name: ""
+        prefix: removed-request-prefix-
+    lateResponseHeaderMutations:
+    - remove: "some-response-header"
+  routes:
+  - name: "first-route"
+    hostname: "*"
+    destination:
+      name: "first-route-dest"
+      settings:
+      - endpoints:
+        - host: "1.2.3.4"
+          port: 50000
+        name: "first-route-dest/backend/0"

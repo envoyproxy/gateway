@@ -618,6 +618,161 @@ $ curl -vvv --header "Host: headers.example" "http://${GATEWAY_HOST}/get" --head
 ...
 ```
 
+## Late Header Modification
+
+Some request headers have to be visible to the HTTP filters of the Gateway, for example to an external authorization
+or external processing service that validates them, but must not reach the backends. Early header modifications run
+before these filters, so they would hide the headers from them.
+
+The `lateRequestHeaders` field of the [ClientTrafficPolicy][] API modifies the request headers after all the other HTTP
+filters have run, right before the request is routed upstream. It supports the same operations as `earlyRequestHeaders`.
+Route level modifications, such as the `RequestHeaderModifier` filter, are applied after the late header modifications.
+
+Only one ClientTrafficPolicy can target the whole Gateway, so if you followed the previous section, delete its policy
+first:
+
+```shell
+kubectl delete clienttrafficpolicy/enable-early-headers
+```
+
+{{< tabpane text=true >}}
+{{% tab header="Apply from stdin" %}}
+
+```shell
+cat <<EOF | kubectl apply -f -
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: http-headers
+spec:
+  parentRefs:
+  - name: eg
+  hostnames:
+  - headers.example
+  rules:
+  - matches:
+    - path:
+        type: PathPrefix
+        value: /
+    backendRefs:
+    - group: ""
+      kind: Service
+      name: backend
+      port: 3000
+      weight: 1
+    filters:
+    - type: RequestHeaderModifier
+      requestHeaderModifier:
+        add:
+          - name: late-set-header
+            value: route
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: ClientTrafficPolicy
+metadata:
+  name: enable-late-request-headers
+  namespace: default
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: eg
+  headers:
+    lateRequestHeaders:
+      set:
+        - name: "late-set-header"
+          value: "late"
+      remove:
+        - "late-removed-header"
+EOF
+```
+
+{{% /tab %}}
+{{% tab header="Apply from file" %}}
+Save and apply the following resource to your cluster:
+
+```yaml
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: http-headers
+spec:
+  parentRefs:
+    - name: eg
+  hostnames:
+    - headers.example
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - group: ""
+          kind: Service
+          name: backend
+          port: 3000
+          weight: 1
+      filters:
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            add:
+              - name: late-set-header
+                value: route
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: ClientTrafficPolicy
+metadata:
+  name: enable-late-request-headers
+  namespace: default
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: eg
+  headers:
+    lateRequestHeaders:
+      set:
+        - name: "late-set-header"
+          value: "late"
+      remove:
+        - "late-removed-header"
+```
+
+{{% /tab %}}
+{{< /tabpane >}}
+
+Querying `headers.example/get` should result in a `200` response from the example `Gateway` and the output from the
+example app should indicate that the upstream example app received the following headers:
+- `late-set-header` contains the late (ClientTrafficPolicy) and route (RouteFilter) values, since the late modification
+  overwrote the client value and the route filter is applied after it.
+- `late-removed-header` is absent, since the late modification deleted the client value after the HTTP filters had run.
+
+```console
+$ curl -vvv --header "Host: headers.example" "http://${GATEWAY_HOST}/get" --header "late-set-header: client" --header "late-removed-header: client"
+...
+> GET /get HTTP/1.1
+> Host: headers.example
+> User-Agent: curl/7.81.0
+> Accept: */*
+> late-set-header: client
+> late-removed-header: client
+>
+< HTTP/1.1 200 OK
+< content-type: application/json
+...
+
+ "headers": {
+  "Accept": [
+   "*/*"
+  ],
+  "Late-Set-Header": [
+   "late",
+   "route"
+  ],
+...
+```
+
 [HTTPRoute]: https://gateway-api.sigs.k8s.io/reference/api-types/httproute/
 [HTTPRoute filters]: {{<gateway-api-spec>}}#httproutefilter
 [Gateway API documentation]: https://gateway-api.sigs.k8s.io/

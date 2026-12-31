@@ -1183,6 +1183,10 @@ type HeaderSettings struct {
 	// request processing (routing, tracing and built-in header manipulation).
 	EarlyRequestHeaderMutations []HeaderMutation `json:"earlyRequestHeaderMutations,omitempty" yaml:"earlyRequestHeaderMutations,omitempty"`
 
+	// LateRequestHeaderMutations defines an ordered list of header mutations applied to the request
+	// after all other HTTP filters, right before the router.
+	LateRequestHeaderMutations []HeaderMutation `json:"lateRequestHeaderMutations,omitempty" yaml:"lateRequestHeaderMutations,omitempty"`
+
 	// LateResponseHeaderMutations defines an ordered list of header mutations applied after envoy
 	// response processing.
 	LateResponseHeaderMutations []HeaderMutation `json:"lateResponseHeaderMutations,omitempty" yaml:"lateResponseHeaderMutations,omitempty"`

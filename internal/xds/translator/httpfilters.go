@@ -111,6 +111,11 @@ func newOrderedHTTPFilter(filter *hcmv3.HttpFilter) *OrderedHTTPFilter {
 		// the cors filter, and before the authn/authz filters, so that cross-site
 		// mutating requests are rejected without invoking external auth services.
 		order = 4
+	// Late request header mutations run after every other filter that acts on the request, and
+	// before the dynamic forward proxy so that its DNS lookup sees the final headers.
+	// Must be matched before the other header mutation filters, which share its type.
+	case filter.Name == lateRequestHeaderMutationFilterName:
+		order = 310
 	case isFilterType(filter, egv1a1.EnvoyFilterHeaderMutation):
 		// Ensure header mutation run before ext auth which might consume the header.
 		order = 5
@@ -157,13 +162,13 @@ func newOrderedHTTPFilter(filter *hcmv3.HttpFilter) *OrderedHTTPFilter {
 	case isFilterType(filter, egv1a1.EnvoyFilterCompressor):
 		order = 309
 	case isFilterType(filter, egv1a1.EnvoyFilterDynamicForwardProxy):
-		order = 310
+		order = 311
 	// Sits next to the router so that on the response path it sees the alt-svc header
 	// straight from upstream, before any other filter can rewrite or strip it.
 	case isFilterType(filter, egv1a1.EnvoyFilterAlternateProtocolsCache):
-		order = 311
-	case isFilterType(filter, egv1a1.EnvoyFilterRouter):
 		order = 312
+	case isFilterType(filter, egv1a1.EnvoyFilterRouter):
+		order = 313
 	}
 
 	return &OrderedHTTPFilter{
