@@ -1,0 +1,1 @@
+Added support for `backendSettings.retry.perRetry.timeout` on SecurityPolicy ExtAuth (gRPC and HTTP) and EnvoyExtensionPolicy ExtProc backends, which is now mapped to the Envoy `per_try_timeout` retry policy field. It remains unsupported (and rejected) for OIDC and remote JWKS backends.

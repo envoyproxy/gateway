@@ -30,6 +30,7 @@
               pathPrefix: /auth
               retryPolicy:
                 numRetries: 2
+                perTryTimeout: 3s
                 retryBackOff:
                   baseInterval: 0.200s
                   maxInterval: 3s
@@ -55,6 +56,7 @@
                 clusterName: securitypolicy/default/policy-for-http-route-1/default/grpc-backend
               retryPolicy:
                 numRetries: 2
+                perTryTimeout: 3s
                 retryBackOff:
                   baseInterval: 0.200s
                   maxInterval: 3s

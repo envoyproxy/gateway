@@ -24,6 +24,7 @@
                 clusterName: envoyextensionpolicy/default/policy-for-http-route/0
               retryPolicy:
                 numRetries: 2
+                perTryTimeout: 3s
                 retryBackOff:
                   baseInterval: 0.200s
                   maxInterval: 3s
