@@ -17,11 +17,12 @@ import (
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	routev3 "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
 	hcmv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
-	"google.golang.org/protobuf/proto"
+	protobuf "google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/ir"
+	"github.com/envoyproxy/gateway/internal/utils/proto"
 	"github.com/envoyproxy/gateway/internal/xds/types"
 )
 
@@ -90,7 +91,7 @@ func destinationSettingName(destName string) string {
 }
 
 // enableFilterOnRoute enables a filterType on the provided route.
-func enableFilterOnRoute(route *routev3.Route, filterName string, routeCfg proto.Message) error {
+func enableFilterOnRoute(route *routev3.Route, filterName string, routeCfg protobuf.Message) error {
 	if route == nil {
 		return errors.New("xds route is nil")
 	}
@@ -104,7 +105,7 @@ func enableFilterOnRoute(route *routev3.Route, filterName string, routeCfg proto
 	}
 
 	// Enable the corresponding filter for this route.
-	routeCfgAny, err := anypb.New(routeCfg)
+	routeCfgAny, err := proto.ToAnyWithValidation(routeCfg)
 	if err != nil {
 		return err
 	}

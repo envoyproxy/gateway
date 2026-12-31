@@ -1,0 +1,1 @@
+Fixed unchanged routes being resent to Envoy when another part of the configuration changed. Lua `filterContext`, ext_authz context extensions and consistent hash cookie attributes with two or more entries were emitted in a random order on each translation.
