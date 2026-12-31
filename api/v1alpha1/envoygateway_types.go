@@ -29,6 +29,8 @@ const (
 	DefaultKubernetesClientQPS int32 = 50
 	// DefaultKubernetesClientBurst defines the default Burst limit for the Kubernetes client.
 	DefaultKubernetesClientBurst int32 = 100
+	// DefaultMetricsCardinalityLimit defines the default limit on the series of a metric.
+	DefaultMetricsCardinalityLimit int32 = 2000
 )
 
 // +kubebuilder:object:root=true

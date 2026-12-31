@@ -13,6 +13,14 @@ type EnvoyGatewayMetrics struct {
 	Sinks []EnvoyGatewayMetricSink `json:"sinks,omitempty"`
 	// Prometheus defines the configuration for prometheus endpoint.
 	Prometheus *EnvoyGatewayPrometheusProvider `json:"prometheus,omitempty"`
+	// CardinalityLimit is the maximum number of series for each metric, for the
+	// Prometheus endpoint and all sinks. Series over the limit are merged into
+	// one series labelled `otel.metric.overflow="true"`. 0 disables the limit.
+	//
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:default=2000
+	CardinalityLimit *int32 `json:"cardinalityLimit,omitempty"`
 }
 
 // EnvoyGatewayMetricSink defines control plane

@@ -324,6 +324,9 @@ func GetEnvoyGatewayTelemetry(e *egv1a1.EnvoyGateway) *egv1a1.EnvoyGatewayTeleme
 		if e.Telemetry.Metrics.Prometheus == nil {
 			e.Telemetry.Metrics.Prometheus = DefaultEnvoyGatewayPrometheus()
 		}
+		if e.Telemetry.Metrics.CardinalityLimit == nil {
+			e.Telemetry.Metrics.CardinalityLimit = new(egv1a1.DefaultMetricsCardinalityLimit)
+		}
 		return e.Telemetry
 	}
 	e.Telemetry = DefaultEnvoyGatewayTelemetry()
@@ -346,7 +349,8 @@ func DefaultEnvoyGatewayTelemetry() *egv1a1.EnvoyGatewayTelemetry {
 // DefaultEnvoyGatewayMetrics returns a new EnvoyGatewayMetrics with default configuration parameters.
 func DefaultEnvoyGatewayMetrics() *egv1a1.EnvoyGatewayMetrics {
 	return &egv1a1.EnvoyGatewayMetrics{
-		Prometheus: DefaultEnvoyGatewayPrometheus(),
+		Prometheus:       DefaultEnvoyGatewayPrometheus(),
+		CardinalityLimit: new(egv1a1.DefaultMetricsCardinalityLimit),
 	}
 }
 

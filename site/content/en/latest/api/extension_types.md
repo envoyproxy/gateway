@@ -2233,6 +2233,7 @@ _Appears in:_
 | ---   | ---  | ---      | ---     | ---         |
 | `sinks` | _[EnvoyGatewayMetricSink](#envoygatewaymetricsink) array_ |  true  |  | Sinks defines the metric sinks where metrics are sent to. |
 | `prometheus` | _[EnvoyGatewayPrometheusProvider](#envoygatewayprometheusprovider)_ |  true  |  | Prometheus defines the configuration for prometheus endpoint. |
+| `cardinalityLimit` | _integer_ |  false  | 2000 | CardinalityLimit is the maximum number of series for each metric, for the<br />Prometheus endpoint and all sinks. Series over the limit are merged into<br />one series labelled `otel.metric.overflow="true"`. 0 disables the limit. |
 
 
 #### EnvoyGatewayOpenTelemetrySink

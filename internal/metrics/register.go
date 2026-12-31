@@ -109,6 +109,7 @@ func (r *Runner) start(address string, handler http.Handler) error {
 func (r *Runner) newOptions() (registerOptions, error) {
 	newOpts := registerOptions{}
 	newOpts.address = net.JoinHostPort(egv1a1.GatewayMetricsHost, fmt.Sprint(egv1a1.GatewayMetricsPort))
+	newOpts.cardinalityLimit = int(*apihelpers.GetEnvoyGatewayTelemetry(r.cfg.EnvoyGateway).Metrics.CardinalityLimit)
 
 	if apihelpers.DisablePrometheus(r.cfg.EnvoyGateway) {
 		newOpts.pullOptions.disable = true
@@ -162,7 +163,7 @@ func (r *Runner) newOptions() (registerOptions, error) {
 // registerForHandler sets the global metrics registry to the provided Prometheus registerer.
 // if enables prometheus, it will return a prom http handler.
 func (r *Runner) registerForHandler(opts *registerOptions) (http.Handler, error) {
-	otelOpts := []metric.Option{} //nolint:prealloc // capacity depends on runtime config across multiple register methods
+	otelOpts := []metric.Option{metric.WithCardinalityLimit(opts.cardinalityLimit)} //nolint:prealloc // capacity depends on runtime config across multiple register methods
 
 	if err := r.registerOTELPromExporter(&otelOpts, opts); err != nil {
 		return nil, err
@@ -276,8 +277,9 @@ func (r *Runner) registerOTELgRPCexporter(otelOpts *[]metric.Option, opts *regis
 }
 
 type registerOptions struct {
-	address     string
-	pullOptions struct {
+	address          string
+	cardinalityLimit int
+	pullOptions      struct {
 		registry prometheus.Registerer
 		gatherer prometheus.Gatherer
 		disable  bool

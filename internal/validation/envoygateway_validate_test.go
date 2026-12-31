@@ -714,6 +714,36 @@ func TestValidateEnvoyGateway(t *testing.T) {
 			expect: true,
 		},
 		{
+			name: "valid gateway metrics cardinality limit of zero",
+			eg: &egv1a1.EnvoyGateway{
+				EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{
+					Gateway:  apihelpers.DefaultGateway(),
+					Provider: apihelpers.DefaultEnvoyGatewayProvider(),
+					Telemetry: &egv1a1.EnvoyGatewayTelemetry{
+						Metrics: &egv1a1.EnvoyGatewayMetrics{
+							CardinalityLimit: new(int32(0)),
+						},
+					},
+				},
+			},
+			expect: true,
+		},
+		{
+			name: "invalid gateway metrics cardinality limit",
+			eg: &egv1a1.EnvoyGateway{
+				EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{
+					Gateway:  apihelpers.DefaultGateway(),
+					Provider: apihelpers.DefaultEnvoyGatewayProvider(),
+					Telemetry: &egv1a1.EnvoyGatewayTelemetry{
+						Metrics: &egv1a1.EnvoyGatewayMetrics{
+							CardinalityLimit: new(int32(-1)),
+						},
+					},
+				},
+			},
+			expect: false,
+		},
+		{
 			name: "invalid gateway metrics sink",
 			eg: &egv1a1.EnvoyGateway{
 				EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{
@@ -1506,6 +1536,7 @@ func TestEnvoyGatewayTelemetry(t *testing.T) {
 	assert.NotNil(t, egTelemetry.Metrics)
 	assert.False(t, egTelemetry.Metrics.Prometheus.Disable)
 	assert.Nil(t, egTelemetry.Metrics.Sinks)
+	assert.Equal(t, egv1a1.DefaultMetricsCardinalityLimit, *egTelemetry.Metrics.CardinalityLimit)
 
 	// override the telemetry config
 	// values should be updated
@@ -1535,6 +1566,7 @@ func TestEnvoyGatewayTelemetry(t *testing.T) {
 	assert.True(t, apihelpers.GetEnvoyGatewayTelemetry(eg).Metrics.Prometheus.Disable)
 	assert.Len(t, apihelpers.GetEnvoyGatewayTelemetry(eg).Metrics.Sinks, 2)
 	assert.Equal(t, egv1a1.MetricSinkTypeOpenTelemetry, apihelpers.GetEnvoyGatewayTelemetry(eg).Metrics.Sinks[0].Type)
+	assert.Equal(t, egv1a1.DefaultMetricsCardinalityLimit, *apihelpers.GetEnvoyGatewayTelemetry(eg).Metrics.CardinalityLimit)
 
 	// set eg defaults when telemetry is nil
 	// the telemetry should not be nil
