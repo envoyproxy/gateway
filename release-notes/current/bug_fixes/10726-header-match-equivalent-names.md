@@ -1,0 +1,1 @@
+Fixed HTTPRoute and GRPCRoute matches that list several headers with equivalent names, such as `X-Foo` and `x-foo`, never matching any request; only the first entry with a given name is now used and later ones are ignored, as Gateway API requires.
