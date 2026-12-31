@@ -687,6 +687,13 @@ func buildXdsCluster(args *xdsClusterArgs) (*buildClusterResult, error) {
 			if args.dns.RespectDNSTTL != nil {
 				dnsCluster.RespectDnsTtl = ptr.Deref(args.dns.RespectDNSTTL, true)
 			}
+			// Logical DNS (all addresses in a single endpoint) needs exactly one locality with
+			// exactly one endpoint, or Envoy rejects the cluster. Every destination setting
+			// becomes a locality, even an empty one, so require a single setting with a single
+			// endpoint and keep strict DNS otherwise.
+			if ptr.Deref(args.dns.Type, egv1a1.StrictDNSType) == egv1a1.LogicalDNSType && hasSingleEndpoint(args.settings) {
+				dnsCluster.AllAddressesInSingleEndpoint = true
+			}
 		}
 		dnsClusterAny, err := proto.ToAnyWithValidation(dnsCluster)
 		if err != nil {
@@ -1130,6 +1137,11 @@ func buildCircuitBreakerRetryBudget(rb *ir.RetryBudget) *clusterv3.CircuitBreake
 		trb.MinRetryConcurrency = wrapperspb.UInt32(rb.MinRetryConcurrency)
 	}
 	return trb
+}
+
+// hasSingleEndpoint reports whether a cluster has one destination setting with one endpoint.
+func hasSingleEndpoint(settings []*ir.DestinationSetting) bool {
+	return len(settings) == 1 && len(settings[0].Endpoints) == 1
 }
 
 func buildXdsClusterLoadAssignment(clusterName string, args *types.LoadAssignmentArgs) *endpointv3.ClusterLoadAssignment {
