@@ -104,7 +104,7 @@ does not support:
   ([envoyproxy/envoy#48957](https://github.com/envoyproxy/envoy/issues/48957)).
 
 A policy that violates these restrictions through an inherited configuration is marked
-invalid, and the route returns 500.
+invalid, and the route refuses every request.
 
 Without `anyOf`, every configured method is required, as before.
 

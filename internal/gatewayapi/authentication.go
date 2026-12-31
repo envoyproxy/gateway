@@ -15,6 +15,7 @@ import (
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
+	"github.com/envoyproxy/gateway/internal/ir"
 )
 
 const authenticationAnySuffix = "/authentication-any"
@@ -98,6 +99,15 @@ func validateAuthentication(policy *egv1a1.SecurityPolicy) error {
 		}
 	}
 	return nil
+}
+
+// closeAuthenticationAny drops the methods of a policy that validateAuthentication
+// rejected. Its settings can move a request to another route before the direct
+// response of the closed route applies. AuthenticationAny stays set, so the gate
+// denies every request for lack of a method that could satisfy it.
+func closeAuthenticationAny(security *ir.SecurityFeatures) {
+	security.JWT = nil
+	security.BasicAuth = nil
 }
 
 // basicAuthName names the BasicAuth filter a policy applies to a route. Without

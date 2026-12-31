@@ -184,6 +184,17 @@ securityPolicies:
           name: httproute-invalid
       authentication:
         anyOf: [JWT, BasicAuth]
+      jwt:
+        providers:
+          - name: issuer
+            issuer: https://issuer.example
+            audiences: [test-api]
+            recomputeRoute: true
+            claimToHeaders:
+              - claim: sub
+                header: x-sub
+            remoteJWKS:
+              uri: https://issuer.example/keys
       basicAuth:
         users:
           name: users-secret1

@@ -1255,7 +1255,8 @@ func (t *Translator) translateSecurityPolicyForRoute(
 		hasNonExtAuthError bool
 	)
 
-	errs = validateAuthentication(policy)
+	authenticationErr := validateAuthentication(policy)
+	errs = authenticationErr
 	if policy.Spec.CORS != nil {
 		if cors, err = t.buildCORS(policy.Spec.CORS); err != nil {
 			err = perr.WithMessage(err, "CORS")
@@ -1391,6 +1392,9 @@ func (t *Translator) translateSecurityPolicyForRoute(
 			BasicAuth:         basicAuth,
 			ExtAuth:           extAuth,
 			Authorization:     authorization,
+		}
+		if authenticationErr != nil {
+			closeAuthenticationAny(securityFeatures)
 		}
 
 		irKey := t.getIRKey(gtwCtx.Gateway)
@@ -1617,7 +1621,8 @@ func (t *Translator) translateSecurityPolicyForListeners(
 		hasNonExtAuthError    bool
 	)
 
-	errs = validateAuthentication(policy)
+	authenticationErr := validateAuthentication(policy)
+	errs = authenticationErr
 	if policy.Spec.CORS != nil {
 		if cors, err = t.buildCORS(policy.Spec.CORS); err != nil {
 			err = perr.WithMessage(err, "CORS")
@@ -1722,6 +1727,9 @@ func (t *Translator) translateSecurityPolicyForListeners(
 		BasicAuth:         basicAuth,
 		ExtAuth:           extAuth,
 		Authorization:     authorization,
+	}
+	if authenticationErr != nil {
+		closeAuthenticationAny(securityFeatures)
 	}
 
 	routesWithDirectResponse := sets.New[string]()
