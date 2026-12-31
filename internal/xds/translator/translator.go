@@ -937,7 +937,7 @@ func (t *Translator) addRouteToRouteConfig(
 			}
 
 			var err error
-			if needsRouteCluster(httpRoute.Destination) {
+			if httpRoute.Destination.NeedsRouteCluster() {
 				// In these cases we create a cluster per setting
 				//
 				// * ZoneAware routing is enabled
@@ -1160,7 +1160,7 @@ func (t *Translator) processTCPListenerXdsTranslation(
 		patchProxyProtocolFilter(xdsListener, tcpListener.ProxyProtocol)
 
 		for _, route := range tcpListener.Routes {
-			if needsRouteCluster(route.Destination) {
+			if route.Destination.NeedsRouteCluster() {
 				if err := processXdsCluster(tCtx,
 					route.Destination.Name,
 					route.Destination.Settings,
@@ -1290,7 +1290,7 @@ func (t *Translator) processUDPListenerXdsTranslation(
 		// translator
 		if udpListener.Route != nil {
 			// 1:1 between IR UDPRoute and xDS Cluster
-			if needsRouteCluster(udpListener.Route.Destination) {
+			if udpListener.Route.Destination.NeedsRouteCluster() {
 				if err := processXdsCluster(tCtx,
 					udpListener.Route.Destination.Name,
 					udpListener.Route.Destination.Settings,

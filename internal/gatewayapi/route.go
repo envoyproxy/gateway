@@ -118,7 +118,8 @@ func (t *Translator) processHTTPRouteParentRefs(httpRoute *HTTPRouteContext, res
 		// Need to compute Route rules within the parentRef loop because
 		// any conditions that come out of it have to go on each RouteParentStatus,
 		// not on the Route as a whole.
-		routesWithBackends, errs, unacceptedRules := t.processHTTPRouteRules(httpRoute, parentRef, resources, xdsIR)
+		pattern := getStatPattern(httpRoute, parentRef, t.GatewayControllerName)
+		routesWithBackends, errs, unacceptedRules := t.processHTTPRouteRules(httpRoute, parentRef, resources, xdsIR, pattern)
 		if len(errs) > 0 {
 			routeStatus := GetRouteStatus(httpRoute)
 			// errs are already grouped by condition type in TypedErrorCollector
@@ -184,7 +185,7 @@ func (t *Translator) processHTTPRouteParentRefs(httpRoute *HTTPRouteContext, res
 				"Resolved all the Object references for the Route",
 			)
 		}
-		hasHostnameIntersection := t.processHTTPRouteParentRefListener(httpRoute, routesWithBackends, parentRef, xdsIR)
+		hasHostnameIntersection, emittedRoutes := t.processHTTPRouteParentRefListener(httpRoute, routesWithBackends, parentRef, xdsIR)
 		if !hasHostnameIntersection {
 			routeStatus := GetRouteStatus(httpRoute)
 			status.SetRouteStatusCondition(routeStatus,
@@ -215,7 +216,53 @@ func (t *Translator) processHTTPRouteParentRefs(httpRoute *HTTPRouteContext, res
 				"Route is accepted",
 			)
 		}
+
+		if warning := httpRouteNameWarning(httpRoute.Name, pattern, emittedRoutes); warning != "" {
+			status.SetRouteStatusCondition(GetRouteStatus(httpRoute),
+				parentRef.routeParentStatusIdx,
+				httpRoute.GetGeneration(),
+				status.RouteConditionWarning,
+				metav1.ConditionTrue,
+				status.RouteReasonNameContainsDots,
+				warning,
+			)
+		}
 	}
+}
+
+func httpRouteNameWarning(name, pattern string, routes []*ir.HTTPRoute) string {
+	dottedRoute := strings.Contains(name, ".")
+	usesRule := strings.Contains(pattern, egv1a1.StatFormatterRouteRuleName)
+	if !dottedRoute && !usesRule {
+		return ""
+	}
+
+	usesRoute := pattern == "" || strings.Contains(pattern, egv1a1.StatFormatterRouteName)
+	for _, route := range routes {
+		// Mirror clusters always use the route name, independent of clusterStatName.
+		if dottedRoute {
+			for _, mirror := range route.Mirrors {
+				if mirror.Destination != nil {
+					return dottedNameWarning("HTTPRoute", name)
+				}
+			}
+		}
+		dest := route.Destination
+		if dest == nil || !dest.NeedsRouteCluster() {
+			continue
+		}
+		if dottedRoute && usesRoute {
+			return dottedNameWarning("HTTPRoute", name)
+		}
+		if usesRule && dest.Metadata != nil && strings.Contains(dest.Metadata.SectionName, ".") {
+			return dottedNameWarning("HTTPRoute rule", dest.Metadata.SectionName)
+		}
+	}
+	return ""
+}
+
+func dottedNameWarning(kind, name string) string {
+	return fmt.Sprintf("Dots in %s name %q can cause Envoy to truncate Prometheus cluster labels and produce duplicate metric series. Avoid dots in %s names.", kind, name, kind)
 }
 
 func formatDroppedRuleMessage(unacceptedRules []int, err status.Error) string {
@@ -250,13 +297,11 @@ type httpRouteWithBackendDestinations struct {
 	statName                 *string
 }
 
-func (t *Translator) processHTTPRouteRules(httpRoute *HTTPRouteContext, parentRef *RouteParentContext, resources *resource.Resources, xdsIR resource.XdsIRMap) ([]*httpRouteWithBackendDestinations, []status.Error, []int) {
+func (t *Translator) processHTTPRouteRules(httpRoute *HTTPRouteContext, parentRef *RouteParentContext, resources *resource.Resources, xdsIR resource.XdsIRMap, pattern string) ([]*httpRouteWithBackendDestinations, []status.Error, []int) {
 	var (
 		routesWithBackends []*httpRouteWithBackendDestinations
 		errorCollector     = &status.TypedErrorCollector{}
 	)
-	pattern := getStatPattern(httpRoute, parentRef, t.GatewayControllerName)
-
 	// process each HTTPRouteRule, generate a unique Xds IR HTTPRoute per match of the rule
 	unacceptedRules := sets.NewInt()
 	for ruleIdx, rule := range httpRoute.Spec.Rules {
@@ -1468,7 +1513,7 @@ func (t *Translator) processGRPCRouteParentRefs(grpcRoute *GRPCRouteContext, res
 		if parentRef.HasCondition(grpcRoute, gwapiv1.RouteConditionAccepted, metav1.ConditionFalse) {
 			continue
 		}
-		hasHostnameIntersection := t.processHTTPRouteParentRefListener(grpcRoute, routesWithBackends, parentRef, xdsIR)
+		hasHostnameIntersection, _ := t.processHTTPRouteParentRefListener(grpcRoute, routesWithBackends, parentRef, xdsIR)
 		if !hasHostnameIntersection {
 			routeStatus := GetRouteStatus(grpcRoute)
 			status.SetRouteStatusCondition(routeStatus,
@@ -1977,9 +2022,10 @@ func (t *Translator) processGRPCRouteMethodRegularExpression(method *gwapiv1.GRP
 	}
 }
 
-func (t *Translator) processHTTPRouteParentRefListener(route RouteContext, routesWithBackends []*httpRouteWithBackendDestinations, parentRef *RouteParentContext, xdsIR resource.XdsIRMap) bool {
+func (t *Translator) processHTTPRouteParentRefListener(route RouteContext, routesWithBackends []*httpRouteWithBackendDestinations, parentRef *RouteParentContext, xdsIR resource.XdsIRMap) (bool, []*ir.HTTPRoute) {
 	// need to check hostname intersection if there are listeners
 	hasHostnameIntersection := len(parentRef.listeners) == 0
+	var emittedRoutes []*ir.HTTPRoute
 
 	for _, listener := range parentRef.listeners {
 		if routeIntersectsListener(GetHostnames(route), listener) {
@@ -2066,10 +2112,11 @@ func (t *Translator) processHTTPRouteParentRefListener(route RouteContext, route
 			}
 
 			irListener.Routes = append(irListener.Routes, perHostRoutes...)
+			emittedRoutes = append(emittedRoutes, perHostRoutes...)
 		}
 	}
 
-	return hasHostnameIntersection
+	return hasHostnameIntersection, emittedRoutes
 }
 
 // routeKey returns a "kind/namespace/name" key for a route resource.

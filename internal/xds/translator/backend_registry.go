@@ -35,12 +35,6 @@ func resolveBackendClusters(rd *ir.RouteDestination, backendIndex backendCluster
 	return bcs
 }
 
-// needsRouteCluster reports whether rd needs its own route-scoped cluster: it has non-merged
-// Settings, or no backends at all (a placeholder destination still needs a real EDS cluster).
-func needsRouteCluster(rd *ir.RouteDestination) bool {
-	return len(rd.Settings) > 0 || len(rd.BackendClusterRefs) == 0
-}
-
 // singleClusterDestinationName returns rd's single Envoy Cluster name — TCP/UDP/TLS routes have no
 // weighted-clusters mechanism, so exactly one of rd.Settings/rd.BackendClusterRefs must resolve it.
 func singleClusterDestinationName(rd *ir.RouteDestination) string {

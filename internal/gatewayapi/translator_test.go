@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	k8sresource "k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -37,6 +38,7 @@ import (
 	"github.com/envoyproxy/gateway/internal/endpoint"
 	"github.com/envoyproxy/gateway/internal/envoygateway/config"
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
+	"github.com/envoyproxy/gateway/internal/gatewayapi/status"
 	"github.com/envoyproxy/gateway/internal/ir"
 	"github.com/envoyproxy/gateway/internal/logging"
 	"github.com/envoyproxy/gateway/internal/utils"
@@ -49,6 +51,127 @@ import (
 
 func mustUnmarshal(t *testing.T, val []byte, out any) {
 	require.NoError(t, yaml.UnmarshalStrict(val, out, yaml.DisallowUnknownFields))
+}
+
+func TestHTTPRouteNameWarning(t *testing.T) {
+	base, err := os.ReadFile("testdata/base/base.yaml")
+	require.NoError(t, err)
+	input, err := os.ReadFile("testdata/httproute-with-dot-in-name.in.yaml")
+	require.NoError(t, err)
+	fixture := &resource.Resources{}
+	mustUnmarshal(t, base, fixture)
+	mustUnmarshal(t, input, fixture)
+	fixture.Namespaces = []*corev1.Namespace{{ObjectMeta: metav1.ObjectMeta{Name: "default"}}}
+	fixture.Services = []*corev1.Service{{
+		ObjectMeta: metav1.ObjectMeta{Name: "service-1", Namespace: "default"},
+		Spec: corev1.ServiceSpec{
+			ClusterIP: "10.0.0.1",
+			Ports:     []corev1.ServicePort{{Port: 8080, Protocol: corev1.ProtocolTCP}},
+		},
+	}}
+	fixture.EndpointSlices = []*discoveryv1.EndpointSlice{{
+		ObjectMeta:  metav1.ObjectMeta{Namespace: "default", Labels: map[string]string{discoveryv1.LabelServiceName: "service-1"}},
+		AddressType: discoveryv1.AddressTypeIPv4,
+		Ports:       []discoveryv1.EndpointPort{{Name: new(""), Port: new(int32(8080)), Protocol: new(corev1.ProtocolTCP)}},
+		Endpoints:   []discoveryv1.Endpoint{{Addresses: []string{"10.0.0.2"}, Conditions: discoveryv1.EndpointConditions{Ready: new(true)}}},
+	}}
+
+	for _, tc := range []struct {
+		name    string
+		route   string
+		pattern string
+		merge   bool
+		modify  func(*gwapiv1.HTTPRouteRule)
+		warn    string
+	}{
+		{name: "default uses rule index", route: "echo"},
+		{name: "default uses route name", route: "echo.example", warn: "echo.example"},
+		{name: "custom omits route name", route: "echo.example", pattern: "%ROUTE_NAMESPACE%/%ROUTE_RULE_NUMBER%"},
+		{name: "custom includes route name", route: "echo.example", pattern: "%ROUTE_NAMESPACE%/%ROUTE_NAME%", warn: "echo.example"},
+		{name: "custom includes rule name", route: "echo", pattern: "%ROUTE_NAME%/%ROUTE_RULE_NAME%", warn: "rule.one"},
+		{name: "shared backend", route: "echo.example", merge: true},
+		{name: "shared backend ignores rule pattern", route: "echo", merge: true, pattern: "%ROUTE_RULE_NAME%"},
+		{
+			name: "mirror uses route name", route: "echo.example", pattern: "%ROUTE_RULE_NUMBER%", warn: "echo.example",
+			modify: func(rule *gwapiv1.HTTPRouteRule) {
+				rule.Filters = []gwapiv1.HTTPRouteFilter{{
+					Type: gwapiv1.HTTPRouteFilterRequestMirror,
+					RequestMirror: &gwapiv1.HTTPRequestMirrorFilter{
+						BackendRef: rule.BackendRefs[0].BackendObjectReference,
+					},
+				}}
+			},
+		},
+		{
+			name: "filtered backend cannot merge", route: "echo.example", merge: true, warn: "echo.example",
+			modify: func(rule *gwapiv1.HTTPRouteRule) {
+				rule.BackendRefs[0].Filters = []gwapiv1.HTTPRouteFilter{{
+					Type:                  gwapiv1.HTTPRouteFilterRequestHeaderModifier,
+					RequestHeaderModifier: &gwapiv1.HTTPHeaderFilter{Remove: []string{"x-test"}},
+				}}
+			},
+		},
+		{
+			name: "redirect has no cluster", route: "echo.example",
+			modify: func(rule *gwapiv1.HTTPRouteRule) {
+				rule.BackendRefs = nil
+				rule.Filters = []gwapiv1.HTTPRouteFilter{{
+					Type:            gwapiv1.HTTPRouteFilterRequestRedirect,
+					RequestRedirect: &gwapiv1.HTTPRequestRedirectFilter{Scheme: new("https")},
+				}}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resources := fixture.DeepCopy()
+			route := resources.HTTPRoutes[0]
+			route.Name = tc.route
+			route.Spec.Rules[0].Name = new(gwapiv1.SectionName("rule.one"))
+			if tc.modify != nil {
+				tc.modify(&route.Spec.Rules[0])
+			}
+			if tc.pattern != "" {
+				resources.EnvoyProxyForGatewayClass = &egv1a1.EnvoyProxy{
+					Spec: egv1a1.EnvoyProxySpec{
+						Telemetry: &egv1a1.ProxyTelemetry{
+							Metrics: &egv1a1.ProxyMetrics{ClusterStatName: &tc.pattern},
+						},
+					},
+				}
+			}
+			var mergeBackends *MergeBackendsConfig
+			if tc.merge {
+				mergeBackends = &MergeBackendsConfig{}
+			}
+			translator := &Translator{
+				BootstrapValidator:    bootstrap.Validator{},
+				MergeBackends:         mergeBackends,
+				GatewayControllerName: egv1a1.GatewayControllerName,
+				GatewayClassName:      "envoy-gateway-class",
+				ControllerNamespace:   "envoy-gateway-system",
+				Logger:                logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo),
+			}
+			got, err := translator.Translate(t.Context(), resources)
+			require.NoError(t, err)
+			require.Len(t, got.HTTPRoutes, 1)
+			require.Len(t, got.HTTPRoutes[0].Status.Parents, 1)
+			conditions := got.HTTPRoutes[0].Status.Parents[0].Conditions
+			require.True(t, meta.IsStatusConditionTrue(conditions, string(gwapiv1.RouteConditionAccepted)))
+			require.True(t, meta.IsStatusConditionTrue(conditions, string(gwapiv1.RouteConditionResolvedRefs)))
+			warning := meta.FindStatusCondition(conditions, string(status.RouteConditionWarning))
+			if tc.warn == "" {
+				require.Nil(t, warning)
+				return
+			}
+			require.NotNil(t, warning)
+			require.Equal(t, metav1.ConditionTrue, warning.Status)
+			require.Equal(t, string(status.RouteReasonNameContainsDots), warning.Reason)
+			require.Contains(t, warning.Message, tc.warn)
+			if tc.warn == tc.route {
+				require.NotContains(t, warning.Message, "rule.one")
+			}
+		})
+	}
 }
 
 func TestTranslate(t *testing.T) {

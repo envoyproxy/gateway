@@ -2410,6 +2410,12 @@ type RouteDestination struct {
 	Metadata *ResourceMetadata `json:"metadata,omitempty" yaml:"metadata,omitempty"`
 }
 
+// NeedsRouteCluster reports whether the destination has non-merged settings or
+// no backends at all (a placeholder still needs a real EDS cluster).
+func (r *RouteDestination) NeedsRouteCluster() bool {
+	return len(r.Settings) > 0 || len(r.BackendClusterRefs) == 0
+}
+
 // Validate the fields within the RouteDestination structure. BackendCluster-level validation
 // happens once per distinct cluster, not here per-ref.
 func (r *RouteDestination) Validate() error {
