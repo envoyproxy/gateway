@@ -396,14 +396,9 @@ func (r *gatewayAPIReconciler) Reconcile(ctx context.Context, _ reconcile.Reques
 	// 1. gets all GatewayClass statuses and put it in a set
 	// 2. deletes the reconciled gateway classes names from the set
 	// 3. deletes the remaining from watchable (representing non-existent gateway classes)
+	//    only when Reconcile finishes without error, so a transient abort does not evict
+	//    tracked statuses until the workqueue retries.
 	gcStatusToDelete := r.loadGatewayClassStatusToDelete()
-
-	defer func() {
-		for _, key := range gcStatusToDelete.UnsortedList() {
-			logger.Info("delete from GatewayClass statuses", "key", key)
-			r.resources.GatewayClassStatuses.Delete(key)
-		}
-	}()
 
 	// The gatewayclass was already deleted/finalized and there are stale queue entries.
 	if managedGCs == nil {
@@ -411,6 +406,7 @@ func (r *gatewayAPIReconciler) Reconcile(ctx context.Context, _ reconcile.Reques
 			r.pruneBackends(nil)
 		}
 		r.resources.GatewayAPIResources.Delete(string(r.classController))
+		r.deleteGatewayClassStatuses(gcStatusToDelete, logger)
 		logger.Info("no accepted gatewayclass")
 		return reconcile.Result{}, nil
 	}
@@ -424,13 +420,16 @@ func (r *gatewayAPIReconciler) Reconcile(ctx context.Context, _ reconcile.Reques
 	// - Referenced resources: Services, ServiceImports, EndpointSlices, Secrets, ConfigMaps ...
 	gwcResources := make(resource.ControllerResources, 0, len(managedGCs))
 	for _, managedGC := range managedGCs {
-		gwcResource, err := r.reconcileGatewayClass(ctx, managedGC, gcStatusToDelete, logger)
+		gwcResource, err := r.reconcileGatewayClass(ctx, managedGC, logger)
 		if err != nil {
 			// A transient error here aborts the entire Reconcile call: managedGCs after this
-			// one are left unprocessed this pass, and GatewayAPIResources is never Store()'d
-			// below, so the previous snapshot is left untouched until the workqueue retries.
+			// one are left unprocessed this pass, GatewayAPIResources is never Store()'d
+			// below, and gcStatusToDelete is not drained, so the previous resource snapshot
+			// is retained and tracked GatewayClassStatuses are not evicted until the workqueue
+			// retries (status writes already stored for earlier classes remain).
 			return reconcile.Result{}, err
 		}
+		gcStatusToDelete.Delete(utils.NamespacedName(managedGC))
 		gwcResources = append(gwcResources, gwcResource)
 	}
 
@@ -466,6 +465,7 @@ func (r *gatewayAPIReconciler) Reconcile(ctx context.Context, _ reconcile.Reques
 		Message: message.ProviderResourcesMessageName,
 	}, 1)
 
+	r.deleteGatewayClassStatuses(gcStatusToDelete, logger)
 	logger.Info("reconciled gateways successfully")
 	return reconcile.Result{}, nil
 }
@@ -477,7 +477,7 @@ func (r *gatewayAPIReconciler) Reconcile(ctx context.Context, _ reconcile.Reques
 // A transient error aborts processing for this GatewayClass and is returned to the caller.
 // The caller (Reconcile) in turn aborts the entire Reconcile call on any such error, so the
 // workqueue retries the whole batch - this mirrors the original inline behavior exactly.
-func (r *gatewayAPIReconciler) reconcileGatewayClass(ctx context.Context, managedGC *gwapiv1.GatewayClass, gcStatusToDelete sets.Set[types.NamespacedName], logger logging.Logger) (*resource.Resources, error) {
+func (r *gatewayAPIReconciler) reconcileGatewayClass(ctx context.Context, managedGC *gwapiv1.GatewayClass, logger logging.Logger) (*resource.Resources, error) {
 	// Initialize resource types.
 	gwcResource := resource.NewResources()
 	gwcResource.GatewayClass = managedGC
@@ -554,10 +554,6 @@ func (r *gatewayAPIReconciler) reconcileGatewayClass(ctx context.Context, manage
 			status.MsgValidGatewayClass)
 		r.resources.GatewayClassStatuses.Store(utils.NamespacedName(managedGC), &managedGC.Status)
 	}
-
-	// it's safe here to mark this GatewayClass as handled: gwcResource is returned to the
-	// caller regardless of what happens below, so it will end up in the caller's gwcResources.
-	gcStatusToDelete.Delete(utils.NamespacedName(managedGC))
 
 	// process global resources
 	// add the OIDC HMAC Secret to the resourceTree
@@ -755,6 +751,13 @@ func (r *gatewayAPIReconciler) loadGatewayClassStatusToDelete() sets.Set[types.N
 	}
 
 	return res
+}
+
+func (r *gatewayAPIReconciler) deleteGatewayClassStatuses(gcStatusToDelete sets.Set[types.NamespacedName], logger logging.Logger) {
+	for _, key := range gcStatusToDelete.UnsortedList() {
+		logger.Info("delete from GatewayClass statuses", "key", key)
+		r.resources.GatewayClassStatuses.Delete(key)
+	}
 }
 
 func (r *gatewayAPIReconciler) processEnvoyProxySecretRef(ctx context.Context, gwcResource *resource.Resources) error {
