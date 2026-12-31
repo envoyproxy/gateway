@@ -1114,6 +1114,8 @@ spec:
 
 After applying the configuration, you will see the change in both containers in the `envoyproxy` deployment.
 
+Note that on Kubernetes 1.33 and above, the `shutdown-manager` runs as a native sidecar init container. Patch entries targeting it under `containers`, like the `shutdown-manager` entry in the example above, are applied to the init container.
+
 ### Patching Service for EnvoyProxy
 
 For example, the following configuration will add an annotation for the `envoyproxy` service:
