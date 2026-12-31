@@ -26,8 +26,12 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	ktypes "k8s.io/apimachinery/pkg/types"
+	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/crypto"
@@ -347,6 +351,264 @@ func TestRunner(t *testing.T) {
 		// Wait for the IR to be empty after deletion
 		return !r.cache.SnapshotHasIrKey("test") && len(xdsIR.LoadAll()) == 0
 	}, time.Second*5, time.Millisecond*50)
+}
+
+// patchPolicyStatus returns the status of an EnvoyPatchPolicy in the default
+// namespace, with one ancestor per given Gateway name.
+func patchPolicyStatus(name string, gateways ...string) *ir.EnvoyPatchPolicyStatus {
+	status := &gwapiv1.PolicyStatus{}
+	for _, gateway := range gateways {
+		status.Ancestors = append(status.Ancestors, gwapiv1.PolicyAncestorStatus{
+			AncestorRef: gwapiv1.ParentReference{Name: gwapiv1.ObjectName(gateway)},
+			Conditions:  []metav1.Condition{{Type: "Accepted", Status: metav1.ConditionTrue, Reason: "Accepted"}},
+		})
+	}
+	return &ir.EnvoyPatchPolicyStatus{Name: name, Namespace: "default", Status: status}
+}
+
+// storedPatchPolicyStatuses returns the stored EnvoyPatchPolicy statuses, each
+// as the policy name and the Gateway names of its ancestors.
+func storedPatchPolicyStatuses(resources *message.ProviderResources) map[string][]string {
+	stored := map[string][]string{}
+	for key, status := range resources.EnvoyPatchPolicyStatuses.LoadAll() {
+		gateways := []string{}
+		for i := range status.Ancestors {
+			gateways = append(gateways, string(status.Ancestors[i].AncestorRef.Name))
+		}
+		stored[key.Name] = gateways
+	}
+	return stored
+}
+
+func TestEnvoyPatchPolicyStatuses(t *testing.T) {
+	tests := []struct {
+		name  string
+		steps func(r *Runner)
+		want  map[string][]string
+	}{
+		{
+			name: "statuses of another xds ir are kept",
+			steps: func(r *Runner) {
+				r.publishEnvoyPatchPolicyStatuses("gw-a", []*ir.EnvoyPatchPolicyStatus{patchPolicyStatus("epp-a", "gw-a")})
+				r.publishEnvoyPatchPolicyStatuses("gw-b", nil)
+			},
+			want: map[string][]string{"epp-a": {"gw-a"}},
+		},
+		{
+			name: "status no longer reported by its xds ir is deleted",
+			steps: func(r *Runner) {
+				r.publishEnvoyPatchPolicyStatuses("gw-a", []*ir.EnvoyPatchPolicyStatus{
+					patchPolicyStatus("epp-a", "gw-a"),
+					patchPolicyStatus("epp-a2", "gw-a"),
+				})
+				r.publishEnvoyPatchPolicyStatuses("gw-b", []*ir.EnvoyPatchPolicyStatus{patchPolicyStatus("epp-b", "gw-b")})
+				r.publishEnvoyPatchPolicyStatuses("gw-a", []*ir.EnvoyPatchPolicyStatus{patchPolicyStatus("epp-a", "gw-a")})
+			},
+			want: map[string][]string{"epp-a": {"gw-a"}, "epp-b": {"gw-b"}},
+		},
+		{
+			name: "statuses of a deleted xds ir are deleted",
+			steps: func(r *Runner) {
+				r.publishEnvoyPatchPolicyStatuses("gw-a", []*ir.EnvoyPatchPolicyStatus{patchPolicyStatus("epp-a", "gw-a")})
+				r.publishEnvoyPatchPolicyStatuses("gw-b", []*ir.EnvoyPatchPolicyStatus{patchPolicyStatus("epp-b", "gw-b")})
+				r.deleteEnvoyPatchPolicyStatuses("gw-a")
+			},
+			want: map[string][]string{"epp-b": {"gw-b"}},
+		},
+		{
+			name: "policy moved to another xds ir that is translated first",
+			steps: func(r *Runner) {
+				r.publishEnvoyPatchPolicyStatuses("gw-a", []*ir.EnvoyPatchPolicyStatus{patchPolicyStatus("epp", "gw-a")})
+				r.publishEnvoyPatchPolicyStatuses("gw-b", []*ir.EnvoyPatchPolicyStatus{patchPolicyStatus("epp", "gw-b")})
+				r.publishEnvoyPatchPolicyStatuses("gw-a", nil)
+			},
+			want: map[string][]string{"epp": {"gw-b"}},
+		},
+		{
+			name: "policy moved to another xds ir that is translated last",
+			steps: func(r *Runner) {
+				r.publishEnvoyPatchPolicyStatuses("gw-a", []*ir.EnvoyPatchPolicyStatus{patchPolicyStatus("epp", "gw-a")})
+				r.publishEnvoyPatchPolicyStatuses("gw-a", nil)
+				r.publishEnvoyPatchPolicyStatuses("gw-b", []*ir.EnvoyPatchPolicyStatus{patchPolicyStatus("epp", "gw-b")})
+			},
+			want: map[string][]string{"epp": {"gw-b"}},
+		},
+		{
+			name: "status without ancestors is not stored and keeps the stored one",
+			steps: func(r *Runner) {
+				r.publishEnvoyPatchPolicyStatuses("gw-a", []*ir.EnvoyPatchPolicyStatus{patchPolicyStatus("epp-a", "gw-a")})
+				r.publishEnvoyPatchPolicyStatuses("gw-a", []*ir.EnvoyPatchPolicyStatus{
+					patchPolicyStatus("epp-a"),
+					patchPolicyStatus("epp-a2"),
+				})
+			},
+			want: map[string][]string{"epp-a": {"gw-a"}},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			pResource := new(message.ProviderResources)
+			r := New(&Config{ProviderResources: pResource})
+			tc.steps(r)
+			require.Equal(t, tc.want, storedPatchPolicyStatuses(pResource))
+		})
+	}
+}
+
+func TestRunner_EnvoyPatchPolicyStatuses(t *testing.T) {
+	caFile, certFile, keyFile, cleanup := setupTLSCerts(t)
+	defer cleanup()
+
+	xdsIR := new(message.XdsIR)
+	pResource := new(message.ProviderResources)
+	cfg, err := config.New(os.Stdout, os.Stderr)
+	require.NoError(t, err)
+	r := New(&Config{
+		Server:            *cfg,
+		ProviderResources: pResource,
+		XdsIR:             xdsIR,
+		TLSCertPath:       certFile,
+		TLSKeyPath:        keyFile,
+		TLSCaPath:         caFile,
+	})
+
+	ctx, cancel := context.WithCancel(newTestTraceContext())
+	require.NoError(t, r.Start(ctx))
+	defer func() {
+		cancel()
+		require.NoError(t, r.Close())
+	}()
+
+	// Updates are handled one at a time, so once the status of a Gateway's
+	// policy is stored, the Gateways stored before it are fully handled.
+	for _, gateway := range []string{"gw-a", "gw-b", "gw-c"} {
+		policy := "epp-" + gateway
+		xdsIR.Store(gateway, &message.XdsIRWithContext{
+			XdsIR: &ir.Xds{EnvoyPatchPolicies: []*ir.EnvoyPatchPolicy{
+				{EnvoyPatchPolicyStatus: *patchPolicyStatus(policy, gateway)},
+			}},
+			Context: newTestTraceContext(),
+		})
+		require.Eventually(t, func() bool {
+			_, ok := pResource.EnvoyPatchPolicyStatuses.Load(ktypes.NamespacedName{Namespace: "default", Name: policy})
+			return ok
+		}, time.Second*5, time.Millisecond*50)
+	}
+	require.Contains(t, storedPatchPolicyStatuses(pResource), "epp-gw-a")
+
+	// Deleting a Gateway deletes the statuses of its policies only.
+	xdsIR.Delete("gw-a")
+	require.Eventually(t, func() bool {
+		_, ok := pResource.EnvoyPatchPolicyStatuses.Load(ktypes.NamespacedName{Namespace: "default", Name: "epp-gw-a"})
+		return !ok
+	}, time.Second*5, time.Millisecond*50)
+	stored := storedPatchPolicyStatuses(pResource)
+	require.Contains(t, stored, "epp-gw-b")
+	require.Contains(t, stored, "epp-gw-c")
+}
+
+// startPatchPolicyRunner starts a Runner that is closed when the test ends, and
+// returns the maps it reads the xDS IRs from and stores the statuses in.
+func startPatchPolicyRunner(t *testing.T) (*message.XdsIR, *message.ProviderResources) {
+	caFile, certFile, keyFile, cleanup := setupTLSCerts(t)
+	t.Cleanup(cleanup)
+
+	xdsIR := new(message.XdsIR)
+	pResource := new(message.ProviderResources)
+	cfg, err := config.New(os.Stdout, os.Stderr)
+	require.NoError(t, err)
+	r := New(&Config{
+		Server:            *cfg,
+		ProviderResources: pResource,
+		XdsIR:             xdsIR,
+		TLSCertPath:       certFile,
+		TLSKeyPath:        keyFile,
+		TLSCaPath:         caFile,
+	})
+
+	ctx, cancel := context.WithCancel(newTestTraceContext())
+	require.NoError(t, r.Start(ctx))
+	t.Cleanup(func() {
+		cancel()
+		require.NoError(t, r.Close())
+	})
+	return xdsIR, pResource
+}
+
+// patchPolicyXdsIR returns a new xDS IR with one EnvoyPatchPolicy that is
+// accepted and, as after every reconcile, not yet programmed.
+func patchPolicyXdsIR(gateway string) *message.XdsIRWithContext {
+	return &message.XdsIRWithContext{
+		XdsIR:   &ir.Xds{EnvoyPatchPolicies: []*ir.EnvoyPatchPolicy{{EnvoyPatchPolicyStatus: *patchPolicyStatus("epp-"+gateway, gateway)}}},
+		Context: newTestTraceContext(),
+	}
+}
+
+// patchPolicyProgrammed reports whether the stored status of the Gateway's
+// EnvoyPatchPolicy is programmed.
+func patchPolicyProgrammed(resources *message.ProviderResources, gateway string) bool {
+	policyStatus, ok := resources.EnvoyPatchPolicyStatuses.Load(ktypes.NamespacedName{Namespace: "default", Name: "epp-" + gateway})
+	if !ok || len(policyStatus.Ancestors) != 1 {
+		return false
+	}
+	programmed := meta.FindStatusCondition(policyStatus.Ancestors[0].Conditions, string(egv1a1.PolicyConditionProgrammed))
+	return programmed != nil && programmed.Status == metav1.ConditionTrue
+}
+
+// TestRunner_EnvoyPatchPolicyStatusNotRaced stores new IRs while earlier ones are
+// still being translated, so that the watchable map compares the IR it handed to the
+// runner with the next one during translation. Run with -race.
+func TestRunner_EnvoyPatchPolicyStatusNotRaced(t *testing.T) {
+	xdsIR, pResource := startPatchPolicyRunner(t)
+
+	for i := range 200 {
+		x := patchPolicyXdsIR("gw-a")
+		// Make each IR differ in a field after EnvoyPatchPolicies, so that the
+		// comparison reads the policy status before it finds the difference.
+		x.XdsIR.ClientCertificates = []*ir.TLSCertificate{{Name: strconv.Itoa(i)}}
+		xdsIR.Store("gw-a", x)
+		time.Sleep(time.Millisecond) // Spread the stores over the translations.
+	}
+
+	require.Eventually(t, func() bool {
+		return patchPolicyProgrammed(pResource, "gw-a")
+	}, time.Second*5, time.Millisecond*50)
+}
+
+// TestRunner_EnvoyPatchPolicyStatusesOfUnchangedXdsIRs asserts that the status of
+// every Gateway's policy is still there for a reader that comes late, such as the
+// status updater of a replica that becomes the leader. An unchanged IR is not
+// translated again, so a status that was dropped would not come back.
+func TestRunner_EnvoyPatchPolicyStatusesOfUnchangedXdsIRs(t *testing.T) {
+	xdsIR, pResource := startPatchPolicyRunner(t)
+
+	// Wait for each status, so that the Gateways are translated one after the other.
+	gateways := []string{"gw-a", "gw-b", "gw-c"}
+	for _, gateway := range gateways {
+		xdsIR.Store(gateway, patchPolicyXdsIR(gateway))
+		require.Eventually(t, func() bool {
+			return patchPolicyProgrammed(pResource, gateway)
+		}, time.Second*5, time.Millisecond*10)
+	}
+
+	// Each reconcile stores all IRs again.
+	for range 5 {
+		for _, gateway := range gateways {
+			xdsIR.Store(gateway, patchPolicyXdsIR(gateway))
+		}
+	}
+
+	// Updates are handled in order, so once the status of this last change is
+	// stored, all the updates before it are handled.
+	xdsIR.Store("gw-d", patchPolicyXdsIR("gw-d"))
+	require.Eventually(t, func() bool {
+		return patchPolicyProgrammed(pResource, "gw-d")
+	}, time.Second*5, time.Millisecond*10)
+
+	for _, gateway := range gateways {
+		assert.True(t, patchPolicyProgrammed(pResource, gateway), "the policy of %s must be programmed", gateway)
+	}
 }
 
 // TestRunner_CloseWaitsForGoroutines asserts that Close does not return until

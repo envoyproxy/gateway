@@ -209,22 +209,25 @@ func processJSONPatches(ctx context.Context, tCtx *types.ResourceVersionTable, e
 
 		notFound += len(notFoundResources)
 
+		// The input IR is shared with the watchable map's goroutine, so set the conditions on a copy.
+		policyStatus := e.EnvoyPatchPolicyStatus.DeepCopy()
+
 		// Set translation errors for every policy ancestor references
 		if tErrs != nil {
-			status.SetTranslationErrorForEnvoyPatchPolicy(e.Status, status.Error2ConditionMsg(tErrs), e.Generation)
+			status.SetTranslationErrorForEnvoyPatchPolicy(policyStatus.Status, status.Error2ConditionMsg(tErrs), e.Generation)
 			errs = errors.Join(errs, tErrs)
 		}
 
 		// Set resources not found errors for every policy ancestor references
 		if len(notFoundResources) > 0 {
-			status.SetResourceNotFoundErrorForEnvoyPatchPolicy(e.Status, notFoundResources, e.Generation)
+			status.SetResourceNotFoundErrorForEnvoyPatchPolicy(policyStatus.Status, notFoundResources, e.Generation)
 		}
 
 		// Set Programmed condition if not yet set
-		status.SetProgrammedForEnvoyPatchPolicy(e.Status, e.Generation)
+		status.SetProgrammedForEnvoyPatchPolicy(policyStatus.Status, e.Generation)
 
 		// Set output context
-		tCtx.EnvoyPatchPolicyStatuses = append(tCtx.EnvoyPatchPolicyStatuses, &e.EnvoyPatchPolicyStatus)
+		tCtx.EnvoyPatchPolicyStatuses = append(tCtx.EnvoyPatchPolicyStatuses, policyStatus)
 	}
 
 	span.SetAttributes(

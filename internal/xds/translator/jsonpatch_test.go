@@ -17,8 +17,11 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
+	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/ir"
 	"github.com/envoyproxy/gateway/internal/xds/types"
 )
@@ -140,4 +143,71 @@ func TestProcessJSONPatchesRejectsFailedBatch(t *testing.T) {
 	err := processJSONPatches(t.Context(), table, []*ir.EnvoyPatchPolicy{policy})
 	require.Error(t, err)
 	require.True(t, proto.Equal(original, resource), "a failed batch must not change the xDS resource")
+}
+
+func TestProcessJSONPatchesDoesNotMutateInput(t *testing.T) {
+	testCases := []struct {
+		name    string
+		cluster string
+		op      ir.JSONPatchOperation
+		reason  gwapiv1.PolicyConditionReason
+		wantErr bool
+	}{
+		{
+			name:    "programmed",
+			cluster: "test-cluster",
+			op:      ir.JSONPatchOperation{Op: ir.JSONPatchOpReplace, Path: new("/connect_timeout"), Value: &apiextensionsv1.JSON{Raw: []byte(`"30s"`)}},
+			reason:  egv1a1.PolicyReasonProgrammed,
+		},
+		{
+			name:    "resource not found",
+			cluster: "missing-cluster",
+			op:      ir.JSONPatchOperation{Op: ir.JSONPatchOpReplace, Path: new("/connect_timeout"), Value: &apiextensionsv1.JSON{Raw: []byte(`"30s"`)}},
+			reason:  egv1a1.PolicyReasonResourceNotFound,
+		},
+		{
+			name:    "translation error",
+			cluster: "test-cluster",
+			// A replace operation requires a path or a jsonPath.
+			op:      ir.JSONPatchOperation{Op: ir.JSONPatchOpReplace, Value: &apiextensionsv1.JSON{Raw: []byte(`"30s"`)}},
+			reason:  egv1a1.PolicyReasonInvalid,
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			tCtx := new(types.ResourceVersionTable)
+			require.NoError(t, tCtx.AddXdsResource(resourcev3.ClusterType, &clusterv3.Cluster{
+				Name:                 "test-cluster",
+				ClusterDiscoveryType: &clusterv3.Cluster_Type{Type: clusterv3.Cluster_STATIC},
+				ConnectTimeout:       durationpb.New(10 * time.Second),
+			}))
+			input := &ir.Xds{EnvoyPatchPolicies: []*ir.EnvoyPatchPolicy{{
+				EnvoyPatchPolicyStatus: ir.EnvoyPatchPolicyStatus{
+					Name:       "policy",
+					Namespace:  "default",
+					Generation: 2,
+					Status: &gwapiv1.PolicyStatus{Ancestors: []gwapiv1.PolicyAncestorStatus{{
+						Conditions: []metav1.Condition{{Type: string(gwapiv1.PolicyConditionAccepted), Status: metav1.ConditionTrue}},
+					}}},
+				},
+				JSONPatches: []*ir.JSONPatchConfig{{Type: resourcev3.ClusterType, Name: tc.cluster, Operation: tc.op}},
+			}}}
+			original := input.DeepCopy()
+
+			err := processJSONPatches(t.Context(), tCtx, input.EnvoyPatchPolicies)
+			require.Equal(t, tc.wantErr, err != nil, "error: %v", err)
+			require.Equal(t, original, input, "the input IR must not be changed")
+
+			require.Len(t, tCtx.EnvoyPatchPolicyStatuses, 1)
+			got := tCtx.EnvoyPatchPolicyStatuses[0]
+			require.Equal(t, "policy", got.Name)
+			require.Equal(t, "default", got.Namespace)
+			require.Equal(t, int64(2), got.Generation)
+			programmed := meta.FindStatusCondition(got.Status.Ancestors[0].Conditions, string(egv1a1.PolicyConditionProgrammed))
+			require.NotNil(t, programmed)
+			require.Equal(t, string(tc.reason), programmed.Reason)
+		})
+	}
 }
