@@ -1,0 +1,1 @@
+Fixed SecurityPolicy basic auth accepting htpasswd data that Envoy rejects (duplicate or empty usernames, a space or stray carriage return after the hash, whitespace-only lines), which made Envoy reject the listener update; comment lines starting with `#`, which Envoy skips, are now accepted.
