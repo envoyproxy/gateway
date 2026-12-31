@@ -357,6 +357,8 @@ The `translate` subcommand can translate Kubernetes resources to:
   Use the `--to xds` parameter to translate to Envoy Proxy xDS.
   
 
+When the input EnvoyProxy enables `mergeGateways`, translation uses a shared GatewayClass-level IR. This also applies to Gateway API policy status validation and xDS output.
+
 In the below example, we will translate the Kubernetes resources (including the Gateway API resources) into xDS
 resources.
 
