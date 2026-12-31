@@ -6626,6 +6626,105 @@ func TestBackendTrafficPolicyTarget(t *testing.T) {
 	}
 }
 
+func TestBackendTrafficPolicyFaultInjectionResponseHeaders(t *testing.T) {
+	headerList := func(prefix string, count int) []gwapiv1.HTTPHeader {
+		headers := make([]gwapiv1.HTTPHeader, count)
+		for i := range headers {
+			headers[i] = gwapiv1.HTTPHeader{
+				Name:  gwapiv1.HTTPHeaderName(fmt.Sprintf("%s-%d", prefix, i)),
+				Value: "value",
+			}
+		}
+		return headers
+	}
+
+	tests := []struct {
+		name      string
+		abort     *egv1a1.FaultInjectionAbort
+		wantError string
+	}{
+		{
+			name: "accepts ten combined response headers",
+			abort: &egv1a1.FaultInjectionAbort{
+				HTTPStatus: new(int32(503)),
+				ResponseHeaders: &egv1a1.FaultInjectionAbortResponseHeaders{
+					Set: headerList("set-header", 5),
+					Add: headerList("add-header", 5),
+				},
+			},
+		},
+		{
+			name: "accepts content type on grpc abort",
+			abort: &egv1a1.FaultInjectionAbort{
+				GrpcStatus: new(int32(14)),
+				ResponseHeaders: &egv1a1.FaultInjectionAbortResponseHeaders{
+					Set: []gwapiv1.HTTPHeader{
+						{Name: "Content-Type", Value: "application/json"},
+					},
+				},
+			},
+		},
+		{
+			name: "rejects more than ten combined response headers",
+			abort: &egv1a1.FaultInjectionAbort{
+				HTTPStatus: new(int32(503)),
+				ResponseHeaders: &egv1a1.FaultInjectionAbortResponseHeaders{
+					Set: headerList("set-header", 5),
+					Add: headerList("add-header", 6),
+				},
+			},
+			wantError: "at most 10 response header entries are allowed across set and add",
+		},
+		{
+			name: "rejects grpc status response header with grpc status",
+			abort: &egv1a1.FaultInjectionAbort{
+				GrpcStatus: new(int32(14)),
+				ResponseHeaders: &egv1a1.FaultInjectionAbortResponseHeaders{
+					Add: []gwapiv1.HTTPHeader{
+						{Name: gwapiv1.HTTPHeaderName("Grpc-Status"), Value: "5"},
+					},
+				},
+			},
+			wantError: "grpcStatus cannot be combined with a grpc-status response header",
+		},
+	}
+
+	targetRefs := egv1a1.PolicyTargetReferences{
+		TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+			{
+				LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+					Group: gwapiv1.Group("gateway.networking.k8s.io"),
+					Kind:  gwapiv1.Kind("Gateway"),
+					Name:  gwapiv1.ObjectName("eg"),
+				},
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			btp := baseBTP.DeepCopy()
+			btp.Name = fmt.Sprintf("btp-fi-headers-%d", time.Now().UnixNano())
+			btp.Spec = egv1a1.BackendTrafficPolicySpec{
+				PolicyTargetReferences: targetRefs,
+				FaultInjection:         &egv1a1.FaultInjection{Abort: tc.abort},
+			}
+
+			err := c.Create(context.Background(), btp)
+			if tc.wantError == "" {
+				if err != nil {
+					t.Fatalf("Unexpected response while creating BackendTrafficPolicy; got err=\n%v", err)
+				}
+				return
+			}
+
+			if err == nil || !strings.Contains(strings.ToLower(err.Error()), strings.ToLower(tc.wantError)) {
+				t.Fatalf("Unexpected response while creating BackendTrafficPolicy; got err=\n%v; want error containing %q", err, tc.wantError)
+			}
+		})
+	}
+}
+
 // setActiveHealthCheck points btp at the eg Gateway with the given active health check.
 func setActiveHealthCheck(btp *egv1a1.BackendTrafficPolicy, active *egv1a1.ActiveHealthCheck) {
 	btp.Spec = egv1a1.BackendTrafficPolicySpec{

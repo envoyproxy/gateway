@@ -2094,7 +2094,11 @@ func (t *Translator) buildTrafficFeatures(policy *egv1a1.BackendTrafficPolicy, o
 		}
 	}
 	if policy.Spec.FaultInjection != nil {
-		fi = t.buildFaultInjection(policy)
+		if err = validateFaultInjectionAbortResponseHeaders(policy.Spec.FaultInjection.Abort); err != nil {
+			errs = errors.Join(errs, perr.WithMessage(err, "FaultInjection"))
+		} else {
+			fi = t.buildFaultInjection(policy)
+		}
 	}
 
 	if rt, err = buildRetry(policy.Spec.Retry); err != nil {
@@ -2974,6 +2978,30 @@ func bandwidthToKibps(limit uint64, unit egv1a1.BandwidthLimitUnit) (uint64, err
 	return kibps, nil
 }
 
+func validateFaultInjectionAbortResponseHeaders(abort *egv1a1.FaultInjectionAbort) error {
+	if abort == nil || abort.ResponseHeaders == nil {
+		return nil
+	}
+	const maxResponseHeaders = 10
+	if count := len(abort.ResponseHeaders.Set) + len(abort.ResponseHeaders.Add); count > maxResponseHeaders {
+		return fmt.Errorf("at most %d abort response header entries are allowed across set and add, got %d", maxResponseHeaders, count)
+	}
+	for _, headers := range [][]gwapiv1.HTTPHeader{abort.ResponseHeaders.Set, abort.ResponseHeaders.Add} {
+		for _, header := range headers {
+			if abort.GrpcStatus != nil && strings.EqualFold(string(header.Name), "grpc-status") {
+				return errors.New("grpcStatus cannot be combined with a grpc-status response header")
+			}
+			if !isModifiableHeader(string(header.Name)) {
+				return fmt.Errorf("abort response header %q cannot be modified", header.Name)
+			}
+			if !HeaderValueRegexp.MatchString(header.Value) {
+				return fmt.Errorf("abort response header %q has an invalid value", header.Name)
+			}
+		}
+	}
+	return nil
+}
+
 func (t *Translator) buildFaultInjection(policy *egv1a1.BackendTrafficPolicy) *ir.FaultInjection {
 	var (
 		fi  *ir.FaultInjection
@@ -3005,6 +3033,30 @@ func (t *Translator) buildFaultInjection(policy *egv1a1.BackendTrafficPolicy) *i
 			}
 			if policy.Spec.FaultInjection.Abort.HTTPStatus != nil {
 				fi.Abort.HTTPStatus = policy.Spec.FaultInjection.Abort.HTTPStatus
+			}
+			if responseHeaders := policy.Spec.FaultInjection.Abort.ResponseHeaders; responseHeaders != nil {
+				for _, operation := range []struct {
+					headers []gwapiv1.HTTPHeader
+					append  bool
+				}{
+					{headers: responseHeaders.Set},
+					{headers: responseHeaders.Add, append: true},
+				} {
+					seen := sets.New[string]()
+					for _, header := range operation.headers {
+						name := string(header.Name)
+						key := strings.ToLower(name)
+						if seen.Has(key) {
+							continue
+						}
+						seen.Insert(key)
+						fi.Abort.ResponseHeaders = append(fi.Abort.ResponseHeaders, ir.AddHeader{
+							Name:   name,
+							Value:  []string{header.Value},
+							Append: operation.append,
+						})
+					}
+				}
 			}
 		}
 	}

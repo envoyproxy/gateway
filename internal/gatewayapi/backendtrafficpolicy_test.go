@@ -6,6 +6,7 @@
 package gatewayapi
 
 import (
+	"fmt"
 	"math"
 	"reflect"
 	"slices"
@@ -4222,6 +4223,169 @@ func TestReportRejectedBackendPolicy(t *testing.T) {
 			require.Len(t, ancestor.Conditions, 1)
 			require.Equal(t, tc.wantReason, ancestor.Conditions[0].Reason)
 			require.Equal(t, tc.message, ancestor.Conditions[0].Message)
+		})
+	}
+}
+
+func TestBuildFaultInjectionAbortResponseHeaders(t *testing.T) {
+	policy := &egv1a1.BackendTrafficPolicy{
+		Spec: egv1a1.BackendTrafficPolicySpec{
+			FaultInjection: &egv1a1.FaultInjection{
+				Abort: &egv1a1.FaultInjectionAbort{
+					HTTPStatus: new(int32(503)),
+					ResponseHeaders: &egv1a1.FaultInjectionAbortResponseHeaders{
+						Set: []gwapiv1.HTTPHeader{
+							{Name: "Retry-After", Value: "30"},
+							{Name: "retry-after", Value: "60"},
+						},
+						Add: []gwapiv1.HTTPHeader{
+							{Name: "X-Fault-Reason", Value: "injected-unavailability"},
+							{Name: "x-fault-reason", Value: "ignored"},
+							{Name: "retry-after", Value: "45"},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	got := (&Translator{}).buildFaultInjection(policy)
+
+	require.Equal(t, &ir.FaultInjection{
+		Abort: &ir.FaultInjectionAbort{
+			HTTPStatus: new(int32(503)),
+			ResponseHeaders: []ir.AddHeader{
+				{Name: "Retry-After", Value: []string{"30"}},
+				{Name: "X-Fault-Reason", Value: []string{"injected-unavailability"}, Append: true},
+				{Name: "retry-after", Value: []string{"45"}, Append: true},
+			},
+		},
+	}, got)
+}
+
+func TestBuildTrafficFeaturesValidatesFaultAbortResponseHeaders(t *testing.T) {
+	invalid := []gwapiv1.HTTPHeader{{Name: "X-Fault-Reason", Value: "unavailable\n"}}
+	tests := []struct {
+		name       string
+		grpcStatus *int32
+		headers    egv1a1.FaultInjectionAbortResponseHeaders
+		wantErr    string
+	}{
+		{
+			name:    "invalid value in set",
+			headers: egv1a1.FaultInjectionAbortResponseHeaders{Set: invalid},
+			wantErr: `FaultInjection: abort response header "X-Fault-Reason" has an invalid value`,
+		},
+		{
+			name:    "invalid value in add",
+			headers: egv1a1.FaultInjectionAbortResponseHeaders{Add: invalid},
+			wantErr: `FaultInjection: abort response header "X-Fault-Reason" has an invalid value`,
+		},
+		{
+			name: "host in set",
+			headers: egv1a1.FaultInjectionAbortResponseHeaders{
+				Set: []gwapiv1.HTTPHeader{{Name: "Host", Value: "example.invalid"}},
+			},
+			wantErr: `FaultInjection: abort response header "Host" cannot be modified`,
+		},
+		{
+			name: "mixed-case host in add",
+			headers: egv1a1.FaultInjectionAbortResponseHeaders{
+				Add: []gwapiv1.HTTPHeader{{Name: "hOsT", Value: "example.invalid"}},
+			},
+			wantErr: `FaultInjection: abort response header "hOsT" cannot be modified`,
+		},
+		{
+			name:       "grpc-status in set with explicit zero grpcStatus",
+			grpcStatus: new(int32(0)),
+			headers: egv1a1.FaultInjectionAbortResponseHeaders{
+				Set: []gwapiv1.HTTPHeader{{Name: "grpc-status", Value: "0"}},
+			},
+			wantErr: "FaultInjection: grpcStatus cannot be combined with a grpc-status response header",
+		},
+		{
+			name:       "mixed-case grpc-status in add with grpcStatus",
+			grpcStatus: new(int32(14)),
+			headers: egv1a1.FaultInjectionAbortResponseHeaders{
+				Add: []gwapiv1.HTTPHeader{{Name: "Grpc-Status", Value: "14"}},
+			},
+			wantErr: "FaultInjection: grpcStatus cannot be combined with a grpc-status response header",
+		},
+		{
+			name: "grpc-status without grpcStatus",
+			headers: egv1a1.FaultInjectionAbortResponseHeaders{
+				Set: []gwapiv1.HTTPHeader{{Name: "grpc-status", Value: "14"}},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			policy := &egv1a1.BackendTrafficPolicy{}
+			policy.Spec.FaultInjection = &egv1a1.FaultInjection{
+				Abort: &egv1a1.FaultInjectionAbort{
+					HTTPStatus:      new(int32(503)),
+					GrpcStatus:      tt.grpcStatus,
+					ResponseHeaders: &tt.headers,
+				},
+			}
+
+			got, err := (&Translator{}).buildTrafficFeatures(policy, nil)
+
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				require.Equal(t, []ir.AddHeader{{Name: "grpc-status", Value: []string{"14"}}}, got.FaultInjection.Abort.ResponseHeaders)
+				return
+			}
+			require.ErrorContains(t, err, tt.wantErr)
+			require.Nil(t, got.FaultInjection)
+		})
+	}
+}
+
+func TestBuildTrafficFeaturesFaultAbortResponseHeaderLimit(t *testing.T) {
+	buildHeaders := func(prefix string, count int) []gwapiv1.HTTPHeader {
+		headers := make([]gwapiv1.HTTPHeader, 0, count)
+		for i := range count {
+			headers = append(headers, gwapiv1.HTTPHeader{
+				Name:  gwapiv1.HTTPHeaderName(fmt.Sprintf("X-%s-%d", prefix, i)),
+				Value: "test",
+			})
+		}
+		return headers
+	}
+	for _, tt := range []struct {
+		name     string
+		addCount int
+		wantErr  string
+	}{
+		{name: "at limit", addCount: 5},
+		{
+			name:     "above limit",
+			addCount: 6,
+			wantErr:  "FaultInjection: at most 10 abort response header entries are allowed across set and add, got 11",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			policy := &egv1a1.BackendTrafficPolicy{}
+			policy.Spec.FaultInjection = &egv1a1.FaultInjection{
+				Abort: &egv1a1.FaultInjectionAbort{
+					HTTPStatus: new(int32(503)),
+					ResponseHeaders: &egv1a1.FaultInjectionAbortResponseHeaders{
+						Set: buildHeaders("Set", 5),
+						Add: buildHeaders("Add", tt.addCount),
+					},
+				},
+			}
+
+			got, err := (&Translator{}).buildTrafficFeatures(policy, nil)
+
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				require.Nil(t, got.FaultInjection)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, got.FaultInjection.Abort.ResponseHeaders, 10)
 		})
 	}
 }

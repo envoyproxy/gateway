@@ -876,6 +876,103 @@ spec:
                           to be aborted. Default 100%, if set 0, no requests will
                           be aborted. Accuracy to 0.0001%.
                         type: number
+                      responseHeaders:
+                        description: |-
+                          ResponseHeaders defines headers to add to the local abort response. At most 10 entries may be
+                          configured across Set and Add.
+                        properties:
+                          add:
+                            description: Add appends values to existing headers, or
+                              adds them when absent.
+                            items:
+                              description: HTTPHeader represents an HTTP Header name
+                                and value as defined by RFC 7230.
+                              properties:
+                                name:
+                                  description: |-
+                                    Name is the name of the HTTP Header to be matched. Name matching MUST be
+                                    case-insensitive. (See https://tools.ietf.org/html/rfc7230#section-3.2).
+
+                                    If multiple entries specify equivalent header names, the first entry with
+                                    an equivalent name MUST be considered for a match. Subsequent entries
+                                    with an equivalent header name MUST be ignored. Due to the
+                                    case-insensitivity of header names, "foo" and "Foo" are considered
+                                    equivalent.
+                                  maxLength: 256
+                                  minLength: 1
+                                  pattern: ^[A-Za-z0-9!#$%&'*+\-.^_\x60|~]+$
+                                  type: string
+                                value:
+                                  description: |-
+                                    Value is the value of HTTP Header to be matched.
+                                    <gateway:experimental:description>
+                                    Must consist of printable US-ASCII characters, optionally separated
+                                    by single tabs or spaces. See: https://tools.ietf.org/html/rfc7230#section-3.2
+                                    </gateway:experimental:description>
+
+                                    <gateway:experimental:validation:Pattern=`^[!-~]+([\t ]?[!-~]+)*$`>
+                                  maxLength: 4096
+                                  minLength: 1
+                                  type: string
+                              required:
+                              - name
+                              - value
+                              type: object
+                            maxItems: 10
+                            minItems: 1
+                            type: array
+                            x-kubernetes-list-map-keys:
+                            - name
+                            x-kubernetes-list-type: map
+                          set:
+                            description: Set overwrites existing values for these
+                              headers, or adds them when absent.
+                            items:
+                              description: HTTPHeader represents an HTTP Header name
+                                and value as defined by RFC 7230.
+                              properties:
+                                name:
+                                  description: |-
+                                    Name is the name of the HTTP Header to be matched. Name matching MUST be
+                                    case-insensitive. (See https://tools.ietf.org/html/rfc7230#section-3.2).
+
+                                    If multiple entries specify equivalent header names, the first entry with
+                                    an equivalent name MUST be considered for a match. Subsequent entries
+                                    with an equivalent header name MUST be ignored. Due to the
+                                    case-insensitivity of header names, "foo" and "Foo" are considered
+                                    equivalent.
+                                  maxLength: 256
+                                  minLength: 1
+                                  pattern: ^[A-Za-z0-9!#$%&'*+\-.^_\x60|~]+$
+                                  type: string
+                                value:
+                                  description: |-
+                                    Value is the value of HTTP Header to be matched.
+                                    <gateway:experimental:description>
+                                    Must consist of printable US-ASCII characters, optionally separated
+                                    by single tabs or spaces. See: https://tools.ietf.org/html/rfc7230#section-3.2
+                                    </gateway:experimental:description>
+
+                                    <gateway:experimental:validation:Pattern=`^[!-~]+([\t ]?[!-~]+)*$`>
+                                  maxLength: 4096
+                                  minLength: 1
+                                  type: string
+                              required:
+                              - name
+                              - value
+                              type: object
+                            maxItems: 10
+                            minItems: 1
+                            type: array
+                            x-kubernetes-list-map-keys:
+                            - name
+                            x-kubernetes-list-type: map
+                        type: object
+                        x-kubernetes-validations:
+                        - message: at most 10 response header entries are allowed
+                            across set and add.
+                          rule: '(has(self.set) ? size(self.set) : 0) + (has(self.add)
+                            ? size(self.add) : 0) <= 10'
                     type: object
                     x-kubernetes-validations:
                     - message: httpStatus and grpcStatus cannot be simultaneously
@@ -883,6 +980,13 @@ spec:
                       rule: ' !(has(self.httpStatus) && has(self.grpcStatus)) '
                     - message: httpStatus and grpcStatus are set at least one.
                       rule: ' has(self.httpStatus) || has(self.grpcStatus) '
+                    - message: grpcStatus cannot be combined with a grpc-status response
+                        header.
+                      rule: '!has(self.grpcStatus) || !has(self.responseHeaders) ||
+                        ((!has(self.responseHeaders.set) || self.responseHeaders.set.all(h,
+                        h.name.lowerAscii() != ''grpc-status'')) && (!has(self.responseHeaders.add)
+                        || self.responseHeaders.add.all(h, h.name.lowerAscii() !=
+                        ''grpc-status'')))'
                   delay:
                     description: If specified, a delay will be injected into the request.
                     properties:

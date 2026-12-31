@@ -42,6 +42,7 @@ type FaultInjectionDelay struct {
 //
 // +kubebuilder:validation:XValidation:rule=" !(has(self.httpStatus) && has(self.grpcStatus)) ",message="httpStatus and grpcStatus cannot be simultaneously defined."
 // +kubebuilder:validation:XValidation:rule=" has(self.httpStatus) || has(self.grpcStatus) ",message="httpStatus and grpcStatus are set at least one."
+// +kubebuilder:validation:XValidation:rule="!has(self.grpcStatus) || !has(self.responseHeaders) || ((!has(self.responseHeaders.set) || self.responseHeaders.set.all(h, h.name.lowerAscii() != 'grpc-status')) && (!has(self.responseHeaders.add) || self.responseHeaders.add.all(h, h.name.lowerAscii() != 'grpc-status')))",message="grpcStatus cannot be combined with a grpc-status response header."
 type FaultInjectionAbort struct {
 	// StatusCode specifies the HTTP status code to be returned
 	//
@@ -61,4 +62,33 @@ type FaultInjectionAbort struct {
 	// +optional
 	// +kubebuilder:default=100
 	Percentage *float32 `json:"percentage,omitempty"`
+
+	// ResponseHeaders defines headers to add to the local abort response. At most 10 entries may be
+	// configured across Set and Add.
+	//
+	// +optional
+	ResponseHeaders *FaultInjectionAbortResponseHeaders `json:"responseHeaders,omitempty"`
+}
+
+// FaultInjectionAbortResponseHeaders defines headers to include in a fault-injection abort response.
+//
+// +kubebuilder:validation:XValidation:rule="(has(self.set) ? size(self.set) : 0) + (has(self.add) ? size(self.add) : 0) <= 10",message="at most 10 response header entries are allowed across set and add."
+type FaultInjectionAbortResponseHeaders struct {
+	// Set overwrites existing values for these headers, or adds them when absent.
+	//
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=10
+	Set []gwapiv1.HTTPHeader `json:"set,omitempty"`
+
+	// Add appends values to existing headers, or adds them when absent.
+	//
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=10
+	Add []gwapiv1.HTTPHeader `json:"add,omitempty"`
 }
