@@ -140,13 +140,13 @@ flowchart LR
   X -- EnvoyPatchPolicy statuses --> P
 ```
 
-| Runner            | Consumes                        | Produces                                               |
-|-------------------|---------------------------------|--------------------------------------------------------|
-| provider          | Provider resources, statuses    | Gateway API resources, status updates                  |
-| gateway-api       | Gateway API resources           | xDS IR, Infra IR, resource statuses                    |
-| xds               | xDS IR                          | xDS configuration for Envoy, EnvoyPatchPolicy statuses |
-| infrastructure    | Infra IR                        | Data plane infrastructure                              |
-| global rate limit | xDS IR                          | Configuration for the [Envoy Rate Limit Service][rls]  |
+| Runner                       | Consumes                        | Produces                                               |
+|------------------------------|---------------------------------|--------------------------------------------------------|
+| provider                     | Provider resources, statuses    | Gateway API resources, status updates                  |
+| gateway-api                  | Gateway API resources           | xDS IR, Infra IR, resource statuses                    |
+| xds                          | xDS IR                          | xDS configuration for Envoy, EnvoyPatchPolicy statuses |
+| infrastructure               | Infra IR                        | Data plane infrastructure                              |
+| global rate limit (optional) | xDS IR                          | Configuration for the [Envoy Rate Limit Service][rls]  |
 
 ### Status Updates
 
@@ -164,7 +164,8 @@ flowchart LR
 1. The xds runner publishes EnvoyPatchPolicy statuses, because only it knows whether a patch applied to the generated
    xDS.
 1. The provider runner writes the statuses to the Kubernetes API server. For a Gateway, it also adds the addresses and
-   the `Programmed` condition, which depend on the state of the running data plane.
+   the `Programmed` condition, which depend on the state of the running data plane. The file provider logs statuses
+   instead of writing them.
 
 ## Design Decisions
 
