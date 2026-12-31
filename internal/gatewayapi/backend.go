@@ -238,9 +238,15 @@ func validateHostname(hostname, typeName string, runningOnHost bool) *status.Rou
 	}
 	// Host mode is a dev configuration, so we do not enforce domain rules.
 	// Doing so would interfere with docker hostnames (e.g. "jaeger") or literal IPs.
-	if !runningOnHost && len(strings.Split(hostname, ".")) < 2 {
+	if !runningOnHost && len(strings.Split(hostnameToValidate, ".")) < 2 {
 		return status.NewRouteStatusError(
 			fmt.Errorf("hostname %s should be a domain with at least two segments separated by dots", hostname),
+			status.RouteReasonInvalidAddress,
+		)
+	}
+	if !runningOnHost && (hostnameToValidate == "localhost" || strings.HasSuffix(hostnameToValidate, ".localhost")) {
+		return status.NewRouteStatusError(
+			fmt.Errorf("hostname %s is a localhost name and is only supported when using the Host infrastructure", hostname),
 			status.RouteReasonInvalidAddress,
 		)
 	}
@@ -267,6 +273,37 @@ func validateIP(epIP *egv1a1.IPEndpoint, runningOnHost bool) status.Error {
 			fmt.Errorf("IP address %s in the loopback range is only supported when using the Host infrastructure", epIP.Address),
 			status.RouteReasonInvalidAddress,
 		)
+	} else if isBlockedBackendAddr(ip) && !runningOnHost {
+		return status.NewRouteStatusError(
+			fmt.Errorf("IP address %s in the link-local or cloud metadata range is only supported when using the Host infrastructure", epIP.Address),
+			status.RouteReasonInvalidAddress,
+		)
 	}
 	return nil
+}
+
+// backendMetadataAddrs are the cloud metadata addresses that sit outside the
+// link-local ranges and are therefore listed individually. They are the same
+// addresses the DynamicResolver protection denylist (targetBlockedCIDRs in
+// internal/xds/translator) names individually.
+var backendMetadataAddrs = []netip.Prefix{
+	netip.MustParsePrefix("100.100.100.200/32"), // Alibaba Cloud IPv4 IMDS
+	netip.MustParsePrefix("fd00:ec2::254/128"),  // AWS IPv6 IMDS
+	netip.MustParsePrefix("fd20:ce::254/128"),   // GCP IPv6 metadata server
+	netip.MustParsePrefix("fd00:baba::254/128"), // Alibaba Cloud IPv6 metadata server
+}
+
+// isBlockedBackendAddr reports whether ip is a link-local address or one of
+// the individually listed cloud metadata addresses. IPv4 link-local
+// (169.254.0.0/16) covers the AWS/GCP/Azure/ECS metadata endpoints.
+func isBlockedBackendAddr(ip netip.Addr) bool {
+	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+		return true
+	}
+	for _, prefix := range backendMetadataAddrs {
+		if prefix.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
