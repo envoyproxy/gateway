@@ -163,6 +163,10 @@ type Translator struct {
 	// Translate() call.
 	listenerDrainType listenerv3.Listener_DrainType
 
+	// tcpSocketSettings resolves listener-scoped TCP socket settings across all HTTP and TCP
+	// IR listeners sharing an address:port. Rebuilt at the start of every Translate() call.
+	tcpSocketSettings map[listenerKey]tcpSocketSettings
+
 	// ExtensionStats accumulates extension hook call counts and durations across a
 	// single Translate() call. Written by processExtension* functions in extension.go;
 	// read after Translate() returns to emit span attributes.
@@ -258,6 +262,7 @@ func (t *Translator) Translate(ctx context.Context, xdsIR *ir.Xds) (*types.Resou
 	t.caIndex = newCACertificateIndex(xdsIR)
 	t.clientCertIndex = newClientCertificateIndex(xdsIR)
 	t.listenerDrainType = buildListenerDrainType(xdsIR.DrainStrategy)
+	t.tcpSocketSettings = resolveTCPSocketSettings(xdsIR.HTTP, xdsIR.TCP)
 	t.ExtensionStats = ExtensionHookStats{}
 
 	tCtx := new(types.ResourceVersionTable)
