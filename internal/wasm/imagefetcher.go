@@ -71,7 +71,7 @@ type ImageFetcher struct {
 }
 
 func NewImageFetcher(ctx context.Context, opt ImageFetcherOption, logger logging.Logger) (*ImageFetcher, error) {
-	fetchOpts := make([]remote.Option, 0, 2)
+	fetchOpts := make([]remote.Option, 0, 3)
 	if opt.useAnonymous() {
 		// Use anonymous auth if no pull secret is provided.
 		fetchOpts = append(fetchOpts, remote.WithAuth(authn.Anonymous))
@@ -79,6 +79,7 @@ func NewImageFetcher(ctx context.Context, opt ImageFetcherOption, logger logging
 		fetchOpts = append(fetchOpts, remote.WithAuthFromKeychain(&wasmKeyChain{data: opt.PullSecret}))
 	}
 
+	transport := remote.DefaultTransport
 	if opt.Insecure {
 		t := remote.DefaultTransport.(*http.Transport).Clone()
 		// nolint: gosec
@@ -86,7 +87,7 @@ func NewImageFetcher(ctx context.Context, opt ImageFetcherOption, logger logging
 		t.TLSClientConfig = &tls.Config{
 			InsecureSkipVerify: opt.Insecure,
 		}
-		fetchOpts = append(fetchOpts, remote.WithTransport(t))
+		transport = t
 	} else if len(opt.CACert) > 0 {
 		t := remote.DefaultTransport.(*http.Transport).Clone()
 		caCertPool, err := x509.SystemCertPool()
@@ -97,8 +98,9 @@ func NewImageFetcher(ctx context.Context, opt ImageFetcherOption, logger logging
 			return nil, fmt.Errorf("failed to append CA certificate to pool")
 		}
 		t.TLSClientConfig.RootCAs = caCertPool
-		fetchOpts = append(fetchOpts, remote.WithTransport(t))
+		transport = t
 	}
+	fetchOpts = append(fetchOpts, remote.WithTransport(&interruptionTransport{transport}))
 
 	return &ImageFetcher{
 		fetchOpts: append(fetchOpts, remote.WithContext(ctx)),

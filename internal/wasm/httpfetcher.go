@@ -73,11 +73,12 @@ func NewHTTPFetcher(requestTimeout time.Duration, requestMaxRetry int, logger lo
 	transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
 	return &HTTPFetcher{
 		client: &http.Client{
-			Timeout: requestTimeout,
+			Timeout:   requestTimeout,
+			Transport: &interruptionTransport{http.DefaultTransport},
 		},
 		insecureClient: &http.Client{
 			Timeout:   requestTimeout,
-			Transport: transport,
+			Transport: &interruptionTransport{transport},
 		},
 		initialBackoff:  time.Millisecond * 500,
 		requestMaxRetry: requestMaxRetry,
@@ -106,7 +107,7 @@ func (f *HTTPFetcher) Fetch(ctx context.Context, url string, allowInsecure bool,
 		}
 		c = &http.Client{
 			Timeout:   f.requestTimeout,
-			Transport: transport,
+			Transport: &interruptionTransport{transport},
 		}
 	}
 	attempts := 0
@@ -151,7 +152,7 @@ func (f *HTTPFetcher) Fetch(ctx context.Context, url string, allowInsecure bool,
 			}
 			return unboxIfPossible(body)
 		}
-		lastError = fmt.Errorf("wasm module download request failed: status code %v", resp.StatusCode)
+		lastError = &statusError{code: resp.StatusCode}
 		if retryable(resp.StatusCode) {
 			// Limit wasm module to 256mb; in reality it must be much smaller
 			body, err := io.ReadAll(io.LimitReader(resp.Body, maxWasmSize))

@@ -219,7 +219,8 @@ func (p *permissionCache) pruneExpiredAndGetEntriesToRecheck() []*permissionCach
 			delete(p.cache, key)
 			continue
 		}
-		if e.isPermissionExpired(p.permissionExpiry) {
+		// Don't wait for the expiry if the last check couldn't get an answer from the registry.
+		if e.isPermissionExpired(p.permissionExpiry) || (e.checkError != nil && isTransient(e.checkError)) {
 			entries = append(entries, e.copy())
 		}
 	}
@@ -237,6 +238,9 @@ func (p *permissionCache) updateRecheckedPermission(e *permissionCacheEntry, las
 	// If the last check time is different, it means the permission has been updated by other goroutine,
 	// so we should not update the cache with the rechecked result to avoid overwriting the newer permission with the older one.
 	if !cached.lastCheck.Equal(lastCheck) {
+		return
+	}
+	if keepsPermission(cached, e) {
 		return
 	}
 	cached.checkError = e.checkError
@@ -290,8 +294,18 @@ func (p *permissionCache) Put(e *permissionCacheEntry) {
 	p.Lock()
 	defer p.Unlock()
 	e.lastAccess = time.Now()
+	if cached, ok := p.cache[e.key()]; ok && keepsPermission(cached, e) {
+		cached.lastAccess = e.lastAccess
+		return
+	}
 	e.lastCheck = time.Now()
 	p.cache[e.key()] = e
+}
+
+// keepsPermission returns true if the image was allowed by the last check, and the new check
+// couldn't get an answer from the registry. An outage must not revoke the permission.
+func keepsPermission(cached, checked *permissionCacheEntry) bool {
+	return cached.checkError == nil && checked.checkError != nil && isTransient(checked.checkError)
 }
 
 // IsAllowed checks if the given image is allowed to be accessed with the provided pull secret.

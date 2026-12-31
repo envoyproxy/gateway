@@ -591,7 +591,7 @@ func TestWasmCache(t *testing.T) {
 			initialCachedModules: map[moduleKey]cacheEntry{
 				{name: moduleNameFromURL(ociURLWithTag) + "-purged", checksum: dockerImageDigest}: {
 					modulePath:      ociWasmFile,
-					referencingURLs: sets.New[string](ociURLWithTag),
+					referencingKeys: sets.New(fetchKey(ociURLWithTag, &GetOptions{})),
 				},
 			},
 			initialCachedChecksums: map[string]*checksumEntry{
@@ -707,10 +707,10 @@ func TestWasmCache(t *testing.T) {
 				mkey := moduleKey{name: k.name, checksum: k.checksum}
 
 				cache.modules[mkey] = &cacheEntry{modulePath: filePath, last: initTime, size: m.size}
-				if m.referencingURLs != nil {
-					cache.modules[mkey].referencingURLs = m.referencingURLs.Clone()
+				if m.referencingKeys != nil {
+					cache.modules[mkey].referencingKeys = m.referencingKeys.Clone()
 				} else {
-					cache.modules[mkey].referencingURLs = sets.New[string]()
+					cache.modules[mkey].referencingKeys = sets.New[string]()
 				}
 
 				if moduleNameFromURL(c.fetchURL) == k.name && c.getOptions.Checksum == k.checksum {
@@ -719,7 +719,7 @@ func TestWasmCache(t *testing.T) {
 			}
 
 			for k, m := range c.initialCachedChecksums {
-				cache.checksums[k] = m
+				cache.checksums[fetchKey(k, &c.getOptions)] = m
 			}
 
 			// put the tmp dir into the module path.
@@ -769,13 +769,17 @@ func TestWasmCache(t *testing.T) {
 			}
 
 			if diff := cmp.Diff(c.wantCachedModules, cache.modules,
-				cmpopts.IgnoreFields(cacheEntry{}, "last", "referencingURLs"),
+				cmpopts.IgnoreFields(cacheEntry{}, "last", "referencingKeys"),
 				cmp.AllowUnexported(cacheEntry{}),
 			); diff != "" {
 				t.Errorf("unexpected module cache: (-want, +got)\n%v", diff)
 			}
 
-			if diff := cmp.Diff(c.wantCachedChecksums, cache.checksums,
+			wantCachedChecksums := make(map[string]*checksumEntry, len(c.wantCachedChecksums))
+			for k, m := range c.wantCachedChecksums {
+				wantCachedChecksums[fetchKey(k, &c.getOptions)] = m
+			}
+			if diff := cmp.Diff(wantCachedChecksums, cache.checksums,
 				cmp.AllowUnexported(checksumEntry{}),
 			); diff != "" {
 				t.Errorf("unexpected checksums: (-want, +got)\n%v", diff)

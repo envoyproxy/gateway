@@ -1693,11 +1693,13 @@ func (t *Translator) buildWasm(
 			}
 
 			if servingURL, checksum, err = t.WasmCache.Get(http.URL, &wasm.GetOptions{
-				Checksum:        originalChecksum,
-				PullPolicy:      pullPolicy,
-				ResourceName:    irConfigNameForWasm(policy, idx),
-				ResourceVersion: policy.ResourceVersion,
-				CACert:          caCert,
+				Checksum:           originalChecksum,
+				PullPolicy:         pullPolicy,
+				ResourceName:       irConfigNameForWasm(policy, idx),
+				ResourceVersion:    policy.ResourceVersion,
+				ResourceUID:        policy.UID,
+				ResourceGeneration: policy.Generation,
+				CACert:             caCert,
 			}); err != nil {
 				return nil, err
 			}
@@ -1773,12 +1775,14 @@ func (t *Translator) buildWasm(
 			// The returned checksum from the cache is the checksum of the wasm file
 			// extracted from the OCI image, which is used by the envoy to verify the wasm file.
 			if servingURL, checksum, err = t.WasmCache.Get(imageURL, &wasm.GetOptions{
-				Checksum:        originalChecksum,
-				PullSecret:      pullSecret,
-				PullPolicy:      pullPolicy,
-				ResourceName:    irConfigNameForWasm(policy, idx),
-				ResourceVersion: policy.ResourceVersion,
-				CACert:          caCert,
+				Checksum:           originalChecksum,
+				PullSecret:         pullSecret,
+				PullPolicy:         pullPolicy,
+				ResourceName:       irConfigNameForWasm(policy, idx),
+				ResourceVersion:    policy.ResourceVersion,
+				ResourceUID:        policy.UID,
+				ResourceGeneration: policy.Generation,
+				CACert:             caCert,
 			}); err != nil {
 				return nil, err
 			}
