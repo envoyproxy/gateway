@@ -32,4 +32,16 @@ type BasicAuth struct {
 	//
 	// +optional
 	ForwardUsernameHeader *string `json:"forwardUsernameHeader,omitempty"`
+
+	// Realm sets the value of the WWW-Authenticate realm field returned in 401 responses.
+	// Browsers cache Basic Auth credentials per (origin, realm) per RFC 7617, so setting
+	// a fixed realm allows credential reuse across different paths of the same protected route.
+	// If unset, Envoy defaults the realm to the full request URI.
+	// If set, the realm must not be empty or whitespace only, and must not contain
+	// C0, DEL, or C1 control characters.
+	//
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="self.trim() != ''",message="basicAuth.realm must not be empty or whitespace only"
+	// +kubebuilder:validation:XValidation:rule="!self.matches(r'[\\x00-\\x1f\\x7f-\\x9f]')",message="basicAuth.realm must not contain control characters"
+	Realm *string `json:"realm,omitempty"`
 }

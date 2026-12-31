@@ -4462,3 +4462,126 @@ func TestSecurityPolicyL4Authorization(t *testing.T) {
 		})
 	}
 }
+
+func TestSecurityPolicyBasicAuthRealm(t *testing.T) {
+	ctx := context.Background()
+	baseSP := egv1a1.SecurityPolicy{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "sp",
+			Namespace: metav1.NamespaceDefault,
+		},
+		Spec: egv1a1.SecurityPolicySpec{
+			PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+				TargetRef: &gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+					LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+						Group: gwapiv1.Group("gateway.networking.k8s.io"),
+						Kind:  gwapiv1.Kind("Gateway"),
+						Name:  gwapiv1.ObjectName("eg"),
+					},
+				},
+			},
+			BasicAuth: &egv1a1.BasicAuth{
+				Users: gwapiv1.SecretObjectReference{
+					Name: "users-secret",
+				},
+			},
+		},
+	}
+
+	type testCase struct {
+		desc       string
+		realm      *string
+		wantErrors []string
+	}
+	cases := []testCase{
+		{
+			desc:       "realm not set (optional field absent)",
+			realm:      nil,
+			wantErrors: []string{},
+		},
+		{
+			desc:       "valid realm",
+			realm:      func() *string { s := "myapp"; return &s }(),
+			wantErrors: []string{},
+		},
+		{
+			desc:       "valid realm with spaces",
+			realm:      func() *string { s := "My Application"; return &s }(),
+			wantErrors: []string{},
+		},
+		{
+			desc:       "empty realm",
+			realm:      new(""),
+			wantErrors: []string{"basicAuth.realm must not be empty or whitespace only"},
+		},
+		{
+			desc:       "whitespace-only realm",
+			realm:      new("   "),
+			wantErrors: []string{"basicAuth.realm must not be empty or whitespace only"},
+		},
+		{
+			desc:       "Unicode whitespace-only realm",
+			realm:      new("\u00a0\u2003\u202f\u3000"),
+			wantErrors: []string{"basicAuth.realm must not be empty or whitespace only"},
+		},
+		{
+			desc:       "realm with CRLF",
+			realm:      new("myapp\r\nInjected: value"),
+			wantErrors: []string{"basicAuth.realm must not contain control characters"},
+		},
+		{
+			desc:  "valid realm with surrounding whitespace",
+			realm: new(" \u00a0My Application\u2003 "),
+		},
+		{
+			desc:  "valid Unicode realm",
+			realm: new("应用~\u00a0¡"),
+		},
+		{
+			desc:  "valid realm with backslash (Envoy escapes it)",
+			realm: new("Corp\\SSO"),
+		},
+		{
+			desc:       "valid realm with quotes (Envoy escapes them)",
+			realm:      func() *string { s := `Corp"SSO`; return &s }(),
+			wantErrors: []string{},
+		},
+	}
+
+	for r := rune(0); r <= 0x9f; r++ {
+		if r <= 0x1f || r >= 0x7f {
+			cases = append(cases, testCase{
+				desc:       fmt.Sprintf("realm with control character U+%04X", r),
+				realm:      new("my" + string(r) + "app"),
+				wantErrors: []string{"basicAuth.realm must not contain control characters"},
+			})
+		}
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.desc, func(t *testing.T) {
+			sp := baseSP.DeepCopy()
+			sp.Name = fmt.Sprintf("sp-basic-auth-realm-%v", time.Now().UnixNano())
+			sp.Spec.BasicAuth.Realm = tc.realm
+
+			err := c.Create(ctx, sp)
+			if (len(tc.wantErrors) != 0) != (err != nil) {
+				t.Fatalf("Unexpected response while creating SecurityPolicy; got err=\n%v\n;want error=%v", err, tc.wantErrors)
+			}
+
+			var missingErrorStrings []string
+			for _, wantError := range tc.wantErrors {
+				if !strings.Contains(strings.ToLower(err.Error()), strings.ToLower(wantError)) {
+					missingErrorStrings = append(missingErrorStrings, wantError)
+				}
+			}
+			if len(missingErrorStrings) != 0 {
+				t.Errorf("Unexpected response while creating SecurityPolicy; got err=\n%v\n;missing strings within error=%q", err, missingErrorStrings)
+			}
+
+			if err == nil {
+				_ = c.Delete(ctx, sp)
+			}
+		})
+	}
+}
