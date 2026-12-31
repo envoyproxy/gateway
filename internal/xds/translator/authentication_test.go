@@ -21,6 +21,7 @@ func TestOrderAuthenticationGate(t *testing.T) {
 	basic := egv1a1.EnvoyFilterBasicAuth.String() + "/policy"
 	jwt := egv1a1.EnvoyFilterJWTAuthn.String()
 	extAuthz := egv1a1.EnvoyFilterExtAuthz.String() + "/policy"
+	healthCheck := egv1a1.EnvoyFilterHealthCheck.String()
 	rbac := egv1a1.EnvoyFilterRBAC.String()
 	router := egv1a1.EnvoyFilterRouter.String()
 
@@ -38,6 +39,11 @@ func TestOrderAuthenticationGate(t *testing.T) {
 			name:  "basic reordered after jwt",
 			input: []string{jwt, extAuthz, authenticationGateName, authenticationEntryGateName, rbac, basic, router},
 			want:  []string{jwt, extAuthz, rbac, basic, authenticationGateName, authenticationEntryGateName, router},
+		},
+		{
+			name:  "no authentication filter",
+			input: []string{healthCheck, extAuthz, rbac, authenticationGateName, authenticationEntryGateName, router},
+			want:  []string{healthCheck, extAuthz, rbac, authenticationGateName, authenticationEntryGateName, router},
 		},
 		{
 			name:  "no gate",

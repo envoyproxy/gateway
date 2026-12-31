@@ -183,7 +183,9 @@ func (*authenticationGate) patchResources(*types.ResourceVersionTable, []*ir.HTT
 
 // orderAuthenticationGate moves the gate filters directly after the last JWT or
 // BasicAuth filter, whatever order EnvoyProxy.spec.filterOrder produced, so they
-// always see the metadata of both methods.
+// always see the metadata of both methods. Without such a filter there is no
+// metadata to wait for, and the gates keep their sorted position behind the
+// health check filter.
 func orderAuthenticationGate(filters []*hcmv3.HttpFilter) []*hcmv3.HttpFilter {
 	var gate []*hcmv3.HttpFilter
 	ordered := make([]*hcmv3.HttpFilter, 0, len(filters))
@@ -197,6 +199,9 @@ func orderAuthenticationGate(filters []*hcmv3.HttpFilter) []*hcmv3.HttpFilter {
 		if isFilterType(filter, egv1a1.EnvoyFilterJWTAuthn) || isFilterType(filter, egv1a1.EnvoyFilterBasicAuth) {
 			lastAuthentication = len(ordered) - 1
 		}
+	}
+	if lastAuthentication < 0 {
+		return filters
 	}
 	return slices.Insert(ordered, lastAuthentication+1, gate...)
 }
