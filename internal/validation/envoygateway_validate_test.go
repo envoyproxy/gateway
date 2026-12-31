@@ -1833,3 +1833,20 @@ func TestValidateRedisURL(t *testing.T) {
 		require.ErrorContains(t, ValidateRedisURL(u), "unknown ratelimit redis url format", u)
 	}
 }
+
+func TestValidateRedisURLDoesNotEchoTheURL(t *testing.T) {
+	// rateLimit.backend.redis.urlRef.secretKeyRef keeps the URL, and the password in it,
+	// in a Secret. ratelimit.Validate reads that Secret and the infra runner logs the error
+	// it gets back, so the error must not carry the URL or any fragment of it.
+	for _, u := range []string{
+		"redis://admin:p%ssw0rd@redis.redis.svc:6379",   // bare % in the password
+		"redis://admin:s3cr3t@redis.redis.svc:63x9",     // mistyped port
+		"redis://admin:s3cr3t@redis.redis.svc:6379\x7f", // control character
+	} {
+		err := ValidateRedisURL(u)
+		require.ErrorContains(t, err, "unknown ratelimit redis url format", u)
+		for _, leak := range []string{"admin", "p%ssw0rd", "s3cr3t", "redis.redis.svc"} {
+			require.NotContains(t, err.Error(), leak, u)
+		}
+	}
+}
