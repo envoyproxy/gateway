@@ -1,0 +1,198 @@
+gateways:
+- apiVersion: gateway.networking.k8s.io/v1
+  kind: Gateway
+  metadata:
+    namespace: envoy-gateway
+    name: gateway-1
+  spec:
+    gatewayClassName: envoy-gateway-class
+    listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+      allowedRoutes:
+        namespaces:
+          from: All
+    - name: tcp
+      protocol: TCP
+      port: 9000
+      allowedRoutes:
+        namespaces:
+          from: All
+    - name: udp
+      protocol: UDP
+      port: 9053
+      allowedRoutes:
+        namespaces:
+          from: All
+- apiVersion: gateway.networking.k8s.io/v1
+  kind: Gateway
+  metadata:
+    namespace: envoy-gateway
+    name: gateway-2
+  spec:
+    gatewayClassName: envoy-gateway-class
+    listeners:
+    - name: tcp
+      protocol: TCP
+      port: 9100
+      allowedRoutes:
+        namespaces:
+          from: All
+    - name: udp
+      protocol: UDP
+      port: 9153
+      allowedRoutes:
+        namespaces:
+          from: All
+httpRoutes:
+- apiVersion: gateway.networking.k8s.io/v1
+  kind: HTTPRoute
+  metadata:
+    namespace: default
+    name: httproute-1
+  spec:
+    parentRefs:
+    - namespace: envoy-gateway
+      name: gateway-1
+      sectionName: http
+    rules:
+    - backendRefs:
+      - name: service-1
+        port: 8080
+tcpRoutes:
+- apiVersion: gateway.networking.k8s.io/v1alpha2
+  kind: TCPRoute
+  metadata:
+    namespace: default
+    name: tcproute-1
+  spec:
+    parentRefs:
+    - namespace: envoy-gateway
+      name: gateway-1
+      sectionName: tcp
+    rules:
+    - backendRefs:
+      - name: service-1
+        port: 8080
+- apiVersion: gateway.networking.k8s.io/v1alpha2
+  kind: TCPRoute
+  metadata:
+    namespace: default
+    name: tcproute-2
+  spec:
+    parentRefs:
+    - namespace: envoy-gateway
+      name: gateway-2
+      sectionName: tcp
+    rules:
+    - backendRefs:
+      - name: service-1
+        port: 8080
+udpRoutes:
+- apiVersion: gateway.networking.k8s.io/v1alpha2
+  kind: UDPRoute
+  metadata:
+    namespace: default
+    name: udproute-1
+  spec:
+    parentRefs:
+    - namespace: envoy-gateway
+      name: gateway-1
+      sectionName: udp
+    rules:
+    - backendRefs:
+      - name: service-1
+        port: 8162
+- apiVersion: gateway.networking.k8s.io/v1alpha2
+  kind: UDPRoute
+  metadata:
+    namespace: default
+    name: udproute-2
+  spec:
+    parentRefs:
+    - namespace: envoy-gateway
+      name: gateway-2
+      sectionName: udp
+    rules:
+    - backendRefs:
+      - name: service-1
+        port: 8162
+securityPolicies:
+# Gateway level: Authorization applies to HTTP, Connection.Authorization to
+# TCP and UDP.Authorization to UDP.
+- apiVersion: gateway.envoyproxy.io/v1alpha1
+  kind: SecurityPolicy
+  metadata:
+    namespace: envoy-gateway
+    name: policy-for-gateway-1
+  spec:
+    targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: gateway-1
+    authorization:
+      defaultAction: Deny
+      rules:
+      - action: Allow
+        principal:
+          headers:
+          - name: x-user
+            values:
+            - alice
+    connection:
+      authorization:
+        defaultAction: Deny
+        rules:
+        - action: Allow
+          principal:
+            clientCIDRs:
+            - 10.0.0.0/8
+    udp:
+      authorization:
+        rules:
+        - name: allow-udp
+          action: Allow
+          principal:
+            clientCIDRs:
+            - 192.168.0.0/16
+# Route level: Connection.Authorization and UDP.Authorization replace the
+# top-level Authorization, whose header rule is not valid for these routes.
+- apiVersion: gateway.envoyproxy.io/v1alpha1
+  kind: SecurityPolicy
+  metadata:
+    namespace: default
+    name: policy-for-l4-routes
+  spec:
+    targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: TCPRoute
+      name: tcproute-2
+    - group: gateway.networking.k8s.io
+      kind: UDPRoute
+      name: udproute-2
+    authorization:
+      defaultAction: Deny
+      rules:
+      - action: Allow
+        principal:
+          headers:
+          - name: x-user
+            values:
+            - alice
+    connection:
+      authorization:
+        defaultAction: Allow
+        rules:
+        - action: Deny
+          principal:
+            clientCIDRs:
+            - 172.16.0.0/12
+    udp:
+      authorization:
+        defaultAction: Allow
+        rules:
+        - action: Deny
+          principal:
+            clientCIDRs:
+            - 172.16.0.0/12

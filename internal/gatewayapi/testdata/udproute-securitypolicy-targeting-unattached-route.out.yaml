@@ -88,6 +88,12 @@ securityPolicies:
         reason: Accepted
         status: "True"
         type: Accepted
+      - lastTransitionTime: null
+        message: spec.authorization is deprecated, use spec.udp.authorization for
+          UDP traffic instead
+        reason: DeprecatedField
+        status: "True"
+        type: Warning
       controllerName: gateway.envoyproxy.io/gatewayclass-controller
 udpRoutes:
 - apiVersion: gateway.networking.k8s.io/v1

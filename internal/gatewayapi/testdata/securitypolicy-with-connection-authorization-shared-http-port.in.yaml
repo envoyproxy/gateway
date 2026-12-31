@@ -1,0 +1,69 @@
+gateways:
+- apiVersion: gateway.networking.k8s.io/v1
+  kind: Gateway
+  metadata:
+    namespace: envoy-gateway
+    name: gateway-1
+  spec:
+    gatewayClassName: envoy-gateway-class
+    listeners:
+    - name: http-foo
+      protocol: HTTP
+      port: 80
+      hostname: foo.example.com
+      allowedRoutes:
+        namespaces:
+          from: All
+    - name: http-bar
+      protocol: HTTP
+      port: 80
+      hostname: bar.example.com
+      allowedRoutes:
+        namespaces:
+          from: All
+    - name: http-baz
+      protocol: HTTP
+      port: 8080
+      allowedRoutes:
+        namespaces:
+          from: All
+httpRoutes:
+- apiVersion: gateway.networking.k8s.io/v1
+  kind: HTTPRoute
+  metadata:
+    namespace: default
+    name: httproute-1
+  spec:
+    parentRefs:
+    - namespace: envoy-gateway
+      name: gateway-1
+    rules:
+    - backendRefs:
+      - name: service-1
+        port: 8080
+securityPolicies:
+# http-foo shares port 80 with http-bar, which this policy does not target, so
+# the rule cannot apply to it. http-baz is alone on its port and gets the rule.
+- apiVersion: gateway.envoyproxy.io/v1alpha1
+  kind: SecurityPolicy
+  metadata:
+    namespace: envoy-gateway
+    name: policy-for-listeners
+  spec:
+    targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: gateway-1
+      sectionName: http-foo
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: gateway-1
+      sectionName: http-baz
+    connection:
+      authorization:
+        defaultAction: Deny
+        rules:
+        - action: Allow
+          principal:
+            clientCIDRs:
+            - 10.0.0.0/8

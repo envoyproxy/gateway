@@ -91,8 +91,9 @@ securityPolicies:
         status: "True"
         type: Accepted
       - lastTransitionTime: null
-        message: spec.targetRef is deprecated and will be removed in v1.11, use spec.targetRefs
-          instead
+        message: spec.authorization is deprecated, use spec.connection.authorization
+          for TCP and TLS traffic instead; spec.targetRef is deprecated and will be
+          removed in v1.11, use spec.targetRefs instead
         reason: DeprecatedField
         status: "True"
         type: Warning
@@ -130,8 +131,9 @@ securityPolicies:
         status: "True"
         type: Accepted
       - lastTransitionTime: null
-        message: spec.targetRef is deprecated and will be removed in v1.11, use spec.targetRefs
-          instead
+        message: spec.authorization is deprecated, use spec.connection.authorization
+          for TCP and TLS traffic instead; spec.targetRef is deprecated and will be
+          removed in v1.11, use spec.targetRefs instead
         reason: DeprecatedField
         status: "True"
         type: Warning

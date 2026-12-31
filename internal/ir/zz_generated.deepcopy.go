@@ -2891,6 +2891,11 @@ func (in *HTTPListener) DeepCopyInto(out *HTTPListener) {
 		*out = new(ClientConnection)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.ConnectionAuthorization != nil {
+		in, out := &in.ConnectionAuthorization, &out.ConnectionAuthorization
+		*out = new(Authorization)
+		(*in).DeepCopyInto(*out)
+	}
 	if in.RequestID != nil {
 		in, out := &in.RequestID, &out.RequestID
 		*out = new(RequestIDExtensionAction)

@@ -509,7 +509,7 @@ func (t *Translator) processSecurityPolicyForRoute(
 			resolveErr,
 		)
 		// The policy is still admitted, so report its deprecated fields too.
-		if deprecatedFields := deprecation.SecurityPolicy(policy); len(deprecatedFields) > 0 {
+		if deprecatedFields := securityPolicyDeprecatedFields(policy, l4TargetKinds(currTarget.Kind)); len(deprecatedFields) > 0 {
 			status.SetDeprecatedFieldsWarningForPolicyAncestors(&policy.Status, ancestorRefs, t.GatewayControllerName, policy.Generation, deprecatedFields)
 		}
 		return
@@ -537,7 +537,7 @@ func (t *Translator) processSecurityPolicyForRoute(
 			policy.Generation,
 			status.Error2ConditionMsg(fmt.Errorf("%s: %w", errMsg, err)),
 		)
-		if deprecatedFields := deprecation.SecurityPolicy(policy); len(deprecatedFields) > 0 {
+		if deprecatedFields := securityPolicyDeprecatedFields(policy, l4TargetKinds(currTarget.Kind)); len(deprecatedFields) > 0 {
 			status.SetDeprecatedFieldsWarningForPolicyAncestors(&policy.Status, ancestorRefs, t.GatewayControllerName, policy.Generation, deprecatedFields)
 		}
 		return
@@ -639,7 +639,7 @@ func (t *Translator) processSecurityPolicyForRoute(
 	status.SetAcceptedForPolicyAncestors(&policy.Status, ancestorRefs, t.GatewayControllerName, policy.Generation)
 
 	// Check for deprecated fields and set warning if any are found
-	if deprecatedFields := deprecation.SecurityPolicy(policy); len(deprecatedFields) > 0 {
+	if deprecatedFields := securityPolicyDeprecatedFields(policy, l4TargetKinds(currTarget.Kind)); len(deprecatedFields) > 0 {
 		status.SetDeprecatedFieldsWarningForPolicyAncestors(&policy.Status, ancestorRefs, t.GatewayControllerName, policy.Generation, deprecatedFields)
 	}
 
@@ -784,7 +784,7 @@ func (t *Translator) processSecurityPolicyForListenerSet(
 	}
 
 	// Check for deprecated fields and set warning if any are found
-	if deprecatedFields := deprecation.SecurityPolicy(policy); len(deprecatedFields) > 0 {
+	if deprecatedFields := securityPolicyDeprecatedFields(policy, l4ListenerProtocols(listenerSetPolicyTargetListeners(gateway.GatewayContext, targeted, currTarget))); len(deprecatedFields) > 0 {
 		status.SetDeprecatedFieldsWarningForPolicyAncestor(&policy.Status, &ancestorRef, t.GatewayControllerName, policy.Generation, deprecatedFields)
 	}
 }
@@ -889,9 +889,56 @@ func (t *Translator) processSecurityPolicyForGateway(
 	}
 
 	// Check for deprecated fields and set warning if any are found
-	if deprecatedFields := deprecation.SecurityPolicy(policy); len(deprecatedFields) > 0 {
+	if deprecatedFields := securityPolicyDeprecatedFields(policy, l4ListenerProtocols(gatewayPolicyTargetListeners(targetedGateway, currTarget))); len(deprecatedFields) > 0 {
 		status.SetDeprecatedFieldsWarningForPolicyAncestor(&policy.Status, &ancestorRef, t.GatewayControllerName, policy.Generation, deprecatedFields)
 	}
+}
+
+// securityPolicyDeprecatedFields returns the policy's deprecated fields. Using the
+// top-level Authorization for TCP, TLS or UDP traffic is deprecated in favor of
+// Connection.Authorization and UDP.Authorization, so it is reported when the
+// policy covers that traffic without the field that replaces it.
+func securityPolicyDeprecatedFields(policy *egv1a1.SecurityPolicy, traffic l4Traffic) map[string]deprecation.DeprecatedField {
+	fields := deprecation.SecurityPolicy(policy)
+	if policy.Spec.Authorization == nil {
+		return fields
+	}
+	tcp := traffic.tcp && (policy.Spec.Connection == nil || policy.Spec.Connection.Authorization == nil)
+	udp := traffic.udp && (policy.Spec.UDP == nil || policy.Spec.UDP.Authorization == nil)
+	switch {
+	case tcp && udp:
+		fields["spec.authorization"] = deprecation.DeprecatedField{Replacement: "spec.connection.authorization and spec.udp.authorization for TCP and UDP traffic"}
+	case tcp:
+		fields["spec.authorization"] = deprecation.DeprecatedField{Replacement: "spec.connection.authorization for TCP and TLS traffic"}
+	case udp:
+		fields["spec.authorization"] = deprecation.DeprecatedField{Replacement: "spec.udp.authorization for UDP traffic"}
+	}
+	return fields
+}
+
+// l4Traffic says whether a policy target carries TCP/TLS traffic, UDP traffic, or both.
+type l4Traffic struct{ tcp, udp bool }
+
+// l4TargetKinds returns the traffic a route of the given kind carries.
+func l4TargetKinds(kind gwapiv1.Kind) l4Traffic {
+	return l4Traffic{
+		tcp: kind == resource.KindTCPRoute || kind == resource.KindTLSRoute,
+		udp: kind == resource.KindUDPRoute,
+	}
+}
+
+// l4ListenerProtocols returns the traffic the listeners serve.
+func l4ListenerProtocols(listeners []*ListenerContext) l4Traffic {
+	var traffic l4Traffic
+	for _, l := range listeners {
+		switch l.Protocol {
+		case gwapiv1.TCPProtocolType, gwapiv1.TLSProtocolType:
+			traffic.tcp = true
+		case gwapiv1.UDPProtocolType:
+			traffic.udp = true
+		}
+	}
+	return traffic
 }
 
 // validateSecurityPolicy validates the SecurityPolicy.
@@ -983,6 +1030,11 @@ func validateSecurityPolicyForL4(p *egv1a1.SecurityPolicy, proto string) error {
 		return fmt.Errorf("only authorization is supported for %s (routes/listeners)", proto)
 	}
 	if p.Spec.Authorization == nil || len(p.Spec.Authorization.Rules) == 0 {
+		return nil
+	}
+	// The top-level Authorization is not used when the L4 block replaces it.
+	if (proto == "UDP" && p.Spec.UDP != nil && p.Spec.UDP.Authorization != nil) ||
+		(proto != "UDP" && p.Spec.Connection != nil && p.Spec.Connection.Authorization != nil) {
 		return nil
 	}
 	for i := range p.Spec.Authorization.Rules {
@@ -1296,6 +1348,9 @@ func (t *Translator) translateSecurityPolicyForRoute(
 		}
 	}
 
+	connectionAuthorization, udpAuthorization, err := buildL4Authorizations(policy, owners, authorization)
+	errs = errors.Join(errs, err)
+
 	hasNonExtAuthError = errs != nil
 
 	// Apply IR to all relevant routes
@@ -1434,8 +1489,8 @@ func (t *Translator) translateSecurityPolicyForRoute(
 						continue
 					}
 					// Only authorization for TCP/TLS
-					if authorization != nil {
-						authCopy := *authorization
+					if connectionAuthorization != nil {
+						authCopy := *connectionAuthorization
 						r.Authorization = &authCopy
 					}
 				}
@@ -1464,8 +1519,8 @@ func (t *Translator) translateSecurityPolicyForRoute(
 					continue
 				}
 				// Only authorization for UDP
-				if authorization != nil {
-					authCopy := *authorization
+				if udpAuthorization != nil {
+					authCopy := *udpAuthorization
 					r.Authorization = &authCopy
 				}
 			}
@@ -1679,6 +1734,9 @@ func (t *Translator) translateSecurityPolicyForListeners(
 		}
 	}
 
+	connectionAuthorization, udpAuthorization, err := buildL4Authorizations(policy, noOwners, authorization)
+	errs = errors.Join(errs, err)
+
 	hasNonExtAuthError = errs != nil
 
 	if policy.Spec.ExtAuth != nil {
@@ -1791,16 +1849,15 @@ func (t *Translator) translateSecurityPolicyForListeners(
 		)
 	}
 
-	// Pre-create an L4-only authorization object to avoid re-allocation
-	var l4Authorization *ir.Authorization
-	if authorization != nil {
-		authCopy := *authorization
-		l4Authorization = &authCopy
+	if policy.Spec.Connection != nil && policy.Spec.Connection.Authorization != nil && connectionAuthorization != nil {
+		if err := applyConnectionAuthorizationToHTTPListeners(x.HTTP, listenerNames, connectionAuthorization); err != nil {
+			errs = errors.Join(errs, perr.WithMessage(err, "Connection.Authorization"))
+		}
 	}
 
 	// Apply to TCP/TLS listeners (Authorization only).
 	// Both TCPRoute and TLSRoute translate to TCP listeners in the IR.
-	if l4Authorization != nil {
+	if connectionAuthorization != nil {
 		for _, tl := range x.TCP {
 			if tl == nil || len(tl.Routes) == 0 {
 				continue
@@ -1815,13 +1872,13 @@ func (t *Translator) translateSecurityPolicyForListeners(
 				if r.Authorization != nil {
 					continue
 				}
-				r.Authorization = l4Authorization
+				r.Authorization = connectionAuthorization
 			}
 		}
 	}
 
 	// Apply to UDP listeners (Authorization only).
-	if l4Authorization != nil {
+	if udpAuthorization != nil {
 		for _, ul := range x.UDP {
 			// A UDP listener holds at most one route.
 			if ul == nil || ul.Route == nil {
@@ -1835,11 +1892,58 @@ func (t *Translator) translateSecurityPolicyForListeners(
 			if ul.Route.Authorization != nil {
 				continue
 			}
-			ul.Route.Authorization = l4Authorization
+			ul.Route.Authorization = udpAuthorization
 		}
 	}
 
 	return errs
+}
+
+// applyConnectionAuthorizationToHTTPListeners sets the connection authorization on
+// the targeted HTTP listeners that don't have one yet. Plain HTTP listeners on the
+// same port share one filter chain, so the rule is only applied when every listener
+// sharing that chain ends up with the same rule.
+func applyConnectionAuthorizationToHTTPListeners(
+	listeners []*ir.HTTPListener,
+	targets sets.Set[string],
+	authorization *ir.Authorization,
+) error {
+	var errs error
+	for _, h := range listeners {
+		if !targets.Has(h.Name) || h.ConnectionAuthorization != nil {
+			continue
+		}
+		if h.TLS == nil {
+			if other := conflictingPlainHTTPListener(listeners, h, targets, authorization); other != nil {
+				errs = errors.Join(errs, fmt.Errorf(
+					"cannot apply to listener %s: it shares port %d with listener %s, which would not get the same rule",
+					h.Name, h.ExternalPort, other.Name))
+				continue
+			}
+		}
+		h.ConnectionAuthorization = authorization
+	}
+	return errs
+}
+
+// conflictingPlainHTTPListener returns a plain HTTP listener that shares h's filter
+// chain but would end up with a different connection authorization.
+func conflictingPlainHTTPListener(
+	listeners []*ir.HTTPListener,
+	h *ir.HTTPListener,
+	targets sets.Set[string],
+	authorization *ir.Authorization,
+) *ir.HTTPListener {
+	for _, other := range listeners {
+		if other == h || other.TLS != nil || other.Address != h.Address || other.Port != h.Port {
+			continue
+		}
+		if !targets.Has(other.Name) ||
+			(other.ConnectionAuthorization != nil && other.ConnectionAuthorization != authorization) {
+			return other
+		}
+	}
+	return nil
 }
 
 func (t *Translator) buildCORS(cors *egv1a1.CORS) (*ir.CORS, error) {
@@ -3565,6 +3669,89 @@ func (t *Translator) buildAuthorization(
 	return irAuth, nil
 }
 
+// buildL4Authorizations returns the authorization for TCP/TLS traffic and for
+// UDP traffic. Connection.Authorization and UDP.Authorization replace the
+// top-level Authorization for their traffic; without them the top-level one
+// still applies, as it did before they were added.
+func buildL4Authorizations(
+	policy *egv1a1.SecurityPolicy,
+	owners *securityPolicyOwners,
+	authorization *ir.Authorization,
+) (connection, udp *ir.Authorization, errs error) {
+	if authorization != nil {
+		connectionCopy, udpCopy := *authorization, *authorization
+		connection, udp = &connectionCopy, &udpCopy
+	}
+
+	if policy.Spec.Connection != nil && policy.Spec.Connection.Authorization != nil {
+		auth := policy.Spec.Connection.Authorization
+		rules := make([]l4AuthorizationRule, 0, len(auth.Rules))
+		for _, rule := range auth.Rules {
+			rules = append(rules, l4AuthorizationRule{rule.Name, rule.Action, rule.Principal.ClientCIDRs})
+		}
+		owner := policyOwnerOr(owners.connectionAuthorizationRules, policy)
+		var err error
+		if connection, err = buildL4Authorization(rules, auth.DefaultAction, owner, "connection"); err != nil {
+			errs = errors.Join(errs, perr.WithMessage(err, "Connection.Authorization"))
+		}
+	}
+
+	if policy.Spec.UDP != nil && policy.Spec.UDP.Authorization != nil {
+		auth := policy.Spec.UDP.Authorization
+		rules := make([]l4AuthorizationRule, 0, len(auth.Rules))
+		for _, rule := range auth.Rules {
+			rules = append(rules, l4AuthorizationRule{rule.Name, rule.Action, rule.Principal.ClientCIDRs})
+		}
+		owner := policyOwnerOr(owners.udpAuthorizationRules, policy)
+		var err error
+		if udp, err = buildL4Authorization(rules, auth.DefaultAction, owner, "udp"); err != nil {
+			errs = errors.Join(errs, perr.WithMessage(err, "UDP.Authorization"))
+		}
+	}
+
+	return connection, udp, errs
+}
+
+// l4AuthorizationRule holds the fields shared by connection and UDP authorization rules.
+type l4AuthorizationRule struct {
+	name        *string
+	action      egv1a1.AuthorizationAction
+	clientCIDRs []egv1a1.CIDR
+}
+
+func buildL4Authorization(
+	rules []l4AuthorizationRule,
+	defaultAction *egv1a1.AuthorizationAction,
+	ownerPolicy *egv1a1.SecurityPolicy,
+	section string,
+) (*ir.Authorization, error) {
+	irAuth := &ir.Authorization{
+		DefaultAction: ptr.Deref(defaultAction, egv1a1.AuthorizationActionDeny),
+	}
+	for i, rule := range rules {
+		irPrincipal := ir.Principal{}
+		for _, cidr := range rule.clientCIDRs {
+			cidrMatch, err := parseCIDR(string(cidr))
+			if err != nil {
+				return nil, fmt.Errorf("unable to translate authorization rule: %w", err)
+			}
+			irPrincipal.ClientCIDRs = append(irPrincipal.ClientCIDRs, cidrMatch)
+		}
+
+		name := ptr.Deref(rule.name, "")
+		if name == "" {
+			name = fmt.Sprintf("%s/%s/authorization/rule/%d", irConfigName(ownerPolicy), section, i)
+		}
+
+		irAuth.Rules = append(irAuth.Rules, &ir.AuthorizationRule{
+			Name:      name,
+			Action:    rule.action,
+			Principal: irPrincipal,
+		})
+	}
+	return irAuth, nil
+}
+
 func validateAuthorizationOperation(operation *egv1a1.Operation) error {
 	if operation == nil || operation.Path == nil {
 		return nil
@@ -3686,17 +3873,19 @@ type securityPolicyOwners struct {
 	// the owner of a field. It is nil when the policy is not merged.
 	mergedParent *egv1a1.SecurityPolicy
 
-	basicAuth                *egv1a1.SecurityPolicy
-	apiKeyAuthCredentialRefs *egv1a1.SecurityPolicy
-	authorizationRules       *egv1a1.SecurityPolicy
-	extAuth                  *egv1a1.SecurityPolicy
-	extAuthBackendRefs       *egv1a1.SecurityPolicy
-	extAuthContextExtensions map[string]*egv1a1.SecurityPolicy
-	oidc                     *egv1a1.SecurityPolicy
-	oidcProviderBackendRefs  *egv1a1.SecurityPolicy
-	oidcClientIDRef          *egv1a1.SecurityPolicy
-	oidcClientSecret         *egv1a1.SecurityPolicy
-	jwtProviders             *egv1a1.SecurityPolicy
+	basicAuth                    *egv1a1.SecurityPolicy
+	apiKeyAuthCredentialRefs     *egv1a1.SecurityPolicy
+	authorizationRules           *egv1a1.SecurityPolicy
+	connectionAuthorizationRules *egv1a1.SecurityPolicy
+	udpAuthorizationRules        *egv1a1.SecurityPolicy
+	extAuth                      *egv1a1.SecurityPolicy
+	extAuthBackendRefs           *egv1a1.SecurityPolicy
+	extAuthContextExtensions     map[string]*egv1a1.SecurityPolicy
+	oidc                         *egv1a1.SecurityPolicy
+	oidcProviderBackendRefs      *egv1a1.SecurityPolicy
+	oidcClientIDRef              *egv1a1.SecurityPolicy
+	oidcClientSecret             *egv1a1.SecurityPolicy
+	jwtProviders                 *egv1a1.SecurityPolicy
 }
 
 // mergeSecurityPolicy merges a route-level SecurityPolicy with a parent (Gateway/Listener) SecurityPolicy.
@@ -3726,6 +3915,12 @@ func buildSecurityPolicyOwners(route, parent *egv1a1.SecurityPolicy) *securityPo
 		}),
 		authorizationRules: ownerOf(route, parent, func(p *egv1a1.SecurityPolicy) bool {
 			return p.Spec.Authorization != nil && len(p.Spec.Authorization.Rules) > 0
+		}),
+		connectionAuthorizationRules: ownerOf(route, parent, func(p *egv1a1.SecurityPolicy) bool {
+			return p.Spec.Connection != nil && p.Spec.Connection.Authorization != nil && len(p.Spec.Connection.Authorization.Rules) > 0
+		}),
+		udpAuthorizationRules: ownerOf(route, parent, func(p *egv1a1.SecurityPolicy) bool {
+			return p.Spec.UDP != nil && p.Spec.UDP.Authorization != nil && len(p.Spec.UDP.Authorization.Rules) > 0
 		}),
 		extAuth: ownerOf(route, parent, func(p *egv1a1.SecurityPolicy) bool {
 			return p.Spec.ExtAuth != nil

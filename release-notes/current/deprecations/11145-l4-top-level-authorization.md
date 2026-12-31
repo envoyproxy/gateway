@@ -1,0 +1,1 @@
+Using `SecurityPolicy.spec.authorization` for TCP, TLS and UDP traffic is deprecated in favor of `spec.connection.authorization` and `spec.udp.authorization`. It still applies to that traffic when the new fields are not set.

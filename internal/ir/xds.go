@@ -458,6 +458,9 @@ type HTTPListener struct {
 	Timeout *ClientTimeout `json:"timeout,omitempty" yaml:"clientTimeout,omitempty"`
 	// Connection settings
 	Connection *ClientConnection `json:"connection,omitempty" yaml:"connection,omitempty"`
+	// ConnectionAuthorization is checked once per client connection, before any
+	// request on it is handled.
+	ConnectionAuthorization *Authorization `json:"connectionAuthorization,omitempty" yaml:"connectionAuthorization,omitempty"`
 	// PreserveRouteOrder determines if routes should be sorted according to GW-API specs
 	PreserveRouteOrder bool `json:"preserveRouteOrder,omitempty" yaml:"preserveRouteOrder,omitempty"`
 	// MatchBackendScheme configures Envoy to set the :scheme pseudo-header to match
