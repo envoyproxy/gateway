@@ -74,7 +74,28 @@
           rbac:
             rules:
               policies:
-                authenticated:
+                default/policy-for-http-route-1/authentication-any:
+                  permissions:
+                  - any: true
+                  principals:
+                  - metadata:
+                      filter: envoy.filters.http.basic_auth/securitypolicy/default/policy-for-http-route-1/authentication-any
+                      path:
+                      - key: username
+                      value:
+                        presentMatch: true
+                  - metadata:
+                      filter: envoy.filters.http.jwt_authn
+                      path:
+                      - key: default/policy-for-http-route-1/authentication-any
+                      value:
+                        presentMatch: true
+        envoy.filters.http.rbac/authentication-any-entry:
+          '@type': type.googleapis.com/envoy.extensions.filters.http.rbac.v3.RBACPerRoute
+          rbac:
+            rules:
+              policies:
+                default/policy-for-http-route-1/authentication-any:
                   permissions:
                   - any: true
                   principals:
@@ -141,7 +162,28 @@
           rbac:
             rules:
               policies:
-                authenticated:
+                default/policy-for-http-route-4/authentication-any:
+                  permissions:
+                  - any: true
+                  principals:
+                  - metadata:
+                      filter: envoy.filters.http.basic_auth/securitypolicy/default/policy-for-http-route-4/authentication-any
+                      path:
+                      - key: username
+                      value:
+                        presentMatch: true
+                  - metadata:
+                      filter: envoy.filters.http.jwt_authn
+                      path:
+                      - key: default/policy-for-http-route-4/authentication-any
+                      value:
+                        presentMatch: true
+        envoy.filters.http.rbac/authentication-any-entry:
+          '@type': type.googleapis.com/envoy.extensions.filters.http.rbac.v3.RBACPerRoute
+          rbac:
+            rules:
+              policies:
+                default/policy-for-http-route-4/authentication-any:
                   permissions:
                   - any: true
                   principals:

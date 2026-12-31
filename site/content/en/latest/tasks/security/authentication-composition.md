@@ -56,7 +56,8 @@ configurable deny status.
 If a filter placed before the check changes the request's route, for example a Lua
 script placed by `EnvoyProxy.spec.filterOrder` that rewrites the path, the check applies
 the rules of the new route, and credentials verified for another policy's route do not
-count. A filter placed after the check that changes the route bypasses it, as it does
+count. If the new route does not use `anyOf`, the request still needs credentials verified
+for an `anyOf` policy of the listener. A filter placed after the check that changes the route bypasses it, as it does
 every other authentication method.
 
 Authorization rules still apply after authentication. A rule with a `jwt` principal only

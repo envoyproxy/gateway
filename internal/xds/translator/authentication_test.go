@@ -31,13 +31,13 @@ func TestOrderAuthenticationGate(t *testing.T) {
 	}{
 		{
 			name:  "default order",
-			input: []string{extAuthz, basic, jwt, rbac, authenticationGateName, router},
-			want:  []string{extAuthz, basic, jwt, authenticationGateName, rbac, router},
+			input: []string{extAuthz, basic, jwt, rbac, authenticationGateName, authenticationEntryGateName, router},
+			want:  []string{extAuthz, basic, jwt, authenticationGateName, authenticationEntryGateName, rbac, router},
 		},
 		{
 			name:  "basic reordered after jwt",
-			input: []string{jwt, extAuthz, authenticationGateName, rbac, basic, router},
-			want:  []string{jwt, extAuthz, rbac, basic, authenticationGateName, router},
+			input: []string{jwt, extAuthz, authenticationGateName, authenticationEntryGateName, rbac, basic, router},
+			want:  []string{jwt, extAuthz, rbac, basic, authenticationGateName, authenticationEntryGateName, router},
 		},
 		{
 			name:  "no gate",
@@ -64,10 +64,50 @@ func TestAuthenticationGateFailsClosedWithoutMethods(t *testing.T) {
 	irRoute := &ir.HTTPRoute{Security: &ir.SecurityFeatures{AuthenticationAny: true}}
 	require.NoError(t, (&authenticationGate{}).patchRoute(route, irRoute, nil))
 
-	perRoute := &rbacv3.RBACPerRoute{}
-	require.NoError(t, route.TypedPerFilterConfig[authenticationGateName].UnmarshalTo(perRoute))
-	require.Equal(t, "ALLOW", perRoute.GetRbac().GetRules().GetAction().String())
-	require.Empty(t, perRoute.GetRbac().GetRules().GetPolicies())
+	for _, name := range []string{authenticationGateName, authenticationEntryGateName} {
+		perRoute := &rbacv3.RBACPerRoute{}
+		require.NoError(t, route.TypedPerFilterConfig[name].UnmarshalTo(perRoute))
+		require.Equal(t, "ALLOW", perRoute.GetRbac().GetRules().GetAction().String())
+		require.Empty(t, perRoute.GetRbac().GetRules().GetPolicies())
+	}
+}
+
+// Listeners on one port share a connection manager, so its entry gate accepts an
+// identity verified for an anyOf policy of any of them, and nothing else.
+func TestAuthenticationEntryGateMergesListeners(t *testing.T) {
+	listener := func(policies ...string) *ir.HTTPListener {
+		l := &ir.HTTPListener{Routes: []*ir.HTTPRoute{{Security: &ir.SecurityFeatures{BasicAuth: &ir.BasicAuth{Name: "required"}}}}}
+		for _, policy := range policies {
+			l.Routes = append(l.Routes, &ir.HTTPRoute{Security: &ir.SecurityFeatures{
+				AuthenticationAny: true,
+				JWT:               &ir.JWT{Name: policy},
+				BasicAuth:         &ir.BasicAuth{Name: policy},
+			}})
+		}
+		return l
+	}
+
+	mgr := &hcmv3.HttpConnectionManager{}
+	require.NoError(t, (&authenticationGate{}).patchHCM(mgr, listener()))
+	require.Empty(t, mgr.HttpFilters)
+
+	require.NoError(t, (&authenticationGate{}).patchHCM(mgr, listener("a", "b")))
+	require.NoError(t, (&authenticationGate{}).patchHCM(mgr, listener("b", "c")))
+	require.Len(t, mgr.HttpFilters, 2)
+
+	require.Equal(t, authenticationGateName, mgr.HttpFilters[0].Name)
+	require.False(t, mgr.HttpFilters[0].Disabled)
+
+	entry := &rbacv3.RBAC{}
+	require.Equal(t, authenticationEntryGateName, mgr.HttpFilters[1].Name)
+	require.True(t, mgr.HttpFilters[1].Disabled)
+	require.NoError(t, mgr.HttpFilters[1].GetTypedConfig().UnmarshalTo(entry))
+	require.Equal(t, "ALLOW", entry.GetRules().GetAction().String())
+	names := make([]string, 0, 3)
+	for name := range entry.GetRules().GetPolicies() {
+		names = append(names, name)
+	}
+	require.ElementsMatch(t, []string{"a", "b", "c"}, names)
 }
 
 func TestAuthenticationGateSkipsOtherRoutes(t *testing.T) {

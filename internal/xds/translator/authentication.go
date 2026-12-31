@@ -7,6 +7,7 @@ package translator
 
 import (
 	"errors"
+	"maps"
 	"slices"
 
 	rbacconfigv3 "github.com/envoyproxy/go-control-plane/envoy/config/rbac/v3"
@@ -14,24 +15,32 @@ import (
 	rbacv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/rbac/v3"
 	hcmv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
 	matcherv3 "github.com/envoyproxy/go-control-plane/envoy/type/matcher/v3"
-	"google.golang.org/protobuf/types/known/anypb"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/ir"
+	"github.com/envoyproxy/gateway/internal/utils/proto"
 	"github.com/envoyproxy/gateway/internal/xds/types"
 )
 
-// authenticationGateName is an RBAC filter that rejects a request on which
-// neither JWT nor BasicAuth recorded a verified identity. It shares the RBAC
-// prefix, so orderAuthenticationGate positions it after sorting.
+// The gate is a pair of RBAC filters that reject a request on which neither JWT
+// nor BasicAuth recorded a verified identity. They share the RBAC prefix, so
+// orderAuthenticationGate positions them after sorting.
 //
 // Envoy decides which disabled filters run from the route matched first, while
 // each filter reads its per-route config from the current route, which an
-// earlier filter can recompute. The gate is therefore enabled for every route
-// of the listener and enforces only the rules of the route the request ends on;
-// routes without anyOf carry no gate config, and the listener-level config
-// enforces nothing.
-var authenticationGateName = perRouteFilterName(egv1a1.EnvoyFilterRBAC, "authentication-any")
+// earlier filter can recompute. One filter covers each end of such a rewrite:
+//
+//   - authenticationGateName is enabled for every route of the listener and
+//     enforces the rules of the route the request ends on. Routes without anyOf
+//     carry no gate config, and the listener-level config enforces nothing.
+//   - authenticationEntryGateName is enabled only when the route matched first
+//     has anyOf. If the request ends on a route without anyOf, which carries no
+//     gate config, the listener-level config still requires an identity verified
+//     for one of the listener's anyOf policies.
+var (
+	authenticationGateName      = perRouteFilterName(egv1a1.EnvoyFilterRBAC, "authentication-any")
+	authenticationEntryGateName = perRouteFilterName(egv1a1.EnvoyFilterRBAC, "authentication-any-entry")
+)
 
 func init() {
 	registerHTTPFilter(&authenticationGate{})
@@ -48,18 +57,52 @@ func (*authenticationGate) patchHCM(mgr *hcmv3.HttpConnectionManager, irListener
 	if irListener == nil {
 		return errors.New("ir listener is nil")
 	}
-	if hcmContainsFilter(mgr, authenticationGateName) ||
-		!slices.ContainsFunc(irListener.Routes, func(route *ir.HTTPRoute) bool { return authenticationAny(route.Security) }) {
+	policies := map[string]*rbacconfigv3.Policy{}
+	found := false
+	for _, route := range irListener.Routes {
+		if authenticationAny(route.Security) {
+			found = true
+			maps.Copy(policies, authenticationPolicies(route.Security))
+		}
+	}
+	if !found {
 		return nil
 	}
-	gateAny, err := anypb.New(&rbacv3.RBAC{})
+
+	if !hcmContainsFilter(mgr, authenticationGateName) {
+		gateAny, err := proto.ToAnyWithValidation(&rbacv3.RBAC{})
+		if err != nil {
+			return err
+		}
+		mgr.HttpFilters = append(mgr.HttpFilters, &hcmv3.HttpFilter{
+			Name:       authenticationGateName,
+			ConfigType: &hcmv3.HttpFilter_TypedConfig{TypedConfig: gateAny},
+		})
+	}
+
+	return patchAuthenticationEntryGate(mgr, policies)
+}
+
+// patchAuthenticationEntryGate adds policies to the entry gate, which listeners
+// sharing a connection manager also share.
+func patchAuthenticationEntryGate(mgr *hcmv3.HttpConnectionManager, policies map[string]*rbacconfigv3.Policy) error {
+	index := slices.IndexFunc(mgr.HttpFilters, func(filter *hcmv3.HttpFilter) bool { return filter.Name == authenticationEntryGateName })
+	if index == -1 {
+		index = len(mgr.HttpFilters)
+		mgr.HttpFilters = append(mgr.HttpFilters, &hcmv3.HttpFilter{Name: authenticationEntryGateName, Disabled: true})
+	} else {
+		existing := &rbacv3.RBAC{}
+		if err := mgr.HttpFilters[index].GetTypedConfig().UnmarshalTo(existing); err != nil {
+			return err
+		}
+		maps.Copy(policies, existing.GetRules().GetPolicies())
+	}
+
+	entryAny, err := proto.ToAnyWithValidation(&rbacv3.RBAC{Rules: authenticationRules(policies)})
 	if err != nil {
 		return err
 	}
-	mgr.HttpFilters = append(mgr.HttpFilters, &hcmv3.HttpFilter{
-		Name:       authenticationGateName,
-		ConfigType: &hcmv3.HttpFilter_TypedConfig{TypedConfig: gateAny},
-	})
+	mgr.HttpFilters[index].ConfigType = &hcmv3.HttpFilter_TypedConfig{TypedConfig: entryAny}
 	return nil
 }
 
@@ -78,32 +121,36 @@ func (*authenticationGate) patchRoute(route *routev3.Route, irRoute *ir.HTTPRout
 	if !authenticationAny(security) {
 		return nil
 	}
-	// gatewayapi rejects anyOf without both methods and closes the route, but the
-	// route is still patched; with no principal the gate denies every request.
-	policies := map[string]*rbacconfigv3.Policy{}
-	if principals := authenticationPrincipals(security); len(principals) > 0 {
-		policies["authenticated"] = &rbacconfigv3.Policy{
-			Permissions: []*rbacconfigv3.Permission{{Rule: &rbacconfigv3.Permission_Any{Any: true}}},
-			Principals:  principals,
-		}
-	}
-
-	return enableFilterOnRoute(route, authenticationGateName, &rbacv3.RBACPerRoute{
-		Rbac: &rbacv3.RBAC{
-			Rules: &rbacconfigv3.RBAC{Action: rbacconfigv3.RBAC_ALLOW, Policies: policies},
-		},
-	})
+	perRoute := &rbacv3.RBACPerRoute{Rbac: &rbacv3.RBAC{Rules: authenticationRules(authenticationPolicies(security))}}
+	return errors.Join(
+		enableFilterOnRoute(route, authenticationGateName, perRoute),
+		enableFilterOnRoute(route, authenticationEntryGateName, perRoute),
+	)
 }
 
-func authenticationPrincipals(security *ir.SecurityFeatures) []*rbacconfigv3.Principal {
-	var principals []*rbacconfigv3.Principal
-	if security.BasicAuth != nil {
-		principals = append(principals, metadataPresentPrincipal(basicAuthFilterName(security.BasicAuth), "username"))
+// authenticationRules allows requests that match one of policies. Without any,
+// it denies every request.
+func authenticationRules(policies map[string]*rbacconfigv3.Policy) *rbacconfigv3.RBAC {
+	return &rbacconfigv3.RBAC{Action: rbacconfigv3.RBAC_ALLOW, Policies: policies}
+}
+
+// authenticationPolicies returns the RBAC policy that matches a request verified
+// by JWT or BasicAuth, keyed by the effective SecurityPolicy. gatewayapi rejects
+// anyOf without both methods and closes the route, but the route is still
+// patched; it gets no policy, so the gate denies every request.
+func authenticationPolicies(security *ir.SecurityFeatures) map[string]*rbacconfigv3.Policy {
+	if security.JWT == nil || security.BasicAuth == nil {
+		return nil
 	}
-	if security.JWT != nil {
-		principals = append(principals, metadataPresentPrincipal(egv1a1.EnvoyFilterJWTAuthn.String(), authenticationAnyJWTMetadataKey(security.JWT)))
+	return map[string]*rbacconfigv3.Policy{
+		authenticationAnyJWTMetadataKey(security.JWT): {
+			Permissions: []*rbacconfigv3.Permission{{Rule: &rbacconfigv3.Permission_Any{Any: true}}},
+			Principals: []*rbacconfigv3.Principal{
+				metadataPresentPrincipal(basicAuthFilterName(security.BasicAuth), "username"),
+				metadataPresentPrincipal(egv1a1.EnvoyFilterJWTAuthn.String(), authenticationAnyJWTMetadataKey(security.JWT)),
+			},
+		},
 	}
-	return principals
 }
 
 // authenticationAnyJWTMetadataKey is the jwt_authn dynamic metadata key under
@@ -134,16 +181,16 @@ func (*authenticationGate) patchResources(*types.ResourceVersionTable, []*ir.HTT
 	return nil
 }
 
-// orderAuthenticationGate moves the gate directly after the last JWT or BasicAuth
-// filter, whatever order EnvoyProxy.spec.filterOrder produced, so the gate always
-// sees the metadata of both methods.
+// orderAuthenticationGate moves the gate filters directly after the last JWT or
+// BasicAuth filter, whatever order EnvoyProxy.spec.filterOrder produced, so they
+// always see the metadata of both methods.
 func orderAuthenticationGate(filters []*hcmv3.HttpFilter) []*hcmv3.HttpFilter {
-	var gate *hcmv3.HttpFilter
+	var gate []*hcmv3.HttpFilter
 	ordered := make([]*hcmv3.HttpFilter, 0, len(filters))
 	lastAuthentication := -1
 	for _, filter := range filters {
-		if filter.Name == authenticationGateName {
-			gate = filter
+		if filter.Name == authenticationGateName || filter.Name == authenticationEntryGateName {
+			gate = append(gate, filter)
 			continue
 		}
 		ordered = append(ordered, filter)
@@ -151,8 +198,5 @@ func orderAuthenticationGate(filters []*hcmv3.HttpFilter) []*hcmv3.HttpFilter {
 			lastAuthentication = len(ordered) - 1
 		}
 	}
-	if gate == nil {
-		return filters
-	}
-	return append(ordered[:lastAuthentication+1], append([]*hcmv3.HttpFilter{gate}, ordered[lastAuthentication+1:]...)...)
+	return slices.Insert(ordered, lastAuthentication+1, gate...)
 }

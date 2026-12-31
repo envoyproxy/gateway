@@ -122,6 +122,44 @@
         - name: envoy.filters.http.rbac/authentication-any
           typedConfig:
             '@type': type.googleapis.com/envoy.extensions.filters.http.rbac.v3.RBAC
+        - disabled: true
+          name: envoy.filters.http.rbac/authentication-any-entry
+          typedConfig:
+            '@type': type.googleapis.com/envoy.extensions.filters.http.rbac.v3.RBAC
+            rules:
+              policies:
+                default/policy-for-http-route-1/authentication-any:
+                  permissions:
+                  - any: true
+                  principals:
+                  - metadata:
+                      filter: envoy.filters.http.basic_auth/securitypolicy/default/policy-for-http-route-1/authentication-any
+                      path:
+                      - key: username
+                      value:
+                        presentMatch: true
+                  - metadata:
+                      filter: envoy.filters.http.jwt_authn
+                      path:
+                      - key: default/policy-for-http-route-1/authentication-any
+                      value:
+                        presentMatch: true
+                default/policy-for-http-route-4/authentication-any:
+                  permissions:
+                  - any: true
+                  principals:
+                  - metadata:
+                      filter: envoy.filters.http.basic_auth/securitypolicy/default/policy-for-http-route-4/authentication-any
+                      path:
+                      - key: username
+                      value:
+                        presentMatch: true
+                  - metadata:
+                      filter: envoy.filters.http.jwt_authn
+                      path:
+                      - key: default/policy-for-http-route-4/authentication-any
+                      value:
+                        presentMatch: true
         - name: envoy.filters.http.router
           typedConfig:
             '@type': type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
