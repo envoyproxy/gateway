@@ -97,6 +97,14 @@ type NodeAddresses struct {
 	IPv6 []string
 }
 
+// UpdateGatewayStatusXdsNACKCondition sets the Gateway Programmed condition to False
+// with reason Invalid when connected Envoy proxies reject an xDS configuration update.
+func UpdateGatewayStatusXdsNACKCondition(gw *gwapiv1.Gateway, msg string) {
+	gw.Status.Conditions = MergeConditions(gw.Status.Conditions,
+		newCondition(string(gwapiv1.GatewayConditionProgrammed), metav1.ConditionFalse, string(gwapiv1.GatewayReasonInvalid),
+			msg, gw.Generation))
+}
+
 // UpdateGatewayStatusProgrammedCondition updates the status addresses for the provided gateway
 // based on the status IP/Hostname of svc and updates the Programmed condition based on the
 // service and deployment or daemonset state.

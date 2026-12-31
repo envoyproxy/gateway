@@ -119,3 +119,30 @@ func TestParentContextPreservesFallbackLifecycle(t *testing.T) {
 		require.ErrorIs(t, consumerCtx.Err(), context.Canceled)
 	}
 }
+
+func TestXdsNACKDeepCopyAndEqual(t *testing.T) {
+	var nilNACK *message.XdsNACK
+	require.Nil(t, nilNACK.DeepCopy())
+	require.True(t, nilNACK.Equal(nil))
+
+	n1 := &message.XdsNACK{
+		TypeURL: "type.googleapis.com/envoy.config.listener.v3.Listener",
+		Code:    13,
+		Message: "bad config",
+	}
+	require.False(t, n1.Equal(nil))
+	require.False(t, nilNACK.Equal(n1))
+
+	copied := n1.DeepCopy()
+	require.True(t, n1.Equal(copied))
+	copied.Message = "changed"
+	require.False(t, n1.Equal(copied))
+	require.Equal(t, "bad config", n1.Message)
+
+	pr := new(message.ProviderResources)
+	pr.XdsNACKs.Store("default/eg", n1)
+	loaded, ok := pr.XdsNACKs.Load("default/eg")
+	require.True(t, ok)
+	require.True(t, n1.Equal(loaded))
+	pr.Close()
+}

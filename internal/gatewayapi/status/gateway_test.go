@@ -638,3 +638,35 @@ func TestUpdateGatewayProgrammedCondition(t *testing.T) {
 		})
 	}
 }
+
+func TestUpdateGatewayStatusXdsNACKCondition(t *testing.T) {
+	gtw := &gwapiv1.Gateway{
+		ObjectMeta: metav1.ObjectMeta{Generation: 4},
+		Status: gwapiv1.GatewayStatus{
+			Conditions: []metav1.Condition{
+				{
+					Type:               string(gwapiv1.GatewayConditionProgrammed),
+					Status:             metav1.ConditionTrue,
+					Reason:             string(gwapiv1.GatewayReasonProgrammed),
+					Message:            "ready",
+					ObservedGeneration: 4,
+				},
+			},
+		},
+	}
+
+	UpdateGatewayStatusXdsNACKCondition(gtw, "Envoy rejected xDS configuration update (Listener: UPSTREAM_STATUS)")
+
+	expected := []metav1.Condition{
+		{
+			Type:               string(gwapiv1.GatewayConditionProgrammed),
+			Status:             metav1.ConditionFalse,
+			Reason:             string(gwapiv1.GatewayReasonInvalid),
+			Message:            "Envoy rejected xDS configuration update (Listener: UPSTREAM_STATUS)",
+			ObservedGeneration: 4,
+		},
+	}
+	if d := cmp.Diff(expected, gtw.Status.Conditions, cmpopts.IgnoreFields(metav1.Condition{}, "LastTransitionTime")); d != "" {
+		t.Errorf("unexpected condition diff: %s", d)
+	}
+}
