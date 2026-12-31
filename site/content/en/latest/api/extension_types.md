@@ -3108,6 +3108,37 @@ _Appears in:_
 | `maxResponse` | _[Quantity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#quantity-resource-api)_ |  false  |  | MaxResponse is the maximum size of a gRPC response to transcode. A larger unary response<br />is replaced with HTTP 500. A server stream is reset when the data held at once exceeds it.<br />If not set, the stream buffer limit is used, 32Ki for HTTP/1.1 and 64Ki for HTTP/2 by default.<br />Must be at most 4294967295 bytes.<br />For example, 1Mi, 64Mi etc.<br />Note that when the suffix is not provided, the value is interpreted as bytes. |
 
 
+#### GRPCPerMethodStatsType
+
+_Underlying type:_ _string_
+
+GRPCPerMethodStatsType defines which gRPC methods get their own stats.
+
+_Appears in:_
+- [ProxyGRPCStats](#proxygrpcstats)
+
+| Value | Description |
+| ----- | ----------- |
+| `All` | GRPCPerMethodStatsAll emits stats for every service and method name in the request path.<br />The client chooses these names. On a route without an exact path match, for example a<br />GRPCRoute rule that does not set both service and method, every new path creates new stats,<br />and Envoy keeps them until the cluster is removed or the proxy restarts.<br />Only use All when every client is trusted.<br /> | 
+| `None` | GRPCPerMethodStatsNone emits stats per cluster only, without the service and method.<br /> | 
+| `Allowlist` | GRPCPerMethodStatsAllowlist emits stats per method only for the methods in MethodAllowlist.<br />Other calls are counted in the stats per cluster.<br /> | 
+
+
+#### GRPCServiceMethods
+
+
+
+GRPCServiceMethods lists methods of one gRPC service.
+
+_Appears in:_
+- [ProxyGRPCStats](#proxygrpcstats)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `service` | _string_ |  true  |  | Service is the full gRPC service name, including the package, for example `foo.v1.BarService`. |
+| `methods` | _string array_ |  true  |  | Methods are the method names in this service, for example `GetThing`. |
+
+
 #### GRPCSettings
 
 
@@ -5667,6 +5698,23 @@ _Appears in:_
 | `jsonPatches` | _[JSONPatchOperation](#jsonpatchoperation) array_ |  true  |  | JSONPatches is an array of JSONPatches to be applied to the default bootstrap. Patches are<br />applied in the order in which they are defined. |
 
 
+#### ProxyGRPCStats
+
+
+
+ProxyGRPCStats configures the Envoy gRPC stats filter.
+
+_Appears in:_
+- [ProxyMetrics](#proxymetrics)
+
+| Field | Type | Required | Default | Description |
+| ---   | ---  | ---      | ---     | ---         |
+| `perMethodStats` | _[GRPCPerMethodStatsType](#grpcpermethodstatstype)_ |  false  |  | PerMethodStats defines which gRPC methods get their own stats.<br />Defaults to All. |
+| `methodAllowlist` | _[GRPCServiceMethods](#grpcservicemethods) array_ |  false  |  | MethodAllowlist lists the methods that get their own stats when PerMethodStats is Allowlist.<br />Use the service name as clients send it, with dots. ReplaceDotsInServiceName only changes<br />the stat names. |
+| `replaceDotsInServiceName` | _boolean_ |  false  |  | ReplaceDotsInServiceName replaces the dots in the gRPC service name with underscores<br />in stat names, so the default Envoy tag extraction sets the service and method tags.<br />Two services that only differ in dots and underscores, for example `foo.bar` and `foo_bar`,<br />then share one stat. Applies when PerMethodStats is All or Allowlist. |
+| `enableUpstreamStats` | _boolean_ |  false  |  | EnableUpstreamStats records a histogram of the upstream request time, measured from the<br />last byte sent to the upstream to the last byte received from it.<br />The histogram is per method in the same cases as the other gRPC stats.<br />With PerMethodStats None it is close to the cluster upstream_rq_time histogram. |
+
+
 #### ProxyHealthCheckLog
 
 
@@ -5806,6 +5854,7 @@ _Appears in:_
 | `enableRequestResponseSizesStats` | _boolean_ |  false  |  | EnableRequestResponseSizesStats enables publishing of histograms tracking header and body sizes of requests and responses. |
 | `enableCircuitBreakerRemainingStats` | _boolean_ |  false  |  | EnableCircuitBreakerRemainingStats enables Envoy's circuit breaker `remaining_*` gauges,<br />which expose the number of resources remaining before each circuit breaker opens.<br />Enabling this adds 5 additional gauges per cluster, see:<br />https://www.envoyproxy.io/docs/envoy/latest/configuration/upstream/cluster_manager/cluster_stats#circuit-breakers-statistics |
 | `enableGRPCStats` | _boolean_ |  false  |  | EnableGRPCStats enables the gRPC stats filter on listeners.<br />This is enabled by default for GRPCRoute and opt-in for HTTPRoute.<br />In general, gRPC traffic should be handled via GRPCRoute, but there are cases where<br />users want to route gRPC using HTTPRoute for its richer matching capabilities.<br />Therefore, we enable this behavior only when it is explicitly opted in. |
+| `grpcStats` | _[ProxyGRPCStats](#proxygrpcstats)_ |  false  |  | GRPCStats configures the gRPC stats filter on the listeners where it is enabled,<br />see EnableGRPCStats. Setting GRPCStats does not enable the filter. |
 | `clusterStatName` | _string_ |  false  |  | ClusterStatName defines the value of cluster alt_stat_name, determining how cluster stats are named.<br />For more details, see envoy docs: https://www.envoyproxy.io/docs/envoy/latest/api-v3/config/cluster/v3/cluster.proto.html<br />The supported operators for this pattern are:<br />`%ROUTE_NAME%`: name of Gateway API xRoute resource<br />`%ROUTE_NAMESPACE%`: namespace of Gateway API xRoute resource<br />`%ROUTE_KIND%`: kind of Gateway API xRoute resource<br />`%ROUTE_RULE_NAME%`: name of the Gateway API xRoute section<br />`%ROUTE_RULE_NUMBER%`: name of the Gateway API xRoute section<br />`%BACKEND_REFS%`: names of all backends referenced in `<NAMESPACE>/<NAME>\|<NAMESPACE>/<NAME>\|...` format<br />Only xDS Clusters created for HTTPRoute and GRPCRoute are currently supported.<br />A cluster shared by several routes through MergeBackends has no single route, so this<br />pattern isn't applied to it. Its stats are named `<NAMESPACE>/<NAME>` after the backend<br />instead, the value the `%BACKEND_REFS%` operator expands to for a rule with one backendRef.<br />Default: `%ROUTE_KIND%/%ROUTE_NAMESPACE%/%ROUTE_NAME%/rule/%ROUTE_RULE_NUMBER%`<br />Example: `httproute/my-ns/my-route/rule/0` |
 
 
