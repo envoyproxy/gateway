@@ -124,6 +124,49 @@ The Infra Manager is a provider-specific component responsible for managing the 
 
 The Infra Manager consumes the Infra IR as input to manage the data plane infrastructure.
 
+## Runners
+
+In code, the components run as a set of runners. Runners don't call each other. They communicate through shared
+message maps: each runner subscribes to the maps it needs and publishes its results to others. How the maps work is
+described in the [Watching Components Design][wcd].
+
+```mermaid
+flowchart LR
+  P[provider runner] -- Gateway API resources --> G[gateway-api runner]
+  G -- xDS IR --> X[xds runner]
+  G -- Infra IR --> I[infrastructure runner]
+  G -- xDS IR --> R[global rate limit runner]
+  G -- statuses --> P
+  X -- EnvoyPatchPolicy statuses --> P
+```
+
+| Runner                       | Consumes                        | Produces                                               |
+|------------------------------|---------------------------------|--------------------------------------------------------|
+| provider                     | Provider resources, statuses    | Gateway API resources, status updates                  |
+| gateway-api                  | Gateway API resources           | xDS IR, Infra IR, resource statuses                    |
+| xds                          | xDS IR                          | xDS configuration for Envoy, EnvoyPatchPolicy statuses |
+| infrastructure               | Infra IR                        | Data plane infrastructure                              |
+| global rate limit (optional) | xDS IR                          | Configuration for the [Envoy Rate Limit Service][rls]  |
+
+### Status Updates
+
+Statuses flow back through the message maps, in the opposite direction:
+
+```mermaid
+flowchart LR
+  G[gateway-api runner] -- statuses --> S[(status maps)]
+  X[xds runner] -- EnvoyPatchPolicy statuses --> S
+  S --> P[provider runner]
+  P --> K[Kubernetes API server]
+```
+
+1. The gateway-api runner publishes the statuses that result from translating the Gateway API resources.
+1. The xds runner publishes EnvoyPatchPolicy statuses, because only it knows whether a patch applied to the generated
+   xDS.
+1. The provider runner writes the statuses to the Kubernetes API server. For a Gateway, it also adds the addresses and
+   the `Programmed` condition, which depend on the state of the running data plane. The file provider logs statuses
+   instead of writing them.
+
 ## Design Decisions
 
 * Envoy Gateway can consume multiple [GatewayClass][gc] by comparing its configured controller name with
