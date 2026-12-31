@@ -3550,6 +3550,9 @@ func (t *Translator) buildAuthorization(
 			if !validCELExpression(string(*rule.CEL)) {
 				return nil, fmt.Errorf("invalid CEL expression: %s", *rule.CEL)
 			}
+			if err := checkAuthorizationCELSupported(string(*rule.CEL)); err != nil {
+				return nil, fmt.Errorf("invalid CEL expression: %s: %w", *rule.CEL, err)
+			}
 			celExpression = new(string(*rule.CEL))
 		}
 
