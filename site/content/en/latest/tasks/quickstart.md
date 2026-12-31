@@ -4,11 +4,23 @@ weight: 1
 description: Get started with Envoy Gateway in a few simple steps.
 ---
 
-This "quick start" will help you get started with Envoy Gateway in a few simple steps.
+This guide walks you through installing Envoy Gateway on Kubernetes and routing your first request to a sample application.
+
+**What is Envoy Gateway?** Envoy Gateway is an open source API gateway that manages [Envoy Proxy](https://www.envoyproxy.io/) for you. You describe the traffic you want with standard Kubernetes [Gateway API](https://gateway-api.sigs.k8s.io/) resources, and Envoy Gateway provisions and configures the Envoy proxies that handle the traffic. New to the project? Read the [Concepts overview](../../concepts/) or visit the [home page](/).
+
+## What you'll do
+
+In this quickstart, you will:
+- Install Envoy Gateway and the Gateway API CRDs in your cluster.
+- Deploy a sample application, a Gateway, and an HTTPRoute.
+- Send a test request through the gateway to the sample application.
+- Clean up the resources when you are done.
 
 ## Prerequisites
 
-A Kubernetes cluster.
+You will need:
+- A Kubernetes cluster.
+- `kubectl` and `helm` installed and configured to communicate with your cluster.
 
 __Note:__ Refer to the [Compatibility Matrix](/news/releases/matrix) for supported Kubernetes versions.
 
