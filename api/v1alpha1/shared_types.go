@@ -818,11 +818,15 @@ type HTTP2Settings struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.timeout) || !has(self.interval) || duration(self.timeout) < duration(self.interval)",message="timeout must be less than interval"
 type HTTP2KeepaliveSettings struct {
 	// Interval specifies how often to send HTTP/2 PING frames to keep the connection alive.
+	// Must be at least 1ms.
 	// +optional
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('1ms')",message="interval must be at least 1ms"
 	Interval *gwapiv1.Duration `json:"interval,omitempty"`
 
 	// Timeout specifies how long to wait for a PING response before considering the connection dead.
-	// +optional
+	// Must be at least 1ms.
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('1ms')",message="timeout must be at least 1ms"
 	Timeout *gwapiv1.Duration `json:"timeout,omitempty"`
 
 	// IntervalJitter specifies a random jitter percentage added to each interval.
@@ -833,7 +837,9 @@ type HTTP2KeepaliveSettings struct {
 	IntervalJitter *uint32 `json:"intervalJitter,omitempty"`
 
 	// IdleInterval specifies how long a connection must be idle before a PING is sent.
+	// Must be at least 1ms.
 	// +optional
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('1ms')",message="idleInterval must be at least 1ms"
 	IdleInterval *gwapiv1.Duration `json:"idleInterval,omitempty"`
 }
 

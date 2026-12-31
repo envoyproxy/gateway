@@ -957,6 +957,112 @@ func TestClientTrafficPolicyTarget(t *testing.T) {
 			},
 		},
 		{
+			desc: "valid http2 connectionKeepalive with only timeout and idleInterval",
+			mutate: func(ctp *egv1a1.ClientTrafficPolicy) {
+				ctp.Spec = egv1a1.ClientTrafficPolicySpec{
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Group: gwapiv1.Group("gateway.networking.k8s.io"),
+									Kind:  gwapiv1.Kind("Gateway"),
+									Name:  gwapiv1.ObjectName("eg"),
+								},
+							},
+						},
+					},
+					HTTP2: &egv1a1.HTTP2Settings{
+						ConnectionKeepalive: &egv1a1.HTTP2KeepaliveSettings{
+							Timeout:      new(gwapiv1.Duration("1ms")),
+							IdleInterval: new(gwapiv1.Duration("1ms")),
+						},
+					},
+				}
+			},
+			wantErrors: []string{},
+		},
+		{
+			desc: "valid http2 connectionKeepalive with interval and timeout",
+			mutate: func(ctp *egv1a1.ClientTrafficPolicy) {
+				ctp.Spec = egv1a1.ClientTrafficPolicySpec{
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Group: gwapiv1.Group("gateway.networking.k8s.io"),
+									Kind:  gwapiv1.Kind("Gateway"),
+									Name:  gwapiv1.ObjectName("eg"),
+								},
+							},
+						},
+					},
+					HTTP2: &egv1a1.HTTP2Settings{
+						ConnectionKeepalive: &egv1a1.HTTP2KeepaliveSettings{
+							Interval: new(gwapiv1.Duration("30s")),
+							Timeout:  new(gwapiv1.Duration("10s")),
+						},
+					},
+				}
+			},
+			wantErrors: []string{},
+		},
+		{
+			desc: "invalid http2 connectionKeepalive without timeout",
+			mutate: func(ctp *egv1a1.ClientTrafficPolicy) {
+				ctp.Spec = egv1a1.ClientTrafficPolicySpec{
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Group: gwapiv1.Group("gateway.networking.k8s.io"),
+									Kind:  gwapiv1.Kind("Gateway"),
+									Name:  gwapiv1.ObjectName("eg"),
+								},
+							},
+						},
+					},
+					HTTP2: &egv1a1.HTTP2Settings{
+						ConnectionKeepalive: &egv1a1.HTTP2KeepaliveSettings{
+							Interval: new(gwapiv1.Duration("30s")),
+						},
+					},
+				}
+			},
+			wantErrors: []string{
+				"spec.http2.connectionKeepalive.timeout: Required value",
+			},
+		},
+		{
+			desc: "invalid http2 connectionKeepalive durations under 1ms",
+			mutate: func(ctp *egv1a1.ClientTrafficPolicy) {
+				ctp.Spec = egv1a1.ClientTrafficPolicySpec{
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Group: gwapiv1.Group("gateway.networking.k8s.io"),
+									Kind:  gwapiv1.Kind("Gateway"),
+									Name:  gwapiv1.ObjectName("eg"),
+								},
+							},
+						},
+					},
+					HTTP2: &egv1a1.HTTP2Settings{
+						ConnectionKeepalive: &egv1a1.HTTP2KeepaliveSettings{
+							Interval:     new(gwapiv1.Duration("0ms")),
+							Timeout:      new(gwapiv1.Duration("0s")),
+							IdleInterval: new(gwapiv1.Duration("0s")),
+						},
+					},
+				}
+			},
+			wantErrors: []string{
+				"interval must be at least 1ms",
+				"timeout must be at least 1ms",
+				"idleInterval must be at least 1ms",
+			},
+		},
+		{
 			desc: "valid disableXForwardedForAppend xff setting",
 			mutate: func(ctp *egv1a1.ClientTrafficPolicy) {
 				ctp.Spec = egv1a1.ClientTrafficPolicySpec{

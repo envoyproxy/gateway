@@ -1,0 +1,1 @@
+Fixed HTTP/2 `connectionKeepalive` being accepted with no `timeout` or with a duration under 1ms in ClientTrafficPolicy, BackendTrafficPolicy and other backend settings. Envoy rejects these settings, which blocked configuration updates for the gateway or left its cluster rejected.

@@ -2016,15 +2016,23 @@ spec:
                                   connection keepalive using PING frames.
                                 properties:
                                   idleInterval:
-                                    description: IdleInterval specifies how long a
-                                      connection must be idle before a PING is sent.
+                                    description: |-
+                                      IdleInterval specifies how long a connection must be idle before a PING is sent.
+                                      Must be at least 1ms.
                                     pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                     type: string
+                                    x-kubernetes-validations:
+                                    - message: idleInterval must be at least 1ms
+                                      rule: duration(self) >= duration('1ms')
                                   interval:
-                                    description: Interval specifies how often to send
-                                      HTTP/2 PING frames to keep the connection alive.
+                                    description: |-
+                                      Interval specifies how often to send HTTP/2 PING frames to keep the connection alive.
+                                      Must be at least 1ms.
                                     pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                     type: string
+                                    x-kubernetes-validations:
+                                    - message: interval must be at least 1ms
+                                      rule: duration(self) >= duration('1ms')
                                   intervalJitter:
                                     description: |-
                                       IntervalJitter specifies a random jitter percentage added to each interval.
@@ -2034,11 +2042,16 @@ spec:
                                     minimum: 0
                                     type: integer
                                   timeout:
-                                    description: Timeout specifies how long to wait
-                                      for a PING response before considering the connection
-                                      dead.
+                                    description: |-
+                                      Timeout specifies how long to wait for a PING response before considering the connection dead.
+                                      Must be at least 1ms.
                                     pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                     type: string
+                                    x-kubernetes-validations:
+                                    - message: timeout must be at least 1ms
+                                      rule: duration(self) >= duration('1ms')
+                                required:
+                                - timeout
                                 type: object
                                 x-kubernetes-validations:
                                 - message: timeout must be less than interval
@@ -3788,15 +3801,23 @@ spec:
                                   connection keepalive using PING frames.
                                 properties:
                                   idleInterval:
-                                    description: IdleInterval specifies how long a
-                                      connection must be idle before a PING is sent.
+                                    description: |-
+                                      IdleInterval specifies how long a connection must be idle before a PING is sent.
+                                      Must be at least 1ms.
                                     pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                     type: string
+                                    x-kubernetes-validations:
+                                    - message: idleInterval must be at least 1ms
+                                      rule: duration(self) >= duration('1ms')
                                   interval:
-                                    description: Interval specifies how often to send
-                                      HTTP/2 PING frames to keep the connection alive.
+                                    description: |-
+                                      Interval specifies how often to send HTTP/2 PING frames to keep the connection alive.
+                                      Must be at least 1ms.
                                     pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                     type: string
+                                    x-kubernetes-validations:
+                                    - message: interval must be at least 1ms
+                                      rule: duration(self) >= duration('1ms')
                                   intervalJitter:
                                     description: |-
                                       IntervalJitter specifies a random jitter percentage added to each interval.
@@ -3806,11 +3827,16 @@ spec:
                                     minimum: 0
                                     type: integer
                                   timeout:
-                                    description: Timeout specifies how long to wait
-                                      for a PING response before considering the connection
-                                      dead.
+                                    description: |-
+                                      Timeout specifies how long to wait for a PING response before considering the connection dead.
+                                      Must be at least 1ms.
                                     pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                     type: string
+                                    x-kubernetes-validations:
+                                    - message: timeout must be at least 1ms
+                                      rule: duration(self) >= duration('1ms')
+                                required:
+                                - timeout
                                 type: object
                                 x-kubernetes-validations:
                                 - message: timeout must be less than interval
@@ -5902,17 +5928,24 @@ spec:
                                         HTTP/2 connection keepalive using PING frames.
                                       properties:
                                         idleInterval:
-                                          description: IdleInterval specifies how
-                                            long a connection must be idle before
-                                            a PING is sent.
+                                          description: |-
+                                            IdleInterval specifies how long a connection must be idle before a PING is sent.
+                                            Must be at least 1ms.
                                           pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                           type: string
+                                          x-kubernetes-validations:
+                                          - message: idleInterval must be at least
+                                              1ms
+                                            rule: duration(self) >= duration('1ms')
                                         interval:
-                                          description: Interval specifies how often
-                                            to send HTTP/2 PING frames to keep the
-                                            connection alive.
+                                          description: |-
+                                            Interval specifies how often to send HTTP/2 PING frames to keep the connection alive.
+                                            Must be at least 1ms.
                                           pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                           type: string
+                                          x-kubernetes-validations:
+                                          - message: interval must be at least 1ms
+                                            rule: duration(self) >= duration('1ms')
                                         intervalJitter:
                                           description: |-
                                             IntervalJitter specifies a random jitter percentage added to each interval.
@@ -5922,11 +5955,16 @@ spec:
                                           minimum: 0
                                           type: integer
                                         timeout:
-                                          description: Timeout specifies how long
-                                            to wait for a PING response before considering
-                                            the connection dead.
+                                          description: |-
+                                            Timeout specifies how long to wait for a PING response before considering the connection dead.
+                                            Must be at least 1ms.
                                           pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                           type: string
+                                          x-kubernetes-validations:
+                                          - message: timeout must be at least 1ms
+                                            rule: duration(self) >= duration('1ms')
+                                      required:
+                                      - timeout
                                       type: object
                                       x-kubernetes-validations:
                                       - message: timeout must be less than interval
@@ -8188,15 +8226,23 @@ spec:
                                   connection keepalive using PING frames.
                                 properties:
                                   idleInterval:
-                                    description: IdleInterval specifies how long a
-                                      connection must be idle before a PING is sent.
+                                    description: |-
+                                      IdleInterval specifies how long a connection must be idle before a PING is sent.
+                                      Must be at least 1ms.
                                     pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                     type: string
+                                    x-kubernetes-validations:
+                                    - message: idleInterval must be at least 1ms
+                                      rule: duration(self) >= duration('1ms')
                                   interval:
-                                    description: Interval specifies how often to send
-                                      HTTP/2 PING frames to keep the connection alive.
+                                    description: |-
+                                      Interval specifies how often to send HTTP/2 PING frames to keep the connection alive.
+                                      Must be at least 1ms.
                                     pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                     type: string
+                                    x-kubernetes-validations:
+                                    - message: interval must be at least 1ms
+                                      rule: duration(self) >= duration('1ms')
                                   intervalJitter:
                                     description: |-
                                       IntervalJitter specifies a random jitter percentage added to each interval.
@@ -8206,11 +8252,16 @@ spec:
                                     minimum: 0
                                     type: integer
                                   timeout:
-                                    description: Timeout specifies how long to wait
-                                      for a PING response before considering the connection
-                                      dead.
+                                    description: |-
+                                      Timeout specifies how long to wait for a PING response before considering the connection dead.
+                                      Must be at least 1ms.
                                     pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                                     type: string
+                                    x-kubernetes-validations:
+                                    - message: timeout must be at least 1ms
+                                      rule: duration(self) >= duration('1ms')
+                                required:
+                                - timeout
                                 type: object
                                 x-kubernetes-validations:
                                 - message: timeout must be less than interval
