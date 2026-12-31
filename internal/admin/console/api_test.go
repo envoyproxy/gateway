@@ -19,6 +19,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 	gwapiv1b1 "sigs.k8s.io/gateway-api/apis/v1beta1"
 	mcsapiv1a1 "sigs.k8s.io/mcs-api/pkg/apis/v1alpha1"
@@ -442,6 +443,77 @@ func TestHandleAPIConfigDumpWithResourceAllRedactsSecrets(t *testing.T) {
 			Operation: metav1.ManagedFieldsOperationApply,
 		},
 	}, secret.ManagedFields)
+}
+
+func TestHandleAPIConfigDumpWithResourceAllRedactsExtensionSecrets(t *testing.T) {
+	cfg := &config.Server{
+		Logger: logging.NewLogger(os.Stdout, apihelpers.DefaultEnvoyGatewayLogging()),
+	}
+
+	providerRes := &message.ProviderResources{}
+	extensionSecret := unstructured.Unstructured{
+		Object: map[string]interface{}{
+			"apiVersion": "example.io/v1alpha1",
+			"kind":       "ExternalCertificate",
+			"metadata": map[string]interface{}{
+				"name":      "test-extension-secret",
+				"namespace": "default",
+				"annotations": map[string]interface{}{
+					corev1.LastAppliedConfigAnnotation: "{\"spec\":{\"tls.key\":\"supersecret\"}}",
+				},
+				"managedFields": []interface{}{
+					map[string]interface{}{
+						"manager":   "kubectl",
+						"operation": "Apply",
+					},
+				},
+			},
+			"spec": map[string]interface{}{
+				"tls.key": "supersecret",
+			},
+		},
+	}
+	controllerResources := resource.ControllerResources{
+		&resource.Resources{
+			ExtensionSecrets: []unstructured.Unstructured{extensionSecret},
+		},
+	}
+	providerRes.GatewayAPIResources.Store("test", &resource.ControllerResourcesContext{
+		Resources: &controllerResources,
+		Context:   context.Background(),
+	})
+
+	handler := NewHandler(cfg, providerRes)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/config_dump?resource=all", nil)
+	resp := httptest.NewRecorder()
+
+	handler.handleAPIConfigDump(resp, req)
+
+	assert.Equal(t, http.StatusOK, resp.Code)
+	assert.NotContains(t, resp.Body.String(), "supersecret")
+
+	var result struct {
+		Resources []*resource.Resources `json:"resources"`
+	}
+	require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &result))
+
+	require.Len(t, result.Resources, 1)
+	require.Len(t, result.Resources[0].ExtensionSecrets, 1)
+	masked := result.Resources[0].ExtensionSecrets[0]
+	// The object is still identifiable, but carries no content.
+	assert.Equal(t, "example.io/v1alpha1", masked.GetAPIVersion())
+	assert.Equal(t, "ExternalCertificate", masked.GetKind())
+	assert.Equal(t, "test-extension-secret", masked.GetName())
+	assert.Equal(t, "default", masked.GetNamespace())
+	assert.Equal(t, redactedSecretValue, masked.Object["spec"])
+	assert.Empty(t, masked.GetAnnotations())
+	assert.Empty(t, masked.GetManagedFields())
+	// Ensure the original resource is not modified
+	assert.Equal(t, map[string]interface{}{"tls.key": "supersecret"}, extensionSecret.Object["spec"])
+	assert.Equal(t, map[string]string{
+		corev1.LastAppliedConfigAnnotation: "{\"spec\":{\"tls.key\":\"supersecret\"}}",
+	}, extensionSecret.GetAnnotations())
 }
 
 func TestHandleAPIConfigDumpWithResourceFilter(t *testing.T) {
