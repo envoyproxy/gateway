@@ -13,6 +13,7 @@ http:
     retry:
       numRetries: 3
       perRetry:
+        idleTimeout: 60s
         backOff:
           baseInterval: 200ms
       retryOn:

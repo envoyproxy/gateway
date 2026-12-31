@@ -143,6 +143,7 @@ backendTrafficPolicies:
         - retriable-status-codes
       perRetry:
         timeout: 250ms
+        idleTimeout: 60s
         backoff:
           baseInterval: 100ms
           maxInterval: 10s

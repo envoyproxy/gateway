@@ -429,8 +429,9 @@ func buildNonRouteRetryPolicy(rr *ir.Retry) (*corev3.RetryPolicy, error) {
 		RetryOn: retryDefaultRetryOn,
 	}
 
-	// These two fields in the RetryPolicy are just for route-level retries, they are not used for non-route retries.
+	// These fields in the RetryPolicy are just for route-level retries, they are not used for non-route retries.
 	// retry.PerRetry.Timeout
+	// retry.PerRetry.IdleTimeout
 	// retry.RetryOn.HTTPStatusCodes
 
 	if rr.PerRetry != nil && rr.PerRetry.BackOff != nil {

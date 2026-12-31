@@ -1,0 +1,1 @@
+Added an optional `idleTimeout` field to `PerRetryPolicy` (`BackendTrafficPolicy.spec.retry.perRetry.idleTimeout`) that exposes Envoy's `RetryPolicy.per_try_idle_timeout`, an idle timeout per attempt that is reset whenever response data is received.
