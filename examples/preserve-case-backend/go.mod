@@ -2,7 +2,7 @@ module github.com/envoyproxy/gateway-preserve-case-backend
 
 go 1.27.5
 
-require github.com/valyala/fasthttp v1.84.0
+require github.com/valyala/fasthttp v1.85.0
 
 require (
 	github.com/klauspost/compress v1.21.0 // indirect
