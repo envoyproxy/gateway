@@ -840,6 +840,7 @@ xdsIR:
           distinct: false
           name: ""
           prefix: /
+        routeHostname: '*'
         traffic:
           rateLimit:
             global:
@@ -927,6 +928,7 @@ xdsIR:
           distinct: false
           name: ""
           prefix: /
+        routeHostname: '*'
         traffic:
           rateLimit:
             global:

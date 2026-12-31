@@ -168,6 +168,7 @@ xdsIR:
           distinct: false
           name: ""
           prefix: /
+        routeHostname: '*'
       tls:
         alpnProtocols: null
         certificates:

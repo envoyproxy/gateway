@@ -303,6 +303,13 @@ func OwnerLabels(gateway *gwapiv1.Gateway, mergeGateways bool) map[string]string
 // computeHosts returns a list of intersecting listener hostnames and route hostnames
 // that don't intersect with other listener hostnames.
 func computeHosts(routeHostnames []string, listenerContext *ListenerContext) []string {
+	return sets.List(sets.KeySet(computeHostsWithRouteHostname(routeHostnames, listenerContext)))
+}
+
+// computeHostsWithRouteHostname returns the hosts computed by computeHosts, each mapped
+// to the most specific route hostname that produced it, or "*" when the route has no
+// hostnames. The route hostname decides precedence between routes that share a host.
+func computeHostsWithRouteHostname(routeHostnames []string, listenerContext *ListenerContext) map[string]string {
 	var listenerHostnameVal string
 	if listenerContext != nil && listenerContext.Hostname != nil {
 		listenerHostnameVal = string(*listenerContext.Hostname)
@@ -312,13 +319,18 @@ func computeHosts(routeHostnames []string, listenerContext *ListenerContext) []s
 	// or else match all hostnames.
 	if len(routeHostnames) == 0 {
 		if len(listenerHostnameVal) > 0 {
-			return []string{listenerHostnameVal}
+			return map[string]string{listenerHostnameVal: "*"}
 		}
 
-		return []string{"*"}
+		return map[string]string{"*": "*"}
 	}
 
-	hostnamesSet := sets.New[string]()
+	routeHostnameByHost := map[string]string{}
+	insert := func(host, routeHostname string) {
+		if cur, ok := routeHostnameByHost[host]; !ok || hostnameSpecificity(routeHostname) > hostnameSpecificity(cur) {
+			routeHostnameByHost[host] = routeHostname
+		}
+	}
 
 	// Find intersecting hostnames
 	for i := range routeHostnames {
@@ -329,11 +341,11 @@ func computeHosts(routeHostnames []string, listenerContext *ListenerContext) []s
 		switch {
 		// No listener hostname: use the route hostname.
 		case len(listenerHostnameVal) == 0:
-			hostnamesSet.Insert(routeHostname)
+			insert(routeHostname, routeHostname)
 
 		// Listener hostname matches the route hostname: use it.
 		case listenerHostnameVal == routeHostname:
-			hostnamesSet.Insert(routeHostname)
+			insert(routeHostname, routeHostname)
 
 		// Both listener and route hostnames are wildcards. If one pattern contains
 		// the other, their intersection is the more specific hostname.
@@ -346,23 +358,23 @@ func computeHosts(routeHostnames []string, listenerContext *ListenerContext) []s
 			// e.g. listener hostname *.example.com would match route hostname *.com.
 			// use regex to check this
 			if wildcardHostnameMatchesHostname(routeHostname, listenerHostnameVal) {
-				hostnamesSet.Insert(listenerHostnameVal)
+				insert(listenerHostnameVal, routeHostname)
 			}
 
 			if wildcardHostnameMatchesHostname(listenerHostnameVal, routeHostname) {
-				hostnamesSet.Insert(routeHostname)
+				insert(routeHostname, routeHostname)
 			}
 
 		// Listener has a wildcard hostname: check if the route hostname matches.
 		case strings.HasPrefix(listenerHostnameVal, "*"):
 			if wildcardHostnameMatchesHostname(listenerHostnameVal, routeHostname) {
-				hostnamesSet.Insert(routeHostname)
+				insert(routeHostname, routeHostname)
 			}
 
 		// Route has a wildcard hostname: check if the listener hostname matches.
 		case strings.HasPrefix(routeHostname, "*"):
 			if wildcardHostnameMatchesHostname(routeHostname, listenerHostnameVal) {
-				hostnamesSet.Insert(listenerHostnameVal)
+				insert(listenerHostnameVal, routeHostname)
 			}
 		}
 	}
@@ -405,15 +417,15 @@ func computeHosts(routeHostnames []string, listenerContext *ListenerContext) []s
 		// Equal specificity means an identical hostname, where the winner is picked by
 		// the hostnameConflictLoser guard above: only the loser reaches this loop with
 		// the winner as its sibling, so the two can never delete each other's hosts.
-		for _, h := range hostnamesSet.UnsortedList() {
+		for h := range routeHostnameByHost {
 			if hostnameMatches(siblingHostname, h) &&
 				hostnameSpecificity(siblingHostname) >= hostnameSpecificity(listenerHostnameVal) {
-				hostnamesSet.Delete(h)
+				delete(routeHostnameByHost, h)
 			}
 		}
 	}
 
-	return sets.List(hostnamesSet)
+	return routeHostnameByHost
 }
 
 // routeIntersectsListener reports whether the route hostnames intersect the listener's

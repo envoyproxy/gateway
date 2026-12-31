@@ -280,6 +280,7 @@ xdsIR:
           distinct: false
           name: ""
           prefix: /value-ref-not-found
+        routeHostname: '*'
       - addResponseHeaders:
         - addIfAbsent: false
           append: false
@@ -310,6 +311,7 @@ xdsIR:
           distinct: false
           name: ""
           prefix: /value-ref
+        routeHostname: '*'
       - addResponseHeaders:
         - addIfAbsent: false
           append: false
@@ -330,6 +332,7 @@ xdsIR:
           distinct: false
           name: ""
           prefix: /too-long
+        routeHostname: '*'
       - addResponseHeaders:
         - addIfAbsent: false
           append: false
@@ -350,6 +353,7 @@ xdsIR:
           distinct: false
           name: ""
           prefix: /inline
+        routeHostname: '*'
       - addResponseHeaders:
         - addIfAbsent: false
           append: false
@@ -370,6 +374,7 @@ xdsIR:
           distinct: false
           name: ""
           prefix: /logo
+        routeHostname: '*'
     readyListener:
       address: 0.0.0.0
       ipFamily: IPv4

@@ -2054,6 +2054,63 @@ func TestComputeHostsNestedWildcardIsolation(t *testing.T) {
 	}
 }
 
+func TestComputeHostsWithRouteHostname(t *testing.T) {
+	tests := []struct {
+		name             string
+		listenerHostname string
+		routeHostnames   []string
+		want             map[string]string
+	}{
+		{
+			name:             "exact route hostname is kept",
+			listenerHostname: "abc.example.com",
+			routeHostnames:   []string{"abc.example.com"},
+			want:             map[string]string{"abc.example.com": "abc.example.com"},
+		},
+		{
+			name:             "wildcard route hostname narrowed by exact listener",
+			listenerHostname: "abc.example.com",
+			routeHostnames:   []string{"*.example.com"},
+			want:             map[string]string{"abc.example.com": "*.example.com"},
+		},
+		{
+			name:             "less specific wildcard route hostname narrowed by wildcard listener",
+			listenerHostname: "*.example.com",
+			routeHostnames:   []string{"*.com"},
+			want:             map[string]string{"*.example.com": "*.com"},
+		},
+		{
+			name:             "most specific route hostname wins for the same host",
+			listenerHostname: "abc.example.com",
+			routeHostnames:   []string{"*.com", "*.example.com"},
+			want:             map[string]string{"abc.example.com": "*.example.com"},
+		},
+		{
+			name:             "no route hostnames rank as the least specific route hostname",
+			listenerHostname: "abc.example.com",
+			want:             map[string]string{"abc.example.com": "*"},
+		},
+		{
+			name:           "no listener hostname keeps each route hostname",
+			routeHostnames: []string{"abc.example.com", "*.example.com"},
+			want: map[string]string{
+				"abc.example.com": "abc.example.com",
+				"*.example.com":   "*.example.com",
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			listener := &ListenerContext{Listener: &gwapiv1.Listener{Port: 80}}
+			if tc.listenerHostname != "" {
+				listener.Hostname = new(gwapiv1.Hostname(tc.listenerHostname))
+			}
+			require.Equal(t, tc.want, computeHostsWithRouteHostname(tc.routeHostnames, listener))
+		})
+	}
+}
+
 func TestFormatNameList(t *testing.T) {
 	names := func(n int) []string {
 		out := make([]string, 0, n)

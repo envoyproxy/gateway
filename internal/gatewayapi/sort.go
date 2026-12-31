@@ -6,6 +6,7 @@
 package gatewayapi
 
 import (
+	"math"
 	"sort"
 
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
@@ -17,6 +18,15 @@ type XdsIRRoutes []*ir.HTTPRoute
 func (x XdsIRRoutes) Len() int      { return len(x) }
 func (x XdsIRRoutes) Swap(i, j int) { x[i], x[j] = x[j], x[i] }
 func (x XdsIRRoutes) Less(i, j int) bool {
+	// 0. Sort based on the specificity of the hostname configured on the Route.
+	// A Route hostname narrowed by the listener ranks below one that was not.
+	rhSpecI := routeHostnameSpecificity(x[i])
+	rhSpecJ := routeHostnameSpecificity(x[j])
+	if rhSpecI != rhSpecJ {
+		return rhSpecI < rhSpecJ
+	}
+	// Equal case
+
 	// 1. Sort based on path match type
 	// Exact > RegularExpression > PathPrefix
 	if x[i].PathMatch != nil {
@@ -135,6 +145,14 @@ func sortXdsIRMap(xdsIR resource.XdsIRMap) {
 			}
 		}
 	}
+}
+
+func routeHostnameSpecificity(route *ir.HTTPRoute) int {
+	// special case: a route not narrowed by the listener ranks above any narrowed route
+	if route.RouteHostname == "" {
+		return math.MaxInt
+	}
+	return hostnameSpecificity(route.RouteHostname)
 }
 
 func pathMatchCount(pathMatch *ir.StringMatch) int {

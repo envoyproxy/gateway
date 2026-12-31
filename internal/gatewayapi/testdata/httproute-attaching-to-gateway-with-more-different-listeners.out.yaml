@@ -416,6 +416,7 @@ xdsIR:
           distinct: false
           name: ""
           prefix: /
+        routeHostname: '*'
     - address: 0.0.0.0
       externalPort: 82
       hostnames:
@@ -461,6 +462,7 @@ xdsIR:
           distinct: false
           name: ""
           prefix: /
+        routeHostname: '*'
     - address: 0.0.0.0
       externalPort: 83
       hostnames:
@@ -506,6 +508,7 @@ xdsIR:
           distinct: false
           name: ""
           prefix: /
+        routeHostname: '*'
     - address: 0.0.0.0
       externalPort: 84
       hostnames:
@@ -551,6 +554,7 @@ xdsIR:
           distinct: false
           name: ""
           prefix: /
+        routeHostname: '*'
     - address: 0.0.0.0
       externalPort: 85
       hostnames:
@@ -596,6 +600,7 @@ xdsIR:
           distinct: false
           name: ""
           prefix: /
+        routeHostname: '*'
     - address: 0.0.0.0
       externalPort: 86
       hostnames:
@@ -641,6 +646,7 @@ xdsIR:
           distinct: false
           name: ""
           prefix: /
+        routeHostname: '*'
     - address: 0.0.0.0
       externalPort: 87
       hostnames:
@@ -686,6 +692,7 @@ xdsIR:
           distinct: false
           name: ""
           prefix: /
+        routeHostname: '*'
     - address: 0.0.0.0
       externalPort: 88
       hostnames:
@@ -731,6 +738,7 @@ xdsIR:
           distinct: false
           name: ""
           prefix: /
+        routeHostname: '*'
     readyListener:
       address: 0.0.0.0
       ipFamily: IPv4

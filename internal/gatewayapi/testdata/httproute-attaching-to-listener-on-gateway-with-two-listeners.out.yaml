@@ -210,6 +210,7 @@ xdsIR:
           distinct: false
           name: ""
           prefix: /
+        routeHostname: '*'
     readyListener:
       address: 0.0.0.0
       ipFamily: IPv4
