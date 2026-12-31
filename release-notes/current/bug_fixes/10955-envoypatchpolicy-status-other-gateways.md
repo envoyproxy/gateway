@@ -1,1 +1,1 @@
-Fixed the xDS runner removing the EnvoyPatchPolicy statuses of other Gateways from its status map each time it translated a Gateway.
+Fixed EnvoyPatchPolicy statuses sometimes being missing or outdated when there is more than one Gateway, because translating one Gateway discarded the pending statuses of policies attached to the others.
