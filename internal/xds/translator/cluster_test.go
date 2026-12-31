@@ -898,3 +898,43 @@ func TestGetHealthCheckOverridesHostnameWithGRPCAuthority(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildTypedExtensionProtocolOptionsRejectsInvalidKeepalive(t *testing.T) {
+	args := &xdsClusterArgs{
+		tSocket: nil,
+		http2Settings: &ir.HTTP2Settings{
+			ConnectionKeepalive: &ir.HTTP2KeepaliveSettings{
+				Interval: ir.MetaV1DurationPtr(30 * time.Second),
+				// Timeout intentionally omitted; Envoy KeepaliveSettings requires timeout >= 1ms.
+			},
+		},
+		settings: []*ir.DestinationSetting{
+			{Protocol: ir.GRPC},
+		},
+	}
+
+	opts, secrets, err := buildTypedExtensionProtocolOptions(args, false, true, false, false, false, false)
+	require.Error(t, err)
+	require.Nil(t, opts)
+	require.Nil(t, secrets)
+}
+
+func TestBuildTypedExtensionProtocolOptionsAcceptsValidKeepalive(t *testing.T) {
+	args := &xdsClusterArgs{
+		tSocket: nil,
+		http2Settings: &ir.HTTP2Settings{
+			ConnectionKeepalive: &ir.HTTP2KeepaliveSettings{
+				Interval: ir.MetaV1DurationPtr(30 * time.Second),
+				Timeout:  ir.MetaV1DurationPtr(5 * time.Second),
+			},
+		},
+		settings: []*ir.DestinationSetting{
+			{Protocol: ir.GRPC},
+		},
+	}
+
+	opts, secrets, err := buildTypedExtensionProtocolOptions(args, false, true, false, false, false, false)
+	require.NoError(t, err)
+	require.NotNil(t, opts)
+	require.Nil(t, secrets)
+}
