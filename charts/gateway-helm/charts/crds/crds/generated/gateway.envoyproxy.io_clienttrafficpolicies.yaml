@@ -1657,22 +1657,47 @@ spec:
                       probes start being sent.
                       The duration format is
                       Defaults to `7200s`.
+                      Must be between 1s and 32767s, or 0s to disable TCP keepalive on backend connections.
+                      Rounded down to whole seconds. 0s is not supported in ClientTrafficPolicy.
                     pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                     type: string
+                    x-kubernetes-validations:
+                    - message: idleTime must be between 1s and 32767s, or 0s where
+                        supported
+                      rule: duration(self) == duration('0s') || (duration(self) >=
+                        duration('1s') && duration(self) < duration('32768s'))
                   interval:
                     description: |-
                       The duration between keep-alive probes.
                       Defaults to `75s`.
+                      Must be between 1s and 32767s, or 0s to disable TCP keepalive on backend connections.
+                      Rounded down to whole seconds. 0s is not supported in ClientTrafficPolicy.
                     pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
                     type: string
+                    x-kubernetes-validations:
+                    - message: interval must be between 1s and 32767s, or 0s where
+                        supported
+                      rule: duration(self) == duration('0s') || (duration(self) >=
+                        duration('1s') && duration(self) < duration('32768s'))
                   probes:
                     description: |-
                       The total number of unacknowledged probes to send before deciding
                       the connection is dead.
                       Defaults to 9.
+                      Must be between 1 and 127, or 0 to disable TCP keepalive on backend connections.
+                      0 is not supported in ClientTrafficPolicy.
                     format: int32
+                    maximum: 127
+                    minimum: 0
                     type: integer
                 type: object
+                x-kubernetes-validations:
+                - message: probes must be greater than 0
+                  rule: '!has(self.probes) || self.probes > 0'
+                - message: idleTime must be greater than 0s
+                  rule: '!has(self.idleTime) || duration(self.idleTime) > duration(''0s'')'
+                - message: interval must be greater than 0s
+                  rule: '!has(self.interval) || duration(self.interval) > duration(''0s'')'
               timeout:
                 description: Timeout settings for the client connections.
                 properties:

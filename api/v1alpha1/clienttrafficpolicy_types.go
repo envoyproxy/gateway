@@ -51,6 +51,9 @@ type ClientTrafficPolicySpec struct {
 	// Disabled by default.
 	//
 	// +optional
+	// +kubebuilder:validation:XValidation:rule="!has(self.probes) || self.probes > 0",message="probes must be greater than 0"
+	// +kubebuilder:validation:XValidation:rule="!has(self.idleTime) || duration(self.idleTime) > duration('0s')",message="idleTime must be greater than 0s"
+	// +kubebuilder:validation:XValidation:rule="!has(self.interval) || duration(self.interval) > duration('0s')",message="interval must be greater than 0s"
 	TCPKeepalive *TCPKeepalive `json:"tcpKeepalive,omitempty"`
 	// EnableProxyProtocol interprets the ProxyProtocol header and adds the
 	// Client Address into the X-Forwarded-For header.

@@ -537,6 +537,50 @@ func backendTrafficPolicyCases() []backendTrafficPolicyCase {
 			wantErrors: []string{},
 		},
 		{
+			desc: "tcpKeepalive disabled with zero values",
+			mutate: func(btp *egv1a1.BackendTrafficPolicy) {
+				btp.Spec = egv1a1.BackendTrafficPolicySpec{
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Group: gwapiv1.Group("gateway.networking.k8s.io"),
+									Kind:  gwapiv1.Kind("Gateway"),
+									Name:  gwapiv1.ObjectName("eg"),
+								},
+							},
+						},
+					},
+					ClusterSettings: egv1a1.ClusterSettings{
+						TCPKeepalive: &egv1a1.TCPKeepalive{Probes: new(uint32(0)), IdleTime: new(gwapiv1.Duration("0s")), Interval: new(gwapiv1.Duration("0s"))},
+					},
+				}
+			},
+			wantErrors: []string{},
+		},
+		{
+			desc: "tcpKeepalive out of range",
+			mutate: func(btp *egv1a1.BackendTrafficPolicy) {
+				btp.Spec = egv1a1.BackendTrafficPolicySpec{
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Group: gwapiv1.Group("gateway.networking.k8s.io"),
+									Kind:  gwapiv1.Kind("Gateway"),
+									Name:  gwapiv1.ObjectName("eg"),
+								},
+							},
+						},
+					},
+					ClusterSettings: egv1a1.ClusterSettings{
+						TCPKeepalive: &egv1a1.TCPKeepalive{Probes: new(uint32(128)), IdleTime: new(gwapiv1.Duration("500ms")), Interval: new(gwapiv1.Duration("10h"))},
+					},
+				}
+			},
+			wantErrors: []string{"spec.tcpKeepalive.probes in body should be less than or equal to 127", "idleTime must be between 1s and 32767s, or 0s where supported", "interval must be between 1s and 32767s, or 0s where supported"},
+		},
+		{
 			desc: "valid service targetRefs with CDS-only fields",
 			mutate: func(btp *egv1a1.BackendTrafficPolicy) {
 				btp.Spec = egv1a1.BackendTrafficPolicySpec{

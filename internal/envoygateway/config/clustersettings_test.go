@@ -52,6 +52,13 @@ func TestValidateClusterSettings(t *testing.T) {
 			expectedErr: "rateLimit.serviceSettings.circuitBreaker.maxConnections: Invalid value: -1",
 		},
 		{
+			name: "CEL: TCP keepalive below 1s",
+			cs: &egv1a1.ClusterSettings{
+				TCPKeepalive: &egv1a1.TCPKeepalive{IdleTime: new(gwapiv1.Duration("500ms"))},
+			},
+			expectedErr: "idleTime must be between 1s and 32767s, or 0s where supported",
+		},
+		{
 			name: "OpenAPI: unsupported enum value",
 			cs: &egv1a1.ClusterSettings{
 				HealthCheck: &egv1a1.HealthCheck{

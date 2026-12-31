@@ -1,0 +1,126 @@
+# The CRD rejects these policies. They can still be stored from before the upgrade.
+clientTrafficPolicies:
+- apiVersion: gateway.envoyproxy.io/v1alpha1
+  kind: ClientTrafficPolicy
+  metadata:
+    namespace: envoy-gateway
+    name: policy-http-idle-below
+  spec:
+    tcpKeepalive:
+      idleTime: 500ms
+    targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: gateway-1
+      sectionName: http-idle-below
+- apiVersion: gateway.envoyproxy.io/v1alpha1
+  kind: ClientTrafficPolicy
+  metadata:
+    namespace: envoy-gateway
+    name: policy-http-interval-above
+  spec:
+    tcpKeepalive:
+      interval: 32768s
+    targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: gateway-1
+      sectionName: http-interval-above
+- apiVersion: gateway.envoyproxy.io/v1alpha1
+  kind: ClientTrafficPolicy
+  metadata:
+    namespace: envoy-gateway
+    name: policy-http-probes-zero
+  spec:
+    tcpKeepalive:
+      probes: 0
+    targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: gateway-1
+      sectionName: http-probes-zero
+- apiVersion: gateway.envoyproxy.io/v1alpha1
+  kind: ClientTrafficPolicy
+  metadata:
+    namespace: envoy-gateway
+    name: policy-tcp-probes-above
+  spec:
+    tcpKeepalive:
+      probes: 128
+    targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: gateway-1
+      sectionName: tcp-probes-above
+gateways:
+- apiVersion: gateway.networking.k8s.io/v1
+  kind: Gateway
+  metadata:
+    namespace: envoy-gateway
+    name: gateway-1
+  spec:
+    gatewayClassName: envoy-gateway-class
+    listeners:
+    - name: http-idle-below
+      protocol: HTTP
+      port: 80
+      allowedRoutes:
+        namespaces:
+          from: All
+    - name: http-interval-above
+      protocol: HTTP
+      port: 81
+      allowedRoutes:
+        namespaces:
+          from: All
+    - name: http-probes-zero
+      protocol: HTTP
+      port: 82
+      allowedRoutes:
+        namespaces:
+          from: All
+    - name: tcp-probes-above
+      protocol: TCP
+      port: 90
+      allowedRoutes:
+        namespaces:
+          from: All
+httpRoutes:
+- apiVersion: gateway.networking.k8s.io/v1
+  kind: HTTPRoute
+  metadata:
+    namespace: default
+    name: httproute-1
+  spec:
+    parentRefs:
+    - namespace: envoy-gateway
+      name: gateway-1
+      sectionName: http-idle-below
+    - namespace: envoy-gateway
+      name: gateway-1
+      sectionName: http-interval-above
+    - namespace: envoy-gateway
+      name: gateway-1
+      sectionName: http-probes-zero
+    rules:
+    - matches:
+      - path:
+          value: "/"
+      backendRefs:
+      - name: service-1
+        port: 8080
+tcpRoutes:
+- apiVersion: gateway.networking.k8s.io/v1alpha2
+  kind: TCPRoute
+  metadata:
+    namespace: default
+    name: tcproute-1
+  spec:
+    parentRefs:
+    - namespace: envoy-gateway
+      name: gateway-1
+      sectionName: tcp-probes-above
+    rules:
+    - backendRefs:
+      - name: service-1
+        port: 8080
