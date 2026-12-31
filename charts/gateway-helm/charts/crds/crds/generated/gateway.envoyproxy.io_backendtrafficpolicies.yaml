@@ -2478,6 +2478,29 @@ spec:
                               - requests
                               - unit
                               type: object
+                            name:
+                              description: |-
+                                Name identifies this rule in rate limit descriptors and metrics.
+                                It must be unique within the global or local rules list. It may contain
+                                ASCII letters, digits, underscores and hyphens and cannot be purely numeric.
+                                Local rules can only set name when they have clientSelectors because
+                                the default bucket has no descriptor.
+
+                                Named rules use the descriptor key `<policy-namespace>/<policy-name>/rule/<name>`.
+                                For non-shared global rules, this key is nested under the route descriptor.
+                                Unnamed rules keep their existing index-based keys.
+
+                                Reordering rules preserves a named rule's key. Adding, changing or removing
+                                a name changes the key and starts new counters. Adding or reordering matches
+                                within a rule can also restart counters because match keys still use indices.
+                              maxLength: 64
+                              pattern: ^[a-zA-Z0-9_-]+$
+                              type: string
+                              x-kubernetes-validations:
+                              - message: rate limit rule name must not be purely numeric
+                                  to avoid collision with auto-generated index-based
+                                  rule names
+                                rule: '!self.matches(''^[0-9]+$'')'
                             shadowMode:
                               description: |-
                                 ShadowMode indicates whether this rate-limit rule runs in shadow mode.
@@ -2507,6 +2530,11 @@ spec:
                           type: object
                         maxItems: 256
                         type: array
+                        x-kubernetes-validations:
+                        - message: rate limit rule names must be unique within the
+                            global rules slice
+                          rule: '[self.map(r, has(r.name), r.name)].all(names, names.all(name,
+                            names.exists_one(n, n == name)))'
                     required:
                     - rules
                     type: object
@@ -2902,6 +2930,29 @@ spec:
                               - requests
                               - unit
                               type: object
+                            name:
+                              description: |-
+                                Name identifies this rule in rate limit descriptors and metrics.
+                                It must be unique within the global or local rules list. It may contain
+                                ASCII letters, digits, underscores and hyphens and cannot be purely numeric.
+                                Local rules can only set name when they have clientSelectors because
+                                the default bucket has no descriptor.
+
+                                Named rules use the descriptor key `<policy-namespace>/<policy-name>/rule/<name>`.
+                                For non-shared global rules, this key is nested under the route descriptor.
+                                Unnamed rules keep their existing index-based keys.
+
+                                Reordering rules preserves a named rule's key. Adding, changing or removing
+                                a name changes the key and starts new counters. Adding or reordering matches
+                                within a rule can also restart counters because match keys still use indices.
+                              maxLength: 64
+                              pattern: ^[a-zA-Z0-9_-]+$
+                              type: string
+                              x-kubernetes-validations:
+                              - message: rate limit rule name must not be purely numeric
+                                  to avoid collision with auto-generated index-based
+                                  rule names
+                                rule: '!self.matches(''^[0-9]+$'')'
                             shadowMode:
                               description: |-
                                 ShadowMode indicates whether this rate-limit rule runs in shadow mode.
@@ -2939,6 +2990,13 @@ spec:
                         - message: limit fromMetadata is not supported for Local Rate
                             Limits
                           rule: self.all(r, !has(r.limit.fromMetadata))
+                        - message: rate limit rule names must be unique within the
+                            local rules slice
+                          rule: '[self.map(r, has(r.name), r.name)].all(names, names.all(name,
+                            names.exists_one(n, n == name)))'
+                        - message: local rate limit rule names require clientSelectors
+                          rule: self.all(r, !has(r.name) || (has(r.clientSelectors)
+                            && r.clientSelectors.size() > 0))
                     type: object
                   type:
                     description: |-

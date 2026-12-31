@@ -55,6 +55,7 @@ type GlobalRateLimit struct {
 	// to rate limit the request.
 	//
 	// +kubebuilder:validation:MaxItems=256
+	// +kubebuilder:validation:XValidation:rule="[self.map(r, has(r.name), r.name)].all(names, names.all(name, names.exists_one(n, n == name)))", message="rate limit rule names must be unique within the global rules slice"
 	Rules []RateLimitRule `json:"rules"`
 }
 
@@ -69,6 +70,8 @@ type LocalRateLimit struct {
 	// +kubebuilder:validation:MaxItems=16
 	// +kubebuilder:validation:XValidation:rule="self.all(r, !has(r.cost) || (!has(r.cost.response) && (!has(r.cost.refundOnResponse) || !r.cost.refundOnResponse)))", message="response cost and refundOnResponse are not supported for Local Rate Limits"
 	// +kubebuilder:validation:XValidation:rule="self.all(r, !has(r.limit.fromMetadata))", message="limit fromMetadata is not supported for Local Rate Limits"
+	// +kubebuilder:validation:XValidation:rule="[self.map(r, has(r.name), r.name)].all(names, names.all(name, names.exists_one(n, n == name)))", message="rate limit rule names must be unique within the local rules slice"
+	// +kubebuilder:validation:XValidation:rule="self.all(r, !has(r.name) || (has(r.clientSelectors) && r.clientSelectors.size() > 0))", message="local rate limit rule names require clientSelectors"
 	Rules []RateLimitRule `json:"rules"`
 }
 
@@ -92,6 +95,25 @@ const (
 // RateLimitRule defines the semantics for matching attributes
 // from the incoming requests, and setting limits for them.
 type RateLimitRule struct {
+	// Name identifies this rule in rate limit descriptors and metrics.
+	// It must be unique within the global or local rules list. It may contain
+	// ASCII letters, digits, underscores and hyphens and cannot be purely numeric.
+	// Local rules can only set name when they have clientSelectors because
+	// the default bucket has no descriptor.
+	//
+	// Named rules use the descriptor key `<policy-namespace>/<policy-name>/rule/<name>`.
+	// For non-shared global rules, this key is nested under the route descriptor.
+	// Unnamed rules keep their existing index-based keys.
+	//
+	// Reordering rules preserves a named rule's key. Adding, changing or removing
+	// a name changes the key and starts new counters. Adding or reordering matches
+	// within a rule can also restart counters because match keys still use indices.
+	//
+	// +optional
+	// +kubebuilder:validation:MaxLength=64
+	// +kubebuilder:validation:Pattern=`^[a-zA-Z0-9_-]+$`
+	// +kubebuilder:validation:XValidation:rule="!self.matches('^[0-9]+$')", message="rate limit rule name must not be purely numeric to avoid collision with auto-generated index-based rule names"
+	Name *string `json:"name,omitempty"`
 	// ClientSelectors holds the list of select conditions to select
 	// specific clients using attributes from the traffic flow.
 	// All individual select conditions must hold True for this rule
