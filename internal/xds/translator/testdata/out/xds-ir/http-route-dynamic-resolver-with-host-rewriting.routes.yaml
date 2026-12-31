@@ -126,6 +126,109 @@
                             safeRegex:
                               googleRe2: {}
                               regex: .*,.*
+                - onMatch:
+                    action:
+                      name: deny-loopback-authority
+                      typedConfig:
+                        '@type': type.googleapis.com/envoy.config.rbac.v3.Action
+                        action: DENY
+                        name: DENY
+                  predicate:
+                    andMatcher:
+                      predicate:
+                      - notMatcher:
+                          singlePredicate:
+                            input:
+                              name: http_header
+                              typedConfig:
+                                '@type': type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput
+                                headerName: x-dynamic-host-header-1
+                            valueMatch:
+                              safeRegex:
+                                googleRe2: {}
+                                regex: ^.+$
+                      - orMatcher:
+                          predicate:
+                          - singlePredicate:
+                              input:
+                                name: http_header
+                                typedConfig:
+                                  '@type': type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput
+                                  headerName: :authority
+                              valueMatch:
+                                safeRegex:
+                                  googleRe2: {}
+                                  regex: ^127\.0\.0\.1\.?(?::\d+)?$
+                          - singlePredicate:
+                              input:
+                                name: http_header
+                                typedConfig:
+                                  '@type': type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput
+                                  headerName: :authority
+                              valueMatch:
+                                safeRegex:
+                                  googleRe2: {}
+                                  regex: (?i)^(?:.*\.)?localhost\.?(?::\d+)?$
+                          - singlePredicate:
+                              input:
+                                name: http_header
+                                typedConfig:
+                                  '@type': type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput
+                                  headerName: :authority
+                              valueMatch:
+                                safeRegex:
+                                  googleRe2: {}
+                                  regex: (?i)^localhost\.localdomain\.?(?::\d+)?$
+                          - singlePredicate:
+                              input:
+                                name: http_header
+                                typedConfig:
+                                  '@type': type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput
+                                  headerName: :authority
+                              valueMatch:
+                                safeRegex:
+                                  googleRe2: {}
+                                  regex: (?i)^ip6-localhost\.?(?::\d+)?$
+                          - singlePredicate:
+                              input:
+                                name: http_header
+                                typedConfig:
+                                  '@type': type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput
+                                  headerName: :authority
+                              valueMatch:
+                                safeRegex:
+                                  googleRe2: {}
+                                  regex: (?i)^ip6-loopback\.?(?::\d+)?$
+                          - singlePredicate:
+                              input:
+                                name: http_header
+                                typedConfig:
+                                  '@type': type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput
+                                  headerName: :authority
+                              valueMatch:
+                                safeRegex:
+                                  googleRe2: {}
+                                  regex: ^\[::1\]\.?(?::\d+)?$
+                          - singlePredicate:
+                              input:
+                                name: http_header
+                                typedConfig:
+                                  '@type': type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput
+                                  headerName: :authority
+                              valueMatch:
+                                safeRegex:
+                                  googleRe2: {}
+                                  regex: ^::1\.?(?::\d+)?$
+                          - singlePredicate:
+                              input:
+                                name: http_header
+                                typedConfig:
+                                  '@type': type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput
+                                  headerName: :authority
+                              valueMatch:
+                                safeRegex:
+                                  googleRe2: {}
+                                  regex: .*,.*
               onNoMatch:
                 action:
                   name: default
@@ -245,6 +348,109 @@
                             safeRegex:
                               googleRe2: {}
                               regex: .*,.*
+                - onMatch:
+                    action:
+                      name: deny-loopback-authority
+                      typedConfig:
+                        '@type': type.googleapis.com/envoy.config.rbac.v3.Action
+                        action: DENY
+                        name: DENY
+                  predicate:
+                    andMatcher:
+                      predicate:
+                      - notMatcher:
+                          singlePredicate:
+                            input:
+                              name: http_header
+                              typedConfig:
+                                '@type': type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput
+                                headerName: x-dynamic-host-header-2
+                            valueMatch:
+                              safeRegex:
+                                googleRe2: {}
+                                regex: ^.+$
+                      - orMatcher:
+                          predicate:
+                          - singlePredicate:
+                              input:
+                                name: http_header
+                                typedConfig:
+                                  '@type': type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput
+                                  headerName: :authority
+                              valueMatch:
+                                safeRegex:
+                                  googleRe2: {}
+                                  regex: ^127\.0\.0\.1\.?(?::\d+)?$
+                          - singlePredicate:
+                              input:
+                                name: http_header
+                                typedConfig:
+                                  '@type': type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput
+                                  headerName: :authority
+                              valueMatch:
+                                safeRegex:
+                                  googleRe2: {}
+                                  regex: (?i)^(?:.*\.)?localhost\.?(?::\d+)?$
+                          - singlePredicate:
+                              input:
+                                name: http_header
+                                typedConfig:
+                                  '@type': type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput
+                                  headerName: :authority
+                              valueMatch:
+                                safeRegex:
+                                  googleRe2: {}
+                                  regex: (?i)^localhost\.localdomain\.?(?::\d+)?$
+                          - singlePredicate:
+                              input:
+                                name: http_header
+                                typedConfig:
+                                  '@type': type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput
+                                  headerName: :authority
+                              valueMatch:
+                                safeRegex:
+                                  googleRe2: {}
+                                  regex: (?i)^ip6-localhost\.?(?::\d+)?$
+                          - singlePredicate:
+                              input:
+                                name: http_header
+                                typedConfig:
+                                  '@type': type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput
+                                  headerName: :authority
+                              valueMatch:
+                                safeRegex:
+                                  googleRe2: {}
+                                  regex: (?i)^ip6-loopback\.?(?::\d+)?$
+                          - singlePredicate:
+                              input:
+                                name: http_header
+                                typedConfig:
+                                  '@type': type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput
+                                  headerName: :authority
+                              valueMatch:
+                                safeRegex:
+                                  googleRe2: {}
+                                  regex: ^\[::1\]\.?(?::\d+)?$
+                          - singlePredicate:
+                              input:
+                                name: http_header
+                                typedConfig:
+                                  '@type': type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput
+                                  headerName: :authority
+                              valueMatch:
+                                safeRegex:
+                                  googleRe2: {}
+                                  regex: ^::1\.?(?::\d+)?$
+                          - singlePredicate:
+                              input:
+                                name: http_header
+                                typedConfig:
+                                  '@type': type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput
+                                  headerName: :authority
+                              valueMatch:
+                                safeRegex:
+                                  googleRe2: {}
+                                  regex: .*,.*
               onNoMatch:
                 action:
                   name: default
@@ -392,6 +598,109 @@
                             safeRegex:
                               googleRe2: {}
                               regex: .*,.*
+                - onMatch:
+                    action:
+                      name: deny-loopback-authority
+                      typedConfig:
+                        '@type': type.googleapis.com/envoy.config.rbac.v3.Action
+                        action: DENY
+                        name: DENY
+                  predicate:
+                    andMatcher:
+                      predicate:
+                      - notMatcher:
+                          singlePredicate:
+                            input:
+                              name: http_header
+                              typedConfig:
+                                '@type': type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput
+                                headerName: x-dynamic-host-header-3
+                            valueMatch:
+                              safeRegex:
+                                googleRe2: {}
+                                regex: ^.+$
+                      - orMatcher:
+                          predicate:
+                          - singlePredicate:
+                              input:
+                                name: http_header
+                                typedConfig:
+                                  '@type': type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput
+                                  headerName: :authority
+                              valueMatch:
+                                safeRegex:
+                                  googleRe2: {}
+                                  regex: ^127\.0\.0\.1\.?(?::\d+)?$
+                          - singlePredicate:
+                              input:
+                                name: http_header
+                                typedConfig:
+                                  '@type': type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput
+                                  headerName: :authority
+                              valueMatch:
+                                safeRegex:
+                                  googleRe2: {}
+                                  regex: (?i)^(?:.*\.)?localhost\.?(?::\d+)?$
+                          - singlePredicate:
+                              input:
+                                name: http_header
+                                typedConfig:
+                                  '@type': type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput
+                                  headerName: :authority
+                              valueMatch:
+                                safeRegex:
+                                  googleRe2: {}
+                                  regex: (?i)^localhost\.localdomain\.?(?::\d+)?$
+                          - singlePredicate:
+                              input:
+                                name: http_header
+                                typedConfig:
+                                  '@type': type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput
+                                  headerName: :authority
+                              valueMatch:
+                                safeRegex:
+                                  googleRe2: {}
+                                  regex: (?i)^ip6-localhost\.?(?::\d+)?$
+                          - singlePredicate:
+                              input:
+                                name: http_header
+                                typedConfig:
+                                  '@type': type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput
+                                  headerName: :authority
+                              valueMatch:
+                                safeRegex:
+                                  googleRe2: {}
+                                  regex: (?i)^ip6-loopback\.?(?::\d+)?$
+                          - singlePredicate:
+                              input:
+                                name: http_header
+                                typedConfig:
+                                  '@type': type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput
+                                  headerName: :authority
+                              valueMatch:
+                                safeRegex:
+                                  googleRe2: {}
+                                  regex: ^\[::1\]\.?(?::\d+)?$
+                          - singlePredicate:
+                              input:
+                                name: http_header
+                                typedConfig:
+                                  '@type': type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput
+                                  headerName: :authority
+                              valueMatch:
+                                safeRegex:
+                                  googleRe2: {}
+                                  regex: ^::1\.?(?::\d+)?$
+                          - singlePredicate:
+                              input:
+                                name: http_header
+                                typedConfig:
+                                  '@type': type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput
+                                  headerName: :authority
+                              valueMatch:
+                                safeRegex:
+                                  googleRe2: {}
+                                  regex: .*,.*
               onNoMatch:
                 action:
                   name: default
