@@ -7,6 +7,7 @@ package kubernetes
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -23,6 +24,7 @@ import (
 	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	fakeclient "sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -894,4 +896,51 @@ func TestCheckOwnership_FallsBackToCachedClientWhenNoAPIReader(t *testing.T) {
 	err := kube.checkOwnership(ctx, desired)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "already exists and is not owned by this Gateway")
+}
+
+func TestFailedApplyKeepsOldResources(t *testing.T) {
+	ctx := context.Background()
+	failApply := false
+	cli := fakeclient.NewClientBuilder().
+		WithScheme(envoygateway.GetScheme()).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Patch: func(ctx context.Context, clnt client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				if failApply {
+					return errors.New("failed calling webhook")
+				}
+				return interceptorFunc.Patch(ctx, clnt, obj, patch, opts...)
+			},
+		}).
+		Build()
+	kube := newTestInfraWithClient(t, cli)
+	require.NoError(t, setupOwnerReferenceResources(ctx, kube.Client))
+
+	infra := standardDeploymentInfra()
+	provider := apihelpers.DefaultEnvoyProxyKubeProvider()
+	infra.GetProxyInfra().Config = &egv1a1.EnvoyProxy{Spec: egv1a1.EnvoyProxySpec{
+		Provider: &egv1a1.EnvoyProxyProvider{Type: egv1a1.EnvoyProxyProviderTypeKubernetes, Kubernetes: provider},
+	}}
+	setName := func(name string) {
+		provider.EnvoyDeployment.Name = &name
+		provider.EnvoyService.Name = &name
+		provider.EnvoyHpa = &egv1a1.KubernetesHorizontalPodAutoscalerSpec{Name: &name, MaxReplicas: new(int32(2))}
+		provider.EnvoyPDB = &egv1a1.KubernetesPodDisruptionBudgetSpec{Name: &name, MinAvailable: new(intstr.FromInt32(1))}
+	}
+	setName("old")
+	require.NoError(t, kube.CreateOrUpdateProxyInfra(ctx, infra))
+
+	failApply = true
+	setName("new")
+	r, err := proxy.NewResourceRender(ctx, kube, infra)
+	require.NoError(t, err)
+	require.Error(t, kube.createOrUpdateDeployment(ctx, r))
+	require.Error(t, kube.createOrUpdateService(ctx, r))
+	require.Error(t, kube.createOrUpdateHPA(ctx, r))
+	require.Error(t, kube.createOrUpdatePodDisruptionBudget(ctx, r))
+
+	old := client.ObjectKey{Namespace: r.Namespace(), Name: "old"}
+	require.NoError(t, cli.Get(ctx, old, &appsv1.Deployment{}))
+	require.NoError(t, cli.Get(ctx, old, &corev1.Service{}))
+	require.NoError(t, cli.Get(ctx, old, &autoscalingv2.HorizontalPodAutoscaler{}))
+	require.NoError(t, cli.Get(ctx, old, &policyv1.PodDisruptionBudget{}))
 }

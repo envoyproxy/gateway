@@ -57,7 +57,7 @@ func (i *Infra) createOrUpdateServiceAccount(ctx context.Context, r ResourceRend
 			resourceApplyTotal.WithFailure(metrics.ReasonError, labels...).Increment()
 		}
 
-		if sa != nil {
+		if err == nil {
 			deleteErr := i.Client.DeleteAllExcept(ctx, &corev1.ServiceAccountList{}, client.ObjectKey{
 				Namespace: sa.Namespace,
 				Name:      sa.Name,
@@ -145,6 +145,12 @@ func (i *Infra) createOrUpdateDeployment(ctx context.Context, r ResourceRender) 
 	}
 
 	defer func() {
+		// Keep the old one if the new one wasn't applied, it may still serve traffic.
+		if err != nil {
+			resourceApplyTotal.WithFailure(metrics.ReasonError, labels...).Increment()
+			return
+		}
+
 		deleteErr := i.Client.DeleteAllExcept(ctx, &appsv1.DeploymentList{}, client.ObjectKey{
 			Namespace: deployment.Namespace,
 			Name:      deployment.Name,
@@ -156,12 +162,8 @@ func (i *Infra) createOrUpdateDeployment(ctx context.Context, r ResourceRender) 
 			i.logger.Error(deleteErr, "failed to delete all except deployment", "name", r.Name())
 		}
 
-		if err == nil {
-			resourceApplyDurationSeconds.With(labels...).Record(time.Since(startTime).Seconds())
-			resourceApplyTotal.WithSuccess(labels...).Increment()
-		} else {
-			resourceApplyTotal.WithFailure(metrics.ReasonError, labels...).Increment()
-		}
+		resourceApplyDurationSeconds.With(labels...).Record(time.Since(startTime).Seconds())
+		resourceApplyTotal.WithSuccess(labels...).Increment()
 	}()
 
 	old := &appsv1.Deployment{}
@@ -242,6 +244,12 @@ func (i *Infra) createOrUpdateDaemonSet(ctx context.Context, r ResourceRender) (
 	}
 
 	defer func() {
+		// Keep the old one if the new one wasn't applied, it may still serve traffic.
+		if err != nil {
+			resourceApplyTotal.WithFailure(metrics.ReasonError, labels...).Increment()
+			return
+		}
+
 		deleteErr := i.Client.DeleteAllExcept(ctx, &appsv1.DaemonSetList{}, client.ObjectKey{
 			Namespace: daemonSet.Namespace,
 			Name:      daemonSet.Name,
@@ -253,12 +261,8 @@ func (i *Infra) createOrUpdateDaemonSet(ctx context.Context, r ResourceRender) (
 			i.logger.Error(deleteErr, "failed to delete all except deployment", "name", r.Name())
 		}
 
-		if err == nil {
-			resourceApplyDurationSeconds.With(labels...).Record(time.Since(startTime).Seconds())
-			resourceApplyTotal.WithSuccess(labels...).Increment()
-		} else {
-			resourceApplyTotal.WithFailure(metrics.ReasonError, labels...).Increment()
-		}
+		resourceApplyDurationSeconds.With(labels...).Record(time.Since(startTime).Seconds())
+		resourceApplyTotal.WithSuccess(labels...).Increment()
 	}()
 
 	old := &appsv1.DaemonSet{}
@@ -339,6 +343,7 @@ func (i *Infra) createOrUpdatePodDisruptionBudget(ctx context.Context, r Resourc
 			resourceApplyTotal.WithSuccess(labels...).Increment()
 		} else {
 			resourceApplyTotal.WithFailure(metrics.ReasonError, labels...).Increment()
+			return
 		}
 
 		deleteErr := i.Client.DeleteAllExcept(ctx, &policyv1.PodDisruptionBudgetList{}, client.ObjectKey{
@@ -388,6 +393,7 @@ func (i *Infra) createOrUpdateHPA(ctx context.Context, r ResourceRender) (err er
 			resourceApplyTotal.WithSuccess(labels...).Increment()
 		} else {
 			resourceApplyTotal.WithFailure(metrics.ReasonError, labels...).Increment()
+			return
 		}
 
 		deleteErr := i.Client.DeleteAllExcept(ctx, &autoscalingv2.HorizontalPodAutoscalerList{}, client.ObjectKey{
@@ -425,6 +431,12 @@ func (i *Infra) createOrUpdateService(ctx context.Context, r ResourceRender) (er
 	}
 
 	defer func() {
+		// Keep the old one if the new one wasn't applied, it may still serve traffic.
+		if err != nil {
+			resourceApplyTotal.WithFailure(metrics.ReasonError, labels...).Increment()
+			return
+		}
+
 		deleteErr := i.Client.DeleteAllExcept(ctx, &corev1.ServiceList{}, client.ObjectKey{
 			Namespace: svc.Namespace,
 			Name:      svc.Name,
@@ -436,12 +448,8 @@ func (i *Infra) createOrUpdateService(ctx context.Context, r ResourceRender) (er
 			i.logger.Error(deleteErr, "failed to delete all except deployment", "name", r.Name())
 		}
 
-		if err == nil {
-			resourceApplyDurationSeconds.With(labels...).Record(time.Since(startTime).Seconds())
-			resourceApplyTotal.WithSuccess(labels...).Increment()
-		} else {
-			resourceApplyTotal.WithFailure(metrics.ReasonError, labels...).Increment()
-		}
+		resourceApplyDurationSeconds.With(labels...).Record(time.Since(startTime).Seconds())
+		resourceApplyTotal.WithSuccess(labels...).Increment()
 	}()
 
 	return i.applyIfOwned(ctx, svc)
