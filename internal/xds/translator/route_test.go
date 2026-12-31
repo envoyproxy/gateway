@@ -284,12 +284,48 @@ func TestBuildHashPolicy(t *testing.T) {
 				},
 			},
 		},
+		{
+			name: "ConsistentHash with Cookie and multiple Attributes",
+			httpRoute: &ir.HTTPRoute{
+				Traffic: &ir.TrafficFeatures{
+					ClusterTrafficFeatures: ir.ClusterTrafficFeatures{
+						LoadBalancer: &ir.LoadBalancer{ConsistentHash: &ir.ConsistentHash{Cookie: &egv1a1.Cookie{
+							Name: "route",
+							Attributes: map[string]string{
+								"SameSite": "None",
+								"Secure":   "true",
+								"Path":     "/foo/",
+								"Domain":   "example.com",
+							},
+						}}},
+					},
+				},
+			},
+			want: []*routev3.RouteAction_HashPolicy{
+				{
+					PolicySpecifier: &routev3.RouteAction_HashPolicy_Cookie_{
+						Cookie: &routev3.RouteAction_HashPolicy_Cookie{
+							Name: "route",
+							Attributes: []*routev3.RouteAction_HashPolicy_CookieAttribute{
+								{Name: "Domain", Value: "example.com"},
+								{Name: "Path", Value: "/foo/"},
+								{Name: "SameSite", Value: "None"},
+								{Name: "Secure", Value: "true"},
+							},
+						},
+					},
+				},
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := buildHashPolicy(tt.httpRoute)
-			if !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("buildHashPolicy() got = %v, want %v", got, tt.want)
+			// Repeat to catch non-deterministic output, e.g. from map iteration.
+			for range 20 {
+				got := buildHashPolicy(tt.httpRoute)
+				if !reflect.DeepEqual(got, tt.want) {
+					t.Fatalf("buildHashPolicy() got = %v, want %v", got, tt.want)
+				}
 			}
 		})
 	}

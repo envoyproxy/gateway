@@ -1,0 +1,1 @@
+Fixed cookie-based consistent hashing emitting the cookie `attributes` in a random order, which produced a different route configuration on every translation and caused Envoy to rebuild the route table on every endpoint change.
