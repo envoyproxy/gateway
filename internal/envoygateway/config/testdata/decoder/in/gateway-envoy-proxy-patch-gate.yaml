@@ -1,0 +1,6 @@
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyGateway
+extensionApis:
+  envoyProxy:
+    patch:
+      enabled: false

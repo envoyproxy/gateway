@@ -451,44 +451,50 @@ func TestDebounceDefaultsToDisabled(t *testing.T) {
 	require.Equal(t, DefaultDebounceMax, maxHold)
 }
 
-func TestEnvoyProxyPatchRuntimeFlag(t *testing.T) {
+func TestEnvoyProxyPatchEnabled(t *testing.T) {
+	gate := func(enabled *bool) *egv1a1.ExtensionAPISettings {
+		return &egv1a1.ExtensionAPISettings{EnvoyProxy: &egv1a1.EnvoyProxyExtensionAPISettings{Patch: &egv1a1.EnvoyProxyFieldSettings{Enabled: enabled}}}
+	}
+	disabledFlag := &egv1a1.RuntimeFlags{Disabled: []egv1a1.RuntimeFlag{egv1a1.EnvoyProxyPatch}}
 	tests := []struct {
 		name     string
-		eg       egv1a1.EnvoyGateway
+		spec     egv1a1.EnvoyGatewaySpec
 		expected bool
 	}{
+		{name: "enabled by default", expected: true},
+		{name: "empty settings", spec: egv1a1.EnvoyGatewaySpec{ExtensionAPIs: gate(nil)}, expected: true},
+		{name: "gate enabled", spec: egv1a1.EnvoyGatewaySpec{ExtensionAPIs: gate(new(true))}, expected: true},
+		{name: "gate disabled", spec: egv1a1.EnvoyGatewaySpec{ExtensionAPIs: gate(new(false))}, expected: false},
+		{name: "deprecated flag disabled", spec: egv1a1.EnvoyGatewaySpec{RuntimeFlags: disabledFlag}, expected: false},
 		{
-			name:     "enabled by default",
-			eg:       egv1a1.EnvoyGateway{},
-			expected: true,
-		},
-		{
-			name: "explicitly disabled",
-			eg: egv1a1.EnvoyGateway{
-				EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{
-					RuntimeFlags: &egv1a1.RuntimeFlags{Disabled: []egv1a1.RuntimeFlag{egv1a1.EnvoyProxyPatch}},
-				},
+			name: "deprecated flag enabled, gate disabled",
+			spec: egv1a1.EnvoyGatewaySpec{
+				ExtensionAPIs: gate(new(false)),
+				RuntimeFlags:  &egv1a1.RuntimeFlags{Enabled: []egv1a1.RuntimeFlag{egv1a1.EnvoyProxyPatch}},
 			},
 			expected: false,
 		},
 		{
-			name: "disabled takes precedence",
-			eg: egv1a1.EnvoyGateway{
-				EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{
-					RuntimeFlags: &egv1a1.RuntimeFlags{
-						Enabled:  []egv1a1.RuntimeFlag{egv1a1.EnvoyProxyPatch},
-						Disabled: []egv1a1.RuntimeFlag{egv1a1.EnvoyProxyPatch},
-					},
-				},
-			},
+			name:     "gate enabled, deprecated flag disabled",
+			spec:     egv1a1.EnvoyGatewaySpec{ExtensionAPIs: gate(new(true)), RuntimeFlags: disabledFlag},
+			expected: false,
+		},
+		{
+			name: "deprecated flag disabled takes precedence",
+			spec: egv1a1.EnvoyGatewaySpec{RuntimeFlags: &egv1a1.RuntimeFlags{
+				Enabled:  []egv1a1.RuntimeFlag{egv1a1.EnvoyProxyPatch},
+				Disabled: []egv1a1.RuntimeFlag{egv1a1.EnvoyProxyPatch},
+			}},
 			expected: false,
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.expected, IsRuntimeFlagEnabled(tt.eg.RuntimeFlags, egv1a1.EnvoyProxyPatch))
+			eg := &egv1a1.EnvoyGateway{EnvoyGatewaySpec: tt.spec}
+			assert.Equal(t, tt.expected, EnvoyProxyPatchEnabled(eg))
 		})
 	}
+	assert.True(t, EnvoyProxyPatchEnabled(nil))
 }
 
 func TestOIDCTokenCookieChunkingRuntimeFlag(t *testing.T) {

@@ -46,6 +46,26 @@ func TestWarnEnvoyGateway(t *testing.T) {
 			expected: []string{"disableLua is deprecated, use enableLua instead"},
 		},
 		{
+			name: "EnvoyProxyPatch runtime flag is set",
+			eg: &egv1a1.EnvoyGateway{
+				EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{
+					RuntimeFlags: &egv1a1.RuntimeFlags{Disabled: []egv1a1.RuntimeFlag{egv1a1.EnvoyProxyPatch}},
+				},
+			},
+			expected: []string{"the EnvoyProxyPatch runtime flag is deprecated, use extensionApis.envoyProxy.patch.enabled instead"},
+		},
+		{
+			name: "envoyProxy.patch gate is set",
+			eg: &egv1a1.EnvoyGateway{
+				EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{
+					ExtensionAPIs: &egv1a1.ExtensionAPISettings{
+						EnvoyProxy: &egv1a1.EnvoyProxyExtensionAPISettings{Patch: &egv1a1.EnvoyProxyFieldSettings{Enabled: new(false)}},
+					},
+				},
+			},
+			expected: nil,
+		},
+		{
 			name: "enableLua is set",
 			eg: &egv1a1.EnvoyGateway{
 				EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{
