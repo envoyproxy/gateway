@@ -35,6 +35,12 @@ const (
 	EnvoyGatewayServiceAccountName = "envoy-gateway"
 	// EnvoyPrefix is the prefix applied to the Envoy ConfigMap, Service, Deployment, and ServiceAccount.
 	EnvoyPrefix = "envoy"
+	// EnvoyRateLimitTLSSecretName is the name of the Secret holding the client certificate
+	// the rate limit service is reached with.
+	EnvoyRateLimitTLSSecretName = "envoy-rate-limit" // nolint: gosec
+	// EnvoyOIDCHMACSecretName is the name of the Secret holding the key the oauth2 filter
+	// signs its session cookies with.
+	EnvoyOIDCHMACSecretName = "envoy-oidc-hmac" // nolint: gosec
 )
 
 // Server wraps the EnvoyGateway configuration and additional parameters

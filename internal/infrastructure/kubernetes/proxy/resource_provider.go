@@ -20,11 +20,13 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/utils/ptr"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/apihelpers"
+	"github.com/envoyproxy/gateway/internal/envoygateway/config"
 	"github.com/envoyproxy/gateway/internal/gatewayapi"
 	gwapiresource "github.com/envoyproxy/gateway/internal/gatewayapi/resource"
 	"github.com/envoyproxy/gateway/internal/infrastructure/common"
@@ -140,6 +142,20 @@ func (r *ResourceRender) validateName(name string) error {
 	return nil
 }
 
+// controllerOwnedSecretNames are the other Secrets certgen writes into the Envoy Gateway
+// namespace, see CertsToSecret in internal/provider/kubernetes/secrets.go. The "envoy"
+// Secret is deliberately absent: the proxy pod mounts it as its own xDS client certificate.
+var controllerOwnedSecretNames = sets.New(
+	config.EnvoyOIDCHMACSecretName,
+	config.EnvoyRateLimitTLSSecretName,
+)
+
+// isControllerOwnedSecret reports whether name is a Secret that belongs to the Envoy
+// Gateway control plane rather than to the proxy.
+func (r *ResourceRender) isControllerOwnedSecret(name string) bool {
+	return name == r.controllerName || controllerOwnedSecretNames.Has(name)
+}
+
 // validatePodSpec returns an error if the pod spec references controller-owned resources
 // in ControllerNamespace mode, or, in GatewayNamespace mode, runs as a service account other
 // than the one the xDS server serves this Gateway's configuration to.
@@ -165,7 +181,7 @@ func (r *ResourceRender) validatePodSpec(pod *corev1.PodSpec) error {
 	}
 	for i := range pod.Volumes {
 		vol := &pod.Volumes[i]
-		if vol.Secret != nil && vol.Secret.SecretName == r.controllerName {
+		if vol.Secret != nil && r.isControllerOwnedSecret(vol.Secret.SecretName) {
 			return fmt.Errorf("volume %q references secret %q which is reserved for the Envoy Gateway controller",
 				vol.Name, vol.Secret.SecretName)
 		}
@@ -176,7 +192,7 @@ func (r *ResourceRender) validatePodSpec(pod *corev1.PodSpec) error {
 		}
 		if vol.Projected != nil {
 			for _, src := range vol.Projected.Sources {
-				if src.Secret != nil && src.Secret.Name == r.controllerName {
+				if src.Secret != nil && r.isControllerOwnedSecret(src.Secret.Name) {
 					return fmt.Errorf("volume %q references secret %q which is reserved for the Envoy Gateway controller",
 						vol.Name, src.Secret.Name)
 				}
@@ -196,9 +212,9 @@ func (r *ResourceRender) validatePodSpec(pod *corev1.PodSpec) error {
 					continue
 				}
 				if env.ValueFrom.SecretKeyRef != nil &&
-					env.ValueFrom.SecretKeyRef.Name == r.controllerName {
+					r.isControllerOwnedSecret(env.ValueFrom.SecretKeyRef.Name) {
 					return fmt.Errorf("env var %q in container %q references secret %q which is reserved for the Envoy Gateway controller",
-						env.Name, c.Name, r.controllerName)
+						env.Name, c.Name, env.ValueFrom.SecretKeyRef.Name)
 				}
 				if env.ValueFrom.ConfigMapKeyRef != nil &&
 					(env.ValueFrom.ConfigMapKeyRef.Name == r.controllerName ||
@@ -208,7 +224,7 @@ func (r *ResourceRender) validatePodSpec(pod *corev1.PodSpec) error {
 				}
 			}
 			for _, envFrom := range c.EnvFrom {
-				if envFrom.SecretRef != nil && envFrom.SecretRef.Name == r.controllerName {
+				if envFrom.SecretRef != nil && r.isControllerOwnedSecret(envFrom.SecretRef.Name) {
 					return fmt.Errorf("envFrom in container %q references secret %q which is reserved for the Envoy Gateway controller",
 						c.Name, envFrom.SecretRef.Name)
 				}
