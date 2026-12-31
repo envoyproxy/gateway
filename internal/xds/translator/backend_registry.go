@@ -43,11 +43,9 @@ func needsRouteCluster(rd *ir.RouteDestination) bool {
 
 // singleClusterDestinationName returns rd's single Envoy Cluster name — TCP/UDP/TLS routes have no
 // weighted-clusters mechanism, so exactly one of rd.Settings/rd.BackendClusterRefs must resolve it.
+// Zero-weight Settings have their own clusters and take no traffic, so they don't count.
 func singleClusterDestinationName(rd *ir.RouteDestination) string {
-	if len(rd.Settings) > 0 {
-		return rd.Name
-	}
-	if len(rd.BackendClusterRefs) > 0 {
+	if shared, _ := sharedSettings(rd); len(shared) == 0 && len(rd.BackendClusterRefs) > 0 {
 		return rd.BackendClusterRefs[0].Name
 	}
 	return rd.Name

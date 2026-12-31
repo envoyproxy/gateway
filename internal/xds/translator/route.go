@@ -350,6 +350,31 @@ func buildXdsRouteAction(route *ir.HTTPRoute, backendIndex backendClusterIndex) 
 		return buildXdsWeightedRouteAction(route.Destination, backendIndex)
 	}
 
+	// The destination's settings share one cluster, except zero-weight ones (sharedSettings).
+	if route.Destination.HasZeroWeightSettings() {
+		shared, zero := sharedSettings(route.Destination)
+		w := &ir.BackendWeights{}
+		for _, s := range shared {
+			w.AddWeighted(s, s.Weight)
+		}
+		clusters := []*routev3.WeightedCluster_ClusterWeight{{
+			Name:   route.Destination.Name,
+			Weight: &wrapperspb.UInt32Value{Value: w.Valid},
+		}}
+		for _, s := range zero {
+			clusters = append(clusters, &routev3.WeightedCluster_ClusterWeight{
+				Name:   s.Name,
+				Weight: &wrapperspb.UInt32Value{Value: 0},
+			})
+		}
+		return &routev3.RouteAction{
+			ClusterNotFoundResponseCode: routev3.RouteAction_INTERNAL_SERVER_ERROR,
+			ClusterSpecifier: &routev3.RouteAction_WeightedClusters{
+				WeightedClusters: &routev3.WeightedCluster{Clusters: clusters},
+			},
+		}
+	}
+
 	// Defaults to the destination's own name; a single backend cluster overrides it.
 	clusterName := route.Destination.Name
 	if len(backendClusters) == 1 {
@@ -360,6 +385,22 @@ func buildXdsRouteAction(route *ir.HTTPRoute, backendIndex backendClusterIndex) 
 			Cluster: clusterName,
 		},
 	}
+}
+
+// sharedSettings splits the settings of a destination that needs no cluster per setting into the
+// ones sharing the destination's cluster and the zero-weight ones, which each get their own cluster
+// because a shared cluster can't hold a zero locality weight. Raising a zero weight then moves the
+// setting into the shared cluster, which already exists, and the nonzero settings stay together,
+// so priority failover between them keeps working.
+func sharedSettings(destination *ir.RouteDestination) (shared, zero []*ir.DestinationSetting) {
+	for _, s := range destination.Settings {
+		if s.Weight != nil && *s.Weight == 0 {
+			zero = append(zero, s)
+		} else {
+			shared = append(shared, s)
+		}
+	}
+	return shared, zero
 }
 
 func buildXdsWeightedRouteAction(destination *ir.RouteDestination, backendIndex backendClusterIndex) *routev3.RouteAction {

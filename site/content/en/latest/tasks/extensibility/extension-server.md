@@ -93,7 +93,7 @@ The hooks are executed in the following order during xDS translation:
 
 #### Cluster Hook (`PostClusterModifyHook`)
 
-- **When called**: Once for each custom backendRef with a non-zero weight. Each custom backendRef gets its own
+- **When called**: Once for each custom backendRef, including those with weight 0. Each custom backendRef gets its own
   cluster. Clusters for Service, ServiceImport or Backend backendRefs in the same rule don't call the hook.
 - **Input**: Single cluster, and in `PostClusterContext.backend_extension_resources` the custom backend resource
   for that cluster, plus any resources from the route's `extensionRef` filters
@@ -362,7 +362,8 @@ Envoy Gateway treats a custom backendRef like any other backendRef in the rule:
 - The `Cluster` hook is called once for each custom backend cluster. `backend_extension_resources`
   holds the custom backend resource for that cluster only, plus any resources from the route's
   `extensionRef` filters.
-- A custom backendRef with weight 0 gets no cluster and is not passed to the extension.
+- A custom backendRef with weight 0 gets its own cluster with a weight-0 `weighted_clusters` entry and is
+  passed to the `Cluster` hook, so the cluster exists before it receives traffic.
 
 For example, this rule sends 75% of the traffic to `pool-a` and 25% to `pool-b`. Envoy Gateway
 generates two clusters and calls the `Cluster` hook twice, once with `pool-a` and once with `pool-b`:

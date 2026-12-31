@@ -1,0 +1,59 @@
+# A zero-weight backend kept inline next to a merged backend cluster gets a cluster of its own, and
+# the listener keeps routing to the merged cluster.
+backendClusters:
+- name: "service/default/service-1/8080/tcp"
+  setting:
+    name: "service/default/service-1/8080/tcp"
+    addressType: IP
+    protocol: TCP
+    endpoints:
+    - host: "7.7.7.7"
+      port: 8080
+- name: "service/default/service-1/8080/udp"
+  setting:
+    name: "service/default/service-1/8080/udp"
+    addressType: IP
+    protocol: UDP
+    endpoints:
+    - host: "7.7.7.7"
+      port: 8080
+tcp:
+- name: "tls-listener"
+  address: "::"
+  port: 10091
+  routes:
+  - name: "tls-route"
+    tls:
+      inspector:
+        snis:
+        - foo.com
+    destination:
+      name: "tls-route-dest"
+      backendClusterRefs:
+      - name: "service/default/service-1/8080/tcp"
+        weight: 100
+      settings:
+      - name: "tls-route-dest/backend/1"
+        protocol: TCP
+        weight: 0
+        endpoints:
+        - host: "1.1.1.1"
+          port: 8080
+udp:
+- name: "udp-listener"
+  address: "::"
+  port: 10092
+  route:
+    name: "udp-route"
+    destination:
+      name: "udp-route-dest"
+      backendClusterRefs:
+      - name: "service/default/service-1/8080/udp"
+        weight: 100
+      settings:
+      - name: "udp-route-dest/backend/1"
+        protocol: UDP
+        weight: 0
+        endpoints:
+        - host: "1.1.1.1"
+          port: 8080

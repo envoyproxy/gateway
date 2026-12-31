@@ -439,7 +439,7 @@ func buildXdsCluster(args *xdsClusterArgs) (*buildClusterResult, error) {
 	}
 
 	// The gatewayapi translator only leaves HTTP3 on routes and clusters whose backends can
-	// use it, see ir.HTTP3Incompatibilities.
+	// use it, see ir.HTTP3Incompatibilities. A zero-weight setting is checked in asClusterArgs.
 	requiresHTTP3 := args.http3Settings != nil
 
 	// When HTTP/3 is on, every transport socket is wrapped in QuicUpstreamTransport, which
@@ -1314,12 +1314,11 @@ func buildWeightedLocalities(metadata *corev3.Metadata, ds *ir.DestinationSettin
 		Metadata:    buildXdsMetadata(ds.Metadata),
 	}
 
-	// Set locality weight
-	var weight uint32
-	if ds.Weight != nil {
+	// Set locality weight. A zero-weight setting has a cluster of its own (sharedSettings),
+	// and Envoy requires a locality weight of at least 1.
+	weight := uint32(1)
+	if ds.Weight != nil && *ds.Weight > 0 {
 		weight = *ds.Weight
-	} else {
-		weight = 1
 	}
 	locality.LoadBalancingWeight = &wrapperspb.UInt32Value{Value: weight}
 	locality.Priority = ptr.Deref(ds.Priority, 0)
@@ -1916,6 +1915,13 @@ func (httpRoute *HTTPRouteTranslator) asClusterArgs(name string,
 	}
 
 	applyTraffic(clusterArgs, httpRoute.Traffic.ClusterFeatures())
+
+	// A zero-weight setting has a cluster of its own and does not turn HTTP/3 off for the route,
+	// so drop HTTP/3 from that cluster alone when its backend can't use it.
+	if len(settings) == 1 && ptr.Deref(settings[0].Weight, 1) == 0 &&
+		len(ir.HTTP3Incompatibilities(settings, false, false)) > 0 {
+		clusterArgs.http3Settings = nil
+	}
 
 	return clusterArgs
 }
