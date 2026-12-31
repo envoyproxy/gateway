@@ -21,6 +21,8 @@ import (
 // +kubebuilder:validation:XValidation:rule="self.type == 'BackendUtilization' && has(self.zoneAware) ? !has(self.zoneAware.preferLocal) : true",message="PreferLocal zone-aware routing is not currently supported for BackendUtilization load balancers. Only WeightedZones can be used with BackendUtilization."
 // +kubebuilder:validation:XValidation:rule="self.type == 'DynamicModule' ? !has(self.zoneAware) : true",message="ZoneAware routing is not supported for DynamicModule load balancers."
 // +kubebuilder:validation:XValidation:rule="has(self.zoneAware) ? !(has(self.zoneAware.preferLocal) && has(self.zoneAware.weightedZones)) : true",message="ZoneAware PreferLocal and WeightedZones cannot be specified together."
+// +kubebuilder:validation:XValidation:rule="has(self.zoneAware) && has(self.zoneAware.loadAware) ? !has(self.zoneAware.preferLocal) && !has(self.zoneAware.weightedZones) : true",message="ZoneAware LoadAware cannot be specified together with PreferLocal or WeightedZones."
+// +kubebuilder:validation:XValidation:rule="self.type == 'ConsistentHash' && has(self.zoneAware) ? !has(self.zoneAware.loadAware) : true",message="LoadAware zone-aware routing is not supported for ConsistentHash load balancers. Use weightedZones instead."
 // +kubebuilder:validation:XValidation:rule="self.type == 'DynamicModule' ? !has(self.endpointOverride) : true",message="EndpointOverride is not supported for DynamicModule load balancers."
 type LoadBalancer struct {
 	// Type decides the type of Load Balancer policy.
@@ -349,6 +351,66 @@ type ZoneAware struct {
 	// +listType=map
 	// +listMapKey=zone
 	WeightedZones []WeightedZoneConfig `json:"weightedZones,omitempty"`
+
+	// LoadAware configures load-aware routing across locality zones. Traffic stays in the
+	// local zone while its utilization is within SpilloverThreshold of the remote
+	// zones' average. Beyond that, traffic spills over to the remote zones based on their
+	// available headroom.
+	//
+	// Zone utilization is computed from Open Request Cost Aggregation (ORCA) load reports, so
+	// the backends must report ORCA load metrics, either in response headers/trailers or
+	// out-of-band. See BackendUtilization for the supported formats.
+	//
+	// When the load balancer type is BackendUtilization, its settings (metric names, weight
+	// update and expiration periods, and out-of-band reporting) are also used to compute zone
+	// utilization. For other load balancer types, Envoy's defaults are used, and endpoints
+	// within a zone are picked with the configured type.
+	//
+	// +optional
+	// +notImplementedHide
+	LoadAware *LoadAwareZone `json:"loadAware,omitempty"`
+}
+
+// LoadAwareZone configures load-aware routing across locality zones, based on the
+// utilization the backends report through ORCA.
+//
+// See Envoy proto: envoy.extensions.load_balancing_policies.load_aware_locality.v3.LoadAwareLocality
+//
+// +notImplementedHide
+type LoadAwareZone struct {
+	// SpilloverThreshold is how much busier the local zone may be than the average
+	// of the remote zones while still receiving all traffic. It is measured in utilization
+	// points: with a threshold of 10%, a local zone at 60% utilization keeps all traffic as
+	// long as the remote zones average at least 50%. This avoids cross-zone traffic when load
+	// is roughly balanced. When the local zone is less utilized than the remote zones, all
+	// traffic always stays local.
+	// Defaults to 10%.
+	//
+	// +optional
+	// +notImplementedHide
+	SpilloverThreshold *gwapiv1.Fraction `json:"spilloverThreshold,omitempty"`
+
+	// SmoothingTimeConstant controls how quickly zone utilization follows changes in the
+	// reported load. Larger values give steadier traffic splits; smaller values react faster
+	// to load shifts.
+	// Must be greater than 0. Defaults to 5s, which settles within about 15s.
+	//
+	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="smoothingTimeConstant must be greater than 0"
+	// +optional
+	// +notImplementedHide
+	SmoothingTimeConstant *gwapiv1.Duration `json:"smoothingTimeConstant,omitempty"`
+
+	// RemoteProbeFraction is the minimum share of traffic sent to the remote zones while all
+	// traffic would otherwise stay local, so that their load reports stay fresh. It is split
+	// across the remote zones in proportion to their number of endpoints.
+	// Must be less than 100%. Set it to 0 to keep all such traffic local, which is only safe
+	// when load is reported out-of-band, or when cross-zone traffic must be avoided.
+	// Defaults to 3%.
+	//
+	// +kubebuilder:validation:XValidation:rule="self.numerator < self.denominator",message="remoteProbeFraction must be less than 100%"
+	// +optional
+	// +notImplementedHide
+	RemoteProbeFraction *gwapiv1.Fraction `json:"remoteProbeFraction,omitempty"`
 }
 
 // PreferLocalZone configures zone-aware routing to prefer sending traffic to the local locality zone.

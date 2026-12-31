@@ -2111,6 +2111,125 @@ func backendTrafficPolicyCases() []backendTrafficPolicyCase {
 			wantErrors: []string{},
 		},
 		{
+			desc: "backendUtilization with ZoneAware LoadAware is allowed",
+			mutate: func(btp *egv1a1.BackendTrafficPolicy) {
+				btp.Spec = btpSpecWithLoadBalancer(&egv1a1.LoadBalancer{
+					Type:               egv1a1.BackendUtilizationLoadBalancerType,
+					BackendUtilization: &egv1a1.BackendUtilization{},
+					ZoneAware: &egv1a1.ZoneAware{
+						LoadAware: &egv1a1.LoadAwareZone{
+							SpilloverThreshold:    &gwapiv1.Fraction{Numerator: 10},
+							SmoothingTimeConstant: new(gwapiv1.Duration("5s")),
+							RemoteProbeFraction:   &gwapiv1.Fraction{Numerator: 0},
+						},
+					},
+				})
+			},
+			wantErrors: []string{},
+		},
+		{
+			desc: "roundRobin with ZoneAware LoadAware is allowed",
+			mutate: func(btp *egv1a1.BackendTrafficPolicy) {
+				btp.Spec = btpSpecWithLoadBalancer(&egv1a1.LoadBalancer{
+					Type:      egv1a1.RoundRobinLoadBalancerType,
+					ZoneAware: &egv1a1.ZoneAware{LoadAware: &egv1a1.LoadAwareZone{}},
+				})
+			},
+			wantErrors: []string{},
+		},
+		{
+			desc: "ZoneAware LoadAware with PreferLocal is rejected",
+			mutate: func(btp *egv1a1.BackendTrafficPolicy) {
+				btp.Spec = btpSpecWithLoadBalancer(&egv1a1.LoadBalancer{
+					Type: egv1a1.LeastRequestLoadBalancerType,
+					ZoneAware: &egv1a1.ZoneAware{
+						LoadAware:   &egv1a1.LoadAwareZone{},
+						PreferLocal: &egv1a1.PreferLocalZone{},
+					},
+				})
+			},
+			wantErrors: []string{
+				"spec.loadBalancer: Invalid value:",
+				": ZoneAware LoadAware cannot be specified together with PreferLocal or WeightedZones.",
+			},
+		},
+		{
+			desc: "ZoneAware LoadAware with WeightedZones is rejected",
+			mutate: func(btp *egv1a1.BackendTrafficPolicy) {
+				btp.Spec = btpSpecWithLoadBalancer(&egv1a1.LoadBalancer{
+					Type:               egv1a1.BackendUtilizationLoadBalancerType,
+					BackendUtilization: &egv1a1.BackendUtilization{},
+					ZoneAware: &egv1a1.ZoneAware{
+						LoadAware:     &egv1a1.LoadAwareZone{},
+						WeightedZones: []egv1a1.WeightedZoneConfig{{Zone: "us-east-1a", Weight: 1}},
+					},
+				})
+			},
+			wantErrors: []string{
+				"spec.loadBalancer: Invalid value:",
+				": ZoneAware LoadAware cannot be specified together with PreferLocal or WeightedZones.",
+			},
+		},
+		{
+			desc: "consistentHash with ZoneAware LoadAware is rejected",
+			mutate: func(btp *egv1a1.BackendTrafficPolicy) {
+				btp.Spec = btpSpecWithLoadBalancer(&egv1a1.LoadBalancer{
+					Type:           egv1a1.ConsistentHashLoadBalancerType,
+					ConsistentHash: &egv1a1.ConsistentHash{Type: "SourceIP"},
+					ZoneAware:      &egv1a1.ZoneAware{LoadAware: &egv1a1.LoadAwareZone{}},
+				})
+			},
+			wantErrors: []string{
+				"spec.loadBalancer: Invalid value:",
+				": LoadAware zone-aware routing is not supported for ConsistentHash load balancers. Use weightedZones instead.",
+			},
+		},
+		{
+			desc: "ZoneAware LoadAware smoothingTimeConstant zero is rejected",
+			mutate: func(btp *egv1a1.BackendTrafficPolicy) {
+				btp.Spec = btpSpecWithLoadBalancer(&egv1a1.LoadBalancer{
+					Type: egv1a1.RoundRobinLoadBalancerType,
+					ZoneAware: &egv1a1.ZoneAware{LoadAware: &egv1a1.LoadAwareZone{
+						SmoothingTimeConstant: new(gwapiv1.Duration("0s")),
+					}},
+				})
+			},
+			wantErrors: []string{
+				"spec.loadBalancer.zoneAware.loadAware.smoothingTimeConstant: Invalid value:",
+				": smoothingTimeConstant must be greater than 0",
+			},
+		},
+		{
+			desc: "ZoneAware LoadAware remoteProbeFraction of 100% is rejected",
+			mutate: func(btp *egv1a1.BackendTrafficPolicy) {
+				btp.Spec = btpSpecWithLoadBalancer(&egv1a1.LoadBalancer{
+					Type: egv1a1.RoundRobinLoadBalancerType,
+					ZoneAware: &egv1a1.ZoneAware{LoadAware: &egv1a1.LoadAwareZone{
+						RemoteProbeFraction: &gwapiv1.Fraction{Numerator: 100},
+					}},
+				})
+			},
+			wantErrors: []string{
+				"spec.loadBalancer.zoneAware.loadAware.remoteProbeFraction: Invalid value:",
+				": remoteProbeFraction must be less than 100%",
+			},
+		},
+		{
+			desc: "ZoneAware LoadAware spilloverThreshold above 100% is rejected",
+			mutate: func(btp *egv1a1.BackendTrafficPolicy) {
+				btp.Spec = btpSpecWithLoadBalancer(&egv1a1.LoadBalancer{
+					Type: egv1a1.RoundRobinLoadBalancerType,
+					ZoneAware: &egv1a1.ZoneAware{LoadAware: &egv1a1.LoadAwareZone{
+						SpilloverThreshold: &gwapiv1.Fraction{Numerator: 150},
+					}},
+				})
+			},
+			wantErrors: []string{
+				"spec.loadBalancer.zoneAware.loadAware.spilloverThreshold: Invalid value:",
+				": numerator must be less than or equal to denominator",
+			},
+		},
+		{
 			desc: "backendUtilization with zero penalty is valid",
 			mutate: func(btp *egv1a1.BackendTrafficPolicy) {
 				btp.Spec = egv1a1.BackendTrafficPolicySpec{
@@ -6643,6 +6762,28 @@ func setActiveHealthCheck(btp *egv1a1.BackendTrafficPolicy, active *egv1a1.Activ
 		BackendSettings: egv1a1.BackendSettings{
 			ClusterSettings: egv1a1.ClusterSettings{
 				HealthCheck: &egv1a1.HealthCheck{Active: active},
+			},
+		},
+	}
+}
+
+// btpSpecWithLoadBalancer returns a BackendTrafficPolicySpec targeting the "eg" Gateway with the given load balancer.
+func btpSpecWithLoadBalancer(lb *egv1a1.LoadBalancer) egv1a1.BackendTrafficPolicySpec {
+	return egv1a1.BackendTrafficPolicySpec{
+		PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+			TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+				{
+					LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+						Group: gwapiv1.Group("gateway.networking.k8s.io"),
+						Kind:  gwapiv1.Kind("Gateway"),
+						Name:  gwapiv1.ObjectName("eg"),
+					},
+				},
+			},
+		},
+		BackendSettings: egv1a1.BackendSettings{
+			ClusterSettings: egv1a1.ClusterSettings{
+				LoadBalancer: lb,
 			},
 		},
 	}
