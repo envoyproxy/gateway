@@ -469,6 +469,9 @@ func validateEnvoyGatewayTelemetry(telemetry *egv1a1.EnvoyGatewayTelemetry) erro
 	}
 
 	if telemetry.Metrics != nil {
+		if limit := telemetry.Metrics.CardinalityLimit; limit != nil && *limit < 0 {
+			return fmt.Errorf("metrics cardinalityLimit must not be negative, got %d", *limit)
+		}
 		for _, sink := range telemetry.Metrics.Sinks {
 			if sink.Type == egv1a1.MetricSinkTypeOpenTelemetry {
 				if sink.OpenTelemetry == nil {
