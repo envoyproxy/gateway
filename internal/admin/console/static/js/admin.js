@@ -18,6 +18,7 @@ window.EnvoyGatewayAdmin = {
     init: function() {
         this.setupNavigation();
         this.setupAutoRefresh();
+        this.setupActions();
         this.detectCurrentPage();
         this.loadPageData();
     },
@@ -49,6 +50,27 @@ window.EnvoyGatewayAdmin = {
         }
     },
     
+    // Setup button actions. The listener is on the document because some buttons are
+    // rendered later, and the Content-Security-Policy blocks inline event handlers.
+    setupActions: function() {
+        document.addEventListener('click', (e) => {
+            const button = e.target.closest('[data-action]');
+            if (!button) return;
+
+            switch (button.dataset.action) {
+                case 'refresh':
+                    this.refresh();
+                    break;
+                case 'toggle-config':
+                    this.toggleConfigDetails();
+                    break;
+                case 'copy-config':
+                    this.copyConfigToClipboard(e);
+                    break;
+            }
+        });
+    },
+
     // Detect current page
     detectCurrentPage: function() {
         const path = window.location.pathname;
@@ -154,10 +176,10 @@ window.EnvoyGatewayAdmin = {
                     <strong>Provider Type:</strong> ${data.provider?.type || 'N/A'}
                 </div>
                 <div>
-                    <button class="btn btn-secondary" onclick="EnvoyGatewayAdmin.toggleConfigDetails()" id="config-toggle-btn">
+                    <button class="btn btn-secondary" data-action="toggle-config" id="config-toggle-btn">
                         Show Details
                     </button>
-                    <button class="btn btn-secondary" onclick="EnvoyGatewayAdmin.copyConfigToClipboard(event)" style="margin-left: 0.5rem;">
+                    <button class="btn btn-secondary config-copy-btn" data-action="copy-config">
                         Copy JSON
                     </button>
                 </div>
@@ -723,10 +745,21 @@ window.EnvoyGatewayAdmin = {
             <div class="config-summary-total">
                 <strong>Total Resources: ${totalResources}</strong>
             </div>
-            <div style="margin-top: 1rem; text-align: center; color: #6c757d; font-size: 0.875rem;">
+            <div class="config-summary-updated">
                 Last updated: ${new Date(data.lastUpdated).toLocaleString()}
             </div>
         `;
+        this.applyChartSizes(container);
+    },
+
+    // Set the computed chart sizes, because the Content-Security-Policy blocks style attributes
+    applyChartSizes: function(container) {
+        container.querySelectorAll('[data-bottom]').forEach(element => {
+            element.style.bottom = `${element.dataset.bottom}%`;
+        });
+        container.querySelectorAll('[data-height]').forEach(element => {
+            element.style.height = `${element.dataset.height}px`;
+        });
     },
 
     // Generate bar chart HTML
@@ -750,14 +783,14 @@ window.EnvoyGatewayAdmin = {
         chartHTML += '<div class="bar-chart-grid">';
         gridLines.forEach(line => {
             chartHTML += `
-                <div class="grid-line" style="bottom: ${100 - line.percentage}%"></div>
-                <div class="y-axis-label" style="bottom: ${100 - line.percentage}%">${line.value}</div>
+                <div class="grid-line" data-bottom="${100 - line.percentage}"></div>
+                <div class="y-axis-label" data-bottom="${100 - line.percentage}">${line.value}</div>
             `;
         });
         // Add zero line
         chartHTML += `
-            <div class="grid-line" style="bottom: 0%"></div>
-            <div class="y-axis-label" style="bottom: 0%">0</div>
+            <div class="grid-line" data-bottom="0"></div>
+            <div class="y-axis-label" data-bottom="0">0</div>
         `;
         chartHTML += '</div>';
 
@@ -769,7 +802,7 @@ window.EnvoyGatewayAdmin = {
 
             chartHTML += `
                 <div class="bar-item">
-                    <div class="bar-container" style="height: ${actualHeight}px;">
+                    <div class="bar-container" data-height="${actualHeight}">
                         <div class="bar-value">${stat.count}</div>
                     </div>
                     <div class="bar-label">${stat.name}</div>
@@ -847,7 +880,7 @@ window.EnvoyGatewayAdmin = {
                             <span>${category.icon}</span>
                             <span>${category.title}</span>
                         </div>
-                        <div style="display: flex; align-items: center; gap: 0.5rem;">
+                        <div class="resource-category-meta">
                             <span class="resource-count-badge">${totalCount}</span>
                             <span class="resource-category-toggle">▼</span>
                         </div>
@@ -869,8 +902,8 @@ window.EnvoyGatewayAdmin = {
         resources.forEach(resource => {
             if (resource.data.length > 0) {
                 html += `
-                    <div class="resource-subcategory" data-resource-type="${resource.id}" style="margin-bottom: 1.5rem;">
-                        <h4 class="resource-subcategory-title" style="margin-bottom: 0.75rem; color: #495057; font-size: 1rem; font-weight: 600;">
+                    <div class="resource-subcategory" data-resource-type="${resource.id}">
+                        <h4 class="resource-subcategory-title">
                             ${resource.name} (<span class="resource-count">${resource.data.length}</span>)
                         </h4>
                         <div class="resource-grid">
@@ -880,8 +913,8 @@ window.EnvoyGatewayAdmin = {
                 `;
             } else {
                 html += `
-                    <div class="resource-subcategory" data-resource-type="${resource.id}" style="margin-bottom: 1.5rem;">
-                        <h4 class="resource-subcategory-title" style="margin-bottom: 0.75rem; color: #6c757d; font-size: 1rem; font-weight: 600;">
+                    <div class="resource-subcategory" data-resource-type="${resource.id}">
+                        <h4 class="resource-subcategory-title empty">
                             ${resource.name} (<span class="resource-count">0</span>)
                         </h4>
                         <div class="empty-state">No ${resource.name.toLowerCase()} found</div>

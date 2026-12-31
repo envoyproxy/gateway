@@ -53,6 +53,18 @@ func TestStaticFiles(t *testing.T) {
 		assert.Contains(t, w.Body.String(), "EnvoyGatewayAdmin")
 	})
 
+	// Test the config dump page's JS file
+	t.Run("Config dump JS file", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/static/js/config_dump.js", nil)
+		w := httptest.NewRecorder()
+
+		mux.ServeHTTP(w, req)
+
+		assert.Equal(t, http.StatusOK, w.Code)
+		assert.Contains(t, w.Header().Get("Content-Type"), "javascript")
+		assert.Contains(t, w.Body.String(), "resource-search-input")
+	})
+
 	// Test non-existent file
 	t.Run("Non-existent file", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/static/nonexistent.txt", nil)

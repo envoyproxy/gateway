@@ -4,11 +4,11 @@
 <div class="card">
     <div class="card-header">
         <h1 class="card-title">{{.Title}}</h1>
-        <div style="display: flex; align-items: center; gap: 1rem;">
+        <div class="card-actions">
             <label>
                 <input type="checkbox" id="auto-refresh"> Auto-refresh (30s)
             </label>
-            <button class="btn btn-secondary" onclick="EnvoyGatewayAdmin.refresh()">
+            <button class="btn btn-secondary" data-action="refresh">
                 Refresh
             </button>
         </div>
