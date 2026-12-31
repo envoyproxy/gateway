@@ -215,11 +215,11 @@ func (r *gatewayAPIReconciler) processGRPCRoute(ctx context.Context, grpcRoute *
 	resourceTree.GRPCRoutes = append(resourceTree.GRPCRoutes, grpcRoute)
 }
 
-// processGRPCRouteFilter validates a GRPCRoute filter and, for ExtensionRef filters,
-// loads the referenced resource into the resourceTree. EG's own HTTPRouteFilter can
-// be referenced from a GRPCRoute (gRPC runs over HTTP/2 and shares the same extended
-// filter behavior); any other kind is resolved from extension-server registered kinds.
-// It is used for rule-level filters.
+// processGRPCRouteFilter validates a GRPCRoute filter and loads referenced backends
+// (for RequestMirror) or extension resources (for ExtensionRef) into the resourceTree.
+// EG's own HTTPRouteFilter can be referenced from a GRPCRoute (gRPC runs over HTTP/2
+// and shares the same extended filter behavior); any other kind is resolved from
+// extension-server registered kinds. It is used for rule-level filters.
 func (r *gatewayAPIReconciler) processGRPCRouteFilter(
 	ctx context.Context,
 	filter *gwapiv1.GRPCRouteFilter,
@@ -235,34 +235,88 @@ func (r *gatewayAPIReconciler) processGRPCRouteFilter(
 		return err
 	}
 
-	if filter.Type != gwapiv1.GRPCRouteFilterExtensionRef {
-		return nil
+	switch filter.Type {
+	case gwapiv1.GRPCRouteFilterRequestMirror:
+		return r.processRequestMirrorFilter(
+			ctx,
+			filter.RequestMirror,
+			resource.KindGRPCRoute,
+			grpcRoute.Namespace,
+			grpcRoute.Name,
+			resourceMap,
+			resourceTree,
+		)
+	case gwapiv1.GRPCRouteFilterExtensionRef:
+		// NOTE: filters must be in the same namespace as the GRPCRoute.
+		key := utils.NamespacedNameWithGroupKind{
+			NamespacedName: types.NamespacedName{
+				Namespace: grpcRoute.Namespace,
+				Name:      string(filter.ExtensionRef.Name),
+			},
+			GroupKind: schema.GroupKind{
+				Group: string(filter.ExtensionRef.Group),
+				Kind:  string(filter.ExtensionRef.Kind),
+			},
+		}
+
+		if gatewayapi.IsHTTPRouteFilterRef(filter.ExtensionRef) {
+			return r.loadHTTPRouteFilter(ctx, key, resourceMap, resourceTree)
+		}
+
+		extRefFilter, ok := resourceMap.extensionRefFilters[key]
+		if !ok {
+			return fmt.Errorf("filter not found: %s", filter.ExtensionRef.Name)
+		}
+		if !resourceMap.allAssociatedHTTPRouteExtensionFilters.Has(key) {
+			resourceMap.allAssociatedHTTPRouteExtensionFilters.Insert(key)
+			resourceTree.ExtensionRefFilters = append(resourceTree.ExtensionRefFilters, extRefFilter)
+		}
 	}
 
-	// NOTE: filters must be in the same namespace as the GRPCRoute.
-	key := utils.NamespacedNameWithGroupKind{
-		NamespacedName: types.NamespacedName{
-			Namespace: grpcRoute.Namespace,
-			Name:      string(filter.ExtensionRef.Name),
-		},
-		GroupKind: schema.GroupKind{
-			Group: string(filter.ExtensionRef.Group),
-			Kind:  string(filter.ExtensionRef.Kind),
-		},
+	return nil
+}
+
+func (r *gatewayAPIReconciler) processRequestMirrorFilter(
+	ctx context.Context,
+	mirrorFilter *gwapiv1.HTTPRequestMirrorFilter,
+	routeKind, routeNamespace, routeName string,
+	resourceMap *resourceMappings,
+	resourceTree *resource.Resources,
+) error {
+	// Make sure the config actually exists
+	if mirrorFilter == nil {
+		return errors.New("invalid requestMirror filter")
 	}
 
-	if gatewayapi.IsHTTPRouteFilterRef(filter.ExtensionRef) {
-		return r.loadHTTPRouteFilter(ctx, key, resourceMap, resourceTree)
+	mirrorBackendObj := mirrorFilter.BackendRef
+	// Wrap the filter's BackendObjectReference into a BackendRef so we can use existing tooling to check it
+	weight := int32(1)
+	mirrorBackendRef := gwapiv1.BackendRef{
+		BackendObjectReference: mirrorBackendObj,
+		Weight:                 &weight,
 	}
 
-	extRefFilter, ok := resourceMap.extensionRefFilters[key]
-	if !ok {
-		return fmt.Errorf("filter not found: %s", filter.ExtensionRef.Name)
+	// Skip validation for custom backend resources managed by extensions
+	mirrorBackendRefKind := gatewayapi.KindDerefOr(mirrorBackendRef.Kind, resource.KindService)
+	if !r.isCustomBackendResource(mirrorBackendRef.Group, mirrorBackendRefKind) {
+		if err := validateBackendRef(&mirrorBackendRef); err != nil {
+			return fmt.Errorf("invalid backendRef for requestMirror filter: %w", err)
+		}
 	}
-	if !resourceMap.allAssociatedHTTPRouteExtensionFilters.Has(key) {
-		resourceMap.allAssociatedHTTPRouteExtensionFilters.Insert(key)
-		resourceTree.ExtensionRefFilters = append(resourceTree.ExtensionRefFilters, extRefFilter)
+	if err := r.processBackendRef(
+		ctx,
+		resourceMap,
+		resourceTree,
+		routeKind,
+		routeNamespace,
+		routeName,
+		mirrorBackendRef.BackendObjectReference); err != nil {
+		r.log.Error(err,
+			"failed to process BackendRef for RequestMirror filter",
+			"routeKind", routeKind, "namespace", routeNamespace, "name", routeName,
+			"backendRef", mirrorBackendRef.BackendObjectReference)
 	}
+
 	return nil
 }
 
@@ -381,39 +435,15 @@ func (r *gatewayAPIReconciler) processHTTPRouteFilter(
 	// Load in the backendRefs from any requestMirrorFilters on the HTTPRoute
 	switch filter.Type {
 	case gwapiv1.HTTPRouteFilterRequestMirror:
-		// Make sure the config actually exists
-		mirrorFilter := filter.RequestMirror
-		if mirrorFilter == nil {
-			return errors.New("invalid requestMirror filter")
-		}
-
-		mirrorBackendObj := mirrorFilter.BackendRef
-		// Wrap the filter's BackendObjectReference into a BackendRef so we can use existing tooling to check it
-		weight := int32(1)
-		mirrorBackendRef := gwapiv1.BackendRef{
-			BackendObjectReference: mirrorBackendObj,
-			Weight:                 &weight,
-		}
-
-		// Skip validation for custom backend resources managed by extensions
-		mirrorBackendRefKind := gatewayapi.KindDerefOr(mirrorBackendRef.Kind, resource.KindService)
-		if !r.isCustomBackendResource(mirrorBackendRef.Group, mirrorBackendRefKind) {
-			if err := validateBackendRef(&mirrorBackendRef); err != nil {
-				return fmt.Errorf("invalid backendRef for requestMirror filter: %w", err)
-			}
-		}
-		if err := r.processBackendRef(
+		return r.processRequestMirrorFilter(
 			ctx,
-			resourceMap,
-			resourceTree,
+			filter.RequestMirror,
 			resource.KindHTTPRoute,
 			httpRoute.Namespace,
 			httpRoute.Name,
-			mirrorBackendRef.BackendObjectReference); err != nil {
-			r.log.Error(err,
-				"failed to process BackendRef for HTTPRouteFilter",
-				"httpRoute", httpRoute, "backendRef", mirrorBackendRef.BackendObjectReference)
-		}
+			resourceMap,
+			resourceTree,
+		)
 	case gwapiv1.HTTPRouteFilterExtensionRef:
 		// NOTE: filters must be in the same namespace as the HTTPRoute
 		// Check if it's a Kind managed by an extension and add to resourceTree
