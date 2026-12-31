@@ -285,6 +285,8 @@ backends:
         group: ""
         kind: Secret
         name: client-auth-override
+      compliancePolicies:
+      - CNSA1_202603
       wellKnownCACertificates: System
   status:
     conditions:
@@ -880,6 +882,8 @@ infraIR:
               group: ""
               kind: Secret
               name: client-auth
+            compliancePolicies:
+            - FIPS_202205
             ecdhCurves:
             - ECDHE-RSA-AES128-GCM-SHA256
             - ECDHE-ECDSA-AES256-GCM-SHA384
@@ -926,6 +930,8 @@ infraIR:
               group: ""
               kind: Secret
               name: client-auth
+            compliancePolicies:
+            - FIPS_202205
             ecdhCurves:
             - ECDHE-RSA-AES128-GCM-SHA256
             - ECDHE-ECDSA-AES256-GCM-SHA384
@@ -1072,6 +1078,8 @@ xdsIR:
               - ECDHE-ECDSA-AES256-GCM-SHA384
               clientCertificates:
               - name: envoy-gateway-system/client-auth
+              compliancePolicies:
+              - FIPS_202205
               ecdhCurves:
               - ECDHE-RSA-AES128-GCM-SHA256
               - ECDHE-ECDSA-AES256-GCM-SHA384
@@ -1120,6 +1128,8 @@ xdsIR:
               - ECDHE-ECDSA-AES256-GCM-SHA384
               clientCertificates:
               - name: envoy-gateway-system/client-auth
+              compliancePolicies:
+              - FIPS_202205
               ecdhCurves:
               - ECDHE-RSA-AES128-GCM-SHA256
               - ECDHE-ECDSA-AES256-GCM-SHA384
@@ -1170,6 +1180,8 @@ xdsIR:
               - ECDHE-ECDSA-AES256-GCM-SHA384
               clientCertificates:
               - name: envoy-gateway-system/client-auth
+              compliancePolicies:
+              - FIPS_202205
               ecdhCurves:
               - ECDHE-RSA-AES128-GCM-SHA256
               - ECDHE-ECDSA-AES256-GCM-SHA384
@@ -1245,6 +1257,8 @@ xdsIR:
               - ECDHE-ECDSA-AES256-GCM-SHA384
               clientCertificates:
               - name: envoy-gateway/client-auth-override
+              compliancePolicies:
+              - CNSA1_202603
               ecdhCurves:
               - ECDHE-RSA-AES128-GCM-SHA256
               - ECDHE-ECDSA-AES256-GCM-SHA384
@@ -1292,6 +1306,8 @@ xdsIR:
               - ECDHE-ECDSA-AES256-GCM-SHA384
               clientCertificates:
               - name: envoy-gateway/client-auth-override
+              compliancePolicies:
+              - FIPS_202205
               ecdhCurves:
               - ECDHE-RSA-AES128-GCM-SHA256
               - ECDHE-ECDSA-AES256-GCM-SHA384
@@ -1341,6 +1357,8 @@ xdsIR:
               - ECDHE-ECDSA-AES256-GCM-SHA384
               clientCertificates:
               - name: envoy-gateway-system/client-auth
+              compliancePolicies:
+              - FIPS_202205
               ecdhCurves:
               - ECDHE-RSA-AES128-GCM-SHA256
               - ECDHE-ECDSA-AES256-GCM-SHA384
