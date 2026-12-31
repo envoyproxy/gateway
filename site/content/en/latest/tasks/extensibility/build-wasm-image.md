@@ -6,7 +6,7 @@ Envoy Gateway supports two types of Wasm extensions within the [EnvoyExtensionPo
 Packaging a Wasm extension as an OCI image is beneficial because it simplifies versioning and distribution for users.
 Additionally, users can leverage existing image toolchain to build and manage Wasm images.
 
-This document describes how to build OCI images which are consumable by Envoy Gateway.
+This document describes how to build OCI images which are consumable by Envoy Gateway. Images built with the steps on this page (`FROM scratch` with `plugin.wasm` at the archive root) can also be mounted directly on the Envoy proxy using [Kubernetes Image Volumes](https://kubernetes.io/docs/tasks/configure-pod-container/image-volumes/) for [registered local Wasm modules](../wasm/#registered-wasm-module).
 
 ## Wasm Image Formats
 

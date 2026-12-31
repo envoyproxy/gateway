@@ -144,23 +144,116 @@ spec:
 
 ### Registered Wasm module
 
-Register the module on the [EnvoyProxy][] attached to the Gateway, then omit `code` and set `wasm[].name` to that module name on the [EnvoyExtensionPolicy][]. Envoy Gateway does not place Local modules on the proxy; provision them with a custom Envoy image or a volume mount. Local modules skip the control-plane download path, which avoids a fail-closed load window when the file is already on the proxy.
+Register the module on the [EnvoyProxy][] attached to the Gateway, then omit `code` and set `wasm[].name` to that module name on the [EnvoyExtensionPolicy][]. Local modules skip both the control-plane download cache and the proxy HTTP fetch from Envoy Gateway, loading synchronously from disk. This avoids the fail-closed load window that remote Wasm modules have when configuration is applied.
 
-Update the EnvoyProxy used by the Gateway:
+Envoy Gateway does not place Local modules on the proxy container. On Kubernetes `1.35` and later (GA in `1.36`) with a container runtime that supports Image Volumes (such as containerd `2.1` or later), you can mount an OCI Wasm image built with [Build a Wasm image](../build-wasm-image/) directly using [Kubernetes Image Volumes](https://kubernetes.io/docs/tasks/configure-pod-container/image-volumes/) with no init container or custom Envoy image.
 
-```yaml
+Create an [EnvoyProxy][] that mounts the OCI Wasm image and registers the local path (if your `GatewayClass` or `Gateway` already references an `EnvoyProxy`, add `volumes`, `volumeMounts`, and `wasmModules` to that existing resource):
+
+{{< tabpane text=true >}}
+{{% tab header="Apply from stdin" %}}
+
+```shell
+cat <<EOF | kubectl apply -f -
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: EnvoyProxy
 metadata:
   name: custom-proxy-config
   namespace: envoy-gateway-system
 spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyDeployment:
+        pod:
+          volumes:
+          - name: example-filter-wasm
+            image:
+              reference: zhaohuabing/testwasm:v0.0.1
+              pullPolicy: IfNotPresent
+        container:
+          volumeMounts:
+          - name: example-filter-wasm
+            mountPath: /var/lib/envoy/wasm/example-filter
+            readOnly: true
   wasmModules:
   - name: example-filter
     source:
       type: Local
       local:
-        path: /var/lib/envoy/example-filter.wasm
+        path: /var/lib/envoy/wasm/example-filter/plugin.wasm
+EOF
+```
+
+{{% /tab %}}
+{{% tab header="Apply from file" %}}
+Save and apply the following resource to your cluster:
+
+```yaml
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: custom-proxy-config
+  namespace: envoy-gateway-system
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyDeployment:
+        pod:
+          volumes:
+          - name: example-filter-wasm
+            image:
+              reference: zhaohuabing/testwasm:v0.0.1
+              pullPolicy: IfNotPresent
+        container:
+          volumeMounts:
+          - name: example-filter-wasm
+            mountPath: /var/lib/envoy/wasm/example-filter
+            readOnly: true
+  wasmModules:
+  - name: example-filter
+    source:
+      type: Local
+      local:
+        path: /var/lib/envoy/wasm/example-filter/plugin.wasm
+```
+
+{{% /tab %}}
+{{< /tabpane >}}
+
+For private registries, add the registry credential Secret to `provider.kubernetes.envoyDeployment.pod.imagePullSecrets`. Because kubelet pulls the image volume (unlike `code.image.pullSecretRef`, which Envoy Gateway reads), the Secret must exist in the proxy namespace (`envoy-gateway-system` by default, or the Gateway's namespace when Gateway namespace mode is enabled).
+
+On Kubernetes versions earlier than `1.35`, provide the `.wasm` file using one of these alternatives:
+- Build a custom Envoy image containing the `.wasm` file.
+- Copy the `.wasm` file from an `initContainer` into a shared `emptyDir` volume mounted on the Envoy container.
+
+Attach the [EnvoyProxy][] to the `GatewayClass` with `spec.parametersRef` (skip this step if you updated an `EnvoyProxy` that is already attached):
+
+```shell
+kubectl patch gatewayclass eg --type=merge -p '{
+  "spec": {
+    "parametersRef": {
+      "group": "gateway.envoyproxy.io",
+      "kind": "EnvoyProxy",
+      "name": "custom-proxy-config",
+      "namespace": "envoy-gateway-system"
+    }
+  }
+}'
+```
+
+Wait for the Envoy proxy Deployment rollout to finish before applying the `EnvoyExtensionPolicy`. Applying the policy before the rollout completes (including when migrating an existing Gateway from `code.type: Image` or `code.type: HTTP`) pushes the local file path to older pods that do not have the volume mounted yet, causing those pods to reject the listener update:
+
+```shell
+kubectl rollout status deployment -n envoy-gateway-system --selector=gateway.envoyproxy.io/owning-gateway-namespace=default,gateway.envoyproxy.io/owning-gateway-name=eg
+```
+
+If you applied `EnvoyExtensionPolicy/wasm-test` from an earlier section, delete it first so the test confirms the local module loaded:
+
+```shell
+kubectl delete envoyextensionpolicy/wasm-test --ignore-not-found
 ```
 
 Then apply the EnvoyExtensionPolicy:
@@ -243,6 +336,13 @@ Delete the EnvoyExtensionPolicy:
 
 ```shell
 kubectl delete envoyextensionpolicy/wasm-test
+```
+
+If you used the registered Wasm module example, remove `spec.parametersRef` from the `GatewayClass` before deleting the `EnvoyProxy`:
+
+```shell
+kubectl patch gatewayclass eg --type=json -p '[{"op":"remove","path":"/spec/parametersRef"}]'
+kubectl delete envoyproxy/custom-proxy-config -n envoy-gateway-system
 ```
 
 ## Next Steps
