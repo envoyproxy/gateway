@@ -568,6 +568,20 @@ type EnvoyGatewayKubernetesConfiguration struct {
 	// Default: 10 hours
 	// +optional
 	CacheSyncPeriod *gwapiv1.Duration `json:"cacheSyncPeriod,omitempty"`
+
+	// Metric holds the configuration for the controller metrics endpoint.
+	// +optional
+	Metric *KubernetesMetric `json:"metric,omitempty"`
+}
+
+// KubernetesMetric defines the configuration for the controller metrics endpoint.
+type KubernetesMetric struct {
+	// BindAddress is the address the controller-runtime metrics endpoint binds to,
+	// in the form "host:port" (for example ":8080" or "127.0.0.1:9090").
+	// Set it to "0" to disable the metrics endpoint.
+	// Default: ":8080"
+	// +optional
+	BindAddress *string `json:"bindAddress,omitempty"`
 }
 
 // EnvoyGatewayKubernetesProvider defines configuration for the Kubernetes provider.
