@@ -3206,7 +3206,7 @@ func (t *Translator) buildBasicAuth(
 
 	return &ir.BasicAuth{
 		AllowMissing:          authenticationAny(policy),
-		Name:                  basicAuthName(policy, ownerPolicy),
+		Name:                  basicAuthName(policy, owners),
 		Users:                 usersSecretBytes,
 		ForwardUsernameHeader: basicAuth.ForwardUsernameHeader,
 	}, nil

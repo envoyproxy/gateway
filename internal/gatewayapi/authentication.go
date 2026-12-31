@@ -14,6 +14,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
 )
 
 const authenticationAnySuffix = "/authentication-any"
@@ -99,13 +100,19 @@ func validateAuthentication(policy *egv1a1.SecurityPolicy) error {
 	return nil
 }
 
-// basicAuthName keeps anyOf BasicAuth in a separate filter from one built
-// without anyOf from the same owner policy, since allow_missing is a
+// basicAuthName names the BasicAuth filter a policy applies to a route. Without
+// anyOf it is the policy that owns the basicAuth field.
+//
+// Under anyOf the name is also the metadata namespace in which the filter records
+// a verified user for the gate. It identifies the effective policy, like jwtName:
+// a merged policy can take users.name and users.namespace from different policies,
+// so one owner can lead to different users Secrets, and a user verified against one
+// of them must not satisfy the gate of another. The suffix in jwtName keeps the
+// filter separate from one built without anyOf, since allow_missing is a
 // filter-wide setting.
-func basicAuthName(policy, ownerPolicy *egv1a1.SecurityPolicy) string {
-	name := irConfigName(ownerPolicy)
+func basicAuthName(policy *egv1a1.SecurityPolicy, owners *securityPolicyOwners) string {
 	if authenticationAny(policy) {
-		name += authenticationAnySuffix
+		return strings.ToLower(resource.KindSecurityPolicy) + "/" + jwtName(policy, owners)
 	}
-	return name
+	return irConfigName(policyOwnerOr(owners.basicAuth, policy))
 }

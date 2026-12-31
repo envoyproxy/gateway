@@ -147,15 +147,29 @@ func TestAuthenticationAnyNames(t *testing.T) {
 	allPolicy.Spec.Authentication = nil
 	owners := &securityPolicyOwners{}
 
-	require.NotEqual(t, basicAuthName(allPolicy, allPolicy), basicAuthName(anyPolicy, anyPolicy))
-	require.Equal(t, irConfigName(allPolicy), basicAuthName(allPolicy, allPolicy))
+	require.NotEqual(t, basicAuthName(allPolicy, owners), basicAuthName(anyPolicy, owners))
+	require.Equal(t, irConfigName(allPolicy), basicAuthName(allPolicy, owners))
 	require.NotEqual(t, jwtName(allPolicy, owners), jwtName(anyPolicy, owners))
 
-	parent := anyPolicy.DeepCopy()
+	parent := allPolicy.DeepCopy()
 	parent.Name = "parent"
-	parent.Spec.Authentication = nil
-	require.Equal(t, irConfigName(parent), basicAuthName(allPolicy, parent))
-	require.Equal(t, irConfigName(parent)+authenticationAnySuffix, basicAuthName(anyPolicy, parent))
+	require.Equal(t, irConfigName(parent), basicAuthName(allPolicy, &securityPolicyOwners{mergedParent: parent, basicAuth: parent}))
+}
+
+// A merged policy can take users.name from the route policy and users.namespace
+// from the parent, so the field owner alone does not identify the users Secret.
+func TestAuthenticationAnyBasicAuthNameIdentifiesMergedPolicy(t *testing.T) {
+	route := authenticationAnyPolicy()
+	name := func(parentName string, basicAuthOwner *egv1a1.SecurityPolicy) string {
+		parent := authenticationAnyPolicy()
+		parent.Name = parentName
+		return basicAuthName(route, &securityPolicyOwners{mergedParent: parent, basicAuth: basicAuthOwner})
+	}
+
+	require.Equal(t, "securitypolicy/default/test/authentication-any", basicAuthName(route, &securityPolicyOwners{}))
+	require.Equal(t, "securitypolicy/default/test+default/parent-a/authentication-any", name("parent-a", route))
+	require.NotEqual(t, name("parent-a", route), name("parent-b", route))
+	require.NotEqual(t, name("parent-a", route), basicAuthName(route, &securityPolicyOwners{}))
 }
 
 func TestAuthenticationAnyLongJWTNames(t *testing.T) {

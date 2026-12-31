@@ -511,7 +511,7 @@ xdsIR:
           authenticationAny: true
           basicAuth:
             allowMissing: true
-            name: securitypolicy/default/policy-gateway/authentication-any
+            name: securitypolicy/default/policy-merge+default/policy-gateway/authentication-any
             users: '[redacted]'
           jwt:
             allowMissing: true
