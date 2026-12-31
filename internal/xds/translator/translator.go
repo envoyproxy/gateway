@@ -1002,6 +1002,10 @@ func (t *Translator) addRouteToRouteConfig(
 		}
 	}
 
+	if detectMisdirectedRequests(httpListener) {
+		vHostList = t.addMisdirectedRequestRoutes(vHostList, httpListener)
+	}
+
 	xdsRouteCfg.VirtualHosts = append(xdsRouteCfg.VirtualHosts, vHostList...)
 
 	// Call the vhost hook after all routes have been appended, so the extension server sees

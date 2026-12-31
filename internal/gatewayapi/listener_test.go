@@ -478,11 +478,12 @@ func TestCheckOverlappingHostnames(t *testing.T) {
 
 func TestCheckOverlappingCertificates(t *testing.T) {
 	tests := []struct {
-		name                string
-		listeners           []*ListenerContext
-		invalidListeners    []string
-		expectedStatus      []expectedListenerStatus
-		expectedTLSOverlaps []string
+		name             string
+		listeners        []*ListenerContext
+		invalidListeners []string
+		expectedStatus   []expectedListenerStatus
+		// Keys identify listeners with TLS overlaps. A nil value means the overlap is opaque.
+		expectedTLSOverlaps map[string][]string
 	}{
 		{
 			name: "No overlapping certificates",
@@ -529,6 +530,7 @@ func TestCheckOverlappingCertificates(t *testing.T) {
 				{
 					Listener: &gwapiv1.Listener{
 						Name:     "listener-2",
+						Hostname: new(gwapiv1.Hostname("foo.example.com")),
 						Protocol: gwapiv1.HTTPSProtocolType,
 						Port:     443,
 					},
@@ -554,7 +556,7 @@ func TestCheckOverlappingCertificates(t *testing.T) {
 					message:      "The certificate SAN foo.example.com overlaps with the certificate SAN foo.example.com in listener listener-1. ALPN will default to HTTP/1.1 to prevent HTTP/2 connection coalescing, unless explicitly configured via ClientTrafficPolicy",
 				},
 			},
-			expectedTLSOverlaps: []string{"listener-1", "listener-2"},
+			expectedTLSOverlaps: map[string][]string{"listener-1": {"foo.example.com"}, "listener-2": {"*"}},
 		},
 		{
 			name: "Overlapping certificates with different ports",
@@ -595,7 +597,7 @@ func TestCheckOverlappingCertificates(t *testing.T) {
 					},
 					listenerStatusIdx: 0,
 					tls: ListenerTLSConfig{
-						certDNSNames: []string{"*.example.com"},
+						certDNSNames: []string{"*.EXAMPLE.COM"},
 					},
 				},
 				{
@@ -606,7 +608,7 @@ func TestCheckOverlappingCertificates(t *testing.T) {
 					},
 					listenerStatusIdx: 1,
 					tls: ListenerTLSConfig{
-						certDNSNames: []string{"foo.example.com"},
+						certDNSNames: []string{"Foo.Example.com"},
 					},
 				},
 			},
@@ -616,17 +618,17 @@ func TestCheckOverlappingCertificates(t *testing.T) {
 					condition:    gwapiv1.ListenerConditionOverlappingTLSConfig,
 					status:       metav1.ConditionTrue,
 					reason:       gwapiv1.ListenerReasonOverlappingCertificates,
-					message:      "The certificate SAN *.example.com overlaps with the certificate SAN foo.example.com in listener listener-2. ALPN will default to HTTP/1.1 to prevent HTTP/2 connection coalescing, unless explicitly configured via ClientTrafficPolicy",
+					message:      "The certificate SAN *.EXAMPLE.COM overlaps with the certificate SAN Foo.Example.com in listener listener-2. ALPN will default to HTTP/1.1 to prevent HTTP/2 connection coalescing, unless explicitly configured via ClientTrafficPolicy",
 				},
 				{
 					listenerName: "listener-2",
 					condition:    gwapiv1.ListenerConditionOverlappingTLSConfig,
 					status:       metav1.ConditionTrue,
 					reason:       gwapiv1.ListenerReasonOverlappingCertificates,
-					message:      "The certificate SAN foo.example.com overlaps with the certificate SAN *.example.com in listener listener-1. ALPN will default to HTTP/1.1 to prevent HTTP/2 connection coalescing, unless explicitly configured via ClientTrafficPolicy",
+					message:      "The certificate SAN Foo.Example.com overlaps with the certificate SAN *.EXAMPLE.COM in listener listener-1. ALPN will default to HTTP/1.1 to prevent HTTP/2 connection coalescing, unless explicitly configured via ClientTrafficPolicy",
 				},
 			},
-			expectedTLSOverlaps: []string{"listener-1", "listener-2"},
+			expectedTLSOverlaps: map[string][]string{"listener-1": {"*"}, "listener-2": {"*"}},
 		},
 		{
 			name: "Overlapping certificates with multiple dns names",
@@ -670,7 +672,7 @@ func TestCheckOverlappingCertificates(t *testing.T) {
 					message:      "The certificate SAN *.example.org overlaps with the certificate SAN bar.example.org in listener listener-1. ALPN will default to HTTP/1.1 to prevent HTTP/2 connection coalescing, unless explicitly configured via ClientTrafficPolicy",
 				},
 			},
-			expectedTLSOverlaps: []string{"listener-1", "listener-2"},
+			expectedTLSOverlaps: map[string][]string{"listener-1": {"*"}, "listener-2": {"*"}},
 		},
 		{
 			name: "SDS certificate leaves distinct-hostname peers on HTTP/2",
@@ -703,7 +705,7 @@ func TestCheckOverlappingCertificates(t *testing.T) {
 					message:      "HTTP/2 is disabled by default because one or more HTTPS listeners on this port use an SDS-backed certificate whose DNS names cannot be inspected. Configure ALPN explicitly with ClientTrafficPolicy to override this default.",
 				},
 			},
-			expectedTLSOverlaps: []string{"listener-2"},
+			expectedTLSOverlaps: map[string][]string{"listener-2": nil},
 		},
 		{
 			name: "SDS listener hostname overlaps a peer certificate SAN",
@@ -737,7 +739,50 @@ func TestCheckOverlappingCertificates(t *testing.T) {
 					message:      "HTTP/2 is disabled by default because one or more HTTPS listeners on this port use an SDS-backed certificate whose DNS names cannot be inspected. Configure ALPN explicitly with ClientTrafficPolicy to override this default.",
 				},
 			},
-			expectedTLSOverlaps: []string{"listener-1", "listener-2"},
+			expectedTLSOverlaps: map[string][]string{"listener-1": nil, "listener-2": nil},
+		},
+		{
+			name: "SDS wildcard matches a multi-label SAN on a shared certificate",
+			listeners: []*ListenerContext{
+				{
+					Listener: &gwapiv1.Listener{Name: "catch-all", Protocol: gwapiv1.HTTPSProtocolType, Port: 443},
+					tls:      ListenerTLSConfig{certDNSNames: []string{"foo.bar.Example.COM", "other.example.net"}},
+				},
+				{
+					Listener: &gwapiv1.Listener{Name: "other", Protocol: gwapiv1.HTTPSProtocolType, Port: 443, Hostname: new(gwapiv1.Hostname("other.example.net"))},
+					tls:      ListenerTLSConfig{certDNSNames: []string{"foo.bar.Example.COM", "other.example.net"}},
+				},
+				{
+					Listener: &gwapiv1.Listener{Name: "sds", Protocol: gwapiv1.HTTPSProtocolType, Port: 443, Hostname: new(gwapiv1.Hostname("*.example.com"))},
+					tls: ListenerTLSConfig{
+						secrets: []listenerSecret{{kubernetesSecret: &corev1.Secret{Type: egv1a1.SDSSecretType}}},
+					},
+				},
+			},
+			expectedStatus: []expectedListenerStatus{
+				{
+					listenerName: "catch-all",
+					condition:    gwapiv1.ListenerConditionOverlappingTLSConfig,
+					status:       metav1.ConditionTrue,
+					reason:       gwapiv1.ListenerReasonOverlappingCertificates,
+					message:      "The certificate SAN foo.bar.Example.COM overlaps with the certificate SAN foo.bar.Example.COM in listener other. ALPN will default to HTTP/1.1 to prevent HTTP/2 connection coalescing, unless explicitly configured via ClientTrafficPolicy",
+				},
+				{
+					listenerName: "other",
+					condition:    gwapiv1.ListenerConditionOverlappingTLSConfig,
+					status:       metav1.ConditionTrue,
+					reason:       gwapiv1.ListenerReasonOverlappingCertificates,
+					message:      "The certificate SAN foo.bar.Example.COM overlaps with the certificate SAN foo.bar.Example.COM in listener catch-all. ALPN will default to HTTP/1.1 to prevent HTTP/2 connection coalescing, unless explicitly configured via ClientTrafficPolicy",
+				},
+				{
+					listenerName: "sds",
+					condition:    gwapiv1.ListenerConditionOverlappingTLSConfig,
+					status:       metav1.ConditionTrue,
+					reason:       status.ListenerReasonSDSCertificateOpaque,
+					message:      sdsCertificateOpaqueConditionMessage,
+				},
+			},
+			expectedTLSOverlaps: map[string][]string{"catch-all": nil, "other": nil, "sds": nil},
 		},
 		{
 			name: "SDS certificate does not affect listeners on a different port",
@@ -795,7 +840,7 @@ func TestCheckOverlappingCertificates(t *testing.T) {
 					message:      "HTTP/2 is disabled by default because one or more HTTPS listeners on this port use an SDS-backed certificate whose DNS names cannot be inspected. Configure ALPN explicitly with ClientTrafficPolicy to override this default.",
 				},
 			},
-			expectedTLSOverlaps: []string{"listener-1", "listener-2"},
+			expectedTLSOverlaps: map[string][]string{"listener-1": nil, "listener-2": nil},
 		},
 		{
 			name: "Lone SDS certificate does not require an ALPN downgrade",
@@ -830,7 +875,7 @@ func TestCheckOverlappingCertificates(t *testing.T) {
 				}
 				gateway.listeners[i].listenerStatusIdx = i
 				gateway.listeners[i].gateway = gateway
-				gateway.listeners[i].httpIR = &ir.HTTPListener{}
+				gateway.listeners[i].httpIR = &ir.HTTPListener{Hostnames: []string{string(ptr.Deref(tt.listeners[i].Hostname, "*"))}}
 			}
 			for _, invalidListener := range tt.invalidListeners {
 				for _, listener := range gateway.listeners {
@@ -898,13 +943,11 @@ func TestCheckOverlappingCertificates(t *testing.T) {
 				}
 			}
 
-			expectedTLSOverlaps := make(map[string]bool, len(tt.expectedTLSOverlaps))
-			for _, listenerName := range tt.expectedTLSOverlaps {
-				expectedTLSOverlaps[listenerName] = true
-			}
 			for _, listener := range gateway.listeners {
 				require.NotNil(t, listener.httpIR)
-				assert.Equal(t, expectedTLSOverlaps[string(listener.Name)], listener.httpIR.TLSOverlaps, "unexpected TLSOverlaps for listener %s", listener.Name)
+				hostnames, overlaps := tt.expectedTLSOverlaps[string(listener.Name)]
+				assert.Equal(t, overlaps, listener.httpIR.TLSOverlaps, "TLSOverlaps for %s", listener.Name)
+				assert.Equal(t, hostnames, listener.httpIR.TLSOverlapsHostnames, "TLSOverlapsHostnames for %s", listener.Name)
 			}
 		})
 	}
@@ -1939,6 +1982,58 @@ func TestProcessProxyReadyListener(t *testing.T) {
 			tr.processProxyReadyListener(xdsIR, tc.envoyProxy)
 			require.Equal(t, tc.expectedAddress, xdsIR.ReadyListener.Address)
 			require.Equal(t, tc.expectedFamily, xdsIR.ReadyListener.IPFamily)
+		})
+	}
+}
+
+func TestClearTLSOverlapsHostnamesForTLSPeers(t *testing.T) {
+	tests := map[string]struct {
+		tlsHostname  *gwapiv1.Hostname
+		certDNSNames []string
+		wantCleared  bool
+	}{
+		"TLS listener without hostname":         {certDNSNames: []string{"foo.example.com"}, wantCleared: true},
+		"exact match":                           {tlsHostname: new(gwapiv1.Hostname("foo.example.com")), certDNSNames: []string{"foo.example.com"}, wantCleared: true},
+		"no overlap":                            {tlsHostname: new(gwapiv1.Hostname("foo.example.com")), certDNSNames: []string{"bar.example.com"}},
+		"listener wildcard matches one label":   {tlsHostname: new(gwapiv1.Hostname("*.example.com")), certDNSNames: []string{"foo.example.com"}, wantCleared: true},
+		"listener wildcard matches more labels": {tlsHostname: new(gwapiv1.Hostname("*.example.com")), certDNSNames: []string{"foo.bar.example.com"}, wantCleared: true},
+		"listener wildcard covers certificate wildcard": {
+			tlsHostname: new(gwapiv1.Hostname("*.example.com")), certDNSNames: []string{"*.bar.example.com"}, wantCleared: true,
+		},
+		"mixed-case SAN matches an exact listener hostname": {
+			tlsHostname: new(gwapiv1.Hostname("foo.example.com")), certDNSNames: []string{"Foo.Example.COM"}, wantCleared: true,
+		},
+		"uppercase certificate wildcard matches a lowercase listener hostname": {
+			tlsHostname: new(gwapiv1.Hostname("foo.example.com")), certDNSNames: []string{"*.EXAMPLE.COM"}, wantCleared: true,
+		},
+		"certificate wildcard matches one label": {tlsHostname: new(gwapiv1.Hostname("foo.example.com")), certDNSNames: []string{"*.example.com"}, wantCleared: true},
+		"certificate wildcard does not match more labels": {
+			tlsHostname: new(gwapiv1.Hostname("foo.bar.example.com")), certDNSNames: []string{"*.example.com"},
+		},
+		"certificate wildcard does not cover narrower listener wildcard": {
+			tlsHostname: new(gwapiv1.Hostname("*.bar.example.com")), certDNSNames: []string{"*.example.com"},
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			httpsListener := &ListenerContext{
+				Listener: &gwapiv1.Listener{Name: "https", Protocol: gwapiv1.HTTPSProtocolType, Port: 443},
+				tls:      ListenerTLSConfig{certDNSNames: tc.certDNSNames},
+				httpIR:   &ir.HTTPListener{TLSOverlapsHostnames: []string{"other.example.com"}},
+			}
+			tlsListener := &ListenerContext{
+				Listener: &gwapiv1.Listener{Name: "tls", Protocol: gwapiv1.TLSProtocolType, Port: 443, Hostname: tc.tlsHostname},
+			}
+			gateway := &GatewayContext{
+				Gateway: &gwapiv1.Gateway{Status: gwapiv1.GatewayStatus{Listeners: []gwapiv1.ListenerStatus{{Name: "https"}, {Name: "tls"}}}},
+			}
+			for i, listener := range []*ListenerContext{httpsListener, tlsListener} {
+				listener.gateway = gateway
+				listener.listenerStatusIdx = i
+			}
+
+			clearTLSOverlapsHostnamesForTLSPeers([]*ListenerContext{httpsListener}, []*ListenerContext{tlsListener})
+			assert.Equal(t, tc.wantCleared, httpsListener.httpIR.TLSOverlapsHostnames == nil)
 		})
 	}
 }

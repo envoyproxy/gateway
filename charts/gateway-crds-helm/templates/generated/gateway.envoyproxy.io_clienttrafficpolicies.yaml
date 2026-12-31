@@ -2231,6 +2231,22 @@ spec:
                     - "1.2"
                     - "1.3"
                     type: string
+                  overlappingTLSHandling:
+                    description: |-
+                      OverlappingTLSHandling controls how overlapping TLS listeners handle HTTP/2
+                      requests, as described in [GEP-3567](https://gateway-api.sigs.k8s.io/geps/gep-3567/).
+                      When unset or set to DowngradeToHTTP1, the existing ALPN downgrade is preserved
+                      unless alpnProtocols is explicitly configured.
+                      MisdirectedRequest keeps HTTP/2 enabled and returns 421 Misdirected Request for
+                      HTTP/2 requests whose host belongs to another listener with an overlapping
+                      certificate. The host is not otherwise checked against the SNI, and HTTP/1.1 and
+                      HTTP/3 requests are not checked. The downgrade is preserved when an overlapping
+                      certificate is served over SDS, as its hostnames cannot be inspected, and when the
+                      certificate covers the hostname of a TLS listener on the same port.
+                    enum:
+                    - DowngradeToHTTP1
+                    - MisdirectedRequest
+                    type: string
                   session:
                     description: Session defines settings related to TLS session management.
                     properties:

@@ -150,6 +150,10 @@ func TestTranslate(t *testing.T) {
 			SDSEnabled:     true,
 		},
 		{
+			name:       "clienttrafficpolicy-overlapping-tls-handling-misdirected-request-sds",
+			SDSEnabled: true,
+		},
+		{
 			// Settings that fail translation fall back to the defaults rather than dropping the
 			// rate limit cluster and the Envoy client certificate.
 			name:                    "ratelimit-cluster-settings-invalid",
