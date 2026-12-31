@@ -1512,7 +1512,7 @@ func (t *Translator) processGRPCRouteRules(grpcRoute *GRPCRouteContext, parentRe
 
 		// process GRPC route filters first, so that the filters can be applied to the IR route later
 		var processFilterError error
-		httpFiltersContext, errs := t.ProcessGRPCFilters(parentRef, grpcRoute, rule.Filters, resources, xdsIR)
+		httpFiltersContext, errs := t.ProcessGRPCFilters(parentRef, grpcRoute, rule.Filters, ruleIdx, resources, xdsIR)
 		ruleFilterRefs := make([]*gwapiv1.LocalObjectReference, 0, len(rule.Filters))
 		for _, f := range rule.Filters {
 			ruleFilterRefs = append(ruleFilterRefs, f.ExtensionRef)
@@ -3515,7 +3515,7 @@ func (t *Translator) processDestinationFilters(routeType gwapiv1.Kind, backendRe
 	case []gwapiv1.HTTPRouteFilter:
 		httpFiltersContext, errs = t.ProcessHTTPFilters(parentRef, route, filters, 0, resources, xdsIR)
 	case []gwapiv1.GRPCRouteFilter:
-		httpFiltersContext, errs = t.ProcessGRPCFilters(parentRef, route, filters, resources, xdsIR)
+		httpFiltersContext, errs = t.ProcessGRPCFilters(parentRef, route, filters, 0, resources, xdsIR)
 	}
 	if len(errs) > 0 {
 		var err error

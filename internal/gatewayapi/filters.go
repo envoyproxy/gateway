@@ -316,13 +316,14 @@ func (t *Translator) ProcessGRPCFilters(
 	parentRef *RouteParentContext,
 	route RouteContext,
 	filters []gwapiv1.GRPCRouteFilter,
+	ruleIdx int,
 	resources *resource.Resources,
 	xdsIR resource.XdsIRMap,
 ) (*HTTPFiltersContext, []status.Error) {
 	httpFiltersContext := &HTTPFiltersContext{
-		ParentRef: parentRef,
-		Route:     route,
-
+		ParentRef:    parentRef,
+		Route:        route,
+		RuleIdx:      ruleIdx,
 		HTTPFilterIR: &HTTPFilterIR{},
 	}
 

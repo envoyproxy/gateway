@@ -42,7 +42,7 @@ func TestFiltersWithoutRedirectKeepShortCircuitBehavior(t *testing.T) {
 			var got *HTTPFiltersContext
 			var errs []status.Error
 			if grpc {
-				got, errs = translator.ProcessGRPCFilters(nil, &GRPCRouteContext{GRPCRoute: &gwapiv1.GRPCRoute{ObjectMeta: metav1.ObjectMeta{Namespace: "default"}}}, grpcFilters, resources, nil)
+				got, errs = translator.ProcessGRPCFilters(nil, &GRPCRouteContext{GRPCRoute: &gwapiv1.GRPCRoute{ObjectMeta: metav1.ObjectMeta{Namespace: "default"}}}, grpcFilters, 0, resources, nil)
 			} else {
 				got, errs = translator.ProcessHTTPFilters(nil, &HTTPRouteContext{HTTPRoute: &gwapiv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Namespace: "default"}}}, httpFilters, 0, resources, nil)
 			}
@@ -285,7 +285,7 @@ func TestRedirectExtensionReferenceErrors(t *testing.T) {
 							filters = append(filters, gwapiv1.GRPCRouteFilter{Type: gwapiv1.GRPCRouteFilterRequestMirror, RequestMirror: mirror})
 						}
 						route := &GRPCRouteContext{GRPCRoute: &gwapiv1.GRPCRoute{ObjectMeta: metav1.ObjectMeta{Namespace: "default"}}}
-						got, errs = translator.ProcessGRPCFilters(nil, route, filters, resources, nil)
+						got, errs = translator.ProcessGRPCFilters(nil, route, filters, 0, resources, nil)
 					}
 					require.Equal(t, &HTTPFilterIR{Matches: matches}, got.HTTPFilterIR)
 					conditionErrors := make(map[gwapiv1.RouteConditionType][]string)
@@ -365,7 +365,7 @@ func TestRedirectFilterOrdering(t *testing.T) {
 							got, errs = translator.ProcessHTTPFilters(nil, route, httpFilters, 0, resources, nil)
 						} else {
 							route := &GRPCRouteContext{GRPCRoute: &gwapiv1.GRPCRoute{ObjectMeta: metav1.ObjectMeta{Namespace: "default"}}}
-							got, errs = translator.ProcessGRPCFilters(nil, route, grpcFilters, resources, nil)
+							got, errs = translator.ProcessGRPCFilters(nil, route, grpcFilters, 0, resources, nil)
 						}
 						require.Equal(t, matches, got.Matches)
 						conditionErrors := make(map[gwapiv1.RouteConditionType][]string)
@@ -598,7 +598,7 @@ func TestRedirectExtensionGRPCRoute(t *testing.T) {
 					ExtensionRef: &gwapiv1.LocalObjectReference{Group: egv1a1.GroupName, Kind: egv1a1.KindHTTPRouteFilter, Name: name},
 				})
 			}
-			got, errs := translator.ProcessGRPCFilters(nil, route, filters, resources, nil)
+			got, errs := translator.ProcessGRPCFilters(nil, route, filters, 0, resources, nil)
 			require.Nil(t, got.RedirectResponse)
 			if tc.invalid {
 				require.Len(t, errs, 1)
