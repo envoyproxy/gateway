@@ -982,7 +982,13 @@ func validateSecurityPolicyForL4(p *egv1a1.SecurityPolicy, proto string) error {
 	if p.Spec.CORS != nil || p.Spec.CSRF != nil || p.Spec.JWT != nil || p.Spec.OIDC != nil || p.Spec.APIKeyAuth != nil || p.Spec.BasicAuth != nil || p.Spec.ExtAuth != nil {
 		return fmt.Errorf("only authorization is supported for %s (routes/listeners)", proto)
 	}
-	if p.Spec.Authorization == nil || len(p.Spec.Authorization.Rules) == 0 {
+	if p.Spec.Authorization == nil {
+		return nil
+	}
+	if p.Spec.Authorization.Mode != nil && *p.Spec.Authorization.Mode == egv1a1.AuthorizationModeShadow {
+		return fmt.Errorf("shadow mode is not supported for %s", proto)
+	}
+	if len(p.Spec.Authorization.Rules) == 0 {
 		return nil
 	}
 	for i := range p.Spec.Authorization.Rules {
@@ -1791,9 +1797,11 @@ func (t *Translator) translateSecurityPolicyForListeners(
 		)
 	}
 
-	// Pre-create an L4-only authorization object to avoid re-allocation
+	// Pre-create an L4-only authorization object to avoid re-allocation.
+	// Shadow mode is HTTP-only, so do not attach it to TCP, TLS, or UDP listeners
+	// to avoid silently enforcing a shadow policy through the legacy L4 path.
 	var l4Authorization *ir.Authorization
-	if authorization != nil {
+	if authorization != nil && !authorization.IsShadow() {
 		authCopy := *authorization
 		l4Authorization = &authCopy
 	}
@@ -3507,6 +3515,7 @@ func (t *Translator) buildAuthorization(
 		defaultAction = *authorization.DefaultAction
 	}
 	irAuth.DefaultAction = defaultAction
+	irAuth.Mode = authorization.Mode
 
 	for i := range authorization.Rules {
 		rule := &authorization.Rules[i]
