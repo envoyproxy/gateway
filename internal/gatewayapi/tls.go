@@ -117,8 +117,13 @@ func parseCertsFromTLSSecretsData(secrets []*corev1.Secret) ([]*corev1.Secret, [
 		case "PRIVATE KEY":
 			_, err := x509.ParsePKCS8PrivateKey(keyBlock.Bytes)
 			if err != nil {
-				errs = append(errs, fmt.Errorf("%s/%s must contain valid %s and %s, unable to parse PKCS8 formatted private key in %s",
-					secret.Namespace, secret.Name, corev1.TLSCertKey, corev1.TLSPrivateKeyKey, corev1.TLSPrivateKeyKey))
+				if cert.PublicKeyAlgorithm == x509.MLDSA {
+					errs = append(errs, fmt.Errorf("%s/%s must contain valid %s and %s, unable to parse PKCS8 formatted ML-DSA private key in %s: %w (ML-DSA requires RFC 9881 seed-only PKCS#8 encoding)",
+						secret.Namespace, secret.Name, corev1.TLSCertKey, corev1.TLSPrivateKeyKey, corev1.TLSPrivateKeyKey, err))
+				} else {
+					errs = append(errs, fmt.Errorf("%s/%s must contain valid %s and %s, unable to parse PKCS8 formatted private key in %s",
+						secret.Namespace, secret.Name, corev1.TLSCertKey, corev1.TLSPrivateKeyKey, corev1.TLSPrivateKeyKey))
+				}
 				continue
 			}
 		case "RSA PRIVATE KEY":

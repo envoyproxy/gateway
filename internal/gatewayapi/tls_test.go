@@ -8,11 +8,13 @@ package gatewayapi
 import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/pem"
 	"math/big"
 	"os"
@@ -845,4 +847,122 @@ func TestValidateTerminateModeDeduplicatesSDSCertificateRefs(t *testing.T) {
 	require.True(t, ok)
 	require.Empty(t, certs)
 	require.Equal(t, []listenerSecret{{kubernetesSecret: sdsSecretOne}, {kubernetesSecret: sdsSecretTwo}}, resolvedSecrets)
+}
+
+func TestParseCertsFromTLSSecretsData_MLDSA(t *testing.T) {
+	privKey, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	require.NoError(t, err)
+
+	now := time.Now().UTC()
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "mldsa.example.com"},
+		DNSNames:              []string{"mldsa.example.com"},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+	}
+	certDER, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, privKey.PublicKey(), privKey)
+	require.NoError(t, err)
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certDER})
+
+	seedOnlyDER, err := x509.MarshalPKCS8PrivateKey(privKey)
+	require.NoError(t, err)
+	seedOnlyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: seedOnlyDER})
+
+	t.Run("valid-mldsa65-seed-only", func(t *testing.T) {
+		secret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: secretNamespace},
+			Type:       corev1.SecretTypeTLS,
+			Data: map[string][]byte{
+				corev1.TLSCertKey:       certPEM,
+				corev1.TLSPrivateKeyKey: seedOnlyPEM,
+			},
+		}
+		validSecrets, certs, lErr := parseCertsFromTLSSecretsData([]*corev1.Secret{secret})
+		require.NoError(t, lErr)
+		require.Len(t, validSecrets, 1)
+		require.Len(t, certs, 1)
+		require.Equal(t, x509.MLDSA, certs[0].PublicKeyAlgorithm)
+	})
+
+	t.Run("mldsa65-both-encoding-explains-seed-only", func(t *testing.T) {
+		bothInnerDER, mErr := asn1.Marshal(struct {
+			Seed        []byte
+			ExpandedKey []byte
+		}{
+			Seed:        make([]byte, 32),
+			ExpandedKey: make([]byte, 4032),
+		})
+		require.NoError(t, mErr)
+		pkcs8BothDER, mErr := asn1.Marshal(struct {
+			Version int
+			Algo    struct {
+				Algorithm asn1.ObjectIdentifier
+			}
+			PrivateKey []byte
+		}{
+			Version: 0,
+			Algo: struct {
+				Algorithm asn1.ObjectIdentifier
+			}{Algorithm: asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 18}},
+			PrivateKey: bothInnerDER,
+		})
+		require.NoError(t, mErr)
+
+		bothPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8BothDER})
+		secret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: secretNamespace},
+			Type:       corev1.SecretTypeTLS,
+			Data: map[string][]byte{
+				corev1.TLSCertKey:       certPEM,
+				corev1.TLSPrivateKeyKey: bothPEM,
+			},
+		}
+		validSecrets, certs, lErr := parseCertsFromTLSSecretsData([]*corev1.Secret{secret})
+		require.Error(t, lErr)
+		require.Equal(t, gwapiv1.ListenerReasonInvalidCertificateRef, lErr.Reason())
+		require.Contains(t, lErr.Error(), "RFC 9881 seed-only")
+		require.Contains(t, lErr.Error(), "ml-dsa.output_formats=seed-only")
+		require.Empty(t, validSecrets)
+		require.Empty(t, certs)
+	})
+
+	t.Run("mldsa65-expanded-key-encoding-explains-seed-only", func(t *testing.T) {
+		expandedInnerDER, mErr := asn1.Marshal(make([]byte, 4032))
+		require.NoError(t, mErr)
+		pkcs8ExpandedDER, mErr := asn1.Marshal(struct {
+			Version int
+			Algo    struct {
+				Algorithm asn1.ObjectIdentifier
+			}
+			PrivateKey []byte
+		}{
+			Version: 0,
+			Algo: struct {
+				Algorithm asn1.ObjectIdentifier
+			}{Algorithm: asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 18}},
+			PrivateKey: expandedInnerDER,
+		})
+		require.NoError(t, mErr)
+
+		expandedPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8ExpandedDER})
+		secret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: secretNamespace},
+			Type:       corev1.SecretTypeTLS,
+			Data: map[string][]byte{
+				corev1.TLSCertKey:       certPEM,
+				corev1.TLSPrivateKeyKey: expandedPEM,
+			},
+		}
+		validSecrets, certs, lErr := parseCertsFromTLSSecretsData([]*corev1.Secret{secret})
+		require.Error(t, lErr)
+		require.Equal(t, gwapiv1.ListenerReasonInvalidCertificateRef, lErr.Reason())
+		require.Contains(t, lErr.Error(), "semi-expanded ML-DSA private keys without seed are not supported")
+		require.Contains(t, lErr.Error(), "RFC 9881 seed-only")
+		require.Empty(t, validSecrets)
+		require.Empty(t, certs)
+	})
 }

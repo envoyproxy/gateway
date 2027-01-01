@@ -516,6 +516,88 @@ func TestBackend(t *testing.T) {
 			},
 			wantErrors: []string{},
 		},
+		{
+			desc: "valid backend tls signatureAlgorithms",
+			mutate: func(backend *egv1a1.Backend) {
+				backend.Spec = egv1a1.BackendSpec{
+					Type: new(egv1a1.BackendTypeEndpoints),
+					TLS: &egv1a1.BackendTLSSettings{
+						BackendTLSConfig: &egv1a1.BackendTLSConfig{
+							TLSSettings: egv1a1.TLSSettings{
+								SignatureAlgorithms: []string{
+									"ecdsa_secp256r1_sha256",
+									"RSA-PSS-RSAE-SHA256",
+									"rsa_pss_pss_sha256 : ecdsa_secp256r1_sha256",
+								},
+							},
+						},
+					},
+					Endpoints: []egv1a1.BackendEndpoint{
+						{
+							FQDN: &egv1a1.FQDNEndpoint{
+								Hostname: "example.com",
+								Port:     443,
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{},
+		},
+		{
+			desc: "invalid empty string in backend tls signatureAlgorithms",
+			mutate: func(backend *egv1a1.Backend) {
+				backend.Spec = egv1a1.BackendSpec{
+					Type: new(egv1a1.BackendTypeEndpoints),
+					TLS: &egv1a1.BackendTLSSettings{
+						BackendTLSConfig: &egv1a1.BackendTLSConfig{
+							TLSSettings: egv1a1.TLSSettings{
+								SignatureAlgorithms: []string{""},
+							},
+						},
+					},
+					Endpoints: []egv1a1.BackendEndpoint{
+						{
+							FQDN: &egv1a1.FQDNEndpoint{
+								Hostname: "example.com",
+								Port:     443,
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{
+				`spec.tls.signatureAlgorithms[0]: Invalid value: ""`,
+				"in body should be at least 1 chars long",
+			},
+		},
+		{
+			desc: "invalid trailing colon in backend tls signatureAlgorithms",
+			mutate: func(backend *egv1a1.Backend) {
+				backend.Spec = egv1a1.BackendSpec{
+					Type: new(egv1a1.BackendTypeEndpoints),
+					TLS: &egv1a1.BackendTLSSettings{
+						BackendTLSConfig: &egv1a1.BackendTLSConfig{
+							TLSSettings: egv1a1.TLSSettings{
+								SignatureAlgorithms: []string{"mldsa65:"},
+							},
+						},
+					},
+					Endpoints: []egv1a1.BackendEndpoint{
+						{
+							FQDN: &egv1a1.FQDNEndpoint{
+								Hostname: "example.com",
+								Port:     443,
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{
+				"spec.tls.signatureAlgorithms[0]: Invalid value:",
+				"in body should match",
+			},
+		},
 	}
 
 	for _, tc := range cases {

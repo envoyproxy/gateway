@@ -3361,3 +3361,64 @@ func TestProxyHealthCheckLog(t *testing.T) {
 		})
 	}
 }
+
+func TestEnvoyProxyBackendTLSSignatureAlgorithms(t *testing.T) {
+	cases := []struct {
+		desc           string
+		algs           []string
+		expectedErrors []string
+	}{
+		{
+			desc: "valid backendTLS signatureAlgorithms",
+			algs: []string{"mldsa65", "RSA-PSS-RSAE-SHA256", "rsa_pss_pss_sha256 : ecdsa_secp256r1_sha256"},
+		},
+		{
+			desc: "invalid empty entry",
+			algs: []string{""},
+			expectedErrors: []string{
+				`spec.backendTLS.signatureAlgorithms[0]: Invalid value: ""`,
+				"in body should be at least 1 chars long",
+			},
+		},
+		{
+			desc: "invalid empty colon segment",
+			algs: []string{"mldsa65::ecdsa_secp256r1_sha256"},
+			expectedErrors: []string{
+				"spec.backendTLS.signatureAlgorithms[0]: Invalid value:",
+				"in body should match",
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.desc, func(t *testing.T) {
+			proxy := &egv1a1.EnvoyProxy{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      fmt.Sprintf("proxy-%v", time.Now().UnixNano()),
+					Namespace: metav1.NamespaceDefault,
+				},
+				Spec: egv1a1.EnvoyProxySpec{
+					BackendTLS: &egv1a1.BackendTLSConfig{
+						TLSSettings: egv1a1.TLSSettings{
+							SignatureAlgorithms: tc.algs,
+						},
+					},
+				},
+			}
+
+			err := c.Create(t.Context(), proxy)
+			t.Cleanup(func() {
+				_ = c.Delete(context.Background(), proxy)
+			})
+
+			if len(tc.expectedErrors) == 0 {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+				for _, wantErr := range tc.expectedErrors {
+					require.Contains(t, strings.ToLower(err.Error()), strings.ToLower(wantErr))
+				}
+			}
+		})
+	}
+}
