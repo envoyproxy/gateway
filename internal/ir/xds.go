@@ -1345,7 +1345,10 @@ func (h *HTTPRoute) ClusterPerSettingReasons() []string {
 	}
 	// When the destination has both valid and invalid backend weights, we use weighted clusters to distribute between
 	// valid backends and the `invalid-backend-cluster` for 500/503 responses according to their configured weights.
-	if weights := h.Destination.ToBackendWeights(); weights.Invalid > 0 || weights.NoEndpoints > 0 {
+	// When backendPriority failover is configured and at least one backend has endpoints, keep a single merged
+	// cluster so empty higher-priority backends fail over to lower-priority backends instead of splitting to 503.
+	if weights := h.Destination.ToBackendWeights(); weights.Invalid > 0 ||
+		(weights.NoEndpoints > 0 && !(weights.Valid > 0 && h.Destination.hasConfiguredPriorityFailover())) {
 		reasons = append(reasons, "some backendRefs are invalid or have no endpoints")
 	}
 	return append(reasons, h.Destination.ClusterPerSettingReasons()...)
@@ -2457,6 +2460,23 @@ func (r *RouteDestination) ClusterPerSettingReasons() []string {
 		reasons = append(reasons, "only some backends use autoSNI from the endpoint hostname")
 	}
 	return reasons
+}
+
+// hasConfiguredPriorityFailover reports whether RouteDestination has valid,
+// non-zero-weight settings across more than one priority (including settings
+// currently without endpoints) so empty priorities can fail over to lower ones.
+func (r *RouteDestination) hasConfiguredPriorityFailover() bool {
+	if r == nil {
+		return false
+	}
+	priorities := sets.New[uint32]()
+	for _, s := range r.Settings {
+		if s == nil || s.Invalid || (s.Weight != nil && *s.Weight == 0) {
+			continue
+		}
+		priorities.Insert(ptr.Deref(s.Priority, 0))
+	}
+	return priorities.Len() > 1
 }
 
 // HasPriorityFailover reports whether RouteDestination's usable settings span more than one locality priority,
