@@ -1554,6 +1554,7 @@ func (t *Translator) processGRPCRouteRules(grpcRoute *GRPCRouteContext, parentRe
 			routeBackendDestinations = make([]routeBackendRefDestination, 0, len(rule.BackendRefs))
 			backendWeights           = &ir.BackendWeights{}
 			backendRefNames          = make([]string, len(rule.BackendRefs))
+			backendCustomRefs        = make([]*ir.UnstructuredRef, 0, len(rule.BackendRefs))
 			processDestinationError  error
 			failedNoReadyEndpoints   bool
 			hasDynamicResolver       bool
@@ -1578,7 +1579,7 @@ func (t *Translator) processGRPCRouteRules(grpcRoute *GRPCRouteContext, parentRe
 				Filters:    rule.BackendRefs[i].Filters,
 			}
 			// backendDest.ds will never be nil here because processDestination returns an empty DestinationSetting for invalid backendRefs.
-			backendDest, _, err := t.processBackendRef(destName, i, backendRefCtx, parentRef, grpcRoute, resources, gatewayCtx, btpRoutingType, xdsIR, mergeIncompatible)
+			backendDest, unstructuredRef, err := t.processBackendRef(destName, i, backendRefCtx, parentRef, grpcRoute, resources, gatewayCtx, btpRoutingType, xdsIR, mergeIncompatible)
 			if err != nil {
 				// Gateway API conformance: When backendRef Service exists but has no endpoints,
 				// the ResolvedRefs condition should NOT be set to False.
@@ -1600,6 +1601,10 @@ func (t *Translator) processGRPCRouteRules(grpcRoute *GRPCRouteContext, parentRe
 			// skip backendRefs with weight 0 as they do not affect the traffic distribution
 			if backendDest.ds.Weight != nil && *backendDest.ds.Weight == 0 {
 				continue
+			}
+
+			if unstructuredRef != nil {
+				backendCustomRefs = append(backendCustomRefs, unstructuredRef)
 			}
 
 			// check if there is a dynamic resolver in the backendRefs
@@ -1705,6 +1710,10 @@ func (t *Translator) processGRPCRouteRules(grpcRoute *GRPCRouteContext, parentRe
 		// until processHTTPRouteParentRefListener's fan-out.
 		for _, irRoute := range ruleRoutes {
 			irRoute.IsHTTP2 = true
+
+			if len(backendCustomRefs) > 0 {
+				irRoute.ExtensionRefs = append(irRoute.ExtensionRefs, backendCustomRefs...)
+			}
 
 			routeWithBackends := &httpRouteWithBackendDestinations{route: irRoute}
 			if irRoute.DirectResponse == nil && irRoute.Redirect == nil {
