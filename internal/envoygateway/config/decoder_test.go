@@ -187,6 +187,40 @@ func TestDecode(t *testing.T) {
 			expect: true,
 		},
 		{
+			in: inPath + "gateway-ratelimit-serviceaccount.yaml",
+			out: &egv1a1.EnvoyGateway{
+				TypeMeta: metav1.TypeMeta{
+					Kind:       egv1a1.KindEnvoyGateway,
+					APIVersion: egv1a1.GroupVersion.String(),
+				},
+				EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{
+					Gateway: apihelpers.DefaultGateway(),
+					Provider: &egv1a1.EnvoyGatewayProvider{
+						Type: egv1a1.ProviderTypeKubernetes,
+						Kubernetes: &egv1a1.EnvoyGatewayKubernetesProvider{
+							EnvoyGatewayKubernetesInfrastructureConfiguration: egv1a1.EnvoyGatewayKubernetesInfrastructureConfiguration{
+								RateLimitServiceAccount: &egv1a1.KubernetesServiceAccountSpec{
+									Name: new("ratelimit-workload-identity"),
+									Annotations: map[string]string{
+										"iam.gke.io/gcp-service-account": "ratelimit@my-project.iam.gserviceaccount.com",
+									},
+								},
+							},
+						},
+					},
+					RateLimit: &egv1a1.RateLimit{
+						Backend: egv1a1.RateLimitDatabaseBackend{
+							Type: egv1a1.RedisBackendType,
+							Redis: &egv1a1.RateLimitRedisSettings{
+								URL: new("localhost:6379"),
+							},
+						},
+					},
+				},
+			},
+			expect: true,
+		},
+		{
 			in: inPath + "gateway-global-ratelimit.yaml",
 			out: &egv1a1.EnvoyGateway{
 				TypeMeta: metav1.TypeMeta{
