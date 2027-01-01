@@ -7,6 +7,7 @@ package validation
 
 import (
 	"fmt"
+	"maps"
 	"net/netip"
 	"net/url"
 	"slices"
@@ -19,6 +20,7 @@ import (
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/apihelpers"
+	"github.com/envoyproxy/gateway/internal/deprecation"
 )
 
 // ValidateEnvoyGateway validates the provided EnvoyGateway.
@@ -81,6 +83,14 @@ func ValidateEnvoyGateway(eg *egv1a1.EnvoyGateway) error {
 	}
 
 	if eg.EnvoyProxy != nil {
+		// The embedded template bypasses EnvoyProxy CRD admission.
+		fields := make(map[string]deprecation.DeprecatedField)
+		deprecation.AddDeprecatedEnvoyProxySpecFields(fields, "envoyProxy", eg.EnvoyProxy, true)
+		for _, path := range slices.Sorted(maps.Keys(fields)) {
+			if field := fields[path]; field.RemovedIn == deprecation.DeprecatedFieldsRemovalRelease {
+				return fmt.Errorf("%s is no longer supported, use %s instead", path, field.Replacement)
+			}
+		}
 		if err := validateEnvoyProxySpec(eg.EnvoyProxy); err != nil {
 			return fmt.Errorf("invalid EnvoyProxy template: %w", err)
 		}
@@ -498,12 +508,14 @@ func validateExtensionService(extensionService *egv1a1.ExtensionService) error {
 	}
 
 	switch {
-	case extensionService.Host == "" && extensionService.FQDN == nil && extensionService.Unix == nil && extensionService.IP == nil:
+	case extensionService.Host != "" || extensionService.Port != 0:
+		return fmt.Errorf("extension service host and port are no longer supported, use fqdn, ip or unix")
+	case extensionService.FQDN == nil && extensionService.Unix == nil && extensionService.IP == nil:
 		return fmt.Errorf("extension service must contain a configured target")
 
-	case extensionService.FQDN != nil && (extensionService.IP != nil || extensionService.Unix != nil || extensionService.Host != ""),
-		extensionService.IP != nil && (extensionService.FQDN != nil || extensionService.Unix != nil || extensionService.Host != ""),
-		extensionService.Unix != nil && (extensionService.IP != nil || extensionService.FQDN != nil || extensionService.Host != ""):
+	case extensionService.FQDN != nil && (extensionService.IP != nil || extensionService.Unix != nil),
+		extensionService.IP != nil && (extensionService.FQDN != nil || extensionService.Unix != nil),
+		extensionService.Unix != nil && (extensionService.IP != nil || extensionService.FQDN != nil):
 		return fmt.Errorf("only one backend target can be configured for the extension manager")
 	}
 

@@ -47,6 +47,19 @@ func backendTrafficPolicyCases() []backendTrafficPolicyCase {
 
 	return []backendTrafficPolicyCase{
 		{
+			desc: "deprecated compression and consistent hash",
+			mutate: func(btp *egv1a1.BackendTrafficPolicy) {
+				btp.Spec.TargetRefs = []gwapiv1.LocalPolicyTargetReferenceWithSectionName{{
+					LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{Group: "gateway.networking.k8s.io", Kind: "Gateway", Name: "eg"},
+				}}
+				btp.Spec.Compression = []*egv1a1.Compression{{Type: egv1a1.GzipCompressorType}}
+				btp.Spec.LoadBalancer = &egv1a1.LoadBalancer{Type: egv1a1.ConsistentHashLoadBalancerType, ConsistentHash: &egv1a1.ConsistentHash{
+					Type: egv1a1.HeaderConsistentHashType, Header: &egv1a1.Header{Name: "x-key"},
+				}}
+			},
+			wantErrors: []string{"compression is no longer supported", "Header and header are no longer supported"},
+		},
+		{
 			desc: "valid routeStatName",
 			mutate: func(btp *egv1a1.BackendTrafficPolicy) {
 				btp.Spec = egv1a1.BackendTrafficPolicySpec{
@@ -4964,13 +4977,13 @@ func backendTrafficPolicyCases() []backendTrafficPolicyCase {
 			mutate: func(btp *egv1a1.BackendTrafficPolicy) {
 				btp.Spec = egv1a1.BackendTrafficPolicySpec{
 					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
-						TargetRef: &gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{{
 							LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
 								Group: gwapiv1.Group("gateway.networking.k8s.io"),
 								Kind:  gwapiv1.Kind("Gateway"),
 								Name:  gwapiv1.ObjectName("eg"),
 							},
-						},
+						}},
 					},
 					RateLimit: &egv1a1.RateLimitSpec{
 						Global: &egv1a1.GlobalRateLimit{
@@ -4997,13 +5010,13 @@ func backendTrafficPolicyCases() []backendTrafficPolicyCase {
 			mutate: func(btp *egv1a1.BackendTrafficPolicy) {
 				btp.Spec = egv1a1.BackendTrafficPolicySpec{
 					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
-						TargetRef: &gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{{
 							LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
 								Group: gwapiv1.Group("gateway.networking.k8s.io"),
 								Kind:  gwapiv1.Kind("Gateway"),
 								Name:  gwapiv1.ObjectName("eg"),
 							},
-						},
+						}},
 					},
 					RateLimit: &egv1a1.RateLimitSpec{
 						Global: &egv1a1.GlobalRateLimit{
@@ -5036,13 +5049,13 @@ func backendTrafficPolicyCases() []backendTrafficPolicyCase {
 			mutate: func(btp *egv1a1.BackendTrafficPolicy) {
 				btp.Spec = egv1a1.BackendTrafficPolicySpec{
 					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
-						TargetRef: &gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{{
 							LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
 								Group: gwapiv1.Group("gateway.networking.k8s.io"),
 								Kind:  gwapiv1.Kind("Gateway"),
 								Name:  gwapiv1.ObjectName("eg"),
 							},
-						},
+						}},
 					},
 					RateLimit: &egv1a1.RateLimitSpec{
 						Global: &egv1a1.GlobalRateLimit{
@@ -5075,13 +5088,13 @@ func backendTrafficPolicyCases() []backendTrafficPolicyCase {
 			mutate: func(btp *egv1a1.BackendTrafficPolicy) {
 				btp.Spec = egv1a1.BackendTrafficPolicySpec{
 					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
-						TargetRef: &gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{{
 							LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
 								Group: gwapiv1.Group("gateway.networking.k8s.io"),
 								Kind:  gwapiv1.Kind("Gateway"),
 								Name:  gwapiv1.ObjectName("eg"),
 							},
-						},
+						}},
 					},
 					RateLimit: &egv1a1.RateLimitSpec{
 						Global: &egv1a1.GlobalRateLimit{

@@ -8,6 +8,7 @@ package deprecated
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -19,7 +20,9 @@ import (
 	sigsyaml "sigs.k8s.io/yaml"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
+	"github.com/envoyproxy/gateway/internal/apihelpers"
 	"github.com/envoyproxy/gateway/internal/deprecation"
+	"github.com/envoyproxy/gateway/internal/validation"
 )
 
 // TestDetectParity checks that the YAML detection finds the deprecated fields that
@@ -60,6 +63,62 @@ func TestDetectParity(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// TestDetectEmbeddedEnvoyProxyParity checks that the preflight reports each embedded EnvoyProxy field
+// that Envoy Gateway refuses to start with.
+func TestDetectEmbeddedEnvoyProxyParity(t *testing.T) {
+	const (
+		tracing   = "envoyProxy.telemetry.tracing.provider"
+		metrics   = "envoyProxy.telemetry.metrics.sinks[0].openTelemetry"
+		accessLog = "envoyProxy.telemetry.accessLog.settings[0].sinks[0].openTelemetry"
+		als       = "envoyProxy.telemetry.accessLog.settings[0].sinks[0].als"
+	)
+	// Each template holds a sink that already uses backendRefs, plus one deprecated field.
+	templates := map[string]string{
+		tracing:   `{"tracing": {"provider": {"type": "OpenTelemetry", "backendRefs": [{"name": "new", "port": 4317}], %s}}}`,
+		metrics:   `{"metrics": {"sinks": [{"type": "OpenTelemetry", "openTelemetry": {"backendRefs": [{"name": "new", "port": 4317}], %s}}]}}`,
+		accessLog: `{"accessLog": {"settings": [{"sinks": [{"type": "OpenTelemetry", "openTelemetry": {"backendRefs": [{"name": "new", "port": 4317}], %s}}]}]}}`,
+		als:       `{"accessLog": {"settings": [{"sinks": [{"type": "ALS", "als": {"type": "HTTP", "backendRefs": [{"name": "new", "port": 9000}], %s}}]}]}}`,
+	}
+	const (
+		backendRef = `"backendRef": {"name": "old", "port": 4317}`
+		host       = `"host": "otel.example.com"`
+		port       = `"port": 4317`
+		hashHeader = `"backendSettings": {"loadBalancer": {"type": "ConsistentHash", "consistentHash": {"type": "Headers", "header": {"name": "x-user"}}}}`
+		hashType   = `"backendSettings": {"loadBalancer": {"type": "ConsistentHash", "consistentHash": {"type": "Header"}}}`
+	)
+	tests := []struct {
+		sink, field, path string
+	}{
+		{tracing, backendRef, ".backendRef"},
+		{tracing, host, ".host"},
+		{tracing, port, ".port"},
+		{tracing, hashHeader, ".backendSettings.loadBalancer.consistentHash.header"},
+		{tracing, hashType, ".backendSettings.loadBalancer.consistentHash.type: Header"},
+		{metrics, backendRef, ".backendRef"},
+		{metrics, host, ".host"},
+		{metrics, port, ".port"},
+		{accessLog, backendRef, ".backendRef"},
+		{accessLog, host, ".host"},
+		{accessLog, port, ".port"},
+		{als, backendRef, ".backendRef"},
+		{als, hashHeader, ".backendSettings.loadBalancer.consistentHash.header"},
+	}
+	for _, tc := range tests {
+		path := tc.sink + tc.path
+		t.Run(path, func(t *testing.T) {
+			doc := `{"envoyProxy": {"telemetry": ` + fmt.Sprintf(templates[tc.sink], tc.field) + `}}`
+
+			eg := apihelpers.DefaultEnvoyGateway()
+			require.NoError(t, sigsyaml.UnmarshalStrict([]byte(doc), eg))
+			require.ErrorContains(t, validation.ValidateEnvoyGateway(eg), path+" is no longer supported")
+
+			warnings := detectEnvoyGateway(parse(t, doc))
+			require.Len(t, warnings, 1)
+			require.Equal(t, path, warnings[0].path)
+		})
 	}
 }
 

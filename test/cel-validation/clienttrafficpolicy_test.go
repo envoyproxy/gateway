@@ -38,7 +38,18 @@ func TestClientTrafficPolicyTarget(t *testing.T) {
 		wantErrors   []string
 	}{
 		{
-			desc: "valid targetRef",
+			desc: "deprecated client settings",
+			mutate: func(ctp *egv1a1.ClientTrafficPolicy) {
+				ctp.Spec.TargetRef = &gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+					LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{Group: "gateway.networking.k8s.io", Kind: "Gateway", Name: "eg"},
+				}
+				ctp.Spec.EnableProxyProtocol = new(false)
+				ctp.Spec.Headers = &egv1a1.HeaderSettings{PreserveXRequestID: new(false)}
+			},
+			wantErrors: []string{"targetRef is no longer supported", "enableProxyProtocol is no longer supported", "preserveXRequestID is no longer supported"},
+		},
+		{
+			desc: "valid targetRefs",
 			mutate: func(ctp *egv1a1.ClientTrafficPolicy) {
 				ctp.Spec = egv1a1.ClientTrafficPolicySpec{
 					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
@@ -692,13 +703,13 @@ func TestClientTrafficPolicyTarget(t *testing.T) {
 				d := gwapiv1.Duration("30s")
 				ctp.Spec = egv1a1.ClientTrafficPolicySpec{
 					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
-						TargetRef: &gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{{
 							LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
 								Group: gwapiv1.Group("gateway.networking.k8s.io"),
 								Kind:  gwapiv1.Kind("Gateway"),
 								Name:  gwapiv1.ObjectName("eg"),
 							},
-						},
+						}},
 					},
 					Timeout: &egv1a1.ClientTimeout{
 						UDP: &egv1a1.UDPClientTimeout{
@@ -715,13 +726,13 @@ func TestClientTrafficPolicyTarget(t *testing.T) {
 				d := gwapiv1.Duration("0s")
 				ctp.Spec = egv1a1.ClientTrafficPolicySpec{
 					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
-						TargetRef: &gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{{
 							LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
 								Group: gwapiv1.Group("gateway.networking.k8s.io"),
 								Kind:  gwapiv1.Kind("Gateway"),
 								Name:  gwapiv1.ObjectName("eg"),
 							},
-						},
+						}},
 					},
 					Timeout: &egv1a1.ClientTimeout{
 						UDP: &egv1a1.UDPClientTimeout{

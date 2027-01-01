@@ -99,7 +99,7 @@ const (
 // load balancer policy.
 // +union
 //
-// +kubebuilder:validation:XValidation:rule="self.type == 'Header' ? has(self.header) : !has(self.header)",message="If consistent hash type is header, the header field must be set."
+// +kubebuilder:validation:XValidation:rule="self.type != 'Header' && !has(self.header)",message="Header and header are no longer supported, use Headers and headers"
 // +kubebuilder:validation:XValidation:rule="self.type == 'Headers' ? has(self.headers) : !has(self.headers)",message="If consistent hash type is headers, the headers field must be set."
 // +kubebuilder:validation:XValidation:rule="self.type == 'Cookie' ? has(self.cookie) : !has(self.cookie)",message="If consistent hash type is cookie, the cookie field must be set."
 // +kubebuilder:validation:XValidation:rule="self.type == 'QueryParams' ? has(self.queryParams) : !has(self.queryParams)",message="If consistent hash type is queryParams, the queryParams field must be set."
@@ -116,7 +116,7 @@ type ConsistentHash struct {
 
 	// Header configures the header hash policy when the consistent hash type is set to Header.
 	//
-	// Deprecated: use Headers instead. This field will be removed in v1.11.
+	// Deprecated: use Headers instead. This field will be removed in v1.12.
 	// +optional
 	Header *Header `json:"header,omitempty"`
 
@@ -314,7 +314,7 @@ const (
 	SourceIPConsistentHashType ConsistentHashType = "SourceIP"
 	// HeaderConsistentHashType hashes based on a request header.
 	//
-	// Deprecated: use HeadersConsistentHashType instead. This value will be removed in v1.11.
+	// Deprecated: use HeadersConsistentHashType instead. This value will be removed in v1.12.
 	HeaderConsistentHashType ConsistentHashType = "Header"
 	// HeadersConsistentHashType hashes based on multiple request headers.
 	HeadersConsistentHashType ConsistentHashType = "Headers"

@@ -101,9 +101,13 @@ type ProxyMetricSink struct {
 	OpenTelemetry *ProxyOpenTelemetrySink `json:"openTelemetry,omitempty"`
 }
 
+// The CEL rule below still accepts port 4317, the former CRD default: objects stored before the default
+// was removed carry it even if the user never set it, and would otherwise be rejected on update.
+
 // ProxyOpenTelemetrySink defines the configuration for OpenTelemetry sink.
 //
-// +kubebuilder:validation:XValidation:message="host or backendRefs needs to be set",rule="has(self.host) || self.backendRefs.size() > 0"
+// +kubebuilder:validation:XValidation:rule="!has(self.host) && (!has(self.port) || self.port == 4317)",message="host and port are no longer supported, use backendRefs"
+// +kubebuilder:validation:XValidation:rule="has(self.backendRefs) && self.backendRefs.size() > 0",message="backendRefs needs to be set"
 // +kubebuilder:validation:XValidation:message="BackendRefs must be used, backendRef is not supported.",rule="!has(self.backendRef)"
 // +kubebuilder:validation:XValidation:message="BackendRefs only support Service and Backend kind.",rule="has(self.backendRefs) ? self.backendRefs.all(f, f.kind == 'Service' || f.kind == 'Backend') : true"
 // +kubebuilder:validation:XValidation:message="BackendRefs only support Core and gateway.envoyproxy.io group.",rule="has(self.backendRefs) ? (self.backendRefs.all(f, f.group == \"\" || f.group == 'gateway.envoyproxy.io')) : true"
@@ -112,18 +116,17 @@ type ProxyOpenTelemetrySink struct {
 	BackendCluster `json:",inline"`
 	// Host define the service hostname.
 	//
-	// Deprecated: Use BackendRefs instead. This field will be removed in v1.11.
+	// Deprecated: Use BackendRefs instead. This field will be removed in v1.12.
 	//
 	// +optional
 	Host *string `json:"host,omitempty"`
 	// Port defines the port the service is exposed on.
 	//
-	// Deprecated: Use BackendRefs instead. This field will be removed in v1.11.
+	// Deprecated: Use BackendRefs instead. This field will be removed in v1.12.
 	//
 	// +optional
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=65535
-	// +kubebuilder:default=4317
 	Port int32 `json:"port,omitempty"`
 	// ReportCountersAsDeltas configures the OpenTelemetry sink to report
 	// counters as delta temporality instead of cumulative.

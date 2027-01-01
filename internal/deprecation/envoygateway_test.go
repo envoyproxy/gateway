@@ -76,8 +76,8 @@ func TestWarnEnvoyGateway(t *testing.T) {
 				},
 			},
 			expected: []string{
-				"extensionManager.service.host and extensionManager.service.port are deprecated and will be removed in v1.11, use extensionManager.service.fqdn, extensionManager.service.ip or extensionManager.service.unix instead",
-				"extensionManagers[1].service.host and extensionManagers[1].service.port are deprecated and will be removed in v1.11, use extensionManagers[1].service.fqdn, extensionManagers[1].service.ip or extensionManagers[1].service.unix instead",
+				"extensionManager.service.host and extensionManager.service.port are deprecated and will be removed in v1.12, use extensionManager.service.fqdn, extensionManager.service.ip or extensionManager.service.unix instead",
+				"extensionManagers[1].service.host and extensionManagers[1].service.port are deprecated and will be removed in v1.12, use extensionManagers[1].service.fqdn, extensionManagers[1].service.ip or extensionManagers[1].service.unix instead",
 			},
 		},
 		{
@@ -97,7 +97,7 @@ func TestWarnEnvoyGateway(t *testing.T) {
 				},
 			},
 			expected: []string{
-				"envoyProxy.telemetry.tracing.provider.host is deprecated and will be removed in v1.11, use envoyProxy.telemetry.tracing.provider.backendRefs instead",
+				"envoyProxy.telemetry.tracing.provider.host is deprecated and will be removed in v1.12, use envoyProxy.telemetry.tracing.provider.backendRefs instead",
 			},
 		},
 		{
@@ -118,8 +118,8 @@ func TestWarnEnvoyGateway(t *testing.T) {
 				},
 			},
 			expected: []string{
-				"envoyProxy.telemetry.metrics.sinks[0].openTelemetry.port is deprecated and will be removed in v1.11, use envoyProxy.telemetry.metrics.sinks[0].openTelemetry.backendRefs instead",
-				"envoyProxy.telemetry.tracing.provider.port is deprecated and will be removed in v1.11, use envoyProxy.telemetry.tracing.provider.backendRefs instead",
+				"envoyProxy.telemetry.metrics.sinks[0].openTelemetry.port is deprecated and will be removed in v1.12, use envoyProxy.telemetry.metrics.sinks[0].openTelemetry.backendRefs instead",
+				"envoyProxy.telemetry.tracing.provider.port is deprecated and will be removed in v1.12, use envoyProxy.telemetry.tracing.provider.backendRefs instead",
 			},
 		},
 		{
@@ -139,7 +139,7 @@ func TestWarnEnvoyGateway(t *testing.T) {
 				},
 			},
 			expected: []string{
-				"extensionManager.service.port is deprecated and will be removed in v1.11, use the port of extensionManager.service.fqdn or extensionManager.service.ip instead",
+				"extensionManager.service.port is deprecated and will be removed in v1.12, use the port of extensionManager.service.fqdn or extensionManager.service.ip instead",
 			},
 		},
 	}
