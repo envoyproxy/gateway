@@ -23,6 +23,8 @@ type resourceMappings struct {
 	allAssociatedServiceImports sets.Set[string]
 	// Set for storing Services' NamespacedNames.
 	allAssociatedServices sets.Set[string]
+	// Set for storing NamespacedNames of Services whose EndpointSlices are already processed for BackendRefs.
+	resolvedBackendServices sets.Set[types.NamespacedName]
 	// Set for storing EndpointSlices' NamespacedNames.
 	allAssociatedEndpointSlices sets.Set[string]
 	// Set for storing Backends' NamespacedNames.
@@ -83,6 +85,7 @@ func newResourceMapping() *resourceMappings {
 		allAssociatedReferenceGrants:            sets.New[string](),
 		allAssociatedServiceImports:             sets.New[string](),
 		allAssociatedServices:                   sets.New[string](),
+		resolvedBackendServices:                 sets.New[types.NamespacedName](),
 		allAssociatedEndpointSlices:             sets.New[string](),
 		allAssociatedBackends:                   sets.New[string](),
 		allAssociatedSecrets:                    sets.New[string](),
