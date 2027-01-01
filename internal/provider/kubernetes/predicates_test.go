@@ -170,7 +170,7 @@ func TestGatewayClassMetadataPredicate(t *testing.T) {
 		},
 		{
 			name:   "nothing changed",
-			mutate: func(obj *gwapiv1.GatewayClass) {},
+			mutate: func(_ *gwapiv1.GatewayClass) {},
 			expect: false,
 		},
 	}
