@@ -1,0 +1,1 @@
+Fixed HTTP redirects dropping ports 80 and 443 regardless of scheme, which sent clients to the wrong port (for example, `https://example.com:80` redirected to port 443). The port is now omitted from the `Location` header only for `http` with port 80 and `https` with port 443, and redirects without a hostname no longer reuse the port in the request's `Host` header.
