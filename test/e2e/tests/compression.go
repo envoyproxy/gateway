@@ -121,8 +121,10 @@ var CompressionTest = suite.ConformanceTest{
 				ExpectedRequest: &http.ExpectedRequest{
 					Request: http.Request{
 						Path: "/compression-min-content-length",
+						Headers: map[string]string{
+							"accept-encoding": "br",
+						},
 					},
-					AbsentHeaders: []string{"accept-encoding"},
 				},
 				Response: http.Response{
 					StatusCodes: []int{200},
@@ -169,8 +171,10 @@ func testCompression(t *testing.T, suite *suite.ConformanceTestSuite, compressio
 		ExpectedRequest: &http.ExpectedRequest{
 			Request: http.Request{
 				Path: "/compression",
+				Headers: map[string]string{
+					"accept-encoding": acceptEncoding,
+				},
 			},
-			AbsentHeaders: []string{"accept-encoding"},
 		},
 		Response: http.Response{
 			StatusCodes: []int{200},

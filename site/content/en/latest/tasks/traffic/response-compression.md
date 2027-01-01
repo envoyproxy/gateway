@@ -143,3 +143,10 @@ curl --verbose --header "Host: www.example.com" --header "Accept-Encoding: br;q=
 < vary: Accept-Encoding
 < transfer-encoding: chunked
 ```
+
+## Backend compression
+
+The `Accept-Encoding` header is forwarded to the backend, so a backend that compresses its own
+responses keeps working. Envoy's compressor skips any response that already carries a
+`Content-Encoding` header, so such a response is not compressed twice. When the backend does not
+compress, Envoy applies the configured compressor to the response as shown above.

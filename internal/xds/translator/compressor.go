@@ -8,7 +8,6 @@ package translator
 import (
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
@@ -166,11 +165,11 @@ func (*compressor) patchRoute(route *routev3.Route, irRoute *ir.HTTPRoute, _ *ir
 		perFilterCfg[filterName] = compressorAny
 	}
 
-	// Ensure accept-encoding from the request to prevent double compression.
-	if !slices.Contains(route.RequestHeadersToRemove, "accept-encoding") {
-		route.RequestHeadersToRemove = append(route.RequestHeadersToRemove, "accept-encoding")
-	}
-
+	// The accept-encoding header is forwarded to the upstream, matching Envoy's own
+	// default (remove_accept_encoding_header is opt-in there). Envoy's compressor
+	// skips a response that already carries a Content-Encoding, so an upstream that
+	// compresses its own response is not compressed twice. Removing the header here
+	// made such an upstream answer uncompressed client-side.
 	return nil
 }
 
