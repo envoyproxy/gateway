@@ -16,154 +16,89 @@ This instantiated resource can be linked to a [Gateway][Gateway] and [HTTPRoute]
 
 ## Configuration
 
-Envoy Gateway supports three types of Wasm extensions:
-* HTTP Wasm Extension: The Wasm extension is fetched from a remote URL.
-* Image Wasm Extension: The Wasm extension is packaged as an OCI image and fetched from an image registry.
-* Registered Wasm module: The Wasm extension is loaded from a module registered on [EnvoyProxy][] (`spec.wasmModules`). Today only a Local filesystem path is supported. Omit `code` and set `wasm[].name` to the registered module name.
+A Wasm extension is configured in two places:
+* The Wasm module is registered in `spec.wasmModules` of the [EnvoyProxy][] attached to the Gateway.
+* An [EnvoyExtensionPolicy][] references the registered module by name in `wasm[].name`.
 
-The following example demonstrates how to configure an [EnvoyExtensionPolicy][] to attach a Wasm extension to an [EnvoyExtensionPolicy][] .
+A module can be loaded from one of these sources:
+* `HTTP`: The module is fetched from a remote URL.
+* `Image`: The module is packaged as an OCI image and fetched from an image registry.
+* `Local`: The module is loaded from the filesystem of the Envoy proxy.
+
+{{% alert title="Note" color="warning" %}}
+Inline `wasm[].code` on an EnvoyExtensionPolicy is deprecated and will be removed in a future release.
+Policies that still use it get a `DeprecatedField` warning in their status.
+See [Migrate Deprecated API Fields](../../operations/migrate-deprecated-fields#inline-wasm-code) to move to registered modules.
+{{% /alert %}}
+
+The following example adds a Wasm extension to the `backend` [HTTPRoute][HTTPRoute] from the Quickstart.
 This Wasm extension adds a custom header `x-wasm-custom: FOO` to the response.
 
-### HTTP Wasm Extension
+### Register the Wasm module
 
-This [EnvoyExtensionPolicy][] configuration fetches the Wasm extension from an HTTP URL.
-
-{{< tabpane text=true >}}
-{{% tab header="Apply from stdin" %}}
-
-```shell
-cat <<EOF | kubectl apply -f -
-apiVersion: gateway.envoyproxy.io/v1alpha1
-kind: EnvoyExtensionPolicy
-metadata:
-  name: wasm-test
-spec:
-  targetRefs:
-  - group: gateway.networking.k8s.io
-    kind: HTTPRoute
-    name: backend
-  wasm:
-  - name: wasm-filter
-    rootID: my_root_id
-    code:
-      type: HTTP
-      http:
-        url: https://raw.githubusercontent.com/envoyproxy/examples/main/wasm-cc/lib/envoy_filter_http_wasm_example.wasm
-        sha256: 79c9f85128bb0177b6511afa85d587224efded376ac0ef76df56595f1e6315c0
-EOF
-```
-
-{{% /tab %}}
-{{% tab header="Apply from file" %}}
-Save and apply the following resource to your cluster:
-
-```yaml
----
-apiVersion: gateway.envoyproxy.io/v1alpha1
-kind: EnvoyExtensionPolicy
-metadata:
-  name: wasm-test
-spec:
-  targetRefs:
-  - group: gateway.networking.k8s.io
-    kind: HTTPRoute
-    name: backend
-  wasm:
-  - name: wasm-filter
-    rootID: my_root_id
-    code:
-      type: HTTP
-      http:
-        url: https://raw.githubusercontent.com/envoyproxy/examples/main/wasm-cc/lib/envoy_filter_http_wasm_example.wasm
-        sha256: 79c9f85128bb0177b6511afa85d587224efded376ac0ef76df56595f1e6315c0
-```
-
-{{% /tab %}}
-{{< /tabpane >}}
-
-Verify the EnvoyExtensionPolicy status:
-
-```shell
-kubectl get envoyextensionpolicy/wasm-test -o yaml
-```
-
-### Image Wasm Extension
-
-This [EnvoyExtensionPolicy][] configuration fetches the Wasm extension from an OCI image.
+This [EnvoyProxy][] registers a module named `wasm-filter`, which is fetched from an HTTP URL.
 
 {{< tabpane text=true >}}
 {{% tab header="Apply from stdin" %}}
 
 ```shell
 cat <<EOF | kubectl apply -f -
-apiVersion: gateway.envoyproxy.io/v1alpha1
-kind: EnvoyExtensionPolicy
-metadata:
-  name: wasm-test
-spec:
-  targetRefs:
-  - group: gateway.networking.k8s.io
-    kind: HTTPRoute
-    name: backend
-  wasm:
-  - name: wasm-filter
-    rootID: my_root_id
-    code:
-      type: Image
-      image:
-        url: zhaohuabing/testwasm:v0.0.1
-EOF
-```
-
-{{% /tab %}}
-{{% tab header="Apply from file" %}}
-Save and apply the following resource to your cluster:
-
-```yaml
----
-apiVersion: gateway.envoyproxy.io/v1alpha1
-kind: EnvoyExtensionPolicy
-metadata:
-  name: wasm-test
-spec:
-  targetRefs:
-  - group: gateway.networking.k8s.io
-    kind: HTTPRoute
-    name: backend
-  wasm:
-  - name: wasm-filter
-    rootID: my_root_id
-    code:
-      type: Image
-      image:
-        url: zhaohuabing/testwasm:v0.0.1
-```
-
-{{% /tab %}}
-{{< /tabpane >}}
-
-### Registered Wasm module
-
-Register the module on the [EnvoyProxy][] attached to the Gateway, then omit `code` and set `wasm[].name` to that module name on the [EnvoyExtensionPolicy][]. Envoy Gateway does not place Local modules on the proxy; provision them with a custom Envoy image or a volume mount. Local modules skip the control-plane download path, which avoids a fail-closed load window when the file is already on the proxy.
-
-Update the EnvoyProxy used by the Gateway:
-
-```yaml
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: EnvoyProxy
 metadata:
-  name: custom-proxy-config
-  namespace: envoy-gateway-system
+  name: wasm-proxy-config
 spec:
   wasmModules:
-  - name: example-filter
+  - name: wasm-filter
     source:
-      type: Local
-      local:
-        path: /var/lib/envoy/example-filter.wasm
+      type: HTTP
+      http:
+        url: https://raw.githubusercontent.com/envoyproxy/examples/main/wasm-cc/lib/envoy_filter_http_wasm_example.wasm
+        sha256: 79c9f85128bb0177b6511afa85d587224efded376ac0ef76df56595f1e6315c0
+EOF
 ```
 
-Then apply the EnvoyExtensionPolicy:
+{{% /tab %}}
+{{% tab header="Apply from file" %}}
+Save and apply the following resource to your cluster:
+
+```yaml
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: wasm-proxy-config
+spec:
+  wasmModules:
+  - name: wasm-filter
+    source:
+      type: HTTP
+      http:
+        url: https://raw.githubusercontent.com/envoyproxy/examples/main/wasm-cc/lib/envoy_filter_http_wasm_example.wasm
+        sha256: 79c9f85128bb0177b6511afa85d587224efded376ac0ef76df56595f1e6315c0
+```
+
+{{% /tab %}}
+{{< /tabpane >}}
+
+Attach the EnvoyProxy to the Gateway:
+
+```shell
+kubectl patch gateway eg --type=merge --patch '
+spec:
+  infrastructure:
+    parametersRef:
+      group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      name: wasm-proxy-config
+'
+```
+
+If your Gateway already uses an EnvoyProxy, add `wasmModules` to that one instead.
+
+### Use the Wasm module
+
+This [EnvoyExtensionPolicy][] adds the registered module to the HTTPRoute. `wasm[].name` must match the name in `wasmModules`.
 
 {{< tabpane text=true >}}
 {{% tab header="Apply from stdin" %}}
@@ -180,7 +115,7 @@ spec:
     kind: HTTPRoute
     name: backend
   wasm:
-  - name: example-filter
+  - name: wasm-filter
     rootID: my_root_id
 EOF
 ```
@@ -201,7 +136,7 @@ spec:
     kind: HTTPRoute
     name: backend
   wasm:
-  - name: example-filter
+  - name: wasm-filter
     rootID: my_root_id
 ```
 
@@ -213,6 +148,42 @@ Verify the EnvoyExtensionPolicy status:
 ```shell
 kubectl get envoyextensionpolicy/wasm-test -o yaml
 ```
+
+### Other module sources
+
+HTTP and Image modules are fetched by Envoy Gateway and served to the proxy, so their source must be accessible from Envoy Gateway.
+If they use a pull secret or CA certificate, it must be in the namespace of the EnvoyProxy.
+
+To use another source, change the `source` of the module in the EnvoyProxy. The EnvoyExtensionPolicy stays the same.
+
+#### Image
+
+This module is fetched from an OCI image:
+
+```yaml
+wasmModules:
+- name: wasm-filter
+  source:
+    type: Image
+    image:
+      url: zhaohuabing/testwasm:v0.0.1
+```
+
+#### Local
+
+This module is loaded from the filesystem of the Envoy proxy:
+
+```yaml
+wasmModules:
+- name: wasm-filter
+  source:
+    type: Local
+    local:
+      path: /var/lib/envoy/example-filter.wasm
+```
+
+Envoy Gateway does not place the file on the proxy. Provision it with a custom Envoy image or a volume mount.
+Envoy doesn't have to download a Local module, so there's no window where requests fail while the module is loading.
 
 ### Testing
 
@@ -239,10 +210,12 @@ x-wasm-custom: FOO
 
 Follow the steps from the [Quickstart](../../quickstart) to uninstall Envoy Gateway and the example manifest.
 
-Delete the EnvoyExtensionPolicy:
+Delete the EnvoyExtensionPolicy and the EnvoyProxy, and detach the EnvoyProxy from the Gateway:
 
 ```shell
 kubectl delete envoyextensionpolicy/wasm-test
+kubectl patch gateway eg --type=json --patch '[{"op": "remove", "path": "/spec/infrastructure/parametersRef"}]'
+kubectl delete envoyproxy/wasm-proxy-config
 ```
 
 ## Next Steps

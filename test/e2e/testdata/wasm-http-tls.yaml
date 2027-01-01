@@ -82,6 +82,46 @@ spec:
           secret:
             secretName: wasm-http-tls-server-secret
 ---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: wasm-http-tls-proxy
+  namespace: gateway-conformance-infra
+spec:
+  ipFamily: IPv4
+  wasmModules:
+    - name: wasm-filter
+      source:
+        type: HTTP
+        http:
+          url: https://remote-jwks-server.gateway-conformance-infra/wasm/envoy_filter_http_wasm_example.wasm
+          sha256: 79c9f85128bb0177b6511afa85d587224efded376ac0ef76df56595f1e6315c0
+          tls:
+            caCertificateRef:
+              name: wasm-http-tls-server-ca
+              group: ''
+              kind: ConfigMap
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: wasm-http-tls-gateway
+  namespace: gateway-conformance-infra
+spec:
+  gatewayClassName: "{GATEWAY_CLASS_NAME}"
+  infrastructure:
+    parametersRef:
+      group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      name: wasm-http-tls-proxy
+  listeners:
+    - name: http
+      port: 80
+      protocol: HTTP
+      allowedRoutes:
+        namespaces:
+          from: Same
+---
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
@@ -89,7 +129,7 @@ metadata:
   namespace: gateway-conformance-infra
 spec:
   parentRefs:
-    - name: same-namespace
+    - name: wasm-http-tls-gateway
   hostnames: [ "www.example.com" ]
   rules:
     - matches:
@@ -113,13 +153,3 @@ spec:
   wasm:
     - name: wasm-filter
       rootID: my_root_id
-      code:
-        type: HTTP
-        http:
-          url: https://remote-jwks-server.gateway-conformance-infra/wasm/envoy_filter_http_wasm_example.wasm
-          sha256: 79c9f85128bb0177b6511afa85d587224efded376ac0ef76df56595f1e6315c0
-          tls:
-            caCertificateRef:
-              name: wasm-http-tls-server-ca
-              group: ''
-              kind: ConfigMap

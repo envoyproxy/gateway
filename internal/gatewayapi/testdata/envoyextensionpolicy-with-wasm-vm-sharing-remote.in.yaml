@@ -1,3 +1,21 @@
+envoyProxyForGatewayClass:
+  apiVersion: gateway.envoyproxy.io/v1alpha1
+  kind: EnvoyProxy
+  metadata:
+    namespace: envoy-gateway-system
+    name: test
+  spec:
+    wasmModules:
+    - name: shared-http-filter
+      source:
+        type: HTTP
+        http:
+          url: https://www.example.com/shared-filter.wasm
+    - name: shared-image-filter
+      source:
+        type: Image
+        image:
+          url: oci://www.example.com/shared-filter:v1.0.0
 gateways:
 - apiVersion: gateway.networking.k8s.io/v1
   kind: Gateway
@@ -66,16 +84,8 @@ envoyextensionpolicies:
     wasm:
     - name: shared-http-filter
       vmSharingScope: Namespace
-      code:
-        type: HTTP
-        http:
-          url: https://www.example.com/shared-filter.wasm
     - name: shared-image-filter
       vmSharingScope: Namespace
-      code:
-        type: Image
-        image:
-          url: oci://www.example.com/shared-filter:v1.0.0
 - apiVersion: gateway.envoyproxy.io/v1alpha1
   kind: EnvoyExtensionPolicy
   metadata:
@@ -89,13 +99,5 @@ envoyextensionpolicies:
     wasm:
     - name: shared-http-filter
       vmSharingScope: Namespace
-      code:
-        type: HTTP
-        http:
-          url: https://www.example.com/shared-filter.wasm
     - name: shared-image-filter
       vmSharingScope: Namespace
-      code:
-        type: Image
-        image:
-          url: oci://www.example.com/shared-filter:v1.0.0

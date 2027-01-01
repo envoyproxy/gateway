@@ -31,6 +31,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -44,6 +45,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/types"
+	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/util/sets"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
@@ -935,6 +937,39 @@ func TestWasmCachePolicyChangesUsingHTTP(t *testing.T) {
 	testWasmGet(url1, Always, "4", wantFilePath1, 2)
 	// 6th time: Should pull the binary because URL is changed.
 	testWasmGet(url2, Always, "4", wantFilePath2, 3)
+}
+
+// Modules in the EnvoyGateway default EnvoyProxy spec have no resource version.
+// With Always, the first use must still pull, even if another resource already cached the same URL.
+func TestWasmCacheAlwaysPullsForNewResourceWithoutVersion(t *testing.T) {
+	var requests atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		// Each request returns a different module.
+		_, _ = w.Write(append(slices.Clone(wasmHeader), byte(requests.Add(1))))
+	}))
+	defer ts.Close()
+
+	options := defaultCacheOptions()
+	options.CacheDir = t.TempDir()
+	cache := newLocalFileCache(options, logging.DefaultLogger(os.Stdout, egv1a1.LogLevelInfo))
+
+	get := func(resourceName, resourceVersion string) string {
+		_, checksum, err := cache.Get(ts.URL, &GetOptions{
+			ResourceName:    resourceName,
+			ResourceVersion: resourceVersion,
+			PullPolicy:      Always,
+			RequestTimeout:  time.Second * 10,
+		})
+		require.NoError(t, err)
+		return checksum
+	}
+
+	v1 := get("policy", "1")
+	v2 := get("default-spec-module", "")
+	require.NotEqual(t, v1, v2, "first use must pull the module")
+
+	require.Equal(t, v2, get("default-spec-module", ""), "later uses must hit the cache")
+	require.EqualValues(t, 2, requests.Load())
 }
 
 func TestAllInsecureServer(t *testing.T) {

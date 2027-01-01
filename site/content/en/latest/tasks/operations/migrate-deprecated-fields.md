@@ -185,6 +185,16 @@ telemetry:
         name: otel-collector
 ```
 
+### Inline Wasm `code`
+
+The `code` of a `wasm` entry in EnvoyExtensionPolicy is replaced by a module registered in
+`spec.wasmModules` of the EnvoyProxy. The EnvoyProxy is a separate resource, so the command can't
+move the module for you. Register it there first, then set `wasm[].name` to the registered name and
+remove `code`. See [Wasm Extensions][] for an example.
+
+The pull secret and CA certificate of a registered module must be in the namespace of the EnvoyProxy,
+so copy them there if they are in the namespace of the policy.
+
 ### EnvoyGateway configuration
 
 The EnvoyGateway configuration is usually rendered from the `config.envoyGateway` values of the
@@ -234,6 +244,7 @@ only `targetRef` is used today, so decide which references to keep and move them
 | BackendTrafficPolicy | `spec.compression` | `spec.compressor`, with an empty settings block such as `gzip: {}` added where it is missing, since `compressor` ignores an entry without one |
 | All load balancers | `consistentHash.type: Header` and `consistentHash.header` | `consistentHash.type: Headers` and `consistentHash.headers` |
 | SecurityPolicy | External auth `backendRef` | `backendRefs` |
+| EnvoyExtensionPolicy | `spec.wasm[].code` | `spec.wasm[].name` referencing a module in EnvoyProxy `spec.wasmModules`, see [above](#inline-wasm-code) |
 | EnvoyProxy | `spec.luaValidation` | `spec.lua.validationType` |
 | EnvoyProxy | Telemetry `host` and `port` | `backendRefs`, see [above](#telemetry-host-and-port) |
 
@@ -242,3 +253,4 @@ ignored because its replacement is also set, is removed.
 
 [ReferenceGrant]: https://gateway-api.sigs.k8s.io/reference/api-types/referencegrant/
 [Backend]: ../../tasks/traffic/backend.md
+[Wasm Extensions]: ../../tasks/extensibility/wasm.md

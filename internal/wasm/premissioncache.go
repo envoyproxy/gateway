@@ -171,7 +171,7 @@ func (p *permissionCache) Start(ctx context.Context) {
 					const retryDelay = 1 * time.Second
 					lastCheck := e.lastCheck
 					checkCtx, cancel := context.WithTimeout(ctx, p.permissionCheckTimeout)
-					p.logger.Info("rechecking permission for image", "image", e.image.String())
+					p.logger.Info("rechecking permission for image", "image", redactURL(e.image.String()))
 					err := retry.New(
 						retry.Attempts(retryAttempts),
 						retry.DelayType(retry.BackOffDelay),
@@ -186,7 +186,7 @@ func (p *permissionCache) Start(ctx context.Context) {
 								err,
 								"failed to check permission for image, will retry again",
 								"image",
-								e.image.String())
+								redactURL(e.image.String()))
 							return err
 						}
 						return nil
@@ -197,7 +197,7 @@ func (p *permissionCache) Start(ctx context.Context) {
 							err,
 							fmt.Sprintf("failed to recheck permission for image after %d attempts", retryAttempts),
 							"image",
-							e.image.String())
+							redactURL(e.image.String()))
 					}
 					p.updateRecheckedPermission(e, lastCheck)
 				}
@@ -215,7 +215,7 @@ func (p *permissionCache) pruneExpiredAndGetEntriesToRecheck() []*permissionCach
 	var entries []*permissionCacheEntry
 	for key, e := range p.cache {
 		if e.isCacheExpired(p.cacheExpiry) {
-			p.logger.Info("removing permission cache entry", "image", e.image.String())
+			p.logger.Info("removing permission cache entry", "image", redactURL(e.image.String()))
 			delete(p.cache, key)
 			continue
 		}
@@ -316,7 +316,7 @@ func (p *permissionCache) IsAllowed(ctx context.Context, image *url.URL, pullSec
 	// The permission check will be retried in the background goroutine by the permission cache.
 	lastCheck, err := p.checkPermission(ctx, image, fetcherOption)
 	if err != nil {
-		p.logger.Error(err, "failed to check permission for image", "image", image.String())
+		p.logger.Error(err, "failed to check permission for image", "image", redactURL(image.String()))
 	}
 
 	p.upsertPermission(&permissionCacheEntry{

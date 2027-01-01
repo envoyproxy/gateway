@@ -10,14 +10,7 @@ envoyExtensionPolicies:
       kind: HTTPRoute
       name: httproute-1
     wasm:
-    - code:
-        image:
-          pullSecretRef:
-            name: my-pull-secret-1
-          sha256: 314100af781b98a8ca175d5bf90a8bf76576e20a2f397a88223404edc6ebfd46
-          url: oci://www.example.com/wasm-filter-1:v1.0.0
-        type: Image
-      name: wasm-filter-1
+    - name: wasm-filter-1
       rootID: my-root-id
   status:
     ancestors:
@@ -29,7 +22,8 @@ envoyExtensionPolicies:
         sectionName: http
       conditions:
       - lastTransitionTime: null
-        message: 'Wasm: secret default/my-pull-secret-1 does not exist.'
+        message: 'Wasm: wasm module "wasm-filter-1": secret envoy-gateway-system/my-pull-secret-1
+          does not exist.'
         reason: Invalid
         status: "False"
         type: Accepted
@@ -45,14 +39,7 @@ envoyExtensionPolicies:
       kind: HTTPRoute
       name: httproute-2
     wasm:
-    - code:
-        image:
-          pullSecretRef:
-            name: my-pull-secret-1
-          sha256: 314100af781b98a8ca175d5bf90a8bf76576e20a2f397a88223404edc6ebfd46
-          url: oci://www.example.com/wasm-filter-1:v1.0.0
-        type: Image
-      failOpen: true
+    - failOpen: true
       name: wasm-filter-1
       rootID: my-root-id
   status:
@@ -65,7 +52,8 @@ envoyExtensionPolicies:
         sectionName: http
       conditions:
       - lastTransitionTime: null
-        message: 'Wasm: secret default/my-pull-secret-1 does not exist.'
+        message: 'Wasm: wasm module "wasm-filter-1": secret envoy-gateway-system/my-pull-secret-1
+          does not exist.'
         reason: Invalid
         status: "False"
         type: Accepted
@@ -81,25 +69,11 @@ envoyExtensionPolicies:
       kind: HTTPRoute
       name: httproute-3
     wasm:
-    - code:
-        image:
-          pullSecretRef:
-            name: my-pull-secret-1
-          sha256: 314100af781b98a8ca175d5bf90a8bf76576e20a2f397a88223404edc6ebfd46
-          url: oci://www.example.com/wasm-filter-1:v1.0.0
-        type: Image
-      failOpen: true
+    - failOpen: true
       name: wasm-filter-1
       rootID: my-root-id
-    - code:
-        image:
-          pullSecretRef:
-            name: my-pull-secret-2
-          sha256: 314100af781b98a8ca175d5bf90a8bf76576e20a2f397a88223404edc6ebfd46
-          url: oci://www.example.com/wasm-filter-2:v1.0.0
-        type: Image
-      failOpen: false
-      name: wasm-filter-1
+    - failOpen: false
+      name: wasm-filter-2
       rootID: my-root-id
   status:
     ancestors:
@@ -112,8 +86,8 @@ envoyExtensionPolicies:
       conditions:
       - lastTransitionTime: null
         message: |-
-          Wasm: secret default/my-pull-secret-1 does not exist
-          secret default/my-pull-secret-2 does not exist.
+          Wasm: wasm module "wasm-filter-1": secret envoy-gateway-system/my-pull-secret-1 does not exist
+          wasm module "wasm-filter-2": secret ref namespace must be unspecified/empty or envoy-gateway-system.
         reason: Invalid
         status: "False"
         type: Accepted
@@ -133,14 +107,7 @@ envoyExtensionPolicies:
       kind: HTTPRoute
       name: httproute-4
     wasm:
-    - code:
-        image:
-          pullSecretRef:
-            name: my-pull-secret-1
-          sha256: 314100af781b98a8ca175d5bf90a8bf76576e20a2f397a88223404edc6ebfd46
-          url: oci://www.example.com/wasm-filter-1:v1.0.0
-        type: Image
-      failOpen: true
+    - failOpen: true
       name: wasm-filter-1
       rootID: my-root-id
   status:
@@ -153,10 +120,11 @@ envoyExtensionPolicies:
         sectionName: http
       conditions:
       - lastTransitionTime: null
-        message: "Wasm: secret default/my-pull-secret-1 does not exist\nLua: validation
-          failed for lua body in policy with name envoyextensionpolicy/default/policy-for-httproute-4/lua/0:
-          failed to validate with envoy_on_response: <string>:1: attempt to call a
-          non-function object\nstack traceback:\n\t<string>:1: in function 'envoy_on_response'\n\t<string>:2:
+        message: "Wasm: wasm module \"wasm-filter-1\": secret envoy-gateway-system/my-pull-secret-1
+          does not exist\nLua: validation failed for lua body in policy with name
+          envoyextensionpolicy/default/policy-for-httproute-4/lua/0: failed to validate
+          with envoy_on_response: <string>:1: attempt to call a non-function object\nstack
+          traceback:\n\t<string>:1: in function 'envoy_on_response'\n\t<string>:2:
           in main chunk\n\t[G]: ?."
         reason: Invalid
         status: "False"
@@ -173,14 +141,7 @@ envoyExtensionPolicies:
       kind: Gateway
       name: gateway-2
     wasm:
-    - code:
-        image:
-          pullSecretRef:
-            name: my-pull-secret-1
-          sha256: 314100af781b98a8ca175d5bf90a8bf76576e20a2f397a88223404edc6ebfd46
-          url: oci://www.example.com/wasm-filter-1:v1.0.0
-        type: Image
-      failOpen: true
+    - failOpen: true
       name: wasm-filter-1
       rootID: my-root-id
   status:
@@ -192,7 +153,8 @@ envoyExtensionPolicies:
         namespace: default
       conditions:
       - lastTransitionTime: null
-        message: 'Wasm: secret default/my-pull-secret-1 does not exist.'
+        message: 'Wasm: wasm module "wasm-filter-1": secret envoy-gateway-system/my-pull-secret-1
+          does not exist.'
         reason: Invalid
         status: "False"
         type: Accepted
@@ -208,14 +170,7 @@ envoyExtensionPolicies:
       kind: Gateway
       name: gateway-3
     wasm:
-    - code:
-        image:
-          pullSecretRef:
-            name: my-pull-secret-1
-          sha256: 314100af781b98a8ca175d5bf90a8bf76576e20a2f397a88223404edc6ebfd46
-          url: oci://www.example.com/wasm-filter-1:v1.0.0
-        type: Image
-      name: wasm-filter-1
+    - name: wasm-filter-1
       rootID: my-root-id
   status:
     ancestors:
@@ -226,7 +181,8 @@ envoyExtensionPolicies:
         namespace: default
       conditions:
       - lastTransitionTime: null
-        message: 'Wasm: secret default/my-pull-secret-1 does not exist.'
+        message: 'Wasm: wasm module "wasm-filter-1": secret envoy-gateway-system/my-pull-secret-1
+          does not exist.'
         reason: Invalid
         status: "False"
         type: Accepted
@@ -612,6 +568,33 @@ httpRoutes:
 infraIR:
   default/gateway-1:
     proxy:
+      config:
+        apiVersion: gateway.envoyproxy.io/v1alpha1
+        kind: EnvoyProxy
+        metadata:
+          name: test
+          namespace: envoy-gateway-system
+        spec:
+          logging: {}
+          wasmModules:
+          - name: wasm-filter-1
+            source:
+              image:
+                pullSecretRef:
+                  name: my-pull-secret-1
+                sha256: 314100af781b98a8ca175d5bf90a8bf76576e20a2f397a88223404edc6ebfd46
+                url: oci://www.example.com/wasm-filter-1:v1.0.0
+              type: Image
+          - name: wasm-filter-2
+            source:
+              image:
+                pullSecretRef:
+                  name: my-pull-secret-2
+                  namespace: default
+                sha256: 314100af781b98a8ca175d5bf90a8bf76576e20a2f397a88223404edc6ebfd46
+                url: oci://www.example.com/wasm-filter-2:v1.0.0
+              type: Image
+        status: {}
       listeners:
       - name: default/gateway-1/http
         ports:
@@ -630,6 +613,33 @@ infraIR:
       namespace: envoy-gateway-system
   default/gateway-2:
     proxy:
+      config:
+        apiVersion: gateway.envoyproxy.io/v1alpha1
+        kind: EnvoyProxy
+        metadata:
+          name: test
+          namespace: envoy-gateway-system
+        spec:
+          logging: {}
+          wasmModules:
+          - name: wasm-filter-1
+            source:
+              image:
+                pullSecretRef:
+                  name: my-pull-secret-1
+                sha256: 314100af781b98a8ca175d5bf90a8bf76576e20a2f397a88223404edc6ebfd46
+                url: oci://www.example.com/wasm-filter-1:v1.0.0
+              type: Image
+          - name: wasm-filter-2
+            source:
+              image:
+                pullSecretRef:
+                  name: my-pull-secret-2
+                  namespace: default
+                sha256: 314100af781b98a8ca175d5bf90a8bf76576e20a2f397a88223404edc6ebfd46
+                url: oci://www.example.com/wasm-filter-2:v1.0.0
+              type: Image
+        status: {}
       listeners:
       - name: default/gateway-2/http
         ports:
@@ -648,6 +658,33 @@ infraIR:
       namespace: envoy-gateway-system
   default/gateway-3:
     proxy:
+      config:
+        apiVersion: gateway.envoyproxy.io/v1alpha1
+        kind: EnvoyProxy
+        metadata:
+          name: test
+          namespace: envoy-gateway-system
+        spec:
+          logging: {}
+          wasmModules:
+          - name: wasm-filter-1
+            source:
+              image:
+                pullSecretRef:
+                  name: my-pull-secret-1
+                sha256: 314100af781b98a8ca175d5bf90a8bf76576e20a2f397a88223404edc6ebfd46
+                url: oci://www.example.com/wasm-filter-1:v1.0.0
+              type: Image
+          - name: wasm-filter-2
+            source:
+              image:
+                pullSecretRef:
+                  name: my-pull-secret-2
+                  namespace: default
+                sha256: 314100af781b98a8ca175d5bf90a8bf76576e20a2f397a88223404edc6ebfd46
+                url: oci://www.example.com/wasm-filter-2:v1.0.0
+              type: Image
+        status: {}
       listeners:
       - name: default/gateway-3/http
         ports:

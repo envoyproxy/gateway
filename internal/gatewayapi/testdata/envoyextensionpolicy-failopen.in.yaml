@@ -1,3 +1,17 @@
+envoyProxyForGatewayClass:
+  apiVersion: gateway.envoyproxy.io/v1alpha1
+  kind: EnvoyProxy
+  metadata:
+    namespace: envoy-gateway-system
+    name: test
+  spec:
+    wasmModules:
+    - name: wasm-filter-1
+      source:
+        type: HTTP
+        http:
+          url: https://www.example.com/non-existent.wasm
+          sha256: 2d89c4c6ab2a1c615c7696ed37ade9e50654ac70384b5d45100eb08e62130ff4
 gateways:
 - apiVersion: gateway.networking.k8s.io/v1
   kind: Gateway
@@ -162,11 +176,6 @@ envoyExtensionPolicies:
         Group: gateway.envoyproxy.io
     wasm:
     - name: wasm-filter-1
-      code:
-        type: HTTP
-        http:
-          url: https://www.example.com/non-existent.wasm
-          sha256: 2d89c4c6ab2a1c615c7696ed37ade9e50654ac70384b5d45100eb08e62130ff4
 - apiVersion: gateway.envoyproxy.io/v1alpha1
   kind: EnvoyExtensionPolicy
   metadata:
@@ -184,11 +193,6 @@ envoyExtensionPolicies:
         Group: gateway.envoyproxy.io
     wasm:
     - name: wasm-filter-1
-      code:
-        type: HTTP
-        http:
-          url: https://www.example.com/non-existent.wasm
-          sha256: 2d89c4c6ab2a1c615c7696ed37ade9e50654ac70384b5d45100eb08e62130ff4
       failOpen: true
 - apiVersion: gateway.envoyproxy.io/v1alpha1
   kind: EnvoyExtensionPolicy
@@ -213,11 +217,6 @@ envoyExtensionPolicies:
       failOpen: true
     wasm:
     - name: wasm-filter-1
-      code:
-        type: HTTP
-        http:
-          url: https://www.example.com/non-existent.wasm
-          sha256: 2d89c4c6ab2a1c615c7696ed37ade9e50654ac70384b5d45100eb08e62130ff4
       failOpen: true
 - apiVersion: gateway.envoyproxy.io/v1alpha1
   kind: EnvoyExtensionPolicy
@@ -236,11 +235,6 @@ envoyExtensionPolicies:
         Group: gateway.envoyproxy.io
     wasm:
     - name: wasm-filter-1
-      code:
-        type: HTTP
-        http:
-          url: https://www.example.com/non-existent.wasm
-          sha256: 2d89c4c6ab2a1c615c7696ed37ade9e50654ac70384b5d45100eb08e62130ff4
 - apiVersion: gateway.envoyproxy.io/v1alpha1
   kind: EnvoyExtensionPolicy
   metadata:
@@ -258,11 +252,6 @@ envoyExtensionPolicies:
         Group: gateway.envoyproxy.io
     wasm:
     - name: wasm-filter-1
-      code:
-        type: HTTP
-        http:
-          url: https://www.example.com/non-existent.wasm
-          sha256: 2d89c4c6ab2a1c615c7696ed37ade9e50654ac70384b5d45100eb08e62130ff4
       failOpen: true
 - apiVersion: gateway.envoyproxy.io/v1alpha1
   kind: EnvoyExtensionPolicy
@@ -282,11 +271,6 @@ envoyExtensionPolicies:
       failOpen: true
     wasm:
     - name: wasm-filter-1
-      code:
-        type: HTTP
-        http:
-          url: https://www.example.com/non-existent.wasm
-          sha256: 2d89c4c6ab2a1c615c7696ed37ade9e50654ac70384b5d45100eb08e62130ff4
       failOpen: true
 backends:
 - apiVersion: gateway.envoyproxy.io/v1alpha1

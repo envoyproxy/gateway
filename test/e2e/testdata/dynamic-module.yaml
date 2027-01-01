@@ -22,6 +22,12 @@ spec:
       source:
         local:
           path: /usr/local/lib/libheader_mutation.so
+  wasmModules:
+    - name: backend-callout
+      source:
+        type: HTTP
+        http:
+          url: http://static-file-server.gateway-conformance-infra/wasm/backend_callout.wasm
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
@@ -107,10 +113,6 @@ spec:
         end
   wasm:
     - name: backend-callout
-      code:
-        type: HTTP
-        http:
-          url: http://static-file-server.gateway-conformance-infra/wasm/backend_callout.wasm
 
 ---
 apiVersion: gateway.networking.k8s.io/v1

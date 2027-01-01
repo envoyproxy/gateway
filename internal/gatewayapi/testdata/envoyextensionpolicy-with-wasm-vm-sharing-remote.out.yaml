@@ -10,19 +10,9 @@ envoyExtensionPolicies:
       kind: HTTPRoute
       name: httproute-1
     wasm:
-    - code:
-        http:
-          sha256: null
-          url: https://www.example.com/shared-filter.wasm
-        type: HTTP
-      name: shared-http-filter
+    - name: shared-http-filter
       vmSharingScope: Namespace
-    - code:
-        image:
-          sha256: null
-          url: oci://www.example.com/shared-filter:v1.0.0
-        type: Image
-      name: shared-image-filter
+    - name: shared-image-filter
       vmSharingScope: Namespace
   status:
     ancestors:
@@ -50,19 +40,9 @@ envoyExtensionPolicies:
       kind: HTTPRoute
       name: httproute-2
     wasm:
-    - code:
-        http:
-          sha256: null
-          url: https://www.example.com/shared-filter.wasm
-        type: HTTP
-      name: shared-http-filter
+    - name: shared-http-filter
       vmSharingScope: Namespace
-    - code:
-        image:
-          sha256: null
-          url: oci://www.example.com/shared-filter:v1.0.0
-        type: Image
-      name: shared-image-filter
+    - name: shared-image-filter
       vmSharingScope: Namespace
   status:
     ancestors:
@@ -197,6 +177,28 @@ httpRoutes:
 infraIR:
   envoy-gateway/gateway-1:
     proxy:
+      config:
+        apiVersion: gateway.envoyproxy.io/v1alpha1
+        kind: EnvoyProxy
+        metadata:
+          name: test
+          namespace: envoy-gateway-system
+        spec:
+          logging: {}
+          wasmModules:
+          - name: shared-http-filter
+            source:
+              http:
+                sha256: null
+                url: https://www.example.com/shared-filter.wasm
+              type: HTTP
+          - name: shared-image-filter
+            source:
+              image:
+                sha256: null
+                url: oci://www.example.com/shared-filter:v1.0.0
+              type: Image
+        status: {}
       listeners:
       - name: envoy-gateway/gateway-1/http
         ports:

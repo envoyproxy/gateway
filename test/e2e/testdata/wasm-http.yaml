@@ -1,3 +1,5 @@
+# This test uses the deprecated inline Wasm code on purpose, to make sure it still
+# works. See wasm-vm-share.yaml for the same module registered on an EnvoyProxy.
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute

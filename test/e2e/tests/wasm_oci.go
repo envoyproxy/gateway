@@ -37,6 +37,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 	"sigs.k8s.io/gateway-api/conformance/utils/http"
 	"sigs.k8s.io/gateway-api/conformance/utils/kubernetes"
@@ -53,7 +54,8 @@ const (
 	dockerPassword       = "testpassword"
 	dockerEmail          = "your-email@example.com"
 	testNS               = "gateway-conformance-infra"
-	testGW               = "same-namespace"
+	testGW               = "wasm-oci-gateway"
+	testEnvoyProxy       = "wasm-oci-proxy"
 	testEEP              = "oci-wasm-source-test"
 	pullSecret           = "registry-secret"
 	registryTLSSecret    = "oci-registry-tls" // nolint:gosec // this is not a hardcoded credential.
@@ -86,10 +88,9 @@ var OCIWasmTest = suite.ConformanceTest{
 		digest := pushWasmImageForTest(t, suite, registryAddr, registryCAPEM)
 
 		// Create the pull secret for the wasm image
-		secret := createPullSecretForWasmTest(t, suite, registryAddr, dockerPassword)
+		createPullSecretForWasmTest(t, suite, registryAddr, dockerPassword)
 
-		// Create the EnvoyExtensionPolicy referencing the wasm image
-		eep := createEEPForWasmTest(t, suite, registryAddr, digest, true)
+		registerWasmImageForTest(t, suite, registryAddr, digest, true)
 
 		// Wait for the EnvoyExtensionPolicy to be accepted
 		ancestorRef := gwapiv1.ParentReference{
@@ -176,23 +177,7 @@ var OCIWasmTest = suite.ConformanceTest{
 		// Verify that the wasm module can't be loaded if the pull secret is missing
 		// even if the wasm image is already cached.
 		t.Run("without pull secret", func(t *testing.T) {
-			// Delete the EnvoyExtensionPolicy with pull secret
-			_ = suite.Client.Delete(context.Background(), eep)
-
-			// Create the EnvoyExtensionPolicy without pull secret
-			createEEPForWasmTest(t, suite, registryAddr, digest, false)
-
-			defer func() {
-				_ = suite.Client.Delete(context.Background(), eep)
-			}()
-
-			// Wait for the EnvoyExtensionPolicy to be failed due to missing pull secret
-			ancestorRef := gwapiv1.ParentReference{
-				Group:     gatewayapi.GroupPtr(gwapiv1.GroupName),
-				Kind:      gatewayapi.KindPtr(resource.KindGateway),
-				Namespace: gatewayapi.NamespacePtr(testNS),
-				Name:      gwapiv1.ObjectName(testGW),
-			}
+			registerWasmImageForTest(t, suite, registryAddr, digest, false)
 
 			EnvoyExtensionPolicyMustFail(
 				t, suite.Client,
@@ -204,30 +189,19 @@ var OCIWasmTest = suite.ConformanceTest{
 		// Verify that the wasm module can't be loaded if the password is incorrect
 		// even if the wasm image is already cached.
 		t.Run("with wrong password", func(t *testing.T) {
-			// Delete the EnvoyExtensionPolicy with pull secret
-			_ = suite.Client.Delete(context.Background(), eep)
+			// Go back to a working module first, so the failure below can't be the
+			// status left over from the previous subtest.
+			registerWasmImageForTest(t, suite, registryAddr, digest, true)
+			EnvoyExtensionPolicyMustBeAccepted(
+				t, suite.Client,
+				types.NamespacedName{Name: testEEP, Namespace: testNS},
+				suite.ControllerName,
+				ancestorRef)
 
-			// Delete the pull secret
-			_ = suite.Client.Delete(context.Background(), secret)
-
-			// Create the pull secret with a wrong password
-			secret = createPullSecretForWasmTest(t, suite, registryAddr, "wrongpassword")
-
-			// Create the EnvoyExtensionPolicy without pull secret
-			eep = createEEPForWasmTest(t, suite, registryAddr, digest, true)
-
+			secret := createPullSecretForWasmTest(t, suite, registryAddr, "wrongpassword")
 			defer func() {
-				_ = suite.Client.Delete(context.Background(), eep)
 				_ = suite.Client.Delete(context.Background(), secret)
 			}()
-
-			// Wait for the EnvoyExtensionPolicy to be failed due to missing pull secret
-			ancestorRef := gwapiv1.ParentReference{
-				Group:     gatewayapi.GroupPtr(gwapiv1.GroupName),
-				Kind:      gatewayapi.KindPtr(resource.KindGateway),
-				Namespace: gatewayapi.NamespacePtr(testNS),
-				Name:      gwapiv1.ObjectName(testGW),
-			}
 
 			EnvoyExtensionPolicyMustFail(
 				t, suite.Client,
@@ -463,58 +437,46 @@ func createPullSecretForWasmTest(t *testing.T, suite *suite.ConformanceTestSuite
 	return secret
 }
 
-func createEEPForWasmTest(
+// registerWasmImageForTest registers the wasm image on the EnvoyProxy of the test
+// Gateway, replacing any module registered before.
+func registerWasmImageForTest(
 	t *testing.T, suite *suite.ConformanceTestSuite,
 	registryAddr, digest string, withPullSecret bool,
-) *egv1a1.EnvoyExtensionPolicy {
-	eep := &egv1a1.EnvoyExtensionPolicy{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      testEEP,
-			Namespace: testNS,
-		},
-		Spec: egv1a1.EnvoyExtensionPolicySpec{
-			PolicyTargetReferences: egv1a1.PolicyTargetReferences{
-				TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
-					{
-						LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
-							Group: "gateway.networking.k8s.io",
-							Kind:  "HTTPRoute",
-							Name:  httpRouteWithWasm,
-						},
-					},
-				},
-			},
+) {
+	t.Helper()
 
-			Wasm: []egv1a1.Wasm{
-				{
-					Name:   new("wasm-filter"),
-					RootID: new("my_root_id"),
-					Code: &egv1a1.WasmCodeSource{
-						Type: egv1a1.ImageWasmCodeSourceType,
-						Image: &egv1a1.ImageWasmCodeSource{
-							URL:    fmt.Sprintf("%s/testwasm:v1.0.0", registryAddr),
-							SHA256: &digest,
-							TLS: &egv1a1.WasmCodeSourceTLSConfig{
-								CACertificateRef: gwapiv1.SecretObjectReference{
-									Name:  gwapiv1.ObjectName(registryCAConfigMap),
-									Group: gatewayapi.GroupPtr(""),
-									Kind:  gatewayapi.KindPtr(resource.KindConfigMap),
-								},
-							},
-						},
-					},
-				},
+	image := &egv1a1.ImageWasmCodeSource{
+		URL:    fmt.Sprintf("%s/testwasm:v1.0.0", registryAddr),
+		SHA256: &digest,
+		TLS: &egv1a1.WasmCodeSourceTLSConfig{
+			CACertificateRef: gwapiv1.SecretObjectReference{
+				Name:  gwapiv1.ObjectName(registryCAConfigMap),
+				Group: gatewayapi.GroupPtr(""),
+				Kind:  gatewayapi.KindPtr(resource.KindConfigMap),
 			},
 		},
 	}
 	if withPullSecret {
-		eep.Spec.Wasm[0].Code.Image.PullSecretRef = &gwapiv1.SecretObjectReference{
+		image.PullSecretRef = &gwapiv1.SecretObjectReference{
 			Name: gwapiv1.ObjectName(pullSecret),
 		}
 	}
-	// Create the EnvoyExtensionPolicy in the specified namespace
-	if err := suite.Client.Create(context.Background(), eep); err != nil {
-		t.Fatalf("failed to create envoy extension policy: %v", err)
+
+	envoyProxy := &egv1a1.EnvoyProxy{}
+	if err := suite.Client.Get(context.Background(), types.NamespacedName{Name: testEnvoyProxy, Namespace: testNS}, envoyProxy); err != nil {
+		t.Fatalf("failed to get envoy proxy: %v", err)
 	}
-	return eep
+	patch := ctrlclient.MergeFrom(envoyProxy.DeepCopy())
+	envoyProxy.Spec.WasmModules = []egv1a1.WasmModuleEntry{
+		{
+			Name: "wasm-filter",
+			Source: egv1a1.WasmModuleSource{
+				Type:  new(egv1a1.ImageWasmModuleSourceType),
+				Image: image,
+			},
+		},
+	}
+	if err := suite.Client.Patch(context.Background(), envoyProxy, patch); err != nil {
+		t.Fatalf("failed to register the wasm module: %v", err)
+	}
 }

@@ -120,11 +120,13 @@ func (f *HTTPFetcher) Fetch(ctx context.Context, url string, allowInsecure bool,
 		attempts++
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
+			err = redactURLError(err)
 			f.logger.Info("wasm module download request failed", "error", err)
 			return nil, err
 		}
 		resp, err := c.Do(req)
 		if err != nil {
+			err = redactURLError(err)
 			lastError = err
 			f.logger.Info("wasm module download request failed", "error", err)
 			if ctx.Err() != nil {

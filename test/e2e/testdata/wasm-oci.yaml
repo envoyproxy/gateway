@@ -1,4 +1,34 @@
 ---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: wasm-oci-proxy
+  namespace: gateway-conformance-infra
+spec:
+  ipFamily: IPv4
+  # The test code registers the Wasm module here, because the OCI registry's LB
+  # address isn't known in advance.
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: wasm-oci-gateway
+  namespace: gateway-conformance-infra
+spec:
+  gatewayClassName: "{GATEWAY_CLASS_NAME}"
+  infrastructure:
+    parametersRef:
+      group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      name: wasm-oci-proxy
+  listeners:
+  - name: http
+    port: 80
+    protocol: HTTP
+    allowedRoutes:
+      namespaces:
+        from: Same
+---
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
@@ -6,7 +36,7 @@ metadata:
   namespace: gateway-conformance-infra
 spec:
   parentRefs:
-  - name: same-namespace
+  - name: wasm-oci-gateway
   hostnames: ["www.example.com"]
   rules:
   - matches:
@@ -24,7 +54,7 @@ metadata:
   namespace: gateway-conformance-infra
 spec:
   parentRefs:
-  - name: same-namespace
+  - name: wasm-oci-gateway
   hostnames: ["www.example.com"]
   rules:
   - matches:
@@ -35,5 +65,16 @@ spec:
     - name: infra-backend-v1
       port: 8080
 ---
-# EnvoyExtensionPolicy for OCI Wasm source test is created in the test code because we can't get the OCI registry's LB
-# address in advance.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyExtensionPolicy
+metadata:
+  name: oci-wasm-source-test
+  namespace: gateway-conformance-infra
+spec:
+  targetRefs:
+  - group: gateway.networking.k8s.io
+    kind: HTTPRoute
+    name: http-with-oci-wasm-source
+  wasm:
+  - name: wasm-filter
+    rootID: my_root_id

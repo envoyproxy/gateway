@@ -38,22 +38,20 @@ func TestBuildWasmWithTLS(t *testing.T) {
 
 	tests := []struct {
 		name      string
-		wasm      *egv1a1.Wasm
+		source    egv1a1.WasmModuleSource
 		resources *resource.Resources
 		wantCA    []byte
 		wantErr   bool
 	}{
 		{
 			name: "HTTP with TLS",
-			wasm: &egv1a1.Wasm{
-				Code: &egv1a1.WasmCodeSource{
-					Type: egv1a1.HTTPWasmCodeSourceType,
-					HTTP: &egv1a1.HTTPWasmCodeSource{
-						URL: "https://example.com/wasm",
-						TLS: &egv1a1.WasmCodeSourceTLSConfig{
-							CACertificateRef: gwapiv1.SecretObjectReference{
-								Name: "ca-secret",
-							},
+			source: egv1a1.WasmModuleSource{
+				Type: new(egv1a1.HTTPWasmModuleSourceType),
+				HTTP: &egv1a1.HTTPWasmCodeSource{
+					URL: "https://example.com/wasm",
+					TLS: &egv1a1.WasmCodeSourceTLSConfig{
+						CACertificateRef: gwapiv1.SecretObjectReference{
+							Name: "ca-secret",
 						},
 					},
 				},
@@ -75,15 +73,13 @@ func TestBuildWasmWithTLS(t *testing.T) {
 		},
 		{
 			name: "Image with TLS",
-			wasm: &egv1a1.Wasm{
-				Code: &egv1a1.WasmCodeSource{
-					Type: egv1a1.ImageWasmCodeSourceType,
-					Image: &egv1a1.ImageWasmCodeSource{
-						URL: "example.com/wasm:v1",
-						TLS: &egv1a1.WasmCodeSourceTLSConfig{
-							CACertificateRef: gwapiv1.SecretObjectReference{
-								Name: "ca-secret",
-							},
+			source: egv1a1.WasmModuleSource{
+				Type: new(egv1a1.ImageWasmModuleSourceType),
+				Image: &egv1a1.ImageWasmCodeSource{
+					URL: "example.com/wasm:v1",
+					TLS: &egv1a1.WasmCodeSourceTLSConfig{
+						CACertificateRef: gwapiv1.SecretObjectReference{
+							Name: "ca-secret",
 						},
 					},
 				},
@@ -105,15 +101,13 @@ func TestBuildWasmWithTLS(t *testing.T) {
 		},
 		{
 			name: "HTTP with TLS error",
-			wasm: &egv1a1.Wasm{
-				Code: &egv1a1.WasmCodeSource{
-					Type: egv1a1.HTTPWasmCodeSourceType,
-					HTTP: &egv1a1.HTTPWasmCodeSource{
-						URL: "https://example.com/wasm",
-						TLS: &egv1a1.WasmCodeSourceTLSConfig{
-							CACertificateRef: gwapiv1.SecretObjectReference{
-								Name: "non-existent",
-							},
+			source: egv1a1.WasmModuleSource{
+				Type: new(egv1a1.HTTPWasmModuleSourceType),
+				HTTP: &egv1a1.HTTPWasmCodeSource{
+					URL: "https://example.com/wasm",
+					TLS: &egv1a1.WasmCodeSourceTLSConfig{
+						CACertificateRef: gwapiv1.SecretObjectReference{
+							Name: "non-existent",
 						},
 					},
 				},
@@ -123,15 +117,13 @@ func TestBuildWasmWithTLS(t *testing.T) {
 		},
 		{
 			name: "Image with TLS error",
-			wasm: &egv1a1.Wasm{
-				Code: &egv1a1.WasmCodeSource{
-					Type: egv1a1.ImageWasmCodeSourceType,
-					Image: &egv1a1.ImageWasmCodeSource{
-						URL: "example.com/wasm:v1",
-						TLS: &egv1a1.WasmCodeSourceTLSConfig{
-							CACertificateRef: gwapiv1.SecretObjectReference{
-								Name: "non-existent",
-							},
+			source: egv1a1.WasmModuleSource{
+				Type: new(egv1a1.ImageWasmModuleSourceType),
+				Image: &egv1a1.ImageWasmCodeSource{
+					URL: "example.com/wasm:v1",
+					TLS: &egv1a1.WasmCodeSourceTLSConfig{
+						CACertificateRef: gwapiv1.SecretObjectReference{
+							Name: "non-existent",
 						},
 					},
 				},
@@ -163,12 +155,21 @@ func TestBuildWasmWithTLS(t *testing.T) {
 
 			policy := &egv1a1.EnvoyExtensionPolicy{
 				ObjectMeta: metav1.ObjectMeta{
-					Namespace: ns,
+					Namespace: "policy-ns",
 					Name:      "test-policy",
 				},
 			}
 
-			_, err := translator.buildWasm("test-wasm", tt.wasm, policy, 0, tt.resources, nil)
+			// The CA is read from the namespace of the EnvoyProxy, not the policy.
+			envoyProxy := &egv1a1.EnvoyProxy{
+				ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "test-proxy"},
+				Spec: egv1a1.EnvoyProxySpec{
+					WasmModules: []egv1a1.WasmModuleEntry{{Name: "test-module", Source: tt.source}},
+				},
+			}
+			gateway := &GatewayContext{envoyProxy: envoyProxy, gatewayEnvoyProxy: envoyProxy, envoyProxyFromGateway: true}
+
+			_, err := translator.buildWasm("test-wasm", &egv1a1.Wasm{Name: new("test-module")}, policy, 0, tt.resources, gateway)
 			if tt.wantErr {
 				require.Error(t, err)
 			} else {

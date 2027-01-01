@@ -1,3 +1,5 @@
+# This fixture uses the deprecated inline Wasm code on purpose, to make sure it
+# still works. Other Wasm fixtures register their modules on an EnvoyProxy.
 secrets:
 - apiVersion: v1
   kind: Secret

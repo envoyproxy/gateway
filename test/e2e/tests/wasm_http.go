@@ -31,7 +31,8 @@ func init() {
 	ConformanceTests = append(ConformanceTests, HTTPWasmTest)
 }
 
-// HTTPWasmTest tests Wasm extension for an http route with HTTP Wasm configured.
+// HTTPWasmTest tests the deprecated inline Wasm code with an HTTP source.
+// WasmVMShareTest covers the same source registered on an EnvoyProxy.
 var HTTPWasmTest = suite.ConformanceTest{
 	ShortName:   "WasmHTTPCodeSource",
 	Description: "Test Wasm extension that adds response headers",

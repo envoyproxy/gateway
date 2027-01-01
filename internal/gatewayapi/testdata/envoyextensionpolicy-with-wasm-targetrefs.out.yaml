@@ -13,23 +13,13 @@ envoyExtensionPolicies:
       kind: HTTPRoute
       name: httproute-1
     wasm:
-    - code:
-        http:
-          sha256: 2d89c4c6ab2a1c615c7696ed37ade9e50654ac70384b5d45100eb08e62130ff4
-          url: https://www.example.com/wasm-filter-1.wasm
-        type: HTTP
-      config:
+    - config:
         parameter1:
           key1: value1
           key2: value2
         parameter2: value3
       name: wasm-filter-1
-    - code:
-        http:
-          sha256: 84274ca23246855cc491b3c6a657a89167e0b109a7ae380f1e64df77c910307e
-          url: https://www.example.com/wasm-filter-2.wasm
-        type: HTTP
-      config:
+    - config:
         parameter1: value1
         parameter2: value2
       name: wasm-filter-2
@@ -184,6 +174,28 @@ httpRoutes:
 infraIR:
   envoy-gateway/gateway-1:
     proxy:
+      config:
+        apiVersion: gateway.envoyproxy.io/v1alpha1
+        kind: EnvoyProxy
+        metadata:
+          name: test
+          namespace: envoy-gateway-system
+        spec:
+          logging: {}
+          wasmModules:
+          - name: wasm-filter-1
+            source:
+              http:
+                sha256: 2d89c4c6ab2a1c615c7696ed37ade9e50654ac70384b5d45100eb08e62130ff4
+                url: https://www.example.com/wasm-filter-1.wasm
+              type: HTTP
+          - name: wasm-filter-2
+            source:
+              http:
+                sha256: 84274ca23246855cc491b3c6a657a89167e0b109a7ae380f1e64df77c910307e
+                url: https://www.example.com/wasm-filter-2.wasm
+              type: HTTP
+        status: {}
       listeners:
       - name: envoy-gateway/gateway-1/http
         ports:

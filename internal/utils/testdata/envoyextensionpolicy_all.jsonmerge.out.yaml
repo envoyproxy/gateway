@@ -25,12 +25,7 @@ spec:
     kind: HTTPRoute
     name: route-1
   wasm:
-  - code:
-      http:
-        sha256: null
-        url: https://wasm.parent.example.com/filter.wasm
-      type: HTTP
-    failOpen: false
+  - failOpen: false
     name: wasm-parent
     rootID: parent-root
 status:
