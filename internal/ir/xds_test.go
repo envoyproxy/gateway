@@ -2585,4 +2585,34 @@ func TestHTTPRoute_ClusterPerSettingReasons(t *testing.T) {
 	route.Destination.Settings[1].Filters = nil
 	assert.Empty(t, route.ClusterPerSettingReasons())
 	assert.False(t, route.NeedsClusterPerSetting())
+
+	t.Run("priority failover with empty primary backend uses merged cluster", func(t *testing.T) {
+		p0 := uint32(0)
+		p1 := uint32(1)
+		failoverRoute := HTTPRoute{
+			Destination: &RouteDestination{
+				Settings: []*DestinationSetting{
+					{Weight: new(uint32(1)), Priority: &p0},
+					{Endpoints: endpoints, Weight: new(uint32(1)), Priority: &p1},
+				},
+			},
+		}
+		assert.Empty(t, failoverRoute.ClusterPerSettingReasons())
+		assert.False(t, failoverRoute.NeedsClusterPerSetting())
+	})
+
+	t.Run("priority failover with all empty backends still splits to 503", func(t *testing.T) {
+		p0 := uint32(0)
+		p1 := uint32(1)
+		allEmpty := HTTPRoute{
+			Destination: &RouteDestination{
+				Settings: []*DestinationSetting{
+					{Weight: new(uint32(1)), Priority: &p0},
+					{Weight: new(uint32(1)), Priority: &p1},
+				},
+			},
+		}
+		assert.Equal(t, []string{"some backendRefs are invalid or have no endpoints"}, allEmpty.ClusterPerSettingReasons())
+		assert.True(t, allEmpty.NeedsClusterPerSetting())
+	})
 }
