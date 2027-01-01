@@ -2535,7 +2535,7 @@ func (r *gatewayAPIReconciler) watchResources(ctx context.Context, mgr manager.M
 			handler.TypedEnqueueRequestsFromMapFunc(func(ctx context.Context, gc *gwapiv1.GatewayClass) []reconcile.Request {
 				return r.enqueueClass(ctx, gc)
 			}),
-			&predicate.TypedGenerationChangedPredicate[*gwapiv1.GatewayClass]{},
+			metadataPredicate[*gwapiv1.GatewayClass](),
 			predicate.NewTypedPredicateFuncs(r.hasMatchingController))); err != nil {
 		return fmt.Errorf("failed to watch GatewayClass: %w", err)
 	}
