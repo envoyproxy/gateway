@@ -152,7 +152,6 @@ xdsIR:
           sectionName: "8080"
         name: service/default/service-1/8080/http
         protocol: HTTP
-      traffic: {}
       useClientProtocol: true
     globalResources:
       proxyServiceCluster:
