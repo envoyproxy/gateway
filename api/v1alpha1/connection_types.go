@@ -103,10 +103,11 @@ type PreconnectPolicy struct {
 	// Expressed as a percentage of the connections required by active streams
 	// (e.g. 100 = 1.0 (no preconnect), 105 = 1.05× connections across the cluster, 200 = 2.00×).
 	//
-	// Minimum allowed value is 100. When both PerEndpointPercent and PredictivePercent are
+	// Allowed value range is between 100-300. When both PerEndpointPercent and PredictivePercent are
 	// set Envoy ensures both are satisfied per host (max of the two).
 	//
 	// +kubebuilder:validation:Minimum=100
+	// +kubebuilder:validation:Maximum=300
 	// +optional
 	PredictivePercent *uint32 `json:"predictivePercent,omitempty"`
 }

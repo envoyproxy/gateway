@@ -77,6 +77,7 @@ type ExtProc struct {
 	// MessageTimeout is the timeout for a response to be returned from the external processor
 	// Default: 200ms
 	//
+	// +kubebuilder:validation:XValidation:rule="duration(self) <= duration('1h')",message="messageTimeout must not exceed 1h"
 	// +optional
 	MessageTimeout *gwapiv1.Duration `json:"messageTimeout,omitempty"`
 

@@ -29,6 +29,7 @@ type FaultInjectionDelay struct {
 	// FixedDelay specifies the fixed delay duration
 	//
 	// +required
+	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="fixedDelay must be greater than 0"
 	FixedDelay *gwapiv1.Duration `json:"fixedDelay"`
 
 	// Percentage specifies the percentage of requests to be delayed. Default 100%, if set 0, no requests will be delayed. Accuracy to 0.0001%.
@@ -47,7 +48,7 @@ type FaultInjectionAbort struct {
 	//
 	// +optional
 	// +kubebuilder:validation:Minimum=200
-	// +kubebuilder:validation:Maximum=600
+	// +kubebuilder:validation:Maximum=599
 	HTTPStatus *int32 `json:"httpStatus,omitempty"`
 
 	// GrpcStatus specifies the GRPC status code to be returned

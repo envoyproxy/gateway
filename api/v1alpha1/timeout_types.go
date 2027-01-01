@@ -25,6 +25,7 @@ type TCPTimeout struct {
 	// Default: 10 seconds.
 	//
 	// +optional
+	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="connectTimeout must be greater than 0"
 	ConnectTimeout *gwapiv1.Duration `json:"connectTimeout,omitempty"`
 }
 
