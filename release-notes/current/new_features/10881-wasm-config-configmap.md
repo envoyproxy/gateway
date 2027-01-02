@@ -1,0 +1,1 @@
+Added support for sourcing the Wasm extension configuration of an EnvoyExtensionPolicy from a ConfigMap with `wasm[].configRef`; changes to the referenced ConfigMap are applied without updating the policy.

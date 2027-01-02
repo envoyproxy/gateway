@@ -1119,6 +1119,94 @@ func TestEnvoyExtensionPolicyTarget(t *testing.T) {
 				": Exactly one of inline or valueRef must be set with correct type.",
 			},
 		},
+		// Wasm config sourced from a ConfigMap
+		{
+			desc: "valid Wasm config sourced from a ConfigMap",
+			mutate: func(eep *egv1a1.EnvoyExtensionPolicy) {
+				eep.Spec = egv1a1.EnvoyExtensionPolicySpec{
+					Wasm: []egv1a1.Wasm{
+						{
+							Name: new("security-filter"),
+							ConfigRef: &gwapiv1.LocalObjectReference{
+								Kind:  gwapiv1.Kind("ConfigMap"),
+								Name:  gwapiv1.ObjectName("eg"),
+								Group: gwapiv1.Group("v1"),
+							},
+						},
+					},
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRef: &gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+								Group: "gateway.networking.k8s.io",
+								Kind:  "Gateway",
+								Name:  "eg",
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{},
+		},
+		{
+			desc: "invalid Wasm configRef (object kind not configmap)",
+			mutate: func(eep *egv1a1.EnvoyExtensionPolicy) {
+				eep.Spec = egv1a1.EnvoyExtensionPolicySpec{
+					Wasm: []egv1a1.Wasm{
+						{
+							Name: new("security-filter"),
+							ConfigRef: &gwapiv1.LocalObjectReference{
+								Kind:  gwapiv1.Kind("Secret"),
+								Name:  gwapiv1.ObjectName("eg"),
+								Group: gwapiv1.Group("v1"),
+							},
+						},
+					},
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRef: &gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+								Group: "gateway.networking.k8s.io",
+								Kind:  "Gateway",
+								Name:  "eg",
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{
+				"spec.wasm[0].configRef: Invalid value:",
+				": Only a reference to an object of kind ConfigMap belonging to default v1 API group is supported.",
+			},
+		},
+		{
+			desc: "invalid Wasm configRef (object group not default)",
+			mutate: func(eep *egv1a1.EnvoyExtensionPolicy) {
+				eep.Spec = egv1a1.EnvoyExtensionPolicySpec{
+					Wasm: []egv1a1.Wasm{
+						{
+							Name: new("security-filter"),
+							ConfigRef: &gwapiv1.LocalObjectReference{
+								Kind:  gwapiv1.Kind("ConfigMap"),
+								Name:  gwapiv1.ObjectName("eg"),
+								Group: gwapiv1.Group("unsupported"),
+							},
+						},
+					},
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRef: &gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+								Group: "gateway.networking.k8s.io",
+								Kind:  "Gateway",
+								Name:  "eg",
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{
+				"spec.wasm[0].configRef: Invalid value:",
+				": Only a reference to an object of kind ConfigMap belonging to default v1 API group is supported.",
+			},
+		},
 		// Wasm name-only registry lookup
 		{
 			desc: "valid Wasm name-only registry reference",
