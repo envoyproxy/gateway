@@ -206,6 +206,10 @@ helm install eg oci://docker.io/envoyproxy/gateway-helm --version {{< helm-versi
 helm install eg oci://docker.io/envoyproxy/gateway-helm --version {{< helm-version >}} -n envoy-gateway-system --create-namespace --set deployment.replicas=2
 ```
 
+Each Envoy Gateway replica starts its Kubernetes watches while waiting for leadership. The control
+plane startup and readiness probes pass after the initial watch synchronization and runner startup.
+The default startup probe allows 150 seconds for initialization.
+
 ### Change the kubernetesClusterDomain name
 
 If you have installed your cluster with different domain name you can use below command.

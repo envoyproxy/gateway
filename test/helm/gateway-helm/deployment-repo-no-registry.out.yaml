@@ -480,7 +480,7 @@ spec:
         image: envoy/gateway:abcdef
         imagePullPolicy: IfNotPresent
         startupProbe:
-          failureThreshold: 30
+          failureThreshold: 150
           httpGet:
             path: /healthz
             port: 8081

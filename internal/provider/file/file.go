@@ -255,7 +255,9 @@ func (p *Provider) startHealthProbeServer(ctx context.Context, readyzChecker hea
 
 	healthzHandler := &healthz.Handler{
 		Checks: map[string]healthz.Checker{
-			healthzEndpoint: healthz.Ping,
+			healthzEndpoint: func(req *http.Request) error {
+				return p.svr.CheckStartup(func() error { return healthz.Ping(req) })
+			},
 		},
 	}
 	mux.Handle(healthzEndpoint, http.StripPrefix(healthzEndpoint, healthzHandler))

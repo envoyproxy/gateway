@@ -33,14 +33,14 @@ func (r *gatewayAPIReconciler) endpointFastPathEnabled() bool {
 	return r.envoyGateway != nil && apihelpers.IsRuntimeFlagEnabled(r.envoyGateway.RuntimeFlags, egv1a1.EndpointFastPath)
 }
 
-func (r *gatewayAPIReconciler) watchEndpointUpdates(mgr manager.Manager, name string) error {
-	c, err := controller.NewTyped(name, mgr, controller.TypedOptions[ir.ServiceKey]{
+func (r *gatewayAPIReconciler) watchEndpointUpdates(mgr manager.Manager, name string, startup *controllerStartup) error {
+	c, err := newWarmingController(mgr, name, controller.TypedOptions[ir.ServiceKey]{
 		// One worker: revisionTracker.track serializes loads anyway, so more workers
 		// would only wait on its lock.
 		Reconciler:         reconcile.TypedFunc[ir.ServiceKey](r.reconcileBackendEndpoints),
 		SkipNameValidation: skipNameValidation(),
 		NewQueue:           newWorkqueue[ir.ServiceKey],
-	})
+	}, startup)
 	if err != nil {
 		return err
 	}

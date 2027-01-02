@@ -480,7 +480,7 @@ spec:
         image: docker.io/envoyproxy/gateway-dev:latest
         imagePullPolicy: Always
         startupProbe:
-          failureThreshold: 30
+          failureThreshold: 150
           httpGet:
             path: /healthz
             port: 8081

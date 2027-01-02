@@ -90,7 +90,14 @@ func server(ctx context.Context, stdout, stderr io.Writer, cfgPath string, hook 
 		return err
 	}
 
-	l := loader.New(cfgPath, cfg, hook)
+	updateKlogLogger(cfg.Logger)
+	l := loader.New(cfgPath, cfg, func(ctx context.Context, cfg *config.Server) error {
+		updateKlogLogger(cfg.Logger)
+		if hook != nil {
+			return hook(ctx, cfg)
+		}
+		return nil
+	})
 	if err := l.Start(ctx, stdout); err != nil {
 		return err
 	}
