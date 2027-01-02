@@ -307,6 +307,7 @@ backendTrafficPolicies:
           method: GET
           path: /healthz
         interval: 3s
+        noTrafficInterval: 5s
         timeout: 500ms
         type: HTTP
         unhealthyThreshold: 3
@@ -860,6 +861,7 @@ xdsIR:
                 method: GET
                 path: /healthz
               interval: 3s
+              noTrafficInterval: 5s
               timeout: 500ms
               unhealthyThreshold: 3
             passive:

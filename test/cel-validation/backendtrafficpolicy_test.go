@@ -2762,9 +2762,10 @@ func backendTrafficPolicyCases() []backendTrafficPolicyCase {
 						ClusterSettings: egv1a1.ClusterSettings{
 							HealthCheck: &egv1a1.HealthCheck{
 								Active: &egv1a1.ActiveHealthCheck{
-									Timeout:  new(gwapiv1.Duration("0s")),
-									Interval: new(gwapiv1.Duration("0s")),
-									Type:     egv1a1.ActiveHealthCheckerTypeHTTP,
+									Timeout:           new(gwapiv1.Duration("0s")),
+									Interval:          new(gwapiv1.Duration("0s")),
+									NoTrafficInterval: new(gwapiv1.Duration("0s")),
+									Type:              egv1a1.ActiveHealthCheckerTypeHTTP,
 									HTTP: &egv1a1.HTTPActiveHealthChecker{
 										Path: "/healthz",
 									},
@@ -2779,6 +2780,8 @@ func backendTrafficPolicyCases() []backendTrafficPolicyCase {
 				": timeout must be greater than 0",
 				"spec.HealthCheck.active.interval: Invalid value:",
 				": interval must be greater than 0",
+				"spec.HealthCheck.active.noTrafficInterval: Invalid value:",
+				": noTrafficInterval must be greater than 0",
 			},
 		},
 		{

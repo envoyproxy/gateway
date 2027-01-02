@@ -203,6 +203,7 @@ backendTrafficPolicies:
       active:
         timeout: "500ms"
         interval: "3s"
+        noTrafficInterval: "5s"
         unhealthyThreshold: 3
         healthyThreshold: 1
         disableConnectionReuse: true

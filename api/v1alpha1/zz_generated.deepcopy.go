@@ -132,6 +132,11 @@ func (in *ActiveHealthCheck) DeepCopyInto(out *ActiveHealthCheck) {
 		*out = new(v1.Duration)
 		**out = **in
 	}
+	if in.NoTrafficInterval != nil {
+		in, out := &in.NoTrafficInterval, &out.NoTrafficInterval
+		*out = new(v1.Duration)
+		**out = **in
+	}
 	if in.InitialJitter != nil {
 		in, out := &in.InitialJitter, &out.InitialJitter
 		*out = new(v1.Duration)
