@@ -7,11 +7,15 @@ ready endpoints from identically named Kubernetes Services in configured remote
 clusters to a Service backend. It is useful when the Envoy Gateway control plane
 can authenticate to the Kubernetes API servers of a set of trusted clusters.
 
-Remote discovery is disabled by default. Enabling it applies to every Service
-backend reference in the installation. Treat the same namespace and Service
-name as one identity across all participating clusters. An unrelated Service
-with the same identity and a compatible port can receive traffic. Only connect
-clusters that share this naming convention and trust boundary.
+Remote discovery is disabled by default. When enabled, it applies to Service
+backend references across the installation. Envoy Gateway resolves its own
+proxy Services and its managed rate limit Service locally, even when a route
+or a `KubernetesService` Backend also references them.
+
+Treat the same namespace and Service name as one identity across all
+participating clusters. An unrelated Service with the same identity and a
+compatible port can receive traffic. Only connect clusters that share this
+naming convention and trust boundary.
 
 ## Select kubeconfig Secrets
 

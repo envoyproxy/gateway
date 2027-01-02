@@ -24,6 +24,8 @@ type resourceMappings struct {
 	allAssociatedServiceImports sets.Set[string]
 	// Keep the snapshot object so multiple references share discovery metadata.
 	allAssociatedServices map[types.NamespacedName]*corev1.Service
+	// Reserve proxy names for local discovery before Kubernetes creates the Services.
+	proxyServiceIdentities sets.Set[types.NamespacedName]
 	// Set for storing EndpointSlices' NamespacedNames.
 	allAssociatedEndpointSlices sets.Set[string]
 	// Set for storing Backends' NamespacedNames.
@@ -84,6 +86,7 @@ func newResourceMapping() *resourceMappings {
 		allAssociatedReferenceGrants:            sets.New[string](),
 		allAssociatedServiceImports:             sets.New[string](),
 		allAssociatedServices:                   make(map[types.NamespacedName]*corev1.Service),
+		proxyServiceIdentities:                  sets.New[types.NamespacedName](),
 		allAssociatedEndpointSlices:             sets.New[string](),
 		allAssociatedBackends:                   sets.New[string](),
 		allAssociatedSecrets:                    sets.New[string](),

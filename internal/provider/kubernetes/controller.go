@@ -843,8 +843,7 @@ func (r *gatewayAPIReconciler) managedGatewayClasses(ctx context.Context) ([]*gw
 	return cc.matchedClasses, nil
 }
 
-// addService records one snapshot per Service. A backend reference may discover
-// remote clusters after processRateLimitService has added the local Service.
+// addService records one snapshot per Service across all references.
 func (rm *resourceMappings) addService(resources *resource.Resources, svc *corev1.Service, hasRemote bool) *corev1.Service {
 	key := utils.NamespacedName(svc)
 	if existing := rm.allAssociatedServices[key]; existing != nil {
@@ -1019,7 +1018,10 @@ func (r *gatewayAPIReconciler) processBackendRefs(ctx context.Context, gwcResour
 		// Resolve direct references and KubernetesService Backends identically,
 		// even when only one of them references this Service.
 		if serviceKey != nil {
-			if r.remoteClusters != nil {
+			// Proxy topology and the managed rate limit cluster consume this same
+			// snapshot. A backendRef must not import remote endpoints for either.
+			if r.remoteClusters != nil && !r.isRateLimitService(serviceKey) &&
+				!resourceMappings.proxyServiceIdentities.Has(*serviceKey) {
 				remotes = r.remoteClusters.services(ctx, *serviceKey)
 			}
 			service := new(corev1.Service)
@@ -1092,12 +1094,8 @@ func (r *gatewayAPIReconciler) processBackendRefs(ctx context.Context, gwcResour
 						gwcResource.EndpointSlices = append(gwcResource.EndpointSlices, endpointSlice)
 					}
 				}
-				// When remote cluster discovery is enabled, every Service backendRef
-				// is resolved against every configured remote cluster, in addition to
-				// the local cluster, with no per-Service opt-in. Remote slices retain
-				// the Service label and namespace, so the translator naturally merges
-				// them with this local Service's endpoints. Reads come from
-				// watch-backed local caches.
+				// Remote slices retain the Service label and namespace so the
+				// translator merges them with the local Service's endpoints.
 				if len(remotes) > 0 {
 					remoteSlices, err := remotes.endpointSlices(ctx, backendService)
 					if err != nil {
@@ -2114,11 +2112,18 @@ func (r *gatewayAPIReconciler) processGateways(ctx context.Context, managedGC *g
 		return err
 	}
 
-	mergedGateways := false
-	if r.isGatewayClassMerged(managedGC.Name) {
-		mergedGateways = true
-		// processGatewayClassParamsRef has been called for this GatewayClass, its EnvoyProxy should exist in resourceTree
-		r.processServiceClusterForGatewayClass(ctx, resourceTree.EnvoyProxyForGatewayClass, managedGC, resourceMap)
+	// Resolve the proxy Service from this snapshot, including inherited Service
+	// names and the first reconcile before the merge-mode predicates are updated.
+	effectiveProxy := func(gatewayProxy *egv1a1.EnvoyProxy) *egv1a1.EnvoyProxy {
+		ep, err := gatewayapi.MergeEnvoyProxyConfigs(resourceTree.EnvoyProxyDefaultSpec, resourceTree.EnvoyProxyForGatewayClass, gatewayProxy)
+		if err != nil {
+			r.log.Error(err, "failed to merge EnvoyProxy configs for proxy Service")
+		}
+		return ep
+	}
+	mergedGateways := gatewayapi.IsMergeGatewaysEnabled(resourceTree)
+	if mergedGateways {
+		r.processServiceClusterForGatewayClass(ctx, effectiveProxy(nil), managedGC, resourceMap)
 	}
 
 	if len(gatewayList.Items) == 0 {
@@ -2310,12 +2315,7 @@ func (r *gatewayAPIReconciler) processGateways(ctx context.Context, managedGC *g
 				// processGatewayParamsRef has been called for this gateway, its EnvoyProxy should exist in resourceTree
 				ep = resourceTree.GetEnvoyProxy(gtw.Namespace, gtw.Spec.Infrastructure.ParametersRef.Name)
 			}
-			// when gateway's EnvoyProxy is nil and gatewayclass 's EnvoyProxy is not nil
-			// the specified proxySvcName should get from gatewayclass's EnvoyProxy
-			if ep == nil && resourceTree.EnvoyProxyForGatewayClass != nil {
-				ep = resourceTree.EnvoyProxyForGatewayClass
-			}
-			r.processServiceClusterForGateway(ctx, ep, gtw, resourceMap)
+			r.processServiceClusterForGateway(ctx, effectiveProxy(ep), gtw, resourceMap)
 		}
 
 		if !resourceMap.allAssociatedGateways.Has(gtwNamespacedName) {
@@ -2329,31 +2329,13 @@ func (r *gatewayAPIReconciler) processGateways(ctx context.Context, managedGC *g
 
 // Called on a GatewayClass when merged gateways mode is enabled for it.
 func (r *gatewayAPIReconciler) processServiceClusterForGatewayClass(ctx context.Context, ep *egv1a1.EnvoyProxy, gatewayClass *gwapiv1.GatewayClass, resourceMap *resourceMappings) {
-	// Skip processing if topology injector is disabled
-	if r.envoyGateway != nil && apihelpers.TopologyInjectorDisabled(r.envoyGateway) {
-		return
-	}
-
 	proxySvcName, proxySvcNamespace := proxy.ExpectedResourceHashedName(gatewayClass.Name), r.namespace
 
-	// Check if the service name was specified in EnvoyProxy
-	if ep != nil {
-		provider := apihelpers.GetEnvoyProxyProvider(ep)
-		if provider.Kubernetes != nil && provider.Kubernetes.EnvoyService != nil && provider.Kubernetes.EnvoyService.Name != nil {
-			proxySvcName = *provider.Kubernetes.EnvoyService.Name
-		}
-	}
-
-	r.insertProxyServiceIfExists(ctx, proxySvcName, proxySvcNamespace, resourceMap)
+	r.insertProxyServiceIfExists(ctx, ep, proxySvcName, proxySvcNamespace, resourceMap)
 }
 
 // Called on a Gateway when merged gateways mode is not enabled for its parent GatewayClass.
 func (r *gatewayAPIReconciler) processServiceClusterForGateway(ctx context.Context, ep *egv1a1.EnvoyProxy, gateway *gwapiv1.Gateway, resourceMap *resourceMappings) {
-	// Skip processing if topology injector is disabled
-	if r.envoyGateway != nil && apihelpers.TopologyInjectorDisabled(r.envoyGateway) {
-		return
-	}
-
 	proxySvcName, proxySvcNamespace := proxy.ExpectedResourceHashedName(utils.NamespacedName(gateway).String()), r.namespace
 	// Check if gateway namespaced mode is used. If it is, the service's name is the same as
 	// the gateway's and it lives in the gateway's namespace not the controller's.
@@ -2361,19 +2343,23 @@ func (r *gatewayAPIReconciler) processServiceClusterForGateway(ctx context.Conte
 		proxySvcName, proxySvcNamespace = gateway.Name, gateway.Namespace
 	}
 
-	// Check if the service name was specified in EnvoyProxy
-	if ep != nil {
-		provider := apihelpers.GetEnvoyProxyProvider(ep)
-		if provider.Kubernetes != nil && provider.Kubernetes.EnvoyService != nil && provider.Kubernetes.EnvoyService.Name != nil {
-			proxySvcName = *provider.Kubernetes.EnvoyService.Name
-		}
-	}
-
-	r.insertProxyServiceIfExists(ctx, proxySvcName, proxySvcNamespace, resourceMap)
+	r.insertProxyServiceIfExists(ctx, ep, proxySvcName, proxySvcNamespace, resourceMap)
 }
 
-func (r *gatewayAPIReconciler) insertProxyServiceIfExists(ctx context.Context, name, namespace string, resourceMap *resourceMappings) {
+func (r *gatewayAPIReconciler) insertProxyServiceIfExists(ctx context.Context, ep *egv1a1.EnvoyProxy, name, namespace string, resourceMap *resourceMappings) {
+	if ep != nil && ep.Spec.Provider != nil {
+		if kube := ep.Spec.Provider.Kubernetes; kube != nil && kube.EnvoyService != nil {
+			name = ptr.Deref(kube.EnvoyService.Name, name)
+		}
+	}
 	svcNN := types.NamespacedName{Name: name, Namespace: namespace}
+	// Reserve the exact proxy identity even while its local Service is being
+	// created. A matching remote Service cannot supply the Gateway's topology.
+	resourceMap.proxyServiceIdentities.Insert(svcNN)
+	if r.envoyGateway != nil && apihelpers.TopologyInjectorDisabled(r.envoyGateway) {
+		return
+	}
+
 	svc := new(corev1.Service)
 	err := r.client.Get(ctx, svcNN, svc)
 	// Only insert if service exists

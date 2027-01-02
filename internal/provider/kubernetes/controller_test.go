@@ -550,6 +550,113 @@ func TestProcessRateLimitService(t *testing.T) {
 	}
 }
 
+func TestRemoteDiscoveryManagedServices(t *testing.T) {
+	const controllerNS = "envoy-gateway-system"
+	gw := &gwapiv1.Gateway{ObjectMeta: metav1.ObjectMeta{Namespace: "ai", Name: "inference"}}
+	gc := &gwapiv1.GatewayClass{ObjectMeta: metav1.ObjectMeta{Name: "merged"}}
+	mergedName := proxy.ExpectedResourceHashedName(gc.Name)
+	for _, tc := range []struct {
+		name, namespace, service                    string
+		rateLimit, gateway, merged, disableTopology bool
+		missing, viaBackend, wantRemote             bool
+	}{
+		{name: "managed rate limit also referenced by route", namespace: controllerNS, service: rateLimitServiceName, rateLimit: true},
+		{name: "missing rate limit cannot use remote stub", namespace: controllerNS, service: rateLimitServiceName, rateLimit: true, missing: true},
+		{name: "rate limit disabled", namespace: controllerNS, service: rateLimitServiceName, wantRemote: true},
+		{name: "rate limit name in another namespace", namespace: "ai", service: rateLimitServiceName, rateLimit: true, wantRemote: true},
+		{name: "gateway namespace proxy", namespace: gw.Namespace, service: gw.Name, gateway: true},
+		{name: "proxy also referenced by KubernetesService Backend", namespace: gw.Namespace, service: gw.Name, gateway: true, viaBackend: true},
+		{name: "proxy without topology injection", namespace: gw.Namespace, service: gw.Name, gateway: true, disableTopology: true},
+		{name: "missing proxy cannot use remote stub", namespace: gw.Namespace, service: gw.Name, gateway: true, missing: true},
+		{name: "merged gateway proxy", namespace: controllerNS, service: mergedName, merged: true},
+		{name: "merged proxy with inherited name", namespace: controllerNS, service: "shared-proxy", merged: true},
+		{name: "proxy name in another namespace", namespace: controllerNS, service: gw.Name, gateway: true, wantRemote: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newTestRemoteClusterManager(t)
+			r := newGatewayAPIReconciler(m.log)
+			r.namespace, r.remoteClusters, r.gatewayNamespaceMode = controllerNS, m, true
+			if tc.rateLimit {
+				r.envoyGateway.RateLimit = &egv1a1.RateLimit{}
+			}
+			if tc.disableTopology {
+				r.envoyGateway.Provider = &egv1a1.EnvoyGatewayProvider{
+					Kubernetes: &egv1a1.EnvoyGatewayKubernetesProvider{},
+				}
+				r.envoyGateway.Provider.Kubernetes.TopologyInjector = &egv1a1.EnvoyGatewayTopologyInjector{Disable: new(true)}
+			}
+			svc := testRemoteService(tc.namespace, tc.service, 8081)
+			svc.Spec.Ports[0].Name = "http"
+			slice := func(name string) *discoveryv1.EndpointSlice {
+				es := testSlice(name, tc.service)
+				es.Namespace = tc.namespace
+				es.Ports[0].Name = new("http")
+				return es
+			}
+			addTestRemoteCluster(m, "east", fakeclient.NewClientBuilder().WithObjects(svc, slice("remote")).Build())
+			local := fakeclient.NewClientBuilder().WithScheme(envoygateway.GetScheme()).
+				WithIndex(&discoveryv1.EndpointSlice{}, serviceEndpointSliceIndex, serviceEndpointSliceIndexFunc).
+				WithIndex(&gwapiv1.Gateway{}, classGatewayIndex, gatewayIndexFunc)
+			if !tc.missing {
+				local.WithObjects(svc, slice("local"))
+			}
+			rm, res := newResourceMapping(), resource.NewResources()
+			ref := gwapiv1.BackendObjectReference{Name: gwapiv1.ObjectName(tc.service), Namespace: gatewayapi.NamespacePtr(tc.namespace)}
+			if tc.viaBackend {
+				local.WithObjects(&egv1a1.Backend{
+					ObjectMeta: metav1.ObjectMeta{Namespace: tc.namespace, Name: "indirect"},
+					Spec: egv1a1.BackendSpec{
+						Type:              new(egv1a1.BackendTypeKubernetesService),
+						KubernetesService: &egv1a1.KubernetesServiceReference{Name: ref.Name, Port: 8081},
+					},
+				})
+				ref.Name, ref.Group, ref.Kind = "indirect", new(gwapiv1.Group(egv1a1.GroupName)), new(gwapiv1.Kind(egv1a1.KindBackend))
+			}
+			r.client = local.Build()
+			rm.insertBackendRef(ref)
+			if tc.rateLimit {
+				err := r.processRateLimitService(t.Context(), res, rm)
+				if tc.missing || tc.namespace != controllerNS {
+					require.True(t, kerrors.IsNotFound(err))
+				} else {
+					require.NoError(t, err)
+				}
+			}
+			if tc.gateway {
+				r.processServiceClusterForGateway(t.Context(), nil, gw, rm)
+			}
+			if tc.merged {
+				res.EnvoyProxyDefaultSpec = &egv1a1.EnvoyProxySpec{MergeGateways: new(true)}
+				if tc.service != mergedName {
+					res.EnvoyProxyDefaultSpec.Provider = &egv1a1.EnvoyProxyProvider{
+						Kubernetes: &egv1a1.EnvoyProxyKubernetesProvider{
+							EnvoyService: &egv1a1.KubernetesServiceSpec{Name: new(tc.service)},
+						},
+					}
+				}
+				require.NoError(t, r.processGateways(t.Context(), gc, res, rm))
+			}
+			require.NoError(t, r.processBackendRefs(t.Context(), res, rm))
+			_, tracked := m.referencedServices[client.ObjectKeyFromObject(svc)]
+			require.Equal(t, tc.wantRemote, tracked)
+			if tc.missing {
+				require.Empty(t, res.Services)
+				require.Empty(t, res.EndpointSlices)
+				return
+			}
+			require.Len(t, res.Services, 1)
+			require.Equal(t, tc.wantRemote, res.Services[0].Labels[resource.RemoteClusterLabel] == "true")
+			if tc.wantRemote {
+				require.Len(t, res.EndpointSlices, 2)
+				require.Equal(t, "east/remote", res.EndpointSlices[1].Name)
+			} else {
+				require.Len(t, res.EndpointSlices, 1)
+			}
+			require.Equal(t, "local", res.EndpointSlices[0].Name)
+		})
+	}
+}
+
 func TestProcessGatewaysListsExtensionResourcesOnce(t *testing.T) {
 	const ns = "default"
 	extFilterGVK := schema.GroupVersionKind{Group: "gateway.example.io", Version: "v1alpha1", Kind: "CustomFilter"}
