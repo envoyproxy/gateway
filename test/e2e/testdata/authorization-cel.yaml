@@ -70,3 +70,39 @@ spec:
           values:
           - team-a
       cel: request.method == 'POST'
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: http-with-authorization-cel-bind
+  namespace: gateway-conformance-infra
+spec:
+  parentRefs:
+  - name: same-namespace
+  rules:
+  - matches:
+    - path:
+        type: PathPrefix
+        value: /authz-cel-bind
+    backendRefs:
+    - name: infra-backend-v1
+      port: 8080
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: authorization-cel-bind
+  namespace: gateway-conformance-infra
+spec:
+  targetRefs:
+  - group: gateway.networking.k8s.io
+    kind: HTTPRoute
+    name: http-with-authorization-cel-bind
+  authorization:
+    defaultAction: Deny
+    rules:
+    - name: allow-bound-headers
+      action: Allow
+      cel: >-
+        cel.bind(hdrs, request.headers,
+        hdrs['x-user'] == 'alice' && hdrs['x-role'] == 'admin')

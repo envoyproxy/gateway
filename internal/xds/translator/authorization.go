@@ -24,8 +24,6 @@ import (
 	ipmatcherv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/matching/input_matchers/ip/v3"
 	metadatav3 "github.com/envoyproxy/go-control-plane/envoy/extensions/matching/input_matchers/metadata/v3"
 	envoymatcherv3 "github.com/envoyproxy/go-control-plane/envoy/type/matcher/v3"
-	"github.com/google/cel-go/cel"
-	googleproto "google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 	"k8s.io/utils/ptr"
@@ -33,6 +31,7 @@ import (
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/ir"
+	egcel "github.com/envoyproxy/gateway/internal/utils/cel"
 	"github.com/envoyproxy/gateway/internal/utils/proto"
 	"github.com/envoyproxy/gateway/internal/utils/regex"
 	"github.com/envoyproxy/gateway/internal/xds/types"
@@ -415,35 +414,11 @@ func buildIPPredicate(clientCIDRs []*ir.CIDRMatch) (*matcherv3.Matcher_MatcherLi
 	}, nil
 }
 
-var celEnv, _ = cel.NewEnv()
-
-// parseCELToProto parses a CEL expression string into a cel.expr.ParsedExpr.
-// Envoy CEL matcherdoes not support the raw cel_expr_string form yet, so the expression must
-// be translated into the pre-parsed AST (cel_expr_parsed) instead.
-//
-// cel-go returns the google.api.expr.v1alpha1 ParsedExpr, which is wire-compatible
-// with the cel.expr.ParsedExpr expected by the xDS CelExpression message, so we
-// bridge them via proto marshal/unmarshal.
+// parseCELToProto parses an authorization CEL expression string into a cel.expr.ParsedExpr,
+// expanding any cel.bind macros inline so Envoy's CEL runtime can evaluate it with
+// comprehensions disabled.
 func parseCELToProto(celExpr string) (*expr.ParsedExpr, error) {
-	ast, issues := celEnv.Parse(celExpr)
-	if issues != nil && issues.Err() != nil {
-		return nil, fmt.Errorf("failed to parse CEL expression %q: %w", celExpr, issues.Err())
-	}
-
-	v1Parsed, err := cel.AstToParsedExpr(ast)
-	if err != nil {
-		return nil, fmt.Errorf("failed to convert CEL expression %q to parsed proto: %w", celExpr, err)
-	}
-
-	b, err := googleproto.Marshal(v1Parsed)
-	if err != nil {
-		return nil, err
-	}
-	parsed := &expr.ParsedExpr{}
-	if err := googleproto.Unmarshal(b, parsed); err != nil {
-		return nil, err
-	}
-	return parsed, nil
+	return egcel.ParseAndExpandAuthorizationExpression(celExpr)
 }
 
 func buildCELPredicate(celExpr string) (*matcherv3.Matcher_MatcherList_Predicate, error) {
