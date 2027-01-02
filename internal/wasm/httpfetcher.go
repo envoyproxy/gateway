@@ -79,7 +79,7 @@ func NewHTTPFetcher(requestTimeout time.Duration, requestMaxRetry int, logger lo
 			Timeout:   requestTimeout,
 			Transport: transport,
 		},
-		initialBackoff:  time.Millisecond * 500,
+		initialBackoff:  defaultInitialInterval,
 		requestMaxRetry: requestMaxRetry,
 		logger:          logger,
 		requestTimeout:  requestTimeout,
@@ -110,10 +110,10 @@ func (f *HTTPFetcher) Fetch(ctx context.Context, url string, allowInsecure bool,
 		}
 	}
 	attempts := 0
-	b := backoff.NewExponentialBackOff()
-	b.InitialInterval = defaultInitialInterval
-	b.MaxInterval = defaultMaxInterval
-	b.InitialInterval = f.initialBackoff
+	b := backoff.NewExponentialBackOff(
+		backoff.WithInitialInterval(f.initialBackoff),
+		backoff.WithMaxInterval(defaultMaxInterval),
+	)
 
 	var lastError error
 	for attempts < f.requestMaxRetry {
