@@ -62,7 +62,6 @@ func SkipTests(gatewayNamespaceMode bool) []suite.ConformanceTest {
 		tests.GRPCRouteMultipleRoutesAttachmentSameHostnameIntersection,
 		tests.HTTPRouteMultipleRoutesAttachmentSameHostnameIntersection,
 		tests.TLSRouteMultipleRoutesAttachmentSameHostnameIntersection,
-		tests.HTTPRouteBackendURLRewrite,
 	)
 	if gatewayNamespaceMode {
 		return skipTests
@@ -75,13 +74,10 @@ func SkipTests(gatewayNamespaceMode bool) []suite.ConformanceTest {
 
 // SkipFeatures is a list of features that are skipped in the conformance report.
 func SkipFeatures(gatewayNamespaceMode bool) sets.Set[features.FeatureName] {
-	// TODO: remove HTTPRouteBackendURLRewrite once the feature is implemented,
-	// it's skipped in the conformance tests until then.
 	// GatewayListenerFilters is not supported: listeners with pre-routing
 	// listener filters are rejected with Accepted=False.
 	skip := sets.New(
 		features.GatewayHTTPSListenerDetectMisdirectedRequestsFeature.Name,
-		features.HTTPRouteBackendURLRewriteFeature.Name,
 		features.GatewayListenerFiltersFeature.Name,
 	)
 	if gatewayNamespaceMode {

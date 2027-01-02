@@ -191,6 +191,38 @@ httpRoutes:
           backendRefs:
             - name: service-1
               port: 8080
+  # Rejected: the path rewrite of a backendRef would also apply to the transcoded gRPC method path.
+  - apiVersion: gateway.networking.k8s.io/v1
+    kind: HTTPRoute
+    metadata:
+      namespace: default
+      name: httproute-backend-path-rewrite
+    spec:
+      hostnames:
+        - backend-path.envoyproxy.io
+      parentRefs:
+        - namespace: envoy-gateway
+          name: gateway-1
+          sectionName: http
+      rules:
+        - matches:
+            - path:
+                value: "/v1"
+          filters:
+            - type: ExtensionRef
+              extensionRef:
+                group: gateway.envoyproxy.io
+                kind: HTTPRouteFilter
+                name: transcode
+          backendRefs:
+            - name: service-1
+              port: 8080
+              filters:
+                - type: URLRewrite
+                  urlRewrite:
+                    path:
+                      type: ReplacePrefixMatch
+                      replacePrefixMatch: /v2
 configMaps:
   - apiVersion: v1
     kind: ConfigMap
