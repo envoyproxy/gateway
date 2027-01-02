@@ -81,12 +81,16 @@ type resourceMappings struct {
 }
 
 func newResourceMapping() *resourceMappings {
+	return newResourceMappingWithProxyServices(sets.New[types.NamespacedName]())
+}
+
+func newResourceMappingWithProxyServices(proxyServiceIdentities sets.Set[types.NamespacedName]) *resourceMappings {
 	return &resourceMappings{
 		allAssociatedGateways:                   sets.New[string](),
 		allAssociatedReferenceGrants:            sets.New[string](),
 		allAssociatedServiceImports:             sets.New[string](),
 		allAssociatedServices:                   make(map[types.NamespacedName]*corev1.Service),
-		proxyServiceIdentities:                  sets.New[types.NamespacedName](),
+		proxyServiceIdentities:                  proxyServiceIdentities,
 		allAssociatedEndpointSlices:             sets.New[string](),
 		allAssociatedBackends:                   sets.New[string](),
 		allAssociatedSecrets:                    sets.New[string](),

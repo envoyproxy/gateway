@@ -450,23 +450,33 @@ func (r *gatewayAPIReconciler) Reconcile(ctx context.Context, _ reconcile.Reques
 		return reconcile.Result{}, nil
 	}
 
-	// Collect all the Gateway API resources, Envoy Gateway customized resources,
-	// and their referenced resources for the managed GatewayClasses, and store
-	// them per GatewayClass.
-	// For example:
-	// - Gateway API resources: Gateways, xRoutes ...
-	// - Envoy Gateway customized resources: EnvoyPatchPolicies, ClientTrafficPolicies, BackendTrafficPolicies ...
-	// - Referenced resources: Services, ServiceImports, EndpointSlices, Secrets, ConfigMaps ...
-	gwcResources := make(resource.ControllerResources, 0, len(managedGCs))
-	for _, managedGC := range managedGCs {
-		gwcResource, err := r.reconcileGatewayClass(ctx, managedGC, gcStatusToDelete, logger)
+	// A route can target the proxy Service of another managed GatewayClass.
+	// With remote discovery, defer backend resolution until all classes have
+	// reserved their proxy names. All other mappings remain class-local.
+	proxyServiceIdentities := sets.New[types.NamespacedName]()
+	gwcResources := make(resource.ControllerResources, len(managedGCs))
+	var pending []*resourceMappings
+	if r.remoteClusters != nil && len(managedGCs) > 1 {
+		pending = make([]*resourceMappings, len(managedGCs))
+	}
+	for i, managedGC := range managedGCs {
+		mapping := newResourceMappingWithProxyServices(proxyServiceIdentities)
+		gwcResources[i], err = r.collectGatewayClassResources(ctx, managedGC, gcStatusToDelete, mapping, logger)
 		if err != nil {
-			// A transient error here aborts the entire Reconcile call: managedGCs after this
-			// one are left unprocessed this pass, and GatewayAPIResources is never Store()'d
-			// below, so the previous snapshot is left untouched until the workqueue retries.
 			return reconcile.Result{}, err
 		}
-		gwcResources = append(gwcResources, gwcResource)
+		if pending != nil {
+			pending[i] = mapping
+			continue
+		}
+		if err := r.resolveGatewayClassBackends(ctx, gwcResources[i], mapping, logger); err != nil {
+			return reconcile.Result{}, err
+		}
+	}
+	for i, mapping := range pending {
+		if err := r.resolveGatewayClassBackends(ctx, gwcResources[i], mapping, logger); err != nil {
+			return reconcile.Result{}, err
+		}
 	}
 	if r.remoteClusters != nil {
 		r.remoteClusters.commitServiceTracking()
@@ -508,14 +518,12 @@ func (r *gatewayAPIReconciler) Reconcile(ctx context.Context, _ reconcile.Reques
 	return reconcile.Result{}, nil
 }
 
-// reconcileGatewayClass reconciles a single managed GatewayClass: it processes its
-// parametersRef, referenced secrets/services, Gateways, policies, and BackendRefs, updates its
-// Accepted status and finalizer, and returns the collected resource.Resources for this class.
-//
-// A transient error aborts processing for this GatewayClass and is returned to the caller.
-// The caller (Reconcile) in turn aborts the entire Reconcile call on any such error, so the
-// workqueue retries the whole batch - this mirrors the original inline behavior exactly.
-func (r *gatewayAPIReconciler) reconcileGatewayClass(ctx context.Context, managedGC *gwapiv1.GatewayClass, gcStatusToDelete sets.Set[types.NamespacedName], logger logging.Logger) (*resource.Resources, error) {
+// collectGatewayClassResources collects the class's Gateways, policies and
+// backend references, reserving proxy Service names for local discovery.
+func (r *gatewayAPIReconciler) collectGatewayClassResources(
+	ctx context.Context, managedGC *gwapiv1.GatewayClass, gcStatusToDelete sets.Set[types.NamespacedName],
+	gwcResourceMapping *resourceMappings, logger logging.Logger,
+) (*resource.Resources, error) {
 	// Initialize resource types.
 	gwcResource := resource.NewResources()
 	gwcResource.GatewayClass = managedGC
@@ -526,7 +534,6 @@ func (r *gatewayAPIReconciler) reconcileGatewayClass(ctx context.Context, manage
 		gwcResource.EnvoyProxyDefaultSpec = apihelpers.GetEnvoyProxyDefaultSpec(r.envoyGateway)
 	}
 
-	gwcResourceMapping := newResourceMapping()
 	gcLogger := logger.WithValues("GatewayClass", managedGC.Name)
 	// Process the parametersRef of the accepted GatewayClass.
 	// This should run before processGateways and processBackendRefs
@@ -727,13 +734,23 @@ func (r *gatewayAPIReconciler) reconcileGatewayClass(ctx context.Context, manage
 		gcLogger.Error(err, "failed to process policy target ReferenceGrants for GatewayClass")
 	}
 
+	return gwcResource, nil
+}
+
+// resolveGatewayClassBackends resolves backend references and finalizes the class.
+func (r *gatewayAPIReconciler) resolveGatewayClassBackends(
+	ctx context.Context, gwcResource *resource.Resources, gwcResourceMapping *resourceMappings, logger logging.Logger,
+) error {
+	managedGC := gwcResource.GatewayClass
+	gcLogger := logger.WithValues("GatewayClass", managedGC.Name)
+
 	// Add the referenced services, ServiceImports, and EndpointSlices in
 	// the collected BackendRefs to the resourceTree.
 	// BackendRefs are referred by various Route objects and the ExtAuth in SecurityPolicies.
-	if err = r.processBackendRefs(ctx, gwcResource, gwcResourceMapping); err != nil {
+	if err := r.processBackendRefs(ctx, gwcResource, gwcResourceMapping); err != nil {
 		if isTransientError(err) {
 			gcLogger.Error(err, "transient error processing BackendRefs")
-			return nil, err
+			return err
 		}
 
 		gcLogger.Error(err, "failed to process BackendRefs for GatewayClass")
@@ -746,7 +763,7 @@ func (r *gatewayAPIReconciler) reconcileGatewayClass(ctx context.Context, manage
 		if err != nil {
 			if isTransientError(err) {
 				gcLogger.Error(err, "transient error getting namespace", "namespace", ns)
-				return nil, err
+				return err
 			}
 			gcLogger.Error(err, "unable to find the namespace", "namespace", ns)
 			if kerrors.IsNotFound(err) {
@@ -768,7 +785,7 @@ func (r *gatewayAPIReconciler) reconcileGatewayClass(ctx context.Context, manage
 		if err := r.removeFinalizer(ctx, managedGC); err != nil {
 			if isTransientError(err) {
 				gcLogger.Error(err, "transient error removing finalizer from GatewayClass")
-				return nil, err
+				return err
 			}
 			gcLogger.Error(err, "failed to remove finalizer from GatewayClass")
 		}
@@ -777,13 +794,13 @@ func (r *gatewayAPIReconciler) reconcileGatewayClass(ctx context.Context, manage
 		if err := r.addFinalizer(ctx, managedGC); err != nil {
 			if isTransientError(err) {
 				gcLogger.Error(err, "transient error adding finalizer to gatewayClass")
-				return nil, err
+				return err
 			}
 			gcLogger.Error(err, "failed adding finalizer to gatewayClass")
 		}
 	}
 
-	return gwcResource, nil
+	return nil
 }
 
 func (r *gatewayAPIReconciler) loadGatewayClassStatusToDelete() sets.Set[types.NamespacedName] {

@@ -47,6 +47,7 @@ import (
 	"github.com/envoyproxy/gateway/internal/gatewayapi/resource"
 	"github.com/envoyproxy/gateway/internal/infrastructure/kubernetes/proxy"
 	"github.com/envoyproxy/gateway/internal/logging"
+	"github.com/envoyproxy/gateway/internal/message"
 	"github.com/envoyproxy/gateway/internal/provider/kubernetes/test"
 	"github.com/envoyproxy/gateway/internal/utils"
 )
@@ -655,6 +656,65 @@ func TestRemoteDiscoveryManagedServices(t *testing.T) {
 			require.Equal(t, "local", res.EndpointSlices[0].Name)
 		})
 	}
+}
+
+func TestRemoteDiscoveryProxyServicesAcrossGatewayClasses(t *testing.T) {
+	ctx := t.Context()
+	cfg, err := config.New(os.Stdout, os.Stderr)
+	require.NoError(t, err)
+	cfg.EnvoyGateway.Provider = &egv1a1.EnvoyGatewayProvider{Type: egv1a1.ProviderTypeCustom}
+	r, err := NewOfflineGatewayAPIController(ctx, cfg, nil, new(message.ProviderResources))
+	require.NoError(t, err)
+	r.gatewayNamespaceMode = true
+	r.remoteClusters = newTestRemoteClusterManager(t)
+	close(r.remoteClusters.initialSync)
+
+	// Each class references the other's proxy, so one reference always precedes
+	// its owner regardless of the order in which GatewayClasses are listed.
+	a := types.NamespacedName{Namespace: "ai", Name: "proxy-a"}
+	b := types.NamespacedName{Namespace: "ai", Name: "proxy-b"}
+	gwA := test.GetGateway(a, "class-a", 8080)
+	gwB := test.GetGateway(b, "class-b", 8080)
+	route := func(from, to types.NamespacedName) *gwapiv1.HTTPRoute {
+		return test.GetHTTPRoute(from, from.Name, gwapiv1.BackendObjectReference{
+			Name: gwapiv1.ObjectName(to.Name), Port: new(gwapiv1.PortNumber(8080)),
+		}, "")
+	}
+	// Only B's proxy Service has been created locally.
+	for _, obj := range []client.Object{
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ai"}},
+		test.GetGatewayClass("class-a", r.classController, nil), gwA, route(a, b),
+		test.GetGatewayClass("class-b", r.classController, nil), gwB, route(b, a),
+		testRemoteService("ai", b.Name, 8080), testSlice("local-b", b.Name),
+	} {
+		require.NoError(t, r.Client.Create(ctx, obj))
+	}
+	addTestRemoteCluster(r.remoteClusters, "east", fakeclient.NewClientBuilder().WithObjects(
+		testRemoteService("ai", a.Name, 8080), testSlice("remote-a", a.Name),
+		testRemoteService("ai", b.Name, 8080), testSlice("remote-b", b.Name),
+	).Build())
+
+	require.NoError(t, r.Reconcile(ctx))
+	require.Empty(t, r.remoteClusters.referencedServices)
+	for _, class := range []string{"class-a", "class-b"} {
+		res := r.resources.GetResourcesByGatewayClass(class)
+		require.NotNil(t, res)
+		require.Len(t, res.HTTPRoutes, 1)
+		require.Len(t, res.Services, 1)
+		require.Equal(t, b, client.ObjectKeyFromObject(res.Services[0]))
+		require.NotContains(t, res.Services[0].Labels, resource.RemoteClusterLabel)
+		require.Len(t, res.EndpointSlices, 1)
+		require.Equal(t, "local-b", res.EndpointSlices[0].Name)
+	}
+
+	// Once B is gone, the same Service is an ordinary backend for A.
+	require.NoError(t, r.Client.Delete(ctx, gwB))
+	require.NoError(t, r.Reconcile(ctx))
+	require.Contains(t, r.remoteClusters.referencedServices, b)
+	res := r.resources.GetResourcesByGatewayClass("class-a")
+	require.Len(t, res.Services, 1)
+	require.Equal(t, "true", res.Services[0].Labels[resource.RemoteClusterLabel])
+	require.Len(t, res.EndpointSlices, 2)
 }
 
 func TestProcessGatewaysListsExtensionResourcesOnce(t *testing.T) {
