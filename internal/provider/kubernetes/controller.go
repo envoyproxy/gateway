@@ -823,6 +823,7 @@ func (r *gatewayAPIReconciler) processBackendRefs(ctx context.Context, gwcResour
 			"name", backendName)
 		logger.Info("processing Backend")
 		nn := types.NamespacedName{Namespace: backendNs, Name: backendName}
+		var resolvedService *types.NamespacedName
 		var endpointSliceLabelKey string
 		var endpointSliceIndex string
 		endpointSliceName := string(backendRef.Name)
@@ -853,6 +854,10 @@ func (r *gatewayAPIReconciler) processBackendRefs(ctx context.Context, gwcResour
 			}
 
 		case backendRefKind == resource.KindService:
+			// A KubernetesService Backend may have already added this Service and its EndpointSlices.
+			if resourceMappings.resolvedBackendServices.Has(nn) {
+				continue
+			}
 			service := new(corev1.Service)
 			err := r.client.Get(ctx, nn, service)
 			if err != nil {
@@ -861,6 +866,7 @@ func (r *gatewayAPIReconciler) processBackendRefs(ctx context.Context, gwcResour
 				}
 				logger.Error(err, "failed to get Service")
 			} else {
+				resolvedService = &nn
 				resourceMappings.allAssociatedNamespaces.Insert(service.Namespace)
 				svcKey := utils.NamespacedName(service).String()
 				if !resourceMappings.allAssociatedServices.Has(svcKey) {
@@ -919,24 +925,28 @@ func (r *gatewayAPIReconciler) processBackendRefs(ctx context.Context, gwcResour
 			// Service and its EndpointSlices are added the same way a Service backendRef adds them.
 			if backend.Spec.Type != nil && *backend.Spec.Type == egv1a1.BackendTypeKubernetesService && backend.Spec.KubernetesService != nil {
 				svcNN := types.NamespacedName{Namespace: backend.Namespace, Name: string(backend.Spec.KubernetesService.Name)}
-				service := new(corev1.Service)
-				if err := r.client.Get(ctx, svcNN, service); err != nil {
-					if isTransientError(err) {
-						return err
+				// Several Backends can share a Service, so only read it and its EndpointSlices once.
+				if !resourceMappings.resolvedBackendServices.Has(svcNN) {
+					service := new(corev1.Service)
+					if err := r.client.Get(ctx, svcNN, service); err != nil {
+						if isTransientError(err) {
+							return err
+						}
+						logger.Error(err, "failed to get Service of KubernetesService Backend")
+					} else {
+						resolvedService = &svcNN
+						resourceMappings.allAssociatedNamespaces.Insert(service.Namespace)
+						svcKey := utils.NamespacedName(service).String()
+						if !resourceMappings.allAssociatedServices.Has(svcKey) {
+							resourceMappings.allAssociatedServices.Insert(svcKey)
+							gwcResource.Services = append(gwcResource.Services, service)
+							logger.Info("added Service of KubernetesService Backend to resource tree")
+						}
 					}
-					logger.Error(err, "failed to get Service of KubernetesService Backend")
-				} else {
-					resourceMappings.allAssociatedNamespaces.Insert(service.Namespace)
-					svcKey := utils.NamespacedName(service).String()
-					if !resourceMappings.allAssociatedServices.Has(svcKey) {
-						resourceMappings.allAssociatedServices.Insert(svcKey)
-						gwcResource.Services = append(gwcResource.Services, service)
-						logger.Info("added Service of KubernetesService Backend to resource tree")
-					}
+					endpointSliceLabelKey = discoveryv1.LabelServiceName
+					endpointSliceIndex = serviceEndpointSliceIndex
+					endpointSliceName = svcNN.Name
 				}
-				endpointSliceLabelKey = discoveryv1.LabelServiceName
-				endpointSliceIndex = serviceEndpointSliceIndex
-				endpointSliceName = svcNN.Name
 			}
 
 			if backend.Spec.TLS != nil && backend.Spec.TLS.CACertificateRefs != nil {
@@ -1008,6 +1018,7 @@ func (r *gatewayAPIReconciler) processBackendRefs(ctx context.Context, gwcResour
 					return err
 				}
 				logger.Error(err, "failed to get EndpointSlices")
+				resolvedService = nil
 			} else {
 				for i := range endpointSliceList.Items {
 					endpointSlice := &endpointSliceList.Items[i]
@@ -1021,6 +1032,11 @@ func (r *gatewayAPIReconciler) processBackendRefs(ctx context.Context, gwcResour
 					}
 				}
 			}
+		}
+
+		// Only skip later references once both reads succeeded, so that failed ones are retried.
+		if resolvedService != nil {
+			resourceMappings.resolvedBackendServices.Insert(*resolvedService)
 		}
 	}
 	return nil
