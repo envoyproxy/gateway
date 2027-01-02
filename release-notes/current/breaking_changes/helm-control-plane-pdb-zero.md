@@ -1,0 +1,1 @@
+The Helm chart now honors an explicit `podDisruptionBudget.maxUnavailable: 0` for the Envoy Gateway control plane. Before upgrading, remove that setting if you relied on it being ignored to disable the budget or to use `minAvailable` instead. Setting both limits now fails rendering.

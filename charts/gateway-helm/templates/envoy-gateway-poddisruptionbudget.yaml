@@ -1,15 +1,22 @@
-{{- if or (and .Values.podDisruptionBudget.minAvailable (ge (int .Values.podDisruptionBudget.minAvailable) 1) ) (and .Values.podDisruptionBudget.maxUnavailable (ge (int .Values.podDisruptionBudget.maxUnavailable) 1) )}}
+{{- $minAvailable := .Values.podDisruptionBudget.minAvailable }}
+{{- $maxUnavailable := .Values.podDisruptionBudget.maxUnavailable }}
+{{- /* Keep numeric minAvailable: 0 as the default that disables the budget. */}}
+{{- $hasMinAvailable := or (gt (int $minAvailable) 0) (hasSuffix "%" (toString $minAvailable)) }}
+{{- $hasMaxUnavailable := or (ge (int $maxUnavailable) 1) (eq (toString $maxUnavailable) "0") (hasSuffix "%" (toString $maxUnavailable)) }}
+{{- if and $hasMinAvailable $hasMaxUnavailable }}
+{{- fail "Set only one of podDisruptionBudget.minAvailable and podDisruptionBudget.maxUnavailable" }}
+{{- end }}
+{{- if or $hasMinAvailable $hasMaxUnavailable }}
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
   name: envoy-gateway
   namespace: {{ include "eg.namespace" . }}
 spec:
-  {{- if and .Values.podDisruptionBudget.minAvailable }}
-  minAvailable: {{ .Values.podDisruptionBudget.minAvailable }}
-  {{- end }}
-  {{- if .Values.podDisruptionBudget.maxUnavailable }}
-  maxUnavailable: {{ .Values.podDisruptionBudget.maxUnavailable }}
+  {{- if $hasMinAvailable }}
+  minAvailable: {{ $minAvailable }}
+  {{- else }}
+  maxUnavailable: {{ $maxUnavailable }}
   {{- end }}
   {{- if .Values.podDisruptionBudget.unhealthyPodEvictionPolicy }}
   unhealthyPodEvictionPolicy: {{ .Values.podDisruptionBudget.unhealthyPodEvictionPolicy }}
