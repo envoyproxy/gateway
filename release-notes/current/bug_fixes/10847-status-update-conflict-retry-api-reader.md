@@ -1,0 +1,1 @@
+Fixed the status updater retrying conflict errors against the informer cache instead of the API server, which could drop a status update or skip it as unchanged when the cache lagged behind the live object.
