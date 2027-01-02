@@ -22,6 +22,7 @@ import (
 	"github.com/envoyproxy/gateway/internal/infrastructure/common"
 	"github.com/envoyproxy/gateway/internal/logging"
 	"github.com/envoyproxy/gateway/internal/message"
+	"github.com/envoyproxy/gateway/internal/utils/cert"
 	"github.com/envoyproxy/gateway/internal/utils/file"
 )
 
@@ -80,6 +81,14 @@ func NewInfra(_ context.Context, cfg *config.Server, logger logging.Logger, erro
 	paths, err := GetPaths(hostCfg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to determine paths: %w", err)
+	}
+
+	// Envoy runs on this host, so a missing trust store would otherwise only show up as TLS failures
+	// on the backends that use it.
+	if _, err := os.Stat(cert.SystemCertPath); err != nil {
+		logger.Sugar().Warnw("system trust store not found; upstream TLS that uses the system CA certificates will fail. "+
+			"Set provider.custom.infrastructure.host.systemCACertificatesPath to its location",
+			"path", cert.SystemCertPath, "error", err)
 	}
 
 	// Ensure the data directory exists
