@@ -28839,6 +28839,25 @@ spec:
                           Parameter takes effect only when split_external_local_origin_errors is set to true.
                         format: int32
                         type: integer
+                      enforcingLocalOriginSuccessRate:
+                        description: |-
+                          EnforcingLocalOriginSuccessRate is the percentage chance of ejecting an
+                          endpoint identified as an outlier by local-origin success-rate statistics.
+                          A value of 0 disables ejection by this detector. If omitted, Envoy uses its
+                          default of 100. This field only takes effect when splitExternalLocalOriginErrors is true.
+                        format: int32
+                        maximum: 100
+                        minimum: 0
+                        type: integer
+                      enforcingSuccessRate:
+                        description: |-
+                          EnforcingSuccessRate is the percentage chance of ejecting an endpoint
+                          identified as an outlier by success-rate statistics. A value of 0 disables
+                          ejection by this detector. If omitted, Envoy uses its default of 100.
+                        format: int32
+                        maximum: 100
+                        minimum: 0
+                        type: integer
                       failurePercentageThreshold:
                         description: |-
                           FailurePercentageThreshold sets the failure percentage threshold for outlier detection.
@@ -35545,6 +35564,25 @@ spec:
                                     Parameter takes effect only when split_external_local_origin_errors is set to true.
                                   format: int32
                                   type: integer
+                                enforcingLocalOriginSuccessRate:
+                                  description: |-
+                                    EnforcingLocalOriginSuccessRate is the percentage chance of ejecting an
+                                    endpoint identified as an outlier by local-origin success-rate statistics.
+                                    A value of 0 disables ejection by this detector. If omitted, Envoy uses its
+                                    default of 100. This field only takes effect when splitExternalLocalOriginErrors is true.
+                                  format: int32
+                                  maximum: 100
+                                  minimum: 0
+                                  type: integer
+                                enforcingSuccessRate:
+                                  description: |-
+                                    EnforcingSuccessRate is the percentage chance of ejecting an endpoint
+                                    identified as an outlier by success-rate statistics. A value of 0 disables
+                                    ejection by this detector. If omitted, Envoy uses its default of 100.
+                                  format: int32
+                                  maximum: 100
+                                  minimum: 0
+                                  type: integer
                                 failurePercentageThreshold:
                                   description: |-
                                     FailurePercentageThreshold sets the failure percentage threshold for outlier detection.
@@ -37264,6 +37302,25 @@ spec:
                                     ConsecutiveLocalOriginFailures sets the number of consecutive local origin failures triggering ejection.
                                     Parameter takes effect only when split_external_local_origin_errors is set to true.
                                   format: int32
+                                  type: integer
+                                enforcingLocalOriginSuccessRate:
+                                  description: |-
+                                    EnforcingLocalOriginSuccessRate is the percentage chance of ejecting an
+                                    endpoint identified as an outlier by local-origin success-rate statistics.
+                                    A value of 0 disables ejection by this detector. If omitted, Envoy uses its
+                                    default of 100. This field only takes effect when splitExternalLocalOriginErrors is true.
+                                  format: int32
+                                  maximum: 100
+                                  minimum: 0
+                                  type: integer
+                                enforcingSuccessRate:
+                                  description: |-
+                                    EnforcingSuccessRate is the percentage chance of ejecting an endpoint
+                                    identified as an outlier by success-rate statistics. A value of 0 disables
+                                    ejection by this detector. If omitted, Envoy uses its default of 100.
+                                  format: int32
+                                  maximum: 100
+                                  minimum: 0
                                   type: integer
                                 failurePercentageThreshold:
                                   description: |-
@@ -52639,6 +52696,25 @@ spec:
                                                       Parameter takes effect only when split_external_local_origin_errors is set to true.
                                                     format: int32
                                                     type: integer
+                                                  enforcingLocalOriginSuccessRate:
+                                                    description: |-
+                                                      EnforcingLocalOriginSuccessRate is the percentage chance of ejecting an
+                                                      endpoint identified as an outlier by local-origin success-rate statistics.
+                                                      A value of 0 disables ejection by this detector. If omitted, Envoy uses its
+                                                      default of 100. This field only takes effect when splitExternalLocalOriginErrors is true.
+                                                    format: int32
+                                                    maximum: 100
+                                                    minimum: 0
+                                                    type: integer
+                                                  enforcingSuccessRate:
+                                                    description: |-
+                                                      EnforcingSuccessRate is the percentage chance of ejecting an endpoint
+                                                      identified as an outlier by success-rate statistics. A value of 0 disables
+                                                      ejection by this detector. If omitted, Envoy uses its default of 100.
+                                                    format: int32
+                                                    maximum: 100
+                                                    minimum: 0
+                                                    type: integer
                                                   failurePercentageThreshold:
                                                     description: |-
                                                       FailurePercentageThreshold sets the failure percentage threshold for outlier detection.
@@ -54571,6 +54647,25 @@ spec:
                                                       ConsecutiveLocalOriginFailures sets the number of consecutive local origin failures triggering ejection.
                                                       Parameter takes effect only when split_external_local_origin_errors is set to true.
                                                     format: int32
+                                                    type: integer
+                                                  enforcingLocalOriginSuccessRate:
+                                                    description: |-
+                                                      EnforcingLocalOriginSuccessRate is the percentage chance of ejecting an
+                                                      endpoint identified as an outlier by local-origin success-rate statistics.
+                                                      A value of 0 disables ejection by this detector. If omitted, Envoy uses its
+                                                      default of 100. This field only takes effect when splitExternalLocalOriginErrors is true.
+                                                    format: int32
+                                                    maximum: 100
+                                                    minimum: 0
+                                                    type: integer
+                                                  enforcingSuccessRate:
+                                                    description: |-
+                                                      EnforcingSuccessRate is the percentage chance of ejecting an endpoint
+                                                      identified as an outlier by success-rate statistics. A value of 0 disables
+                                                      ejection by this detector. If omitted, Envoy uses its default of 100.
+                                                    format: int32
+                                                    maximum: 100
+                                                    minimum: 0
                                                     type: integer
                                                   failurePercentageThreshold:
                                                     description: |-
@@ -56898,6 +56993,25 @@ spec:
                                                 Parameter takes effect only when split_external_local_origin_errors is set to true.
                                               format: int32
                                               type: integer
+                                            enforcingLocalOriginSuccessRate:
+                                              description: |-
+                                                EnforcingLocalOriginSuccessRate is the percentage chance of ejecting an
+                                                endpoint identified as an outlier by local-origin success-rate statistics.
+                                                A value of 0 disables ejection by this detector. If omitted, Envoy uses its
+                                                default of 100. This field only takes effect when splitExternalLocalOriginErrors is true.
+                                              format: int32
+                                              maximum: 100
+                                              minimum: 0
+                                              type: integer
+                                            enforcingSuccessRate:
+                                              description: |-
+                                                EnforcingSuccessRate is the percentage chance of ejecting an endpoint
+                                                identified as an outlier by success-rate statistics. A value of 0 disables
+                                                ejection by this detector. If omitted, Envoy uses its default of 100.
+                                              format: int32
+                                              maximum: 100
+                                              minimum: 0
+                                              type: integer
                                             failurePercentageThreshold:
                                               description: |-
                                                 FailurePercentageThreshold sets the failure percentage threshold for outlier detection.
@@ -58932,6 +59046,25 @@ spec:
                                           ConsecutiveLocalOriginFailures sets the number of consecutive local origin failures triggering ejection.
                                           Parameter takes effect only when split_external_local_origin_errors is set to true.
                                         format: int32
+                                        type: integer
+                                      enforcingLocalOriginSuccessRate:
+                                        description: |-
+                                          EnforcingLocalOriginSuccessRate is the percentage chance of ejecting an
+                                          endpoint identified as an outlier by local-origin success-rate statistics.
+                                          A value of 0 disables ejection by this detector. If omitted, Envoy uses its
+                                          default of 100. This field only takes effect when splitExternalLocalOriginErrors is true.
+                                        format: int32
+                                        maximum: 100
+                                        minimum: 0
+                                        type: integer
+                                      enforcingSuccessRate:
+                                        description: |-
+                                          EnforcingSuccessRate is the percentage chance of ejecting an endpoint
+                                          identified as an outlier by success-rate statistics. A value of 0 disables
+                                          ejection by this detector. If omitted, Envoy uses its default of 100.
+                                        format: int32
+                                        maximum: 100
+                                        minimum: 0
                                         type: integer
                                       failurePercentageThreshold:
                                         description: |-
@@ -63065,6 +63198,25 @@ spec:
                                       Parameter takes effect only when split_external_local_origin_errors is set to true.
                                     format: int32
                                     type: integer
+                                  enforcingLocalOriginSuccessRate:
+                                    description: |-
+                                      EnforcingLocalOriginSuccessRate is the percentage chance of ejecting an
+                                      endpoint identified as an outlier by local-origin success-rate statistics.
+                                      A value of 0 disables ejection by this detector. If omitted, Envoy uses its
+                                      default of 100. This field only takes effect when splitExternalLocalOriginErrors is true.
+                                    format: int32
+                                    maximum: 100
+                                    minimum: 0
+                                    type: integer
+                                  enforcingSuccessRate:
+                                    description: |-
+                                      EnforcingSuccessRate is the percentage chance of ejecting an endpoint
+                                      identified as an outlier by success-rate statistics. A value of 0 disables
+                                      ejection by this detector. If omitted, Envoy uses its default of 100.
+                                    format: int32
+                                    maximum: 100
+                                    minimum: 0
+                                    type: integer
                                   failurePercentageThreshold:
                                     description: |-
                                       FailurePercentageThreshold sets the failure percentage threshold for outlier detection.
@@ -64836,6 +64988,25 @@ spec:
                                       ConsecutiveLocalOriginFailures sets the number of consecutive local origin failures triggering ejection.
                                       Parameter takes effect only when split_external_local_origin_errors is set to true.
                                     format: int32
+                                    type: integer
+                                  enforcingLocalOriginSuccessRate:
+                                    description: |-
+                                      EnforcingLocalOriginSuccessRate is the percentage chance of ejecting an
+                                      endpoint identified as an outlier by local-origin success-rate statistics.
+                                      A value of 0 disables ejection by this detector. If omitted, Envoy uses its
+                                      default of 100. This field only takes effect when splitExternalLocalOriginErrors is true.
+                                    format: int32
+                                    maximum: 100
+                                    minimum: 0
+                                    type: integer
+                                  enforcingSuccessRate:
+                                    description: |-
+                                      EnforcingSuccessRate is the percentage chance of ejecting an endpoint
+                                      identified as an outlier by success-rate statistics. A value of 0 disables
+                                      ejection by this detector. If omitted, Envoy uses its default of 100.
+                                    format: int32
+                                    maximum: 100
+                                    minimum: 0
                                     type: integer
                                   failurePercentageThreshold:
                                     description: |-
@@ -66949,6 +67120,25 @@ spec:
                                             ConsecutiveLocalOriginFailures sets the number of consecutive local origin failures triggering ejection.
                                             Parameter takes effect only when split_external_local_origin_errors is set to true.
                                           format: int32
+                                          type: integer
+                                        enforcingLocalOriginSuccessRate:
+                                          description: |-
+                                            EnforcingLocalOriginSuccessRate is the percentage chance of ejecting an
+                                            endpoint identified as an outlier by local-origin success-rate statistics.
+                                            A value of 0 disables ejection by this detector. If omitted, Envoy uses its
+                                            default of 100. This field only takes effect when splitExternalLocalOriginErrors is true.
+                                          format: int32
+                                          maximum: 100
+                                          minimum: 0
+                                          type: integer
+                                        enforcingSuccessRate:
+                                          description: |-
+                                            EnforcingSuccessRate is the percentage chance of ejecting an endpoint
+                                            identified as an outlier by success-rate statistics. A value of 0 disables
+                                            ejection by this detector. If omitted, Envoy uses its default of 100.
+                                          format: int32
+                                          maximum: 100
+                                          minimum: 0
                                           type: integer
                                         failurePercentageThreshold:
                                           description: |-
@@ -69236,6 +69426,25 @@ spec:
                                       ConsecutiveLocalOriginFailures sets the number of consecutive local origin failures triggering ejection.
                                       Parameter takes effect only when split_external_local_origin_errors is set to true.
                                     format: int32
+                                    type: integer
+                                  enforcingLocalOriginSuccessRate:
+                                    description: |-
+                                      EnforcingLocalOriginSuccessRate is the percentage chance of ejecting an
+                                      endpoint identified as an outlier by local-origin success-rate statistics.
+                                      A value of 0 disables ejection by this detector. If omitted, Envoy uses its
+                                      default of 100. This field only takes effect when splitExternalLocalOriginErrors is true.
+                                    format: int32
+                                    maximum: 100
+                                    minimum: 0
+                                    type: integer
+                                  enforcingSuccessRate:
+                                    description: |-
+                                      EnforcingSuccessRate is the percentage chance of ejecting an endpoint
+                                      identified as an outlier by success-rate statistics. A value of 0 disables
+                                      ejection by this detector. If omitted, Envoy uses its default of 100.
+                                    format: int32
+                                    maximum: 100
+                                    minimum: 0
                                     type: integer
                                   failurePercentageThreshold:
                                     description: |-

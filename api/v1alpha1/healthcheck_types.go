@@ -77,6 +77,23 @@ type PassiveHealthCheck struct {
 	// +optional
 	MaxEjectionPercent *int32 `json:"maxEjectionPercent,omitempty"`
 
+	// EnforcingSuccessRate is the percentage chance of ejecting an endpoint
+	// identified as an outlier by success-rate statistics. A value of 0 disables
+	// ejection by this detector. If omitted, Envoy uses its default of 100.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=100
+	// +optional
+	EnforcingSuccessRate *uint32 `json:"enforcingSuccessRate,omitempty"`
+
+	// EnforcingLocalOriginSuccessRate is the percentage chance of ejecting an
+	// endpoint identified as an outlier by local-origin success-rate statistics.
+	// A value of 0 disables ejection by this detector. If omitted, Envoy uses its
+	// default of 100. This field only takes effect when splitExternalLocalOriginErrors is true.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=100
+	// +optional
+	EnforcingLocalOriginSuccessRate *uint32 `json:"enforcingLocalOriginSuccessRate,omitempty"`
+
 	// FailurePercentageThreshold sets the failure percentage threshold for outlier detection.
 	// If the failure percentage of a given host is greater than or equal to this value, it will be ejected.
 	// Defaults to 85.
