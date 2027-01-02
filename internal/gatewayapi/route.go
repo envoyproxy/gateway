@@ -276,7 +276,9 @@ func (t *Translator) processHTTPRouteRules(httpRoute *HTTPRouteContext, parentRe
 				// Gateway API conformance: When a filter's backend Service exists but has no
 				// endpoints (e.g. RequestMirror), do not treat it as a fatal filter error.
 				// The route should continue to work; only BackendsAvailable is set to False.
-				if err.Type() != status.RouteConditionBackendsAvailable {
+				// Errors explicitly marked non-fatal (e.g. an invalid RequestMirror backendRef)
+				// are reported in the route status but do not fail the rule either.
+				if err.Type() != status.RouteConditionBackendsAvailable && !status.IsNonFatal(err) {
 					processFilterError = errors.Join(processFilterError, err)
 				}
 				if err.Type() == gwapiv1.RouteConditionAccepted {
@@ -1526,7 +1528,7 @@ func (t *Translator) processGRPCRouteRules(grpcRoute *GRPCRouteContext, parentRe
 				// Gateway API conformance: When a filter's backend Service exists but has no
 				// endpoints (e.g. RequestMirror), do not treat it as a fatal filter error.
 				// The route should continue to work; only BackendsAvailable is set to False.
-				if err.Type() != status.RouteConditionBackendsAvailable {
+				if err.Type() != status.RouteConditionBackendsAvailable && !status.IsNonFatal(err) {
 					processFilterError = errors.Join(processFilterError, err)
 				}
 				if err.Type() == gwapiv1.RouteConditionAccepted {

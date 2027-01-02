@@ -127,6 +127,7 @@ type RouteStatusError struct {
 	Wrapped              error
 	RouteConditionReason gwapiv1.RouteConditionReason
 	RouteConditionType   gwapiv1.RouteConditionType
+	NonFatal             bool
 }
 
 // NewRouteStatusError creates a new RouteStatusError with the given wrapped error and route condition reason.
@@ -140,6 +141,18 @@ func NewRouteStatusError(wrapped error, reason gwapiv1.RouteConditionReason) *Ro
 func (s *RouteStatusError) WithType(t gwapiv1.RouteConditionType) *RouteStatusError {
 	s.RouteConditionType = t
 	return s
+}
+
+// WithNonFatal marks the error as non-fatal for the rule that produced it.
+func (s *RouteStatusError) WithNonFatal() *RouteStatusError {
+	s.NonFatal = true
+	return s
+}
+
+// IsNonFatal reports whether err is a RouteStatusError marked non-fatal.
+func IsNonFatal(err Error) bool {
+	var rse *RouteStatusError
+	return errors.As(err, &rse) && rse.NonFatal
 }
 
 // Error returns the string representation of the error.
@@ -251,6 +264,19 @@ func (m *MultiStatusError) Type() gwapiv1.RouteConditionType {
 	return gwapiv1.RouteConditionResolvedRefs
 }
 
+// allNonFatal reports whether the collection is non-empty and every error in it is non-fatal.
+func (m *MultiStatusError) allNonFatal() bool {
+	if m == nil || len(m.errs) == 0 {
+		return false
+	}
+	for _, err := range m.errs {
+		if !IsNonFatal(err) {
+			return false
+		}
+	}
+	return true
+}
+
 // TypedErrorCollector collects and organizes status errors by their condition type.
 // It automatically groups errors of the same type together, making it easy to
 // process and report errors for each distinct condition type separately.
@@ -322,11 +348,17 @@ func (c *TypedErrorCollector) Add(err Error) {
 
 // GetError returns all errors of the specified condition type as a single RouteStatusError.
 // Multiple errors of the same type are consolidated into one error with combined messages and reasons.
+// The consolidated error is marked non-fatal only if every error merged into it is non-fatal,
+// so a fatal error of the same type is never masked.
 func (c *TypedErrorCollector) GetError(t gwapiv1.RouteConditionType) Error {
 	if len(c.errs) == 0 {
 		return nil
 	}
-	return NewRouteStatusError(errors.New(c.errs[t].Error()), c.errs[t].Reason()).WithType(t)
+	result := NewRouteStatusError(errors.New(c.errs[t].Error()), c.errs[t].Reason()).WithType(t)
+	if c.errs[t].allNonFatal() {
+		result.NonFatal = true
+	}
+	return result
 }
 
 // GetAllErrors returns all collected errors as a slice of Error, one for each distinct condition type.
