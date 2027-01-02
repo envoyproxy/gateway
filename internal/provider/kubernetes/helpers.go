@@ -37,9 +37,29 @@ var cachedConfigMapKeys = map[string]bool{
 }
 
 type ObjectKindNamespacedName struct {
+	group     string
 	kind      string
 	namespace string
 	name      string
+}
+
+// referenceGrantFromGroup returns the API group of a resource kind that Envoy Gateway processes as
+// the source of a cross-namespace reference. Kinds that aren't defined by Gateway API are Envoy
+// Gateway's own.
+func referenceGrantFromGroup(kind string) string {
+	switch kind {
+	case resource.KindGateway,
+		resource.KindListenerSet,
+		resource.KindHTTPRoute,
+		resource.KindGRPCRoute,
+		resource.KindTLSRoute,
+		resource.KindTCPRoute,
+		resource.KindUDPRoute,
+		resource.KindBackendTLSPolicy:
+		return gwapiv1.GroupName
+	default:
+		return egv1a1.GroupName
+	}
 }
 
 // validateParentRefs validates the provided routeParentReferences, returning the
