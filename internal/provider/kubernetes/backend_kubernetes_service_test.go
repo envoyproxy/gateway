@@ -105,7 +105,8 @@ func TestProcessBackendRefsResolvesSharedServiceOnce(t *testing.T) {
 				return c.List(ctx, list, opts...)
 			},
 		})
-	refs := []gwapiv1.BackendObjectReference{{Name: gwapiv1.ObjectName(service.Name), Namespace: gatewayapi.NamespacePtr(ns)}}
+	refs := make([]gwapiv1.BackendObjectReference, 0, 1+backends)
+	refs = append(refs, gwapiv1.BackendObjectReference{Name: gwapiv1.ObjectName(service.Name), Namespace: gatewayapi.NamespacePtr(ns)})
 	for i := range backends {
 		name := fmt.Sprintf("backend-%d", i)
 		builder.WithObjects(
