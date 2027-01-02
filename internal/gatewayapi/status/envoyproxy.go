@@ -117,6 +117,53 @@ func UnsupportedFieldsWarning(unsupportedFields []string) *EnvoyProxyWarning {
 	}
 }
 
+// EnvoyProxyReasonExtraPortConflict is used with the "Warning" condition when a port of
+// envoyService.extraPorts is not added to the Service, because a listener of a Gateway uses the same
+// name, or the same number and protocol.
+const EnvoyProxyReasonExtraPortConflict egv1a1.EnvoyProxyConditionReason = "ExtraPortConflict"
+
+// ExtraPortConflictWarning returns the warning for the extra Service ports that were not added because
+// a listener of the Gateway uses the same name, or the same number and protocol, or nil when there is
+// none. Each entry of conflicts describes one extra port.
+func ExtraPortConflictWarning(gateway string, conflicts []string) *EnvoyProxyWarning {
+	if len(conflicts) == 0 {
+		return nil
+	}
+	return &EnvoyProxyWarning{
+		Reason: EnvoyProxyReasonExtraPortConflict,
+		Message: fmt.Sprintf(
+			"For Gateway %s, the following envoyService.extraPorts were not added to the Service, because a listener "+
+				"of the Gateway uses the same name, or the same port number and protocol; the port of the listener is used: %s",
+			gateway, strings.Join(conflicts, ", ")),
+	}
+}
+
+// AddEnvoyProxyWarning adds a warning to the Warning condition that is already set on the EnvoyProxy
+// ancestor status, keeping the reasons and messages it holds. It is for a warning that is only known
+// after SetEnvoyProxyWarnings has run for the translation, and does nothing for a nil warning.
+func AddEnvoyProxyWarning(ep *egv1a1.EnvoyProxy, ancestor *gwapiv1.ParentReference, w *EnvoyProxyWarning) {
+	if ep == nil || ancestor == nil || w == nil {
+		return
+	}
+	for i := range ep.Status.Ancestors {
+		item := &ep.Status.Ancestors[i]
+		if !ancestorRefsEqual(&item.AncestorRef, ancestor) {
+			continue
+		}
+		reason, msg := w.Reason, w.Message
+		if existing := meta.FindStatusCondition(item.Conditions, string(egv1a1.EnvoyProxyConditionWarning)); existing != nil && existing.Message != "" {
+			if existing.Reason != string(w.Reason) {
+				reason = egv1a1.EnvoyProxyReasonMultipleWarnings
+			}
+			msg = mergeBoundedWarningMessages(existing.Message, w.Message)
+		}
+		item.Conditions = MergeConditions(item.Conditions,
+			newCondition(string(egv1a1.EnvoyProxyConditionWarning), metav1.ConditionTrue, string(reason), msg, ep.Generation))
+		return
+	}
+	SetEnvoyProxyWarnings(ep, ancestor, w)
+}
+
 // SetEnvoyProxyWarnings sets the Warning condition on the EnvoyProxy ancestor status to the
 // given warnings, ignoring nil ones. A single condition holds them all, since conditions are
 // keyed by type: its reason is the warning's own reason when there is one, and

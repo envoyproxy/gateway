@@ -12,6 +12,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
@@ -77,6 +78,29 @@ func UpdateGatewayStatusResolvedRefsCondition(gw *gwapiv1.Gateway, status metav1
 func UpdateGatewayStatusCondition(gw *gwapiv1.Gateway, conditionType gwapiv1.GatewayConditionType, status metav1.ConditionStatus, reason gwapiv1.GatewayConditionReason, msg string) {
 	cond := newCondition(string(conditionType), status, string(reason), msg, gw.Generation)
 	gw.Status.Conditions = MergeConditions(gw.Status.Conditions, cond)
+}
+
+// GatewayConditionWarning is the type of the condition that reports a setting of the Gateway, or of the
+// EnvoyProxy it uses, that has no effect or a different effect than the one asked for. The Gateway is
+// still accepted and programmed. It mirrors the Warning condition of the EnvoyProxy.
+const GatewayConditionWarning gwapiv1.GatewayConditionType = "Warning"
+
+// GatewayReasonExtraPortConflict is used with the Warning condition when a port of envoyService.extraPorts is
+// not added to the Service of the Gateway, because a listener of the Gateway uses the same name, or the same
+// port number and protocol.
+const GatewayReasonExtraPortConflict gwapiv1.GatewayConditionReason = "ExtraPortConflict"
+
+// SetGatewayExtraPortConflictWarning sets the Warning condition of the Gateway to the extra port conflict
+// warning, or removes the Warning condition that an earlier translation set for it, when there is none.
+func SetGatewayExtraPortConflictWarning(gw *gwapiv1.Gateway, w *EnvoyProxyWarning) {
+	if w == nil {
+		if cond := meta.FindStatusCondition(gw.Status.Conditions, string(GatewayConditionWarning)); cond != nil &&
+			cond.Reason == string(GatewayReasonExtraPortConflict) {
+			meta.RemoveStatusCondition(&gw.Status.Conditions, string(GatewayConditionWarning))
+		}
+		return
+	}
+	UpdateGatewayStatusCondition(gw, GatewayConditionWarning, metav1.ConditionTrue, GatewayReasonExtraPortConflict, w.Message)
 }
 
 func GatewayNotAccepted(gw *gwapiv1.Gateway) bool {
