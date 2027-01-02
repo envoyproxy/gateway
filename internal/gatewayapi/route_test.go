@@ -326,7 +326,7 @@ func TestGetIREndpointsFromEndpointSlices(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			endpoints, addrType := endpoint.FromSlices(tt.endpointSlices, tt.portName, tt.portProtocol)
+			endpoints, addrType := endpoint.FromSlices(tt.endpointSlices, tt.portName, tt.portProtocol, false)
 
 			fmt.Printf("Test case: %s\n", tt.name)
 			fmt.Printf("Number of endpoints: %d\n", len(endpoints))

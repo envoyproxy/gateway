@@ -47,8 +47,13 @@ func (in *BackendEndpoints) Equal(other *BackendEndpoints) bool {
 
 // ForPort returns this revision's endpoints, address type, and source for one port.
 // The source records the backend, port and revision the endpoints came from.
-func (in *BackendEndpoints) ForPort(portName string, protocol corev1.Protocol) ([]*ir.DestinationEndpoint, *ir.DestinationAddressType, *ir.EndpointSource) {
-	source := &ir.EndpointSource{Service: in.Backend, Revision: in.Revision, PortName: portName, Protocol: string(protocol)}
+func (in *BackendEndpoints) ForPort(portName string, protocol corev1.Protocol, includePodMetadata bool) ([]*ir.DestinationEndpoint, *ir.DestinationAddressType, *ir.EndpointSource) {
+	source := &ir.EndpointSource{Service: in.Backend, Revision: in.Revision, PortName: portName, Protocol: string(protocol), IncludePodMetadata: includePodMetadata}
+	// The cached endpoints are shared by Gateways with different metadata settings.
+	if includePodMetadata {
+		endpoints, addrType := FromSlices(in.EndpointSlices, portName, protocol, true)
+		return endpoints, addrType, source
+	}
 	return in.EndpointsByPort[Port{Name: portName, Protocol: protocol}], addressType(in.EndpointSlices), source
 }
 
@@ -69,7 +74,7 @@ func NewBackendEndpoints(backend ir.ServiceKey, slices []*discoveryv1.EndpointSl
 		for _, port := range slice.Ports {
 			key := Port{Name: portName(port), Protocol: portProtocol(port)}
 			if _, found := backendEndpoints.EndpointsByPort[key]; !found {
-				backendEndpoints.EndpointsByPort[key], _ = FromSlices(slices, key.Name, key.Protocol)
+				backendEndpoints.EndpointsByPort[key], _ = FromSlices(slices, key.Name, key.Protocol, false)
 			}
 		}
 	}
