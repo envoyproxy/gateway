@@ -48,6 +48,10 @@ type ProxyInfra struct {
 	Name string `json:"name" yaml:"name"`
 	// Namespace is the namespace used for managed proxy infrastructure.
 	Namespace string `json:"namespace" yaml:"namespace"`
+	// Invalid is true when every Gateway using this infrastructure failed translation, for example
+	// because it references an invalid EnvoyProxy. Config can't be trusted in that case, so existing
+	// infrastructure must be left as is.
+	Invalid bool `json:"invalid,omitempty" yaml:"invalid,omitempty"`
 	// Config defines user-facing configuration of the managed proxy infrastructure.
 	Config *egv1a1.EnvoyProxy `json:"config,omitempty" yaml:"config,omitempty"`
 	// Listeners define the listeners exposed by the proxy infrastructure.

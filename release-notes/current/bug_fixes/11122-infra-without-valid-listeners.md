@@ -1,0 +1,1 @@
+Fixed a Gateway never getting an Envoy Deployment when none of its listeners are valid yet, for example when a sidecar in the Envoy pod creates the TLS Secret. Only the Service now waits for a valid listener. Remote infrastructure providers still receive nothing until a listener is valid.

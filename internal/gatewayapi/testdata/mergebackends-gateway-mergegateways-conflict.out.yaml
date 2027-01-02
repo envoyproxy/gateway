@@ -23,6 +23,7 @@ gateways:
 infraIR:
   envoy-gateway-class:
     proxy:
+      invalid: true
       metadata:
         labels:
           gateway.envoyproxy.io/owning-gatewayclass: envoy-gateway-class

@@ -175,6 +175,7 @@ func TestRemoteInfraIntegration(t *testing.T) {
 			Proxy: new(ir.ProxyInfra{
 				Name:      "test-proxy",
 				Namespace: "envoy-gateway-system",
+				Listeners: []*ir.ProxyListener{{Name: "http"}},
 			}),
 		})
 
@@ -254,7 +255,7 @@ func TestRemoteInfraIntegration(t *testing.T) {
 		// across calls (no flake from a fresh dial).
 		before, _, _, _ := srv.snapshot()
 		require.NoError(t, infra.CreateOrUpdateProxyInfra(t.Context(), new(ir.Infra{
-			Proxy: new(ir.ProxyInfra{Name: "p2", Namespace: "ns2"}),
+			Proxy: new(ir.ProxyInfra{Name: "p2", Namespace: "ns2", Listeners: []*ir.ProxyListener{{Name: "http"}}}),
 		})))
 		require.Eventually(t, func() bool {
 			now, _, _, _ := srv.snapshot()
@@ -275,7 +276,7 @@ func TestRemoteInfraIntegration_ServerErrorPropagates(t *testing.T) {
 	infra := newTestInfra(t, factory)
 
 	err := infra.CreateOrUpdateProxyInfra(t.Context(), new(ir.Infra{
-		Proxy: new(ir.ProxyInfra{Name: "p", Namespace: "ns"}),
+		Proxy: new(ir.ProxyInfra{Name: "p", Namespace: "ns", Listeners: []*ir.ProxyListener{{Name: "http"}}}),
 	}))
 	require.Error(t, err)
 	st, ok := status.FromError(err)

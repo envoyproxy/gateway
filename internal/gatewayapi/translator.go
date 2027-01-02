@@ -862,6 +862,9 @@ func (t *Translator) InitIRs(acceptedGateways, failedGateways []*GatewayContext)
 		if t.GatewayNamespaceMode {
 			gwInfraIR.Proxy.Config = gtw.envoyProxy
 		}
+		// Merged Gateways share an IR key, so the infra is only invalid if none of them were accepted.
+		existing, found := infraIR[irKey]
+		gwInfraIR.Proxy.Invalid = !found || existing.Proxy.Invalid
 		// save the IR references in the map before the translation starts
 		xdsIR[irKey] = gwXdsIR
 		infraIR[irKey] = gwInfraIR

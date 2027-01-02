@@ -135,6 +135,8 @@ func TestCreateProxyInfra(t *testing.T) {
 		Name: testGatewayClass,
 	}
 
+	infraWithLabels.GetProxyInfra().Listeners = testProxyListeners()
+
 	ep := &egv1a1.EnvoyProxy{
 		Spec: egv1a1.EnvoyProxySpec{
 			Provider: &egv1a1.EnvoyProxyProvider{
@@ -241,6 +243,59 @@ func TestCreateProxyInfra(t *testing.T) {
 			}
 		})
 	}
+}
+
+func testProxyListeners() []*ir.ProxyListener {
+	return []*ir.ProxyListener{
+		{
+			Name: "https",
+			Ports: []ir.ListenerPort{
+				{
+					Name:          "https-443",
+					Protocol:      ir.HTTPSProtocolType,
+					ServicePort:   443,
+					ContainerPort: 10443,
+				},
+			},
+		},
+	}
+}
+
+// TestProxyInfraWithoutListeners verifies that only the Service waits for a valid listener,
+// and that an existing Service is kept when there are no valid listeners left.
+func TestProxyInfraWithoutListeners(t *testing.T) {
+	ctx := context.Background()
+	kube := newTestInfra(t)
+	require.NoError(t, setupOwnerReferenceResources(ctx, kube.Client))
+
+	newInfra := func(listeners []*ir.ProxyListener) *ir.Infra {
+		infra := standardDeploymentInfra()
+		infra.Proxy.Listeners = listeners
+		return infra
+	}
+	key := client.ObjectKey{
+		Namespace: kube.ControllerNamespace,
+		Name:      expectedName(newInfra(nil).Proxy, false),
+	}
+
+	// No valid listeners: everything but the Service is created.
+	require.NoError(t, kube.CreateOrUpdateProxyInfra(ctx, newInfra(nil)))
+	require.NoError(t, kube.Client.Get(ctx, key, &corev1.ServiceAccount{}))
+	require.NoError(t, kube.Client.Get(ctx, key, &corev1.ConfigMap{}))
+	require.NoError(t, kube.Client.Get(ctx, key, &appsv1.Deployment{}))
+	require.True(t, kerrors.IsNotFound(kube.Client.Get(ctx, key, &corev1.Service{})))
+
+	// A listener becomes valid: the Service is created.
+	require.NoError(t, kube.CreateOrUpdateProxyInfra(ctx, newInfra(testProxyListeners())))
+	created := &corev1.Service{}
+	require.NoError(t, kube.Client.Get(ctx, key, created))
+	require.Len(t, created.Spec.Ports, 1)
+
+	// The listener becomes invalid again: the Service is left as is.
+	require.NoError(t, kube.CreateOrUpdateProxyInfra(ctx, newInfra(nil)))
+	kept := &corev1.Service{}
+	require.NoError(t, kube.Client.Get(ctx, key, kept))
+	require.Equal(t, created, kept)
 }
 
 func TestDeleteProxyInfra(t *testing.T) {
