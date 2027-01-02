@@ -1,0 +1,1 @@
+Added `caCertificateRefs` to `rateLimit.backend.redis.tls` in the EnvoyGateway configuration, which references one or more ConfigMaps or Secrets holding CA certificates (key `ca.crt`) used to verify the Redis server certificate for the global rate limit backend. The certificates are merged into a single bundle.
