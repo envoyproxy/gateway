@@ -1,0 +1,45 @@
+- ignorePortInHostMatching: true
+  name: envoy-gateway/composite-gateway/shared
+  virtualHosts:
+  - domains:
+    - gateway.example.com
+    metadata:
+      filterMetadata:
+        envoy-gateway:
+          resources:
+          - kind: Gateway
+            name: composite-gateway
+            namespace: envoy-gateway
+            sectionName: shared
+    name: envoy-gateway/composite-gateway/shared/gateway_example_com
+    routes:
+    - match:
+        prefix: /
+      name: httproute/envoy-gateway/gateway-route/rule/0/match/0/gateway_example_com
+      route:
+        cluster: httproute/envoy-gateway/gateway-route/rule/0
+        upgradeConfigs:
+        - upgradeType: websocket
+  - domains:
+    - listenerset.example.com
+    metadata:
+      filterMetadata:
+        envoy-gateway:
+          resources:
+          - kind: Gateway
+            name: composite-gateway
+            namespace: envoy-gateway
+            sectionName: shared
+          - kind: ListenerSet
+            name: ext-listeners
+            namespace: envoy-gateway
+            sectionName: shared
+    name: envoy-gateway/ext-listeners/shared/listenerset_example_com
+    routes:
+    - match:
+        prefix: /
+      name: httproute/envoy-gateway/listenerset-route/rule/0/match/0/listenerset_example_com
+      route:
+        cluster: httproute/envoy-gateway/listenerset-route/rule/0
+        upgradeConfigs:
+        - upgradeType: websocket

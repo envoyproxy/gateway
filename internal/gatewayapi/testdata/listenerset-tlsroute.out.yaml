@@ -303,6 +303,11 @@ xdsIR:
     - address: 0.0.0.0
       externalPort: 8443
       metadata:
+        child:
+          kind: ListenerSet
+          name: tls-xls
+          namespace: gateway-xls
+          sectionName: extra-tls-passthrough
         kind: Gateway
         name: composite-gateway
         namespace: gateway-xls
@@ -341,6 +346,11 @@ xdsIR:
     - address: 0.0.0.0
       externalPort: 9443
       metadata:
+        child:
+          kind: ListenerSet
+          name: tls-xls
+          namespace: gateway-xls
+          sectionName: extra-tls-terminate
         kind: Gateway
         name: composite-gateway
         namespace: gateway-xls

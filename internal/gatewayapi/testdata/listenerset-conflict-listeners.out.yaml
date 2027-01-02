@@ -614,6 +614,11 @@ xdsIR:
       hostnames:
       - '*'
       metadata:
+        child:
+          kind: ListenerSet
+          name: conflict-listener-from-two-xlss
+          namespace: gateway-xls
+          sectionName: good-listener
         kind: Gateway
         name: composite-gateway
         namespace: gateway-xls
@@ -628,6 +633,11 @@ xdsIR:
       hostnames:
       - '*'
       metadata:
+        child:
+          kind: ListenerSet
+          name: listener-conflict-with-gateway
+          namespace: gateway-xls
+          sectionName: good-listener
         kind: Gateway
         name: composite-gateway
         namespace: gateway-xls

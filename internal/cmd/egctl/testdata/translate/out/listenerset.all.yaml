@@ -209,6 +209,11 @@ xdsIR:
       hostnames:
       - app.example.com
       metadata:
+        child:
+          kind: ListenerSet
+          name: apps
+          namespace: apps
+          sectionName: app
         kind: Gateway
         name: eg
         namespace: envoy-gateway-system

@@ -21,6 +21,10 @@ xds:
                   name: eg
                   namespace: envoy-gateway-system
                   sectionName: app
+                - kind: ListenerSet
+                  name: apps
+                  namespace: apps
+                  sectionName: app
           name: envoy-gateway-system/eg/apps/apps/app/app_example_com
           routes:
           - match:

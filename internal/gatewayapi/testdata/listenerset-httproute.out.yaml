@@ -225,6 +225,9 @@ listenerSets:
 - apiVersion: gateway.networking.k8s.io/v1
   kind: ListenerSet
   metadata:
+    annotations:
+      example.com/ignored: ignored
+      gateway.envoyproxy.io/foo: bar
     name: same-namespace-valid
     namespace: gateway-xls
   spec:
@@ -385,6 +388,14 @@ xdsIR:
       hostnames:
       - '*'
       metadata:
+        child:
+          annotations:
+          - key: foo
+            value: bar
+          kind: ListenerSet
+          name: same-namespace-valid
+          namespace: gateway-xls
+          sectionName: extra-http-one
         kind: Gateway
         name: composite-gateway
         namespace: gateway-xls
@@ -456,6 +467,14 @@ xdsIR:
       hostnames:
       - '*'
       metadata:
+        child:
+          annotations:
+          - key: foo
+            value: bar
+          kind: ListenerSet
+          name: same-namespace-valid
+          namespace: gateway-xls
+          sectionName: extra-http-two
         kind: Gateway
         name: composite-gateway
         namespace: gateway-xls
