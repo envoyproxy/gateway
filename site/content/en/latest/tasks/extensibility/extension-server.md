@@ -328,6 +328,11 @@ extensionManager:
 reference as custom backends (for example an S3 bucket or a Lambda function). Envoy Gateway hands
 these backendRefs to the extension, which configures their clusters with the `Cluster` hook.
 
+Grant the Envoy Gateway ServiceAccount `list` and `watch` on each custom backend kind in the namespaces
+its informer watches. A cluster-wide watch requires cluster-wide permissions. At startup, Envoy Gateway
+logs the denied verb and skips an optional backend kind if either permission is missing. After updating
+RBAC, restart Envoy Gateway to enable the watch.
+
 Custom backends are supported only in HTTPRoute and GRPCRoute `backendRefs`. TCPRoute, UDPRoute and
 TLSRoute `backendRefs` and policy `backendRefs`, such as those in ExtAuth, ExtProc or telemetry
 sinks, accept only Service, ServiceImport and Backend.
