@@ -49,7 +49,7 @@ func (in *BackendEndpoints) Equal(other *BackendEndpoints) bool {
 // The source records the backend, port and revision the endpoints came from.
 func (in *BackendEndpoints) ForPort(portName string, protocol corev1.Protocol) ([]*ir.DestinationEndpoint, *ir.DestinationAddressType, *ir.EndpointSource) {
 	source := &ir.EndpointSource{Service: in.Backend, Revision: in.Revision, PortName: portName, Protocol: string(protocol)}
-	return in.EndpointsByPort[Port{Name: portName, Protocol: protocol}], addressType(in.EndpointSlices), source
+	return in.EndpointsByPort[Port{Name: portName, Protocol: protocol}], addressType(in.EndpointSlices, portName, protocol), source
 }
 
 func NewBackendEndpoints(backend ir.ServiceKey, slices []*discoveryv1.EndpointSlice) *BackendEndpoints {

@@ -49,10 +49,7 @@ func (t *Translator) validateBackendRef(backendRefContext BackendRefContext, rou
 		return err
 	}
 
-	protocol := corev1.ProtocolTCP
-	if routeKind == resource.KindUDPRoute {
-		protocol = corev1.ProtocolUDP
-	}
+	protocol := serviceTransportProtocol(inspectAppProtocolByRouteKind(routeKind))
 
 	backendRefKind := KindDerefOr(backendRef.Kind, resource.KindService)
 	switch backendRefKind {
@@ -232,16 +229,7 @@ func (t *Translator) validateServiceExists(serviceNamespace, serviceName string)
 func validateServicePortProtocol(service *corev1.Service, backendRef gwapiv1.BackendObjectReference,
 	serviceNamespace string, protocol corev1.Protocol,
 ) status.Error {
-	var portFound bool
-	for _, port := range service.Spec.Ports {
-		portProtocol := getServicePortProtocol(port.Protocol)
-		if port.Port == *backendRef.Port && portProtocol == protocol {
-			portFound = true
-			break
-		}
-	}
-
-	if !portFound {
+	if findServicePort(service, *backendRef.Port, protocol) == nil {
 		return status.NewRouteStatusError(
 			fmt.Errorf("%s Port %d not found on Service %s/%s", string(protocol), *backendRef.Port, serviceNamespace, string(backendRef.Name)),
 			status.RouteReasonPortNotFound)
@@ -1525,17 +1513,8 @@ func (t *Translator) validateExtServiceBackendReference(
 		if service == nil {
 			return fmt.Errorf("service %s/%s not found", serviceNamespace, backendRef.Name)
 		}
-		var portFound bool
-		for _, port := range service.Spec.Ports {
-			portProtocol := getServicePortProtocol(port.Protocol)
-			// currently only HTTP and GRPC are supported, both of which are TCP
-			if port.Port == *backendRef.Port && portProtocol == corev1.ProtocolTCP {
-				portFound = true
-				break
-			}
-		}
-
-		if !portFound {
+		// External services support HTTP and gRPC, both over TCP.
+		if findServicePort(service, *backendRef.Port, corev1.ProtocolTCP) == nil {
 			return fmt.Errorf(
 				"TCP Port %d not found on service %s/%s",
 				*backendRef.Port, serviceNamespace, string(backendRef.Name),

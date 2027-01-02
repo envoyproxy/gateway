@@ -41,6 +41,18 @@ verbs:
 - watch
 {{- end }}
 
+{{/* Remote-cluster kubeconfig Secrets are watched separately so their namespaces
+need not be granted access to all Gateway API resources. */}}
+{{- define "eg.rbac.namespaced.remoteclustercredentials" -}}
+apiGroups:
+- ""
+resources:
+- secrets
+verbs:
+- list
+- watch
+{{- end }}
+
 {{- define "eg.rbac.namespaced.topologyinjector" -}}
 apiGroups:
 - ""

@@ -1661,6 +1661,25 @@ func setIfNil[T any](target **T, value *T) {
 	}
 }
 
+func serviceTransportProtocol(protocol ir.AppProtocol) corev1.Protocol {
+	if protocol == ir.UDP {
+		return corev1.ProtocolUDP
+	}
+	return corev1.ProtocolTCP
+}
+
+// Service ports can share a number across transports. Endpoint and TLS policy
+// selection must use the same port, regardless of the order of the ports.
+func findServicePort(service *corev1.Service, number int32, transport corev1.Protocol) *corev1.ServicePort {
+	for i := range service.Spec.Ports {
+		port := &service.Spec.Ports[i]
+		if port.Port == number && getServicePortProtocol(port.Protocol) == transport {
+			return port
+		}
+	}
+	return nil
+}
+
 // getServicePortProtocol returns the service port protocol. If the protocol is not specified, it defaults to TCP.
 func getServicePortProtocol(protocol corev1.Protocol) corev1.Protocol {
 	if protocol == "" {

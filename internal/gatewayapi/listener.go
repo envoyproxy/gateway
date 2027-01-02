@@ -1434,7 +1434,7 @@ func (t *Translator) processBackendRefsForTelemetry(name string, backendCluster 
 		}
 
 		// Apply TLS from Backend resource, BackendTLSPolicy, and EnvoyProxy.
-		backendTLS, err := t.applyBackendTLSSetting(ref.BackendObjectReference, ns, parent, gwCtx, nil)
+		backendTLS, err := t.applyBackendTLSSetting(ref.BackendObjectReference, ns, ir.TCP, parent, gwCtx, nil)
 		if err != nil {
 			return nil, nil, err
 		}

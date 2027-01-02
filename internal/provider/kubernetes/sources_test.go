@@ -8,6 +8,7 @@ package kubernetes
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -23,6 +24,34 @@ func enqueueClass(_ context.Context, _ client.Object) []reconcile.Request {
 	return []reconcile.Request{{NamespacedName: types.NamespacedName{
 		Name: "controller-name",
 	}}}
+}
+
+func TestChannelReconcileSource(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+		defer queue.ShutDown()
+		events := make(chan struct{}, 1)
+		eh := handler.EnqueueRequestsFromMapFunc(enqueueClass)
+		require.ErrorContains(t, NewChannelReconcileSource(events, nil, eh).Start(ctx, queue), "object to queue is required")
+		source := NewChannelReconcileSource(events, &gwapiv1.GatewayClass{}, eh)
+		require.NoError(t, source.Start(ctx, queue))
+		for range 2 {
+			events <- struct{}{}
+			synctest.Wait()
+			require.Equal(t, 1, queue.Len())
+			request, shutdown := queue.Get()
+			require.False(t, shutdown)
+			require.Equal(t, "controller-name", request.Name)
+			queue.Done(request)
+		}
+		cancel()
+		synctest.Wait()
+		events <- struct{}{}
+		synctest.Wait()
+		require.Zero(t, queue.Len())
+	})
 }
 
 func TestSources(t *testing.T) {

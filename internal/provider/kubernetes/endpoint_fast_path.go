@@ -30,6 +30,12 @@ import (
 )
 
 func (r *gatewayAPIReconciler) endpointFastPathEnabled() bool {
+	// Remote EndpointSlices currently enter the regular resource snapshot.
+	// Keep the local-only fast path disabled until it can preserve remote-cluster
+	// identity and atomically publish remote endpoint updates as well.
+	if r.remoteClusters != nil {
+		return false
+	}
 	return r.envoyGateway != nil && apihelpers.IsRuntimeFlagEnabled(r.envoyGateway.RuntimeFlags, egv1a1.EndpointFastPath)
 }
 

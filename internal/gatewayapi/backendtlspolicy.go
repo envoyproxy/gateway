@@ -84,6 +84,7 @@ func localPolicyTargetReferenceWithSectionNameToKey(ns string, targetRef gwapiv1
 func (t *Translator) applyBackendTLSSetting(
 	backendRef gwapiv1.BackendObjectReference,
 	backendNamespace string,
+	protocol ir.AppProtocol,
 	parent gwapiv1.ParentReference,
 	gtwCtx *GatewayContext,
 	gwIR *ir.Xds,
@@ -128,7 +129,8 @@ func (t *Translator) applyBackendTLSSetting(
 	}
 
 	// Get the backend certificate validation settings from BackendTLSPolicy.
-	if btpValidationTLSConfig, err = t.processBackendTLSPolicy(backendRef, backendNamespace, parent, gwIR, gtwCtx); err != nil {
+	policy := t.getBackendTLSPolicy(backendRef, backendNamespace, protocol)
+	if btpValidationTLSConfig, err = t.processBackendTLSPolicy(policy, parent, gwIR, gtwCtx); err != nil {
 		return nil, err
 	}
 
@@ -331,13 +333,11 @@ func (t *Translator) processServerValidationTLSSettings(
 }
 
 func (t *Translator) processBackendTLSPolicy(
-	backendRef gwapiv1.BackendObjectReference,
-	backendNamespace string,
+	policy *gwapiv1.BackendTLSPolicy,
 	parent gwapiv1.ParentReference,
 	gwIR *ir.Xds,
 	gtwCtx *GatewayContext,
 ) (*ir.TLSUpstreamConfig, error) {
-	policy := t.getBackendTLSPolicy(backendRef, backendNamespace)
 	if policy == nil {
 		return nil, nil
 	}
@@ -516,9 +516,10 @@ func BuildBackendTLSPolicyIndex(policies []*gwapiv1.BackendTLSPolicy) BackendTLS
 func (t *Translator) getBackendTLSPolicy(
 	backendRef gwapiv1.BackendObjectReference,
 	backendNamespace string,
+	protocol ir.AppProtocol,
 ) *gwapiv1.BackendTLSPolicy {
 	// SectionName is port number for EG Backend object
-	target := t.getTargetBackendReference(backendRef, backendNamespace)
+	target := t.getTargetBackendReference(backendRef, backendNamespace, protocol)
 	key := backendTLSPolicyKey{
 		Namespace: backendNamespace,
 		Group:     target.Group,

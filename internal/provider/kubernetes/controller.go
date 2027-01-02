@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -29,6 +30,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/client-go/util/workqueue"
 	"k8s.io/utils/ptr"
@@ -87,6 +89,10 @@ type gatewayAPIReconciler struct {
 	extBackendGVKs       []schema.GroupVersionKind
 	extSecretGVKs        []schema.GroupVersionKind
 	gatewayNamespaceMode bool
+
+	// remoteClusters supplies EndpointSlices from remote Kubernetes
+	// clusters. It is nil unless remoteClusterDiscovery is enabled.
+	remoteClusters *remoteClusterManager
 
 	// endpointRevisions gives each backend's endpoints a revision. Both the full
 	// and endpoint controllers load endpoints through it, so the two paths agree
@@ -172,9 +178,10 @@ func (r *statusSubscriptionRunnable) Start(ctx context.Context) error {
 }
 
 // newGatewayAPIController
-func newGatewayAPIController(ctx context.Context, mgr manager.Manager, cfg *config.Server, su Updater,
+func (p *Provider) newGatewayAPIController(ctx context.Context, cfg *config.Server, su Updater,
 	resources *message.ProviderResources,
 ) error {
+	mgr := p.manager
 	// Gather additional resources to watch from registered extensions
 	var extServerPoliciesGVKs []schema.GroupVersionKind
 	var extGVKs []schema.GroupVersionKind
@@ -219,6 +226,23 @@ func newGatewayAPIController(ctx context.Context, mgr manager.Manager, cfg *conf
 		extSecretGVKs:        extSecretGVKs,
 		extSecretCRDExists:   make(map[schema.GroupVersionKind]bool),
 		gatewayNamespaceMode: apihelpers.GatewayNamespaceMode(cfg.EnvoyGateway),
+	}
+	if kubeConfig := apihelpers.GetKubernetesConfiguration(cfg.EnvoyGateway.Provider); remoteClusterDiscoveryEnabled(kubeConfig) {
+		// Credential namespaces can be outside the normal resource watch scope.
+		// Give discovery its own label-filtered informers without widening the manager cache.
+		local, err := kubernetes.NewForConfigAndClient(mgr.GetConfig(), mgr.GetHTTPClient())
+		if err != nil {
+			return fmt.Errorf("create remote discovery Secret client: %w", err)
+		}
+		remoteClusters, err := newRemoteClusterManager(cfg.Logger, local, kubeConfig.RemoteClusterDiscovery, r.endpointSliceIndexEnabled())
+		if err != nil {
+			return err
+		}
+		if err := mgr.Add(remoteClusters); err != nil {
+			return fmt.Errorf("error adding remote cluster manager: %w", err)
+		}
+		p.remoteClusters = remoteClusters
+		r.remoteClusters = remoteClusters
 	}
 
 	if byNamespaceSelectorEnabled(cfg.EnvoyGateway) {
@@ -378,6 +402,11 @@ func isTransientError(err error) bool {
 // Reconcile handles reconciling all resources in a single call. Any resource event should enqueue the
 // same reconcile.Request containing the gateway controller name. This allows multiple resource updates to
 func (r *gatewayAPIReconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconcile.Result, error) {
+	// The manager starts controllers independently of readiness probes. Avoid
+	// publishing a partial first snapshot while remote caches are warming up.
+	if !r.remoteClusters.waitForInitialSync(ctx) {
+		return reconcile.Result{}, ctx.Err()
+	}
 	ctx, span := tracer.Start(ctx, "GatewayAPIReconciler.Reconcile")
 	defer span.End()
 	logger := r.log.WithTrace(ctx)
@@ -406,7 +435,13 @@ func (r *gatewayAPIReconciler) Reconcile(ctx context.Context, _ reconcile.Reques
 	}()
 
 	// The gatewayclass was already deleted/finalized and there are stale queue entries.
+	if r.remoteClusters != nil {
+		r.remoteClusters.beginServiceTracking()
+	}
 	if managedGCs == nil {
+		if r.remoteClusters != nil {
+			r.remoteClusters.commitServiceTracking()
+		}
 		if r.endpointFastPathEnabled() {
 			r.pruneBackends(nil)
 		}
@@ -415,23 +450,36 @@ func (r *gatewayAPIReconciler) Reconcile(ctx context.Context, _ reconcile.Reques
 		return reconcile.Result{}, nil
 	}
 
-	// Collect all the Gateway API resources, Envoy Gateway customized resources,
-	// and their referenced resources for the managed GatewayClasses, and store
-	// them per GatewayClass.
-	// For example:
-	// - Gateway API resources: Gateways, xRoutes ...
-	// - Envoy Gateway customized resources: EnvoyPatchPolicies, ClientTrafficPolicies, BackendTrafficPolicies ...
-	// - Referenced resources: Services, ServiceImports, EndpointSlices, Secrets, ConfigMaps ...
-	gwcResources := make(resource.ControllerResources, 0, len(managedGCs))
-	for _, managedGC := range managedGCs {
-		gwcResource, err := r.reconcileGatewayClass(ctx, managedGC, gcStatusToDelete, logger)
+	// A route can target the proxy Service of another managed GatewayClass.
+	// With remote discovery, defer backend resolution until all classes have
+	// reserved their proxy names. All other mappings remain class-local.
+	proxyServiceIdentities := sets.New[types.NamespacedName]()
+	gwcResources := make(resource.ControllerResources, len(managedGCs))
+	var pending []*resourceMappings
+	if r.remoteClusters != nil && len(managedGCs) > 1 {
+		pending = make([]*resourceMappings, len(managedGCs))
+	}
+	for i, managedGC := range managedGCs {
+		mapping := newResourceMappingWithProxyServices(proxyServiceIdentities)
+		gwcResources[i], err = r.collectGatewayClassResources(ctx, managedGC, gcStatusToDelete, mapping, logger)
 		if err != nil {
-			// A transient error here aborts the entire Reconcile call: managedGCs after this
-			// one are left unprocessed this pass, and GatewayAPIResources is never Store()'d
-			// below, so the previous snapshot is left untouched until the workqueue retries.
 			return reconcile.Result{}, err
 		}
-		gwcResources = append(gwcResources, gwcResource)
+		if pending != nil {
+			pending[i] = mapping
+			continue
+		}
+		if err := r.resolveGatewayClassBackends(ctx, gwcResources[i], mapping, logger); err != nil {
+			return reconcile.Result{}, err
+		}
+	}
+	for i, mapping := range pending {
+		if err := r.resolveGatewayClassBackends(ctx, gwcResources[i], mapping, logger); err != nil {
+			return reconcile.Result{}, err
+		}
+	}
+	if r.remoteClusters != nil {
+		r.remoteClusters.commitServiceTracking()
 	}
 
 	if r.endpointFastPathEnabled() {
@@ -470,14 +518,12 @@ func (r *gatewayAPIReconciler) Reconcile(ctx context.Context, _ reconcile.Reques
 	return reconcile.Result{}, nil
 }
 
-// reconcileGatewayClass reconciles a single managed GatewayClass: it processes its
-// parametersRef, referenced secrets/services, Gateways, policies, and BackendRefs, updates its
-// Accepted status and finalizer, and returns the collected resource.Resources for this class.
-//
-// A transient error aborts processing for this GatewayClass and is returned to the caller.
-// The caller (Reconcile) in turn aborts the entire Reconcile call on any such error, so the
-// workqueue retries the whole batch - this mirrors the original inline behavior exactly.
-func (r *gatewayAPIReconciler) reconcileGatewayClass(ctx context.Context, managedGC *gwapiv1.GatewayClass, gcStatusToDelete sets.Set[types.NamespacedName], logger logging.Logger) (*resource.Resources, error) {
+// collectGatewayClassResources collects the class's Gateways, policies and
+// backend references, reserving proxy Service names for local discovery.
+func (r *gatewayAPIReconciler) collectGatewayClassResources(
+	ctx context.Context, managedGC *gwapiv1.GatewayClass, gcStatusToDelete sets.Set[types.NamespacedName],
+	gwcResourceMapping *resourceMappings, logger logging.Logger,
+) (*resource.Resources, error) {
 	// Initialize resource types.
 	gwcResource := resource.NewResources()
 	gwcResource.GatewayClass = managedGC
@@ -488,7 +534,6 @@ func (r *gatewayAPIReconciler) reconcileGatewayClass(ctx context.Context, manage
 		gwcResource.EnvoyProxyDefaultSpec = apihelpers.GetEnvoyProxyDefaultSpec(r.envoyGateway)
 	}
 
-	gwcResourceMapping := newResourceMapping()
 	gcLogger := logger.WithValues("GatewayClass", managedGC.Name)
 	// Process the parametersRef of the accepted GatewayClass.
 	// This should run before processGateways and processBackendRefs
@@ -689,13 +734,23 @@ func (r *gatewayAPIReconciler) reconcileGatewayClass(ctx context.Context, manage
 		gcLogger.Error(err, "failed to process policy target ReferenceGrants for GatewayClass")
 	}
 
+	return gwcResource, nil
+}
+
+// resolveGatewayClassBackends resolves backend references and finalizes the class.
+func (r *gatewayAPIReconciler) resolveGatewayClassBackends(
+	ctx context.Context, gwcResource *resource.Resources, gwcResourceMapping *resourceMappings, logger logging.Logger,
+) error {
+	managedGC := gwcResource.GatewayClass
+	gcLogger := logger.WithValues("GatewayClass", managedGC.Name)
+
 	// Add the referenced services, ServiceImports, and EndpointSlices in
 	// the collected BackendRefs to the resourceTree.
 	// BackendRefs are referred by various Route objects and the ExtAuth in SecurityPolicies.
-	if err = r.processBackendRefs(ctx, gwcResource, gwcResourceMapping); err != nil {
+	if err := r.processBackendRefs(ctx, gwcResource, gwcResourceMapping); err != nil {
 		if isTransientError(err) {
 			gcLogger.Error(err, "transient error processing BackendRefs")
-			return nil, err
+			return err
 		}
 
 		gcLogger.Error(err, "failed to process BackendRefs for GatewayClass")
@@ -708,7 +763,7 @@ func (r *gatewayAPIReconciler) reconcileGatewayClass(ctx context.Context, manage
 		if err != nil {
 			if isTransientError(err) {
 				gcLogger.Error(err, "transient error getting namespace", "namespace", ns)
-				return nil, err
+				return err
 			}
 			gcLogger.Error(err, "unable to find the namespace", "namespace", ns)
 			if kerrors.IsNotFound(err) {
@@ -730,7 +785,7 @@ func (r *gatewayAPIReconciler) reconcileGatewayClass(ctx context.Context, manage
 		if err := r.removeFinalizer(ctx, managedGC); err != nil {
 			if isTransientError(err) {
 				gcLogger.Error(err, "transient error removing finalizer from GatewayClass")
-				return nil, err
+				return err
 			}
 			gcLogger.Error(err, "failed to remove finalizer from GatewayClass")
 		}
@@ -739,13 +794,13 @@ func (r *gatewayAPIReconciler) reconcileGatewayClass(ctx context.Context, manage
 		if err := r.addFinalizer(ctx, managedGC); err != nil {
 			if isTransientError(err) {
 				gcLogger.Error(err, "transient error adding finalizer to gatewayClass")
-				return nil, err
+				return err
 			}
 			gcLogger.Error(err, "failed adding finalizer to gatewayClass")
 		}
 	}
 
-	return gwcResource, nil
+	return nil
 }
 
 func (r *gatewayAPIReconciler) loadGatewayClassStatusToDelete() sets.Set[types.NamespacedName] {
@@ -805,6 +860,31 @@ func (r *gatewayAPIReconciler) managedGatewayClasses(ctx context.Context) ([]*gw
 	return cc.matchedClasses, nil
 }
 
+// addService records one snapshot per Service across all references.
+func (rm *resourceMappings) addService(resources *resource.Resources, svc *corev1.Service, hasRemote bool) *corev1.Service {
+	key := utils.NamespacedName(svc)
+	if existing := rm.allAssociatedServices[key]; existing != nil {
+		if !hasRemote || existing.Labels[resource.RemoteClusterLabel] == "true" {
+			return existing
+		}
+		svc = existing
+	} else {
+		rm.allAssociatedServices[key] = svc
+		resources.Services = append(resources.Services, svc)
+	}
+
+	// Only discovery can set the marker. Ignore a user-provided "true" even
+	// when discovery is disabled, and leave the cache's label map untouched.
+	if hasRemote {
+		svc.Labels = maps.Clone(svc.Labels)
+		metav1.SetMetaDataLabel(&svc.ObjectMeta, resource.RemoteClusterLabel, "true")
+	} else if svc.Labels[resource.RemoteClusterLabel] == "true" {
+		svc.Labels = maps.Clone(svc.Labels)
+		delete(svc.Labels, resource.RemoteClusterLabel)
+	}
+	return svc
+}
+
 // processBackendRefs adds the referenced resources in BackendRefs to the resourceTree, including:
 // - Services
 // - ServiceImports
@@ -823,6 +903,10 @@ func (r *gatewayAPIReconciler) processBackendRefs(ctx context.Context, gwcResour
 			"name", backendName)
 		logger.Info("processing Backend")
 		nn := types.NamespacedName{Namespace: backendNs, Name: backendName}
+		var serviceKey *types.NamespacedName
+		var remotes remoteServices
+		var backendService *corev1.Service
+		var remoteOnly bool
 		var endpointSliceLabelKey string
 		var endpointSliceIndex string
 		endpointSliceName := string(backendRef.Name)
@@ -853,24 +937,7 @@ func (r *gatewayAPIReconciler) processBackendRefs(ctx context.Context, gwcResour
 			}
 
 		case backendRefKind == resource.KindService:
-			service := new(corev1.Service)
-			err := r.client.Get(ctx, nn, service)
-			if err != nil {
-				if isTransientError(err) {
-					return err
-				}
-				logger.Error(err, "failed to get Service")
-			} else {
-				resourceMappings.allAssociatedNamespaces.Insert(service.Namespace)
-				svcKey := utils.NamespacedName(service).String()
-				if !resourceMappings.allAssociatedServices.Has(svcKey) {
-					resourceMappings.allAssociatedServices.Insert(svcKey)
-					gwcResource.Services = append(gwcResource.Services, service)
-					logger.Info("added Service to resource tree")
-				}
-			}
-			endpointSliceLabelKey = discoveryv1.LabelServiceName
-			endpointSliceIndex = serviceEndpointSliceIndex
+			serviceKey = &nn
 
 		case backendRefKind == resource.KindServiceImport:
 			serviceImport := new(mcsapiv1a1.ServiceImport)
@@ -918,25 +985,7 @@ func (r *gatewayAPIReconciler) processBackendRefs(ctx context.Context, gwcResour
 			// A KubernetesService Backend gets its endpoints from the Service it points at, so the
 			// Service and its EndpointSlices are added the same way a Service backendRef adds them.
 			if backend.Spec.Type != nil && *backend.Spec.Type == egv1a1.BackendTypeKubernetesService && backend.Spec.KubernetesService != nil {
-				svcNN := types.NamespacedName{Namespace: backend.Namespace, Name: string(backend.Spec.KubernetesService.Name)}
-				service := new(corev1.Service)
-				if err := r.client.Get(ctx, svcNN, service); err != nil {
-					if isTransientError(err) {
-						return err
-					}
-					logger.Error(err, "failed to get Service of KubernetesService Backend")
-				} else {
-					resourceMappings.allAssociatedNamespaces.Insert(service.Namespace)
-					svcKey := utils.NamespacedName(service).String()
-					if !resourceMappings.allAssociatedServices.Has(svcKey) {
-						resourceMappings.allAssociatedServices.Insert(svcKey)
-						gwcResource.Services = append(gwcResource.Services, service)
-						logger.Info("added Service of KubernetesService Backend to resource tree")
-					}
-				}
-				endpointSliceLabelKey = discoveryv1.LabelServiceName
-				endpointSliceIndex = serviceEndpointSliceIndex
-				endpointSliceName = svcNN.Name
+				serviceKey = &types.NamespacedName{Namespace: backend.Namespace, Name: string(backend.Spec.KubernetesService.Name)}
 			}
 
 			if backend.Spec.TLS != nil && backend.Spec.TLS.CACertificateRefs != nil {
@@ -983,6 +1032,43 @@ func (r *gatewayAPIReconciler) processBackendRefs(ctx context.Context, gwcResour
 			}
 		}
 
+		// Resolve direct references and KubernetesService Backends identically,
+		// even when only one of them references this Service.
+		if serviceKey != nil {
+			// Proxy topology and the managed rate limit cluster consume this same
+			// snapshot. A backendRef must not import remote endpoints for either.
+			if r.remoteClusters != nil && !r.isRateLimitService(serviceKey) &&
+				!resourceMappings.proxyServiceIdentities.Has(*serviceKey) {
+				remotes = r.remoteClusters.services(ctx, *serviceKey)
+			}
+			service := new(corev1.Service)
+			err := r.client.Get(ctx, *serviceKey, service)
+			if err != nil {
+				if isTransientError(err) {
+					return err
+				}
+				// A Service that only exists in remote clusters is still routable
+				// when remote cluster discovery is enabled: the stub supplies the
+				// ports the translator validates the backendRef against.
+				if kerrors.IsNotFound(err) {
+					service = remotes.stub()
+					remoteOnly = service != nil
+				} else {
+					service = nil
+				}
+				if service == nil {
+					logger.Error(err, "failed to get Service", "service", *serviceKey)
+					continue
+				}
+			} else {
+				resourceMappings.allAssociatedNamespaces.Insert(service.Namespace)
+			}
+			backendService = resourceMappings.addService(gwcResource, service, len(remotes) > 0)
+			endpointSliceName = serviceKey.Name
+			endpointSliceLabelKey = discoveryv1.LabelServiceName
+			endpointSliceIndex = serviceEndpointSliceIndex
+		}
+
 		// Retrieve the EndpointSlices associated with the Service and ServiceImport.
 		// With the endpoint fast path, loadBackendEndpoints loads them at the end
 		// of reconcile instead, so the slices and the BackendEndpoints revision come
@@ -1003,7 +1089,12 @@ func (r *gatewayAPIReconciler) processBackendRefs(ctx context.Context, gwcResour
 					endpointSliceLabelKey: endpointSliceName,
 				})
 			}
-			if err := r.client.List(ctx, endpointSliceList, opts...); err != nil {
+			// Local orphan slices cannot contribute to a remote-only Service.
+			var listErr error
+			if !remoteOnly {
+				listErr = r.client.List(ctx, endpointSliceList, opts...)
+			}
+			if err := listErr; err != nil {
 				if isTransientError(err) {
 					return err
 				}
@@ -1018,6 +1109,28 @@ func (r *gatewayAPIReconciler) processBackendRefs(ctx context.Context, gwcResour
 							"namespace", endpointSlice.Namespace,
 							"name", endpointSlice.Name)
 						gwcResource.EndpointSlices = append(gwcResource.EndpointSlices, endpointSlice)
+					}
+				}
+				// Remote slices retain the Service label and namespace so the
+				// translator merges them with the local Service's endpoints.
+				if len(remotes) > 0 {
+					remoteSlices, err := remotes.endpointSlices(ctx, backendService)
+					if err != nil {
+						// A failing remote cluster must not make healthy local or other
+						// remote backends unavailable; keep what was discovered.
+						logger.Error(err, "failed to get EndpointSlices from remote clusters")
+					}
+					for _, endpointSlice := range remoteSlices {
+						key := utils.NamespacedName(endpointSlice).String()
+						if resourceMappings.allAssociatedEndpointSlices.Has(key) {
+							continue
+						}
+						resourceMappings.allAssociatedEndpointSlices.Insert(key)
+						gwcResource.EndpointSlices = append(gwcResource.EndpointSlices, endpointSlice)
+						logger.V(1).Info("added remote EndpointSlice to resource tree",
+							"namespace", endpointSlice.Namespace,
+							"name", endpointSlice.Name,
+							"remoteCluster", endpointSlice.Labels[resource.RemoteClusterLabel])
 					}
 				}
 			}
@@ -1457,12 +1570,7 @@ func (r *gatewayAPIReconciler) processRateLimitService(ctx context.Context, reso
 		return err
 	}
 
-	svcKey := utils.NamespacedName(&service).String()
-	if !resourceMap.allAssociatedServices.Has(svcKey) {
-		resourceMap.allAssociatedServices.Insert(svcKey)
-		resourceTree.Services = append(resourceTree.Services, &service)
-		r.log.Info("processing rate limit Service", "namespace", r.namespace, "name", rateLimitServiceName)
-	}
+	resourceMap.addService(resourceTree, &service, false)
 
 	if r.endpointFastPathEnabled() {
 		// Full and fast collection share a serialized capture at the end of reconcile.
@@ -2021,11 +2129,18 @@ func (r *gatewayAPIReconciler) processGateways(ctx context.Context, managedGC *g
 		return err
 	}
 
-	mergedGateways := false
-	if r.isGatewayClassMerged(managedGC.Name) {
-		mergedGateways = true
-		// processGatewayClassParamsRef has been called for this GatewayClass, its EnvoyProxy should exist in resourceTree
-		r.processServiceClusterForGatewayClass(ctx, resourceTree.EnvoyProxyForGatewayClass, managedGC, resourceMap)
+	// Resolve the proxy Service from this snapshot, including inherited Service
+	// names and the first reconcile before the merge-mode predicates are updated.
+	effectiveProxy := func(gatewayProxy *egv1a1.EnvoyProxy) *egv1a1.EnvoyProxy {
+		ep, err := gatewayapi.MergeEnvoyProxyConfigs(resourceTree.EnvoyProxyDefaultSpec, resourceTree.EnvoyProxyForGatewayClass, gatewayProxy)
+		if err != nil {
+			r.log.Error(err, "failed to merge EnvoyProxy configs for proxy Service")
+		}
+		return ep
+	}
+	mergedGateways := gatewayapi.IsMergeGatewaysEnabled(resourceTree)
+	if mergedGateways {
+		r.processServiceClusterForGatewayClass(ctx, effectiveProxy(nil), managedGC, resourceMap)
 	}
 
 	if len(gatewayList.Items) == 0 {
@@ -2217,12 +2332,7 @@ func (r *gatewayAPIReconciler) processGateways(ctx context.Context, managedGC *g
 				// processGatewayParamsRef has been called for this gateway, its EnvoyProxy should exist in resourceTree
 				ep = resourceTree.GetEnvoyProxy(gtw.Namespace, gtw.Spec.Infrastructure.ParametersRef.Name)
 			}
-			// when gateway's EnvoyProxy is nil and gatewayclass 's EnvoyProxy is not nil
-			// the specified proxySvcName should get from gatewayclass's EnvoyProxy
-			if ep == nil && resourceTree.EnvoyProxyForGatewayClass != nil {
-				ep = resourceTree.EnvoyProxyForGatewayClass
-			}
-			r.processServiceClusterForGateway(ctx, ep, gtw, resourceMap)
+			r.processServiceClusterForGateway(ctx, effectiveProxy(ep), gtw, resourceMap)
 		}
 
 		if !resourceMap.allAssociatedGateways.Has(gtwNamespacedName) {
@@ -2236,31 +2346,13 @@ func (r *gatewayAPIReconciler) processGateways(ctx context.Context, managedGC *g
 
 // Called on a GatewayClass when merged gateways mode is enabled for it.
 func (r *gatewayAPIReconciler) processServiceClusterForGatewayClass(ctx context.Context, ep *egv1a1.EnvoyProxy, gatewayClass *gwapiv1.GatewayClass, resourceMap *resourceMappings) {
-	// Skip processing if topology injector is disabled
-	if r.envoyGateway != nil && apihelpers.TopologyInjectorDisabled(r.envoyGateway) {
-		return
-	}
-
 	proxySvcName, proxySvcNamespace := proxy.ExpectedResourceHashedName(gatewayClass.Name), r.namespace
 
-	// Check if the service name was specified in EnvoyProxy
-	if ep != nil {
-		provider := apihelpers.GetEnvoyProxyProvider(ep)
-		if provider.Kubernetes != nil && provider.Kubernetes.EnvoyService != nil && provider.Kubernetes.EnvoyService.Name != nil {
-			proxySvcName = *provider.Kubernetes.EnvoyService.Name
-		}
-	}
-
-	r.insertProxyServiceIfExists(ctx, proxySvcName, proxySvcNamespace, resourceMap)
+	r.insertProxyServiceIfExists(ctx, ep, proxySvcName, proxySvcNamespace, resourceMap)
 }
 
 // Called on a Gateway when merged gateways mode is not enabled for its parent GatewayClass.
 func (r *gatewayAPIReconciler) processServiceClusterForGateway(ctx context.Context, ep *egv1a1.EnvoyProxy, gateway *gwapiv1.Gateway, resourceMap *resourceMappings) {
-	// Skip processing if topology injector is disabled
-	if r.envoyGateway != nil && apihelpers.TopologyInjectorDisabled(r.envoyGateway) {
-		return
-	}
-
 	proxySvcName, proxySvcNamespace := proxy.ExpectedResourceHashedName(utils.NamespacedName(gateway).String()), r.namespace
 	// Check if gateway namespaced mode is used. If it is, the service's name is the same as
 	// the gateway's and it lives in the gateway's namespace not the controller's.
@@ -2268,19 +2360,23 @@ func (r *gatewayAPIReconciler) processServiceClusterForGateway(ctx context.Conte
 		proxySvcName, proxySvcNamespace = gateway.Name, gateway.Namespace
 	}
 
-	// Check if the service name was specified in EnvoyProxy
-	if ep != nil {
-		provider := apihelpers.GetEnvoyProxyProvider(ep)
-		if provider.Kubernetes != nil && provider.Kubernetes.EnvoyService != nil && provider.Kubernetes.EnvoyService.Name != nil {
-			proxySvcName = *provider.Kubernetes.EnvoyService.Name
-		}
-	}
-
-	r.insertProxyServiceIfExists(ctx, proxySvcName, proxySvcNamespace, resourceMap)
+	r.insertProxyServiceIfExists(ctx, ep, proxySvcName, proxySvcNamespace, resourceMap)
 }
 
-func (r *gatewayAPIReconciler) insertProxyServiceIfExists(ctx context.Context, name, namespace string, resourceMap *resourceMappings) {
+func (r *gatewayAPIReconciler) insertProxyServiceIfExists(ctx context.Context, ep *egv1a1.EnvoyProxy, name, namespace string, resourceMap *resourceMappings) {
+	if ep != nil && ep.Spec.Provider != nil {
+		if kube := ep.Spec.Provider.Kubernetes; kube != nil && kube.EnvoyService != nil {
+			name = ptr.Deref(kube.EnvoyService.Name, name)
+		}
+	}
 	svcNN := types.NamespacedName{Name: name, Namespace: namespace}
+	// Reserve the exact proxy identity even while its local Service is being
+	// created. A matching remote Service cannot supply the Gateway's topology.
+	resourceMap.proxyServiceIdentities.Insert(svcNN)
+	if r.envoyGateway != nil && apihelpers.TopologyInjectorDisabled(r.envoyGateway) {
+		return
+	}
+
 	svc := new(corev1.Service)
 	err := r.client.Get(ctx, svcNN, svc)
 	// Only insert if service exists
@@ -2538,6 +2634,14 @@ func (r *gatewayAPIReconciler) watchResources(ctx context.Context, mgr manager.M
 			&predicate.TypedGenerationChangedPredicate[*gwapiv1.GatewayClass]{},
 			predicate.NewTypedPredicateFuncs(r.hasMatchingController))); err != nil {
 		return fmt.Errorf("failed to watch GatewayClass: %w", err)
+	}
+	if r.remoteClusters != nil {
+		// Remote EndpointSlice watches live in the remote cluster manager, which
+		// cannot register in this manager's cache; its events enter the same
+		// globally-coalesced reconcile loop.
+		if err := c.Watch(NewChannelReconcileSource(r.remoteClusters.Events(), &gwapiv1.GatewayClass{}, handler.EnqueueRequestsFromMapFunc(r.enqueueClass))); err != nil {
+			return fmt.Errorf("failed to add remote cluster event source: %w", err)
+		}
 	}
 
 	discoveryClient, err := discovery.NewDiscoveryClientForConfig(mgr.GetConfig())
