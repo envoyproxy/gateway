@@ -33310,6 +33310,72 @@ spec:
                     - message: advertisedPort must be between 1 and 65535
                       rule: self >= 1 && self <= 65535
                 type: object
+              ipTagging:
+                description: |-
+                  IPTagging tags incoming requests based on the client IP address. When the client IP
+                  falls within a tag's CIDR ranges, the tag name is added to a request header,
+                  which can then be used for things like routing or rate limiting.
+                properties:
+                  header:
+                    description: |-
+                      Header specifies the HTTP header name to which matched IP tags are written.
+                      Any client-supplied header of this name is always sanitized (removed) before
+                      writing matched tags.
+                      If unset, tags are written to the "x-envoy-ip-tags" header.
+                      Pseudo-headers (names starting with ":") and the "Host" header are not allowed.
+                    maxLength: 256
+                    minLength: 1
+                    pattern: ^[A-Za-z0-9!#$%&'*+\-.^_\x60|~]+$
+                    type: string
+                    x-kubernetes-validations:
+                    - message: header cannot be the Host header
+                      rule: self.lowerAscii() != 'host'
+                  tags:
+                    description: |-
+                      Tags defines the list of tag names and their associated IPv4/IPv6 CIDR ranges.
+                      If a request's client IP matches multiple tags, Envoy joins them into a single
+                      comma-separated header value (for example, "vpn,office"), so an Exact header match
+                      on a single tag name will not match. Because Envoy's regex matcher matches the full
+                      header value, use a full-value RegularExpression match such as "(^|.*,)office(,.*|$)"
+                      when matching individual tags.
+                    items:
+                      description: IPTag associates a tag name with a list of CIDR
+                        ranges.
+                      properties:
+                        cidrs:
+                          description: |-
+                            CIDRs is the list of IPv4 or IPv6 CIDR ranges that will be tagged with Name.
+                            You can use the `ClientIPDetection` or the `ProxyProtocol` field in the
+                            `ClientTrafficPolicy` to configure how the client IP is detected.
+                          items:
+                            description: |-
+                              CIDR defines a CIDR Address range.
+                              A CIDR can be an IPv4 address range such as "192.168.1.0/24" or an IPv6 address range such as "2001:0db8:11a3:09d7::/64".
+                            maxLength: 64
+                            pattern: ((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\/([0-9]+))|((([0-9a-fA-F]{1,4}:){7,7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,7}:|([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){1,2}|([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){1,3}|([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){1,4}|([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:((:[0-9a-fA-F]{1,4}){1,6})|:((:[0-9a-fA-F]{1,4}){1,7}|:)|fe80:(:[0-9a-fA-F]{0,4}){0,4}%[0-9a-zA-Z]{1,}|::(ffff(:0{1,4}){0,1}:){0,1}((25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])\.){3,3}(25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])|([0-9a-fA-F]{1,4}:){1,4}:((25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])\.){3,3}(25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9]))\/([0-9]+))
+                            type: string
+                          minItems: 1
+                          type: array
+                        name:
+                          description: |-
+                            Name is the tag value written to the IP tag header when a request matches.
+                            HTTP-forbidden ASCII control characters (0x00-0x1F and 0x7F) are not allowed.
+                          maxLength: 256
+                          minLength: 1
+                          pattern: ^[^\x00-\x1f\x7f]+$
+                          type: string
+                      required:
+                      - cidrs
+                      - name
+                      type: object
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                required:
+                - tags
+                type: object
               path:
                 description: Path enables managing how the incoming path set by clients
                   can be normalized.
