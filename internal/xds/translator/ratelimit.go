@@ -21,7 +21,6 @@ import (
 	hcmv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
 	matcherv3 "github.com/envoyproxy/go-control-plane/envoy/type/matcher/v3"
 	metadatav3 "github.com/envoyproxy/go-control-plane/envoy/type/metadata/v3"
-	"github.com/envoyproxy/go-control-plane/pkg/wellknown"
 	rlsconfv3 "github.com/envoyproxy/go-control-plane/ratelimit/config/ratelimit/v3"
 	"github.com/envoyproxy/ratelimit/src/config"
 	"google.golang.org/protobuf/types/known/anypb"
@@ -41,25 +40,26 @@ const (
 	downstreamRemoteAddressWithoutPortCelFormatter = "%DOWNSTREAM_REMOTE_ADDRESS_WITHOUT_PORT%"
 )
 
-// patchHCMWithRateLimit builds and appends the Rate Limit Filter to the HTTP connection manager
-// if applicable and it does not already exist.
+// patchHCMWithRateLimit adds the listener's Rate Limit Filters to the HTTP connection manager
+// if applicable, skipping any filter that already exists.
+//
+// HTTP listeners on the same port share the HCM, and each listener may need its own shared
+// rule domain filters (envoy.filters.http.ratelimit/<domain>), so every missing filter is added
+// rather than stopping once the base filter exists.
 func (t *Translator) patchHCMWithRateLimit(mgr *hcmv3.HttpConnectionManager, irListener *ir.HTTPListener) {
 	// Return early if rate limits dont exist
 	if !t.isRateLimitPresent(irListener) {
 		return
 	}
 
-	// Return early if filter already exists.
-	for _, httpFilter := range mgr.HttpFilters {
-		if httpFilter.Name == wellknown.HTTPRateLimit {
-			return
+	var missing []*hcmv3.HttpFilter
+	for _, filter := range t.buildRateLimitFilter(irListener) {
+		if !hcmContainsFilter(mgr, filter.Name) {
+			missing = append(missing, filter)
 		}
 	}
-
-	rateLimitFilters := t.buildRateLimitFilter(irListener)
-	// Only append if we have filters to add
-	if len(rateLimitFilters) > 0 {
-		mgr.HttpFilters = append(rateLimitFilters, mgr.HttpFilters...)
+	if len(missing) > 0 {
+		mgr.HttpFilters = append(missing, mgr.HttpFilters...)
 	}
 }
 

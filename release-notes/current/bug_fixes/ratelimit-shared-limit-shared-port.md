@@ -1,0 +1,1 @@
+Fixed shared global rate limits (`shared: true`) not being enforced on routes attached to an HTTP listener that shares its port with another listener that also has global rate limits; the rate limit filter for each shared limit is now added to the listener's HTTP connection manager.

@@ -1,0 +1,59 @@
+- ignorePortInHostMatching: true
+  name: http-80
+  virtualHosts:
+  - domains:
+    - foo.net
+    name: foo_net
+    routes:
+    - match:
+        path: foo/bar
+      name: first-route
+      route:
+        cluster: first-route-dest
+        upgradeConfigs:
+        - upgradeType: websocket
+      typedPerFilterConfig:
+        envoy.filters.http.ratelimit:
+          '@type': type.googleapis.com/envoy.extensions.filters.http.ratelimit.v3.RateLimitPerRoute
+          domain: default/gateway-a/http
+          rateLimits:
+          - actions:
+            - genericKey:
+                descriptorKey: first-route
+                descriptorValue: first-route
+            - headerValueMatch:
+                descriptorKey: rule-0-match-0
+                descriptorValue: rule-0-match-0
+                expectMatch: true
+                headers:
+                - name: x-user-id
+                  stringMatch:
+                    exact: one
+  - domains:
+    - bar.net
+    name: bar_net
+    routes:
+    - match:
+        path: foo/baz
+      name: second-route
+      route:
+        cluster: second-route-dest
+        upgradeConfigs:
+        - upgradeType: websocket
+      typedPerFilterConfig:
+        envoy.filters.http.ratelimit/test-namespace/policy-b:
+          '@type': type.googleapis.com/envoy.extensions.filters.http.ratelimit.v3.RateLimitPerRoute
+          domain: test-namespace/policy-b
+          rateLimits:
+          - actions:
+            - genericKey:
+                descriptorKey: test-namespace/policy-b/rule/0
+                descriptorValue: test-namespace/policy-b/rule/0
+            - headerValueMatch:
+                descriptorKey: rule-0-match-0
+                descriptorValue: rule-0-match-0
+                expectMatch: true
+                headers:
+                - name: x-user-id
+                  stringMatch:
+                    exact: two
