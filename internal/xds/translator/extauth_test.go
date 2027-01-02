@@ -123,3 +123,54 @@ func TestHttpServiceWithTimeout(t *testing.T) {
 		})
 	}
 }
+
+func TestExtAuthConfigGRPCHeadersToBackend(t *testing.T) {
+	tests := []struct {
+		name          string
+		headers       []string
+		expectedRegex string
+	}{
+		{
+			name: "unset - should not restrict header mutations",
+		},
+		{
+			name:          "single header",
+			headers:       []string{"x-current-user"},
+			expectedRegex: "x-current-user",
+		},
+		{
+			name:          "multiple headers - should be lowercased",
+			headers:       []string{"X-Current-User", "x-flow"},
+			expectedRegex: "x-current-user|x-flow",
+		},
+		{
+			name:          "regex metacharacters - should be escaped",
+			headers:       []string{"x.user", "x-*"},
+			expectedRegex: `x\.user|x-\*`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			config, err := extAuthConfig(&ir.ExtAuth{
+				Name: "test-extauth",
+				GRPC: &ir.GRPCExtAuthService{
+					Destination:      ir.RouteDestination{Name: "test-cluster"},
+					Authority:        "test-authority",
+					HeadersToBackend: tt.headers,
+				},
+			})
+			require.NoError(t, err)
+
+			rules := config.DecoderHeaderMutationRules
+			if tt.expectedRegex == "" {
+				require.Nil(t, rules)
+				return
+			}
+			require.NotNil(t, rules)
+			assert.True(t, rules.DisallowAll.GetValue())
+			assert.False(t, rules.DisallowIsError.GetValue())
+			assert.Equal(t, tt.expectedRegex, rules.AllowExpression.GetRegex())
+		})
+	}
+}

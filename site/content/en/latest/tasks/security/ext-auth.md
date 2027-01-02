@@ -279,6 +279,17 @@ kubectl get httproute/myapp -o yaml
 Update the SecurityPolicy that was created in the previous section to use the gRPC external authorization service.
 It calls the gRPC external authorization service "grpc-ext-auth" on port 9002 for authorization.
 
+By default, all request header modifications returned by a gRPC external authorization service are applied. To restrict
+them, set the optional `headersToBackend` field under `grpc` to the headers that the service is allowed to modify, for
+example `headersToBackend: ["x-current-user"]`. When it is set:
+
+* Modifications to any other header are ignored, including removals. If the service removes a header that is not listed,
+  such as `Authorization`, the client's header is still sent to the backend service. List the header to allow its removal.
+* A listed header replaces the client's value, unless the service sets `append` to true, in which case the value is
+  appended to it.
+* Removals are applied last, so a header that the service both sets and removes is not sent to the backend service.
+* If the service does not return a listed header, the client's value is sent to the backend service unchanged.
+
 {{< tabpane text=true >}}
 {{% tab header="Apply from stdin" %}}
 

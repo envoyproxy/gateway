@@ -2092,6 +2092,11 @@ type GRPCExtAuthService struct {
 
 	// Authority is the hostname:port of the gRPC External Authorization service.
 	Authority string `json:"authority"`
+
+	// HeadersToBackend are the request headers that the authorization service is
+	// allowed to modify. If empty, all header modifications are applied.
+	// +optional
+	HeadersToBackend []string `json:"headersToBackend,omitempty"`
 }
 
 // Authorization defines the schema for the authorization.
