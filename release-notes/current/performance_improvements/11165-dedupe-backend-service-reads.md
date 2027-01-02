@@ -1,0 +1,1 @@
+Reduced controller CPU and memory use during reconciliation when multiple `KubernetesService` Backends reference the same Service, by reading the Service and its EndpointSlices once per GatewayClass instead of once per Backend.
