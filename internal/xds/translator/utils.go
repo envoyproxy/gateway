@@ -161,7 +161,13 @@ func createExtServiceXDSCluster(rd *ir.RouteDestination, traffic *ir.TrafficFeat
 
 	applyTraffic(args, traffic.ClusterFeatures())
 
-	return addXdsCluster(tCtx, args)
+	if err := addXdsCluster(tCtx, args); err != nil {
+		return err
+	}
+
+	// Ext service destinations always carry their certificate bytes, so no
+	// client certificate index is needed to resolve name-only references.
+	return processClientCertificates(tCtx, rd.Settings, nil)
 }
 
 // addClusterFromURL adds a cluster to the resource version table from the provided URL.
