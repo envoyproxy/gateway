@@ -18,6 +18,9 @@ via an `extensionRef` filter. For gRPC, a regex `:path` rewrite operates on the 
 You can configure to rewrite the prefix in the url like below. In this example, any curls to
 `http://${GATEWAY_HOST}/get/xxx` will be rewritten to `http://${GATEWAY_HOST}/replace/xxx`.
 
+`PathPrefix` matching ignores a trailing slash. When `replacePrefixMatch` is `/`, a match prefix of
+`/get/` rewrites both `/get` and `/get/` to `/`, and `/get/xxx` to `/xxx`.
+
 {{< tabpane text=true >}}
 {{% tab header="Apply from stdin" %}}
 
