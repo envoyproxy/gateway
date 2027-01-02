@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/cel-go/cel"
 	corev1 "k8s.io/api/core/v1"
@@ -794,7 +795,7 @@ func (t *Translator) processProxyObservability(gwCtx *GatewayContext, xdsIR *ir.
 	xdsIR.AccessLog, err = t.processAccessLog(gwCtx, envoyProxy, resources)
 	if err != nil {
 		status.UpdateGatewayStatusNotAccepted(gwCtx.Gateway, gwapiv1.GatewayReasonInvalidParameters,
-			fmt.Sprintf("Invalid access log backendRefs in the referenced EnvoyProxy: %v", err))
+			fmt.Sprintf("Invalid access log configuration in the referenced EnvoyProxy: %v", err))
 		return
 	}
 
@@ -992,6 +993,10 @@ func (t *Translator) processAccessLog(gwCtx *GatewayContext, envoyproxy *egv1a1.
 					setting.Protocol = ir.GRPC
 				}
 
+				bufferFlushInterval, bufferSizeBytes, err := translateAccessLogBuffer(sink.ALS.Buffer)
+				if err != nil {
+					return nil, err
+				}
 				al := &ir.ALSAccessLog{
 					LogName: logName,
 					Destination: ir.RouteDestination{
@@ -999,10 +1004,12 @@ func (t *Translator) processAccessLog(gwCtx *GatewayContext, envoyproxy *egv1a1.
 						Settings: ds,
 						Metadata: buildResourceMetadata(envoyproxy, nil),
 					},
-					Traffic:    traffic,
-					Type:       sink.ALS.Type,
-					CELMatches: validExprs,
-					LogType:    accessLogType,
+					Traffic:             traffic,
+					Type:                sink.ALS.Type,
+					CELMatches:          validExprs,
+					LogType:             accessLogType,
+					BufferFlushInterval: bufferFlushInterval,
+					BufferSizeBytes:     bufferSizeBytes,
 				}
 
 				if al.Type == egv1a1.ALSEnvoyProxyAccessLogTypeHTTP && sink.ALS.HTTP != nil {
@@ -1037,6 +1044,10 @@ func (t *Translator) processAccessLog(gwCtx *GatewayContext, envoyproxy *egv1a1.
 					d.Protocol = ir.GRPC
 				}
 
+				bufferFlushInterval, bufferSizeBytes, err := translateAccessLogBuffer(sink.OpenTelemetry.Buffer)
+				if err != nil {
+					return nil, err
+				}
 				al := &ir.OpenTelemetryAccessLog{
 					CELMatches:         validExprs,
 					ResourceAttributes: ir.MapToSlice(sink.OpenTelemetry.GetResourceAttributes()),
@@ -1047,8 +1058,10 @@ func (t *Translator) processAccessLog(gwCtx *GatewayContext, envoyproxy *egv1a1.
 						Settings: ds,
 						Metadata: buildResourceMetadata(envoyproxy, nil),
 					},
-					Traffic: traffic,
-					LogType: accessLogType,
+					Traffic:             traffic,
+					LogType:             accessLogType,
+					BufferFlushInterval: bufferFlushInterval,
+					BufferSizeBytes:     bufferSizeBytes,
 				}
 
 				if len(ds) == 0 {
@@ -1076,6 +1089,41 @@ func (t *Translator) processAccessLog(gwCtx *GatewayContext, envoyproxy *egv1a1.
 		}
 	}
 	return irAccessLog, nil
+}
+
+// translateAccessLogBuffer converts the API buffer settings into the IR fields used by
+// the xDS translator. Unset fields stay nil so Envoy's defaults apply.
+func translateAccessLogBuffer(buffer *egv1a1.AccessLogBufferSettings) (*metav1.Duration, *uint32, error) {
+	if buffer == nil {
+		return nil, nil, nil
+	}
+
+	var flushInterval *metav1.Duration
+	if buffer.FlushInterval != nil {
+		interval, err := time.ParseDuration(string(*buffer.FlushInterval))
+		if err != nil {
+			return nil, nil, fmt.Errorf("invalid access log buffer flushInterval value %q: %w", *buffer.FlushInterval, err)
+		}
+		if interval <= 0 {
+			return nil, nil, fmt.Errorf("access log buffer flushInterval value %s must be greater than 0", *buffer.FlushInterval)
+		}
+		flushInterval = &metav1.Duration{Duration: interval}
+	}
+
+	var sizeBytes *uint32
+	if buffer.Size != nil {
+		size, ok := buffer.Size.AsInt64()
+		if !ok {
+			return nil, nil, fmt.Errorf("invalid access log buffer size value %s", buffer.Size.String())
+		}
+		if size <= 0 || size > math.MaxUint32 {
+			return nil, nil, fmt.Errorf("access log buffer size value %s is out of range, must be between 1 and %d",
+				buffer.Size.String(), uint32(math.MaxUint32))
+		}
+		sizeBytes = new(uint32(size))
+	}
+
+	return flushInterval, sizeBytes, nil
 }
 
 func (t *Translator) processTracing(gwCtx *GatewayContext, envoyproxy *egv1a1.EnvoyProxy,

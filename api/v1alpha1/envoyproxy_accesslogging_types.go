@@ -5,7 +5,10 @@
 
 package v1alpha1
 
-import gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
+import (
+	"k8s.io/apimachinery/pkg/api/resource"
+	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
+)
 
 type ProxyAccessLog struct {
 	// Disable disables access logging for managed proxies if set to true.
@@ -134,6 +137,32 @@ type ProxyAccessLogSink struct {
 	OpenTelemetry *OpenTelemetryEnvoyProxyAccessLog `json:"openTelemetry,omitempty"`
 }
 
+// AccessLogBufferSettings defines the buffering settings for a gRPC access log sink.
+// The settings apply to both the ALS and OpenTelemetry sinks, which use Envoy's
+// CommonGrpcAccessLogConfig buffering.
+type AccessLogBufferSettings struct {
+	// FlushInterval defines the interval at which buffered access log entries are
+	// flushed to the gRPC sink. Envoy flushes the buffer when this interval elapses
+	// or when Size is reached, whichever comes first.
+	// Defaults to 1s when unset.
+	//
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="flushInterval must be greater than 0"
+	FlushInterval *gwapiv1.Duration `json:"flushInterval,omitempty"`
+	// Size defines the maximum size of the access log buffer for the gRPC sink.
+	// Envoy flushes the buffer when it reaches this size or when FlushInterval
+	// elapses, whichever comes first.
+	// Accepts values in resource.Quantity format (e.g., "64Ki", "1Mi").
+	// When the suffix is not provided, the value is interpreted as bytes.
+	// Must be greater than 0 and at most 4294967295 bytes.
+	// Defaults to 16384 bytes when unset.
+	//
+	// +optional
+	// +kubebuilder:validation:XIntOrString
+	// +kubebuilder:validation:Pattern="^[1-9]+[0-9]*([EPTGMK]i|[EPTGMk])?$"
+	Size *resource.Quantity `json:"size,omitempty"`
+}
+
 type ALSEnvoyProxyAccessLogType string
 
 const (
@@ -170,6 +199,9 @@ type ALSEnvoyProxyAccessLog struct {
 	// HTTP defines additional configuration specific to HTTP access logs.
 	// +optional
 	HTTP *ALSEnvoyProxyHTTPAccessLogConfig `json:"http,omitempty"`
+	// Buffer defines the buffering settings for the gRPC ALS sink.
+	// +optional
+	Buffer *AccessLogBufferSettings `json:"buffer,omitempty"`
 }
 
 type ALSEnvoyProxyHTTPAccessLogConfig struct {
@@ -230,6 +262,9 @@ type OpenTelemetryEnvoyProxyAccessLog struct {
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=32
 	Headers []gwapiv1.HTTPHeader `json:"headers,omitempty"`
+	// Buffer defines the buffering settings for the gRPC OpenTelemetry sink.
+	// +optional
+	Buffer *AccessLogBufferSettings `json:"buffer,omitempty"`
 
 	// TODO: support more OpenTelemetry accesslog options(e.g. TLS, auth etc.) in the future.
 }
