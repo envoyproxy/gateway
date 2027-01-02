@@ -1290,6 +1290,330 @@ func TestClientTrafficPolicyTarget(t *testing.T) {
 				"spec.headers.earlyRequestHeaders.mutations[0].write.action",
 			},
 		},
+		{
+			desc: "valid ipTagging minimal",
+			mutate: func(ctp *egv1a1.ClientTrafficPolicy) {
+				ctp.Spec = egv1a1.ClientTrafficPolicySpec{
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Group: gwapiv1.Group("gateway.networking.k8s.io"),
+									Kind:  gwapiv1.Kind("Gateway"),
+									Name:  gwapiv1.ObjectName("eg"),
+								},
+							},
+						},
+					},
+					IPTagging: &egv1a1.IPTagging{
+						Tags: []egv1a1.IPTag{
+							{
+								Name:  "allowlist",
+								CIDRs: []egv1a1.CIDR{"10.0.0.0/8"},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{},
+		},
+		{
+			desc: "valid ipTagging full",
+			mutate: func(ctp *egv1a1.ClientTrafficPolicy) {
+				headerName := "x-custom-ip-tags"
+				ctp.Spec = egv1a1.ClientTrafficPolicySpec{
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Group: gwapiv1.Group("gateway.networking.k8s.io"),
+									Kind:  gwapiv1.Kind("Gateway"),
+									Name:  gwapiv1.ObjectName("eg"),
+								},
+							},
+						},
+					},
+					IPTagging: &egv1a1.IPTagging{
+						Header: &headerName,
+						Tags: []egv1a1.IPTag{
+							{
+								Name:  "internal",
+								CIDRs: []egv1a1.CIDR{"10.0.0.0/8", "192.168.1.0/24"},
+							},
+							{
+								Name:  "ipv6-partner",
+								CIDRs: []egv1a1.CIDR{"2001:db8::/32"},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{},
+		},
+		{
+			desc: "ipTagging empty tags",
+			mutate: func(ctp *egv1a1.ClientTrafficPolicy) {
+				ctp.Spec = egv1a1.ClientTrafficPolicySpec{
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Group: gwapiv1.Group("gateway.networking.k8s.io"),
+									Kind:  gwapiv1.Kind("Gateway"),
+									Name:  gwapiv1.ObjectName("eg"),
+								},
+							},
+						},
+					},
+					IPTagging: &egv1a1.IPTagging{
+						Tags: []egv1a1.IPTag{},
+					},
+				}
+			},
+			wantErrors: []string{
+				"spec.ipTagging.tags",
+			},
+		},
+		{
+			desc: "ipTagging duplicate tag names",
+			mutate: func(ctp *egv1a1.ClientTrafficPolicy) {
+				ctp.Spec = egv1a1.ClientTrafficPolicySpec{
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Group: gwapiv1.Group("gateway.networking.k8s.io"),
+									Kind:  gwapiv1.Kind("Gateway"),
+									Name:  gwapiv1.ObjectName("eg"),
+								},
+							},
+						},
+					},
+					IPTagging: &egv1a1.IPTagging{
+						Tags: []egv1a1.IPTag{
+							{
+								Name:  "allowlist",
+								CIDRs: []egv1a1.CIDR{"10.0.0.0/8"},
+							},
+							{
+								Name:  "allowlist",
+								CIDRs: []egv1a1.CIDR{"192.168.0.0/16"},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{
+				"Duplicate value",
+			},
+		},
+		{
+			desc: "ipTagging empty cidrs",
+			mutate: func(ctp *egv1a1.ClientTrafficPolicy) {
+				ctp.Spec = egv1a1.ClientTrafficPolicySpec{
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Group: gwapiv1.Group("gateway.networking.k8s.io"),
+									Kind:  gwapiv1.Kind("Gateway"),
+									Name:  gwapiv1.ObjectName("eg"),
+								},
+							},
+						},
+					},
+					IPTagging: &egv1a1.IPTagging{
+						Tags: []egv1a1.IPTag{
+							{
+								Name:  "allowlist",
+								CIDRs: []egv1a1.CIDR{},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{
+				"spec.ipTagging.tags[0].cidrs",
+			},
+		},
+		{
+			desc: "ipTagging tag name with control characters",
+			mutate: func(ctp *egv1a1.ClientTrafficPolicy) {
+				ctp.Spec = egv1a1.ClientTrafficPolicySpec{
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Group: gwapiv1.Group("gateway.networking.k8s.io"),
+									Kind:  gwapiv1.Kind("Gateway"),
+									Name:  gwapiv1.ObjectName("eg"),
+								},
+							},
+						},
+					},
+					IPTagging: &egv1a1.IPTagging{
+						Tags: []egv1a1.IPTag{
+							{
+								Name:  "allowlist\r\n",
+								CIDRs: []egv1a1.CIDR{"10.0.0.0/8"},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{
+				"spec.ipTagging.tags[0].name",
+			},
+		},
+		{
+			desc: "ipTagging tag name with forbidden DEL byte",
+			mutate: func(ctp *egv1a1.ClientTrafficPolicy) {
+				ctp.Spec = egv1a1.ClientTrafficPolicySpec{
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Group: gwapiv1.Group("gateway.networking.k8s.io"),
+									Kind:  gwapiv1.Kind("Gateway"),
+									Name:  gwapiv1.ObjectName("eg"),
+								},
+							},
+						},
+					},
+					IPTagging: &egv1a1.IPTagging{
+						Tags: []egv1a1.IPTag{
+							{
+								Name:  "allowlist\x7f",
+								CIDRs: []egv1a1.CIDR{"10.0.0.0/8"},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{
+				"spec.ipTagging.tags[0].name",
+			},
+		},
+		{
+			desc: "ipTagging invalid cidr",
+			mutate: func(ctp *egv1a1.ClientTrafficPolicy) {
+				ctp.Spec = egv1a1.ClientTrafficPolicySpec{
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Group: gwapiv1.Group("gateway.networking.k8s.io"),
+									Kind:  gwapiv1.Kind("Gateway"),
+									Name:  gwapiv1.ObjectName("eg"),
+								},
+							},
+						},
+					},
+					IPTagging: &egv1a1.IPTagging{
+						Tags: []egv1a1.IPTag{
+							{
+								Name:  "allowlist",
+								CIDRs: []egv1a1.CIDR{"not-a-cidr"},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{
+				"spec.ipTagging.tags[0].cidrs[0]",
+			},
+		},
+		{
+			desc: "ipTagging invalid header name",
+			mutate: func(ctp *egv1a1.ClientTrafficPolicy) {
+				badHeader := "bad header!"
+				ctp.Spec = egv1a1.ClientTrafficPolicySpec{
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Group: gwapiv1.Group("gateway.networking.k8s.io"),
+									Kind:  gwapiv1.Kind("Gateway"),
+									Name:  gwapiv1.ObjectName("eg"),
+								},
+							},
+						},
+					},
+					IPTagging: &egv1a1.IPTagging{
+						Header: &badHeader,
+						Tags: []egv1a1.IPTag{
+							{
+								Name:  "allowlist",
+								CIDRs: []egv1a1.CIDR{"10.0.0.0/8"},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{
+				"spec.ipTagging.header",
+			},
+		},
+		{
+			desc: "ipTagging valid header name with underscore",
+			mutate: func(ctp *egv1a1.ClientTrafficPolicy) {
+				headerName := "x_ip_tags"
+				ctp.Spec = egv1a1.ClientTrafficPolicySpec{
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Group: gwapiv1.Group("gateway.networking.k8s.io"),
+									Kind:  gwapiv1.Kind("Gateway"),
+									Name:  gwapiv1.ObjectName("eg"),
+								},
+							},
+						},
+					},
+					IPTagging: &egv1a1.IPTagging{
+						Header: &headerName,
+						Tags: []egv1a1.IPTag{
+							{
+								Name:  "allowlist",
+								CIDRs: []egv1a1.CIDR{"10.0.0.0/8"},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{},
+		},
+		{
+			desc: "ipTagging host header name rejected",
+			mutate: func(ctp *egv1a1.ClientTrafficPolicy) {
+				hostHeader := "Host"
+				ctp.Spec = egv1a1.ClientTrafficPolicySpec{
+					PolicyTargetReferences: egv1a1.PolicyTargetReferences{
+						TargetRefs: []gwapiv1.LocalPolicyTargetReferenceWithSectionName{
+							{
+								LocalPolicyTargetReference: gwapiv1.LocalPolicyTargetReference{
+									Group: gwapiv1.Group("gateway.networking.k8s.io"),
+									Kind:  gwapiv1.Kind("Gateway"),
+									Name:  gwapiv1.ObjectName("eg"),
+								},
+							},
+						},
+					},
+					IPTagging: &egv1a1.IPTagging{
+						Header: &hostHeader,
+						Tags: []egv1a1.IPTag{
+							{
+								Name:  "allowlist",
+								CIDRs: []egv1a1.CIDR{"10.0.0.0/8"},
+							},
+						},
+					},
+				}
+			},
+			wantErrors: []string{
+				"header cannot be the Host header",
+			},
+		},
 	}
 
 	for _, tc := range cases {

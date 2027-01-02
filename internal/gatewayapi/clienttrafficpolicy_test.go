@@ -351,6 +351,7 @@ func TestCtpSpecHasClusterScopedFieldsExhaustive(t *testing.T) {
 		"GRPC":                false,
 		"HealthCheck":         false,
 		"Scheme":              false,
+		"IPTagging":           false,
 	}
 
 	actualFields := structFieldNames(reflect.TypeOf(egv1a1.ClientTrafficPolicySpec{}), map[string]bool{"PolicyTargetReferences": true})
@@ -640,6 +641,104 @@ func TestTranslateUDPClientTrafficPolicyErrors(t *testing.T) {
 				require.Equal(t, ir.MetaV1DurationPtr(30*time.Second), udpIR.Timeout.UDP.IdleTimeout)
 			} else {
 				require.Nil(t, udpIR.Timeout)
+			}
+		})
+	}
+}
+
+func TestTranslateIPTagging(t *testing.T) {
+	emptyHeader := ""
+	hostHeader := "Host"
+	invalidHeader := "bad\r\nheader"
+	colonHeader := ":authority"
+
+	tests := []struct {
+		name      string
+		in        *egv1a1.IPTagging
+		wantErrs  []string
+		expectNil bool
+	}{
+		{
+			name:      "nil ipTagging",
+			in:        nil,
+			expectNil: true,
+		},
+		{
+			name: "empty header name",
+			in: &egv1a1.IPTagging{
+				Header: &emptyHeader,
+				Tags:   []egv1a1.IPTag{{Name: "allowlist", CIDRs: []egv1a1.CIDR{"10.0.0.0/8"}}},
+			},
+			wantErrs: []string{"header must not be empty"},
+		},
+		{
+			name: "Host header name rejected",
+			in: &egv1a1.IPTagging{
+				Header: &hostHeader,
+				Tags:   []egv1a1.IPTag{{Name: "allowlist", CIDRs: []egv1a1.CIDR{"10.0.0.0/8"}}},
+			},
+			wantErrs: []string{"header cannot be the Host header"},
+		},
+		{
+			name: "header name with control characters rejected",
+			in: &egv1a1.IPTagging{
+				Header: &invalidHeader,
+				Tags:   []egv1a1.IPTag{{Name: "allowlist", CIDRs: []egv1a1.CIDR{"10.0.0.0/8"}}},
+			},
+			wantErrs: []string{"contains invalid characters"},
+		},
+		{
+			name: "pseudo-header name rejected",
+			in: &egv1a1.IPTagging{
+				Header: &colonHeader,
+				Tags:   []egv1a1.IPTag{{Name: "allowlist", CIDRs: []egv1a1.CIDR{"10.0.0.0/8"}}},
+			},
+			wantErrs: []string{"contains invalid characters"},
+		},
+		{
+			name:     "empty tags",
+			in:       &egv1a1.IPTagging{Tags: []egv1a1.IPTag{}},
+			wantErrs: []string{"tags must have at least one entry"},
+		},
+		{
+			name: "empty tag name, control characters, duplicate names, empty cidrs, and invalid cidr",
+			in: &egv1a1.IPTagging{
+				Tags: []egv1a1.IPTag{
+					{Name: "", CIDRs: []egv1a1.CIDR{}},
+					{Name: "bad\r\n", CIDRs: []egv1a1.CIDR{"10.0.0.0/8"}},
+					{Name: "internal\x01", CIDRs: []egv1a1.CIDR{"10.0.0.0/8"}},
+					{Name: "internal\x7f", CIDRs: []egv1a1.CIDR{"10.0.0.0/8"}},
+					{Name: "dup", CIDRs: []egv1a1.CIDR{"10.0.0.0/8"}},
+					{Name: "dup", CIDRs: []egv1a1.CIDR{"10.0.0.0/33"}},
+				},
+			},
+			wantErrs: []string{
+				"tags[0].name must not be empty",
+				"tags[0].cidrs must have at least one CIDR",
+				"tags[1].name contains invalid control characters",
+				"tags[2].name contains invalid control characters",
+				"tags[3].name contains invalid control characters",
+				"tags[5].name \"dup\" is duplicated",
+				"tags[5].cidrs[0]:",
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			httpIR := &ir.HTTPListener{}
+			err := translateIPTagging(tc.in, httpIR)
+			if len(tc.wantErrs) == 0 {
+				require.NoError(t, err)
+				if tc.expectNil {
+					require.Nil(t, httpIR.IPTagging)
+				}
+				return
+			}
+			require.Error(t, err)
+			require.Nil(t, httpIR.IPTagging)
+			for _, want := range tc.wantErrs {
+				require.ErrorContains(t, err, want)
 			}
 		})
 	}

@@ -1178,6 +1178,7 @@ to process HTTP requests and responses, and to apply various policies.
 
 By default, Envoy Gateway applies the following filters in the order shown:
 * envoy.filters.http.health_check
+* envoy.filters.http.ip_tagging
 * envoy.filters.http.fault
 * envoy.filters.http.cors
 * envoy.filters.http.csrf

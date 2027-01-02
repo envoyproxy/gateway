@@ -124,6 +124,12 @@ type ClientTrafficPolicySpec struct {
 	//
 	// +optional
 	Scheme *SchemeHeaderTransform `json:"scheme,omitempty"`
+	// IPTagging tags incoming requests based on the client IP address. When the client IP
+	// falls within a tag's CIDR ranges, the tag name is added to a request header,
+	// which can then be used for things like routing or rate limiting.
+	//
+	// +optional
+	IPTagging *IPTagging `json:"ipTagging,omitempty"`
 }
 
 // HeaderSettings provides configuration options for headers on the listener.
@@ -551,6 +557,54 @@ type ForwardProtoConfig struct {
 	// +kubebuilder:validation:MaxItems=16
 	// +kubebuilder:validation:items:XValidation:rule="self >= 1 && self <= 65535",message="port must be in the range [1, 65535]"
 	HTTPDestinationPorts []int32 `json:"httpDestinationPorts,omitempty"`
+}
+
+// IPTagging tags requests based on the client IP address. When the client IP
+// falls within a tag's CIDR ranges, the tag name is added to a request header,
+// which can then be used for things like routing or rate limiting.
+type IPTagging struct {
+	// Header specifies the HTTP header name to which matched IP tags are written.
+	// Any client-supplied header of this name is always sanitized (removed) before
+	// writing matched tags.
+	// If unset, tags are written to the "x-envoy-ip-tags" header.
+	// Pseudo-headers (names starting with ":") and the "Host" header are not allowed.
+	//
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=256
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9!#$%&'*+\-.^_\x60|~]+$`
+	// +kubebuilder:validation:XValidation:rule="self.lowerAscii() != 'host'",message="header cannot be the Host header"
+	Header *string `json:"header,omitempty"`
+
+	// Tags defines the list of tag names and their associated IPv4/IPv6 CIDR ranges.
+	// If a request's client IP matches multiple tags, Envoy joins them into a single
+	// comma-separated header value (for example, "vpn,office"), so an Exact header match
+	// on a single tag name will not match. Because Envoy's regex matcher matches the full
+	// header value, use a full-value RegularExpression match such as "(^|.*,)office(,.*|$)"
+	// when matching individual tags.
+	//
+	// +kubebuilder:validation:MinItems=1
+	// +listType=map
+	// +listMapKey=name
+	Tags []IPTag `json:"tags"`
+}
+
+// IPTag associates a tag name with a list of CIDR ranges.
+type IPTag struct {
+	// Name is the tag value written to the IP tag header when a request matches.
+	// HTTP-forbidden ASCII control characters (0x00-0x1F and 0x7F) are not allowed.
+	//
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=256
+	// +kubebuilder:validation:Pattern=`^[^\x00-\x1f\x7f]+$`
+	Name string `json:"name"`
+
+	// CIDRs is the list of IPv4 or IPv6 CIDR ranges that will be tagged with Name.
+	// You can use the `ClientIPDetection` or the `ProxyProtocol` field in the
+	// `ClientTrafficPolicy` to configure how the client IP is detected.
+	//
+	// +kubebuilder:validation:MinItems=1
+	CIDRs []CIDR `json:"cidrs"`
 }
 
 //+kubebuilder:object:root=true
